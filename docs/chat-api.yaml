@@ -77,12 +77,12 @@ paths:
       summary: Server-sent events, the whole state first, then what changed.
       description: >-
         `event: state` with the whole state on connect (a reconnect is a resync), then `event: patch`
-        with what changed (`messages` as `{put, drop}`, every other field whole), `event: changed`
+        with what changed (`messages` as `{put, drop}`, every other field whole, one the state dropped as null), `event: changed`
         with `{topics}`, the web app's views whose data changed (`settings`, `studio`, `stats`,
         `connect`; never to an agent's token), `event: driver` with `{thread, driver: {tool, model,
         effort}}` (thread the conversation it resolved to) when the model or effort of the conversation the caller reaches with nothing named
         changes, `event: usage` (GET /usage's answer) and `event: activity` (GET /activity's) when
-        that conversation's change (each never on the first event; to agents too), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
+        that conversation's change (each also right after the first state, on connect; to agents too), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
         way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource.
       responses:
         "200":
@@ -178,7 +178,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/NoThread"
   /api/v1/send:
     post:
       operationId: send
@@ -813,7 +813,8 @@ paths:
       description: >-
         {} records a page in use, which marks the user away from the terminal while the chat is on,
         except from a localhost Host (#1374). {away: true} marks them away now, {away: false} back
-        (2026-12-05), answered {away}.
+        (2026-12-05), answered {away}, what is now in effect; a Workbench before it answers {} (an answer
+        without away: not recorded).
       requestBody:
         required: true
         content:
@@ -1217,6 +1218,9 @@ paths:
                       type: string
                   settable:
                     type: boolean
+                  how:
+                    type: string
+                    description: "while settable is false: the line a POST would refuse with (Claude Code's: press Shift+Tab in its terminal)"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":

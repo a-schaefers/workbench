@@ -94,7 +94,8 @@ class ControlsApi(Served):
         # the host's own names for its windows, a missing reset as null
         self.assertEqual(got["limits"], [usage["limits"][0], {"kind": "seven_day", "percent": 40, "resets_at": None}])
         code, got = self.call("GET", f"/api/v1/mode?repo={self.app}", tok=tok)
-        self.assertEqual((code, got), (200, {"thread": tid, "mode": "plan", "settable": False,
+        # `how`: what a POST would answer, shown without one
+        self.assertEqual((code, got), (200, {"thread": tid, "mode": "plan", "settable": False, "how": chat.NOT_SETTABLE,
                                              "modes": ["default", "acceptEdits", "plan", "bypassPermissions"]}))
         code, got = self.call("POST", "/api/v1/mode", {"thread": tid, "mode": "default"})  # the user's, by thread
         self.assertEqual((code, got["code"], got["error"]), (409, "not_settable", chat.NOT_SETTABLE))
@@ -154,7 +155,8 @@ class ControlsApi(Served):
             self.assertEqual((code, got["code"]), (409, "not_here"))
             self.assertEqual(self.call("POST", "/api/v1/mode", {"thread": other, "mode": "plan"})[1]["code"], "not_here")
             self.assertEqual(self.call("GET", f"/api/v1/mode?thread={other}")[1],
-                             {"thread": other, "mode": None, "modes": [], "settable": False})
+                             {"thread": other, "mode": None, "modes": [], "settable": False,
+                              "how": chat.NOT_HERE.format(what="switch its mode")})
         self.assertEqual(chat._controls(), [])                                    # nobody was asked
 
     def test_opencodes_mode_is_its_agent_and_an_agent_token_switches_only_to_build_or_plan(self):
@@ -202,15 +204,15 @@ class ControlsApi(Served):
         s.sendall((f"GET /api/v1/stream HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
                    f"Authorization: Bearer {tok}\r\n\r\n").encode())
         got = b""
-        while b"event: state" not in got:
+        while b"event: usage" not in got:                                        # on connect, beside the state
             got += s.recv(65536)
-        self.assertNotIn(b"event: activity", got)                                 # never on the first event
+        data = lambda kind: json.loads(got.split(f"event: {kind}\ndata: ".encode())[-1].split(b"\n", 1)[0])  # noqa: E731
+        self.assertEqual((data("activity")["state"], data("usage")["context"]), ("waiting", None))
         store.write_json(f, {**claim, "busy": False, "since": 1_800_000_002.0,
                              "usage": {"context": {"used": 10, "limit": 100}, "limits": None}})
         end = time.monotonic() + 10
-        while not (b"event: activity" in got and b"event: usage" in got) and time.monotonic() < end:
+        while not (got.count(b"event: activity") > 1 and got.count(b"event: usage") > 1) and time.monotonic() < end:
             got += s.recv(65536)
-        data = lambda kind: json.loads(got.split(f"event: {kind}\ndata: ".encode(), 1)[1].split(b"\n", 1)[0])  # noqa: E731
         self.assertEqual(data("activity"), {"thread": tid, "state": "idle", "line": "", "tool": None, "what": None,
                                             "since": 1_800_000_002.0})
         self.assertEqual(data("usage"), {"thread": tid, "context": {"used": 10, "limit": 100, "percent": 10}, "limits": None})
@@ -243,6 +245,16 @@ class ControlsApi(Served):
         rows = {(r["method"], r["path"]): r for r in chat.route_table()}
         for method, path in (("POST", "compact"), ("GET", "usage"), ("GET", "activity"), ("GET", "mode"), ("POST", "mode")):
             self.assertTrue(rows[(method, f"/api/v1/{path}")]["agent"] and rows[(method, f"/api/v1/{path}")]["says"])
+
+    def test_a_field_the_state_drops_goes_as_null_in_the_next_patch_and_an_unknown_threads_state_is_no_thread(self):
+        # the commander's questions (2026-12-05): a patch without `asks` read as unchanged after
+        # the web's answers went off, and GET /api/thread/state said only 404
+        sent: dict = {}
+        chat.patch(sent, {"asks": [{"id": "a1"}], "threads": [{"thread": "claude:x"}], "listener": {}, "now": 1})
+        self.assertEqual(chat.patch(sent, {"listener": {}, "now": 2}), {"listener": {}, "asks": None, "threads": None, "now": 2})
+        self.assertIsNone(chat.patch(sent, {"listener": {}, "now": 3}))              # said once
+        code, got = self.call("GET", "/api/v1/thread/state?thread=claude:nope")
+        self.assertEqual((code, got["code"]), (404, "no_thread"))
 
 
 if __name__ == "__main__":

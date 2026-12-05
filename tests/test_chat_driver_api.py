@@ -146,13 +146,16 @@ class DriverApi(Served):
         s.sendall((f"GET /api/v1/stream HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
                    f"Authorization: Bearer {tok}\r\n\r\n").encode())
         got = b""
-        while b"event: state" not in got:
+        while b"event: driver" not in got:                                    # on connect, beside the state
             got += s.recv(65536)
+        self.assertIn(b"event: state", got)
+        first = json.loads(got.split(b"event: driver\ndata: ", 1)[1].split(b"\n", 1)[0])
+        self.assertEqual(first["driver"]["model"], "fixture-a")
         self.call("POST", "/api/v1/driver", {"repo": self.app, "effort": "low"})
         end = time.monotonic() + 10
-        while b"event: driver" not in got and time.monotonic() < end:
+        while got.count(b"event: driver") < 2 and time.monotonic() < end:
             got += s.recv(65536)
-        line = got.split(b"event: driver\ndata: ", 1)[1].split(b"\n", 1)[0]
+        line = got.split(b"event: driver\ndata: ")[2].split(b"\n", 1)[0]
         self.assertEqual(json.loads(line), {"thread": tid, "driver": {"tool": "claude", "model": "fixture-a", "effort": "low"}})
         self.assertNotIn(b"event: changed", got)                                  # an agent's stream has no views
 

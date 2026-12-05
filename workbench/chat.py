@@ -2001,11 +2001,15 @@ def patch(sent: dict, snap: dict) -> dict | None:
             out[key] = {"put": put, "drop": drop}
         sent[key] = rows
     small = {k: v for k, v in snap.items() if k not in LISTS and k != "now"}
+    # a field the state no longer has (`asks` once the web's answers go off, `threads` down to one
+    # conversation) goes as null: left out of a patch it read as unchanged (the Emacs commander's
+    # question, 2026-12-05)
+    gone = {k: None for k in json.loads(sent.get("small") or "{}") if k not in small}
     body = json.dumps(small, sort_keys=True)
     if not out and body == sent.get("small"):
         return None
     sent["small"] = body
-    return {**small, **out, "now": snap.get("now")}
+    return {**small, **gone, **out, "now": snap.get("now")}
 
 
 def week_spend() -> dict:
@@ -4965,6 +4969,8 @@ CLAUDE_MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
 AGENT_MODES = ("build", "plan")
 NOT_SETTABLE = "Claude Code's permission mode can't be changed from here: press Shift+Tab in its terminal"
 NOT_HERE = "wb runs this conversation headless: no terminal hosts it to {what}"
+NO_MODES = ("this conversation's host can't switch its mode from here (its plugin listed no modes: update it with "
+            "wb setup --opencode)")
 MODE_SAID = "Mode: {mode}, from the next prompt (by {by})"
 LIMITS_MAX = 10                # rate-limit windows a report may carry
 
@@ -5116,14 +5122,18 @@ def mode_view(target: dict, lst: dict | None = None) -> dict:
     them. A headless conversation wb runs: none."""
     lst = listener() if lst is None else lst
     out = {"thread": target.get("thread"), "mode": None, "modes": [], "settable": False}
+    # `how` while not settable: what POST would answer, for a client to show without asking (the
+    # Emacs commander's question, 2026-12-05)
     if _headless_here(target, lst):
-        return out
+        return {**out, "how": NOT_HERE.format(what="switch its mode")}
     row = host_row(target, lst)
     mode = row.get("mode") if isinstance(row.get("mode"), str) and row["mode"] else None
     if driver_tool(target, lst) == "claude":
-        return {**out, "mode": mode, "modes": [*CLAUDE_MODES, *([mode] if mode and mode not in CLAUDE_MODES else [])]}
+        return {**out, "mode": mode, "modes": [*CLAUDE_MODES, *([mode] if mode and mode not in CLAUDE_MODES else [])],
+                "how": NOT_SETTABLE}
     modes = [m for m in row.get("modes") or [] if isinstance(m, str) and m and not m.startswith("wb-")]
-    return {**out, "mode": mode, "modes": modes or ([mode] if mode else []), "settable": bool(modes)}
+    return {**out, "mode": mode, "modes": modes or ([mode] if mode else []), "settable": bool(modes),
+            **({} if modes else {"how": NO_MODES})}
 
 
 def _controls(edit=None) -> list[dict]:
@@ -5221,8 +5231,7 @@ def mode_set(target: dict, mode, agent: bool = False, by: str = "user") -> dict:
         raise RouteRefused(409, NOT_SETTABLE, "not_settable")
     view = mode_view(target, lst)
     if not view["settable"]:
-        raise RouteRefused(409, "this conversation's host can't switch its mode from here (its plugin listed no "
-                                "modes: update it with wb setup --opencode)", "not_settable")
+        raise RouteRefused(409, NO_MODES, "not_settable")
     if not (isinstance(mode, str) and mode in view["modes"]):
         modes = view["modes"]
         said = ", ".join(modes[:-1]) + " or " + modes[-1] if len(modes) > 1 else modes[0]
@@ -7377,7 +7386,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/thread/state":  # a conversation's state, what an agent relays (#1748)
             tid = (parse_qs(urlsplit(self.path).query).get("thread") or [""])[0]
             got = thread_state_for(tid, self.agent)
-            return self._json(200, got) if got else self._json(404, {"error": f"no conversation {tid[:80]}"})
+            # 404 `no_thread`, as the routes that name a conversation say it (the commander's question, 2026-12-05)
+            return self._json(200, got) if got else self._json(404, {"error": f"no conversation {tid[:80]}", "code": "no_thread"})
         if path == "/api/latest":  # the service worker's, at a push (#755)
             return self._json(200, latest())
         if path == "/api/stream":
@@ -7462,8 +7472,9 @@ class Handler(BaseHTTPRequestHandler):
             seen, had, sent, nudge, revs = -1, None, time.monotonic(), False, None
             # `event: driver` (2026-12-05): the model and effort of the conversation the caller
             # reaches with nothing named, each time it changes (a setting, its host's report);
-            # agents get it too. Not on the first event: GET /api/driver and the state's listener say it
-            # `event: usage` and `event: activity` (2026-12-05) the same way, for the same conversation
+            # agents get it too. `event: usage` and `event: activity` the same way, for the same
+            # conversation. Each also on connect, beside the first state, so a client needs no GET
+            # to start from (the Emacs commander's question, 2026-12-05)
             ctl: dict = {}
             while True:
                 with hub.cond:
@@ -7489,9 +7500,9 @@ class Handler(BaseHTTPRequestHandler):
                     first, revs = revs is None, now_revs
                     if moved and not self.agent:
                         event = (event or "") + f"event: changed\ndata: {json.dumps({'topics': moved})}\n\n"
-                    # driver, usage, activity (2026-12-05): each only when it changed, never on the first
+                    # driver, usage, activity (2026-12-05): each on connect, then when it changed
                     for kind, now_v in self._stream_controls().items():
-                        if not first and now_v is not None and now_v != ctl.get(kind):
+                        if now_v is not None and (first or now_v != ctl.get(kind)):
                             event = (event or "") + f"event: {kind}\ndata: {json.dumps(now_v)}\n\n"
                         if now_v is not None:
                             ctl[kind] = now_v

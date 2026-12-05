@@ -709,7 +709,9 @@ A conversation Workbench runs for an agent (one its send opened) is described th
 three places: the send's answer (`attach` and `say` on it, the rest as its `thread_state`: its
 own `state` stays the chat's), `thread_state` on `GET /api/wait`'s answer for a message to it,
 and `GET /api/thread/state?thread=<id>` (workbench 2.6.3, #1748; an agent's token reads only its
-own or one lent to it, any other is `404`). The fields:
+own or one lent to it, any other is `404`). An unknown id, or one the token can't read, is
+`404 {"error": "no conversation <id>", "code": "no_thread"}`, the code every route naming a
+conversation uses (it said only `not_found` before 2026-12-05). The fields:
 - `state`: `running` (a turn runs or is about to, or one of its tasks runs), `waiting` (a question
   is up at the computer), `interrupted` (a restart cut its last turn: the next send carries on),
   `terminal` (the user took it over: messages go to that terminal) or `done`.
@@ -857,8 +859,9 @@ agent_forbidden` to an agent's: read either as not supported.
 
 #### `POST /api/compact`
 `{repo|thread, instructions?}` → `200 {thread, compacted, applies}`. `instructions`: what the
-summary must keep, up to 2,000 characters (`400 bad_instructions` past that), as typed after
-`/compact`. `applies: "now"`: the host is compacting it; `"next_turn"`: a turn runs, and it compacts
+summary must keep, a string of up to 2,000 characters, as typed after `/compact`; longer, or not a
+string: `400 {"error": "instructions are what the summary must keep: text of up to 2,000
+characters", "code": "bad_instructions"}`. `applies: "now"`: the host is compacting it; `"next_turn"`: a turn runs, and it compacts
 once that turn ends (Claude Code compacts only between turns; OpenCode queues it behind the turn).
 `compacted: false` (`applies: "now"`): nothing to compact yet. The Claude Code mod compacts with
 its host's own call, the one `/compact` makes (Workbench's delegation summary rule still applies);
@@ -877,8 +880,8 @@ stream says each change as `event: usage`.
 `200 {thread, state: "idle"|"working"|"waiting", line, tool, what, since}`, in the page's words:
 `line` is the state line the page keeps at the top of the chat (*GET /api/state*'s `driver`), `""`
 while idle. `waiting`: a dialog is up in its terminal, `tool` the tool asking and `what` what it
-asks (both `null` otherwise). `since`: when that state began, seconds since the epoch, `null`
-unknown. The listening conversation's comes from its host's claim; another's says `waiting` while
+asks (both `null` otherwise). `since`: when that state began, seconds since the epoch (as
+`waiting.since` in the state), `null` unknown. The listening conversation's comes from its host's claim; another's says `waiting` while
 a dialog's notice of its own is open and `working` while Workbench runs a turn in it, else `idle`.
 The stream says each change as `event: activity`.
 
@@ -889,7 +892,9 @@ joins `modes`), `null` before its host reported one, and `settable` is always `f
 change it. On OpenCode the mode is the session's primary agent (`build`, `plan`, the Workbench
 agent `workbench`, the user's own), `modes` the primary agents OpenCode lists (never Workbench's
 own task agents), `settable` once its plugin has reported them. A conversation Workbench runs
-headless: `{mode: null, modes: [], settable: false}`.
+headless: `{mode: null, modes: [], settable: false}`. While `settable` is `false` the answer
+carries `how`: the line a `POST` would refuse with (Claude Code's `Claude Code's permission mode
+can't be changed from here: press Shift+Tab in its terminal`), to show without asking.
 
 #### `POST /api/mode`
 `{repo|thread, mode}` → `200 {thread, mode, applies: "next_turn"}`: the host switches it for the
@@ -992,7 +997,9 @@ not seconds.
 on → `{}`. A request whose Host is `localhost`, `127.*` or `::1` (a page on the computer itself)
 records only that a page is in use, never away (#1374).
 `{away: true}` (2026-12-05): the user says they are away from the terminal now, from any Host, as a
-web message delivered says it; `{away: false}`: back at it, as typing there says it → `{away}`.
+web message delivered says it; `{away: false}`: back at it, as typing there says it → `{away}`,
+what is now in effect. A Workbench before this treated `{away}` as the bare `{}` and answers `{}`:
+an answer without `away` means it wasn't recorded.
 Away, the driver is told to answer in the chat rather than the terminal (for six hours, or while a
 task of its is open; typing in the terminal, or answering a dialog there, ends it too). The user's
 token or a delegate's; an agent's is `403 agent_forbidden` (`mark the user away`).
@@ -1268,7 +1275,9 @@ A **message** (`messages`, `replies`, `message`):
   reconnect is a resync).
 - `event: patch`, `data: {...}`: what changed since: `messages` as `{put: [rows new or
   changed], drop: [ids gone]}` (only when it changed), every other field of the state whole,
-  and `now`. Merge rows by `id`.
+  and `now`. Merge rows by `id`. A field the state no longer has comes once as `null` (2026-12-05):
+  `asks` when the user turns the web's answers off, `threads` when one conversation is left, and so
+  on; a field absent from a patch is unchanged.
 - A blank line (an empty event: nothing to read) 50 ms after each event, on its own, so a browser
   that holds a body's last bytes until more come (WebKit, past 8 KB) hands the event over.
 - `event: changed`, `data: {"topics": ["settings", "stats", ...]}`: the web app's views whose data
@@ -1280,12 +1289,13 @@ A **message** (`messages`, `replies`, `message`):
   (`thread` the conversation it resolved to, as `GET /api/driver`'s with nothing named): the
   model and effort of the conversation this caller reaches with nothing named (its token's one
   repository's, else the listening one's) changed: a setting (`POST /api/driver`), or what its host
-  reports running. Never on the first event (`GET /api/driver` and the state's `listener` say it),
-  and to an agent's token too.
+  reports running. Also on connect, right after the first `state` (2026-12-05: before, only on a
+  change), and to an agent's token too.
 - `event: usage`, `data: <GET /api/usage's answer>` and `event: activity`, `data: <GET
   /api/activity's answer>` (2026-12-05), for the same conversation as `event: driver`: each time it
-  changes (its host's report after a turn; its state line), never on the first event, to an agent's
-  token too. Activity says `state: "idle"`, `line: ""` at a turn's end.
+  changes (its host's report after a turn; its state line), and on connect right after the first
+  `state`, to an agent's token too. Activity says `state: "idle"`, `line: ""` at a turn's end. None
+  of the three comes while the caller reaches no conversation.
 - `: ping` (a comment) after 15 s with nothing to send.
 
 A patch comes when the thread, the listener or the driver's state changes, and when an open task's
