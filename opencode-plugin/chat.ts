@@ -742,16 +742,20 @@ export class ChatLane {
   // 3), the turn posts no partial answer: what that session owes is dropped (a debt that holds an
   // earlier turn's answer awaiting its retry stays, and is posted as ever), and wb is told exactly those ids
   // (`wb chat interrupt <rid> stopped --to …`, awaited), so its one "Interrupted" reply is written
-  // before the turn-end record (an agent's wait ended with no reply when the record came first). A
-  // pending stop's turn that ended otherwise (it finished as Stop came) takes the usual path, then
-  // its requests are `idle`; one INTERRUPT_END_MS old ended unheard, its requests long gone at wb.
+  // before the turn-end record (an agent's wait ended with no reply when the record came first).
+  // Only an interrupted end takes a stop: a succeeded or failed one takes the usual path and leaves
+  // it, for the feed hands events over one at a time behind the poll, and the previous turn's late
+  // end took the stop meant for the turn it stopped, answered idle, and that turn's interrupted end
+  // then posted its partial answer (review round 3, 2026-12-05). A turn that finished as Stop came
+  // is answered idle by stopCall (`{interrupted: false}`); a stop INTERRUPT_END_MS old ended unheard,
+  // and goes at the next end with no answer: its requests are long gone at wb.
   async ended(sid: string, done = false, interrupted = false) {
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
     const stop = this.stops.get(sid)
-    this.stops.delete(sid)
     const live = !!stop && this.deps.now() - stop.at < INTERRUPT_END_MS
     const stopped = live && interrupted
+    if (stop && (stopped || !live)) this.stops.delete(sid)
     if (stop && stopped) {
       const dropped = [...this.owed].filter(([, o]) => o.session === sid && !o.answer).map(([id]) => id)
       for (const id of dropped) this.owed.delete(id)
@@ -760,7 +764,6 @@ export class ChatLane {
     const t = this.turns.get(sid)
     this.turns.delete(sid)
     if (t) await this.answered(sid, t, done)
-    if (stop && live && !stopped) await this.stopAnswer(sid, stop.rids, 'idle', stop.thread)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)

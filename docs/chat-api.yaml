@@ -880,7 +880,7 @@ paths:
               properties:
                 repo:
                   type: string
-                  description: the project, an absolute path; its live conversation, the most recently active
+                  description: the project, an absolute path; its live conversation, the one holding the caller's message first, else the most recently active
                 thread:
                   type: string
                   description: a live conversation's id (claude:… or opencode:…)

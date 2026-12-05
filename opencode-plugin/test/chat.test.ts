@@ -1084,7 +1084,7 @@ test('the turn ending as stopped before the call resolves, as an Escape racing o
   expect(answersOf(w)).toEqual([`chat interrupt fffffffffffffff1 stopped --to ${id} --thread opencode:ses_root @ses_root`])
 })
 
-test('a turn that finishes on its own while a stop is pending posts its real answer and ends as usual, then answers idle', async () => {
+test('a turn that finishes on its own while a stop is pending posts its real answer and ends as usual; OpenCode saying nothing ran answers idle', async () => {
   const id = '1800000000000-abc123'
   const w = await busyTurn(id, 'All green.')
   const host = hostStop(w, 'hold')
@@ -1092,13 +1092,39 @@ test('a turn that finishes on its own while a stop is pending posts its real ans
   await w.lane.poll()
   w.calls.length = 0
   await ev(w, 'x', 'execution.succeeded')
+  expect(w.lane.stops.has('ses_root')).toBe(true)                       // only an interrupted end takes it
   await host.settle({ interrupted: false })
   expect(w.said()).toEqual([
     `chat reply --turn-answer --if-owed --text=All green. --to=${id}`,
     `chat ended ${id} --by ses_root`,
-    'chat interrupt ggggggggggggggg1 idle --thread opencode:ses_root',
     'chat listener ses_root --pid 4242',
+    'chat interrupt ggggggggggggggg1 idle --thread opencode:ses_root',
   ])
+  expect(w.lane.stops.size).toBe(0)
+})
+
+test('the previous turn\'s late succeeded end never takes the stop meant for the turn it stopped (review round 3)', async () => {
+  // the feed hands events over one at a time behind the poll: turn A's end still queued, B starts,
+  // the Stop stops B, A's end answered idle and cleared the stop, and B's interrupted end posted its
+  // partial answer (2026-12-05)
+  const id = '1800000000000-abc123'
+  const w = await busyTurn(id, 'A said this.')                           // turn A, its end still queued
+  const host = hostStop(w)                                               // B runs: OpenCode stops it
+  stopReqs(w, rq(w, 'nnnnnnnnnnnnnnn1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  expect(host.calls.length).toBe(1)
+  w.calls.length = 0
+  await ev(w, 'xa', 'execution.succeeded')                               // A's late end: its answer as ever
+  expect(answersOf(w)).toEqual([])
+  expect(w.said().includes(`chat reply --turn-answer --if-owed --text=A said this. --to=${id}`)).toBe(true)
+  const late = '1800000000002-abc125'                                    // B took another message, and said half
+  w.lane.owed.set(late, { session: 'ses_root', sender: 'user', answer: '' })
+  await ev(w, 'sb', 'execution.started')
+  await ev(w, 'tb', 'text.ended', 'ses_root', { assistantMessageID: 'mb', text: 'B half' })
+  await ev(w, 'xb', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  expect(answersOf(w)).toEqual([`chat interrupt nnnnnnnnnnnnnnn1 stopped --to ${late} --thread opencode:ses_root @ses_root`])
+  expect(w.said().some(s => s.includes('B half'))).toBe(false)
   expect(w.lane.stops.size).toBe(0)
 })
 

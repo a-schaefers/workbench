@@ -1301,12 +1301,13 @@ def taken(session: str | None = None) -> list[str]:
             and now - r.get("ts", 0) <= MESSAGE_EXPIRE]
 
 
-def taken_in(tid: str) -> list[tuple[str, str]]:
+def taken_in(tid: str, how: tuple[str, ...] = ("now",)) -> list[tuple[str, str]]:
     """The messages addressed to conversation ``tid`` (their own `thread`, #1704) that it has (the
     newest receipt per id says `now` and names ``tid``) and no ended turn lists, under
     MESSAGE_EXPIRE old, each with its receipt's `by` (the host's key, as its turn ends name it):
     what that conversation's running turn answers, whether or not it listens. caller_listens's
-    listener-only rule left an addressed reply from any other conversation with no `re`."""
+    listener-only rule left an addressed reply from any other conversation with no `re`. ``how``
+    widens it (an interrupt's, to `into` too: a message handed into a turn already running)."""
     if not tid:
         return []
     ended = {i for t in _turns() for i in t.get("ids") or [] if isinstance(i, str)}
@@ -1318,7 +1319,7 @@ def taken_in(tid: str) -> list[tuple[str, str]]:
     now = store.now()
     out = []
     for i, r in last.items():
-        if r.get("how") != "now" or r.get("thread") != tid or i in ended or now - r.get("ts", 0) > MESSAGE_EXPIRE:
+        if r.get("how") not in how or r.get("thread") != tid or i in ended or now - r.get("ts", 0) > MESSAGE_EXPIRE:
             continue
         if (inbound_at(i) or {}).get("thread") == tid:
             out.append((i, str(r.get("by") or "")))
@@ -4360,7 +4361,8 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
         t = next((x for x in threads() if x["thread"] == thread), None)
         # a closed one, or one whose host is gone: no host would answer (its review: a 5 s wait,
         # then "no answer")
-        if t is None or not (t.get("live") or dispatched(t)):
+        from . import headless
+        if t is None or not (t.get("live") or dispatched(t) or headless.running(thread)):
             raise RouteRefused(404, f"no live conversation {thread[:80]}", "no_thread")
         if agent and not (_created(t, name) or thread in (rec.get("threads") or [])):
             raise RouteRefused(403, f"conversation {thread[:80]} isn't this token's: the user lends one with "
@@ -4392,7 +4394,9 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
         # in the user's own conversation there made that one the newest, and the commander's Stop
         # aborted the user's turn while its own ran on (its second review)
         who = name if agent else "user"
-        holds = [t for t in live if any((inbound_at(i) or {}).get("from") == who for i, _ in taken_in(t["thread"]))]
+        # handed into a turn already running counts too (`into`: its third review)
+        holds = [t for t in live if any((inbound_at(i) or {}).get("from") == who
+                                        for i, _ in taken_in(t["thread"], ("now", "into")))]
         idx = _offsets()
         return {"thread": max(holds or live, key=lambda x: _active_at(x, idx))["thread"], "session": None}
     if lst and lst.get("session") and named_repo_or_none(lst.get("cwd")) == want:
@@ -4432,8 +4436,10 @@ def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict
     one busy); the request leaves the file either way."""
     tid, session = target.get("thread"), target.get("session")
     t = thread_record(tid) if tid else None
-    if t is not None and dispatched(t):
-        from . import headless
+    from . import headless
+    # wb's own turn, even while a terminal shows the conversation (a TUI watching, an attach's
+    # window): no host runs it, so none would act (its third review)
+    if t is not None and (dispatched(t) or headless.running(tid)):
         return {"stopped": headless.kill(tid, why="interrupted", said=INTERRUPTED), "answered": True, "thread": tid}
     rid = secrets.token_hex(8)
     # the process that hosts it: an older one that once registered the thread, or stood it by,

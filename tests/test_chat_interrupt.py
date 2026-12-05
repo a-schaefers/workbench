@@ -140,17 +140,21 @@ class Interrupt(Served):
 
     def test_by_project_the_conversation_holding_the_callers_message_is_stopped_not_the_newest(self):
         # its second review: a row in the user's own conversation there made it the newest, and
-        # the commander's Stop aborted the user's turn while its own ran on
-        mine = self.live("s-1", self.app)
+        # the commander's Stop aborted the user's turn while its own ran on; its third: a message
+        # handed into a turn already running (`into`) holds it too
         chat.agent_add("emacs-os-commander")
-        m = chat.send("refactor it", "emacs-os-commander", thread=mine, role="agent")
-        chat.ack(m["id"], "key-1", "now", mine)
-        users = self.live("s-2", self.app)
-        with mock.patch.object(store, "now", lambda: time.time() + 5):
-            chat.send("done", "claude", thread=users)                           # the user's is newer
-        self.assertEqual(chat.interrupt_target(self.app, name="emacs-os-commander",
-                                               rec=chat.agent_tokens()["emacs-os-commander"])["thread"], mine)
-        self.assertEqual(chat.interrupt_target(self.app)["thread"], users)      # the user's own: the newest
+        for n, how in enumerate(("now", "into")):
+            with self.subTest(how=how):
+                mine = self.live(f"s-{how}", self.app)
+                m = chat.send("refactor it", "emacs-os-commander", thread=mine, role="agent")
+                chat.ack(m["id"], f"key-{how}", how, mine)
+                users = self.live(f"u-{how}", self.app)
+                with mock.patch.object(store, "now", lambda: time.time() + 5 + 10 * n):
+                    chat.send("done", "claude", thread=users)                   # the user's is newer
+                self.assertEqual(chat.interrupt_target(self.app, name="emacs-os-commander",
+                                                       rec=chat.agent_tokens()["emacs-os-commander"])["thread"], mine)
+                self.assertEqual(chat.interrupt_target(self.app)["thread"], users)  # the user's own: the newest
+                chat.turn_ended([m["id"]], by=f"key-{how}")
 
     def test_an_idle_conversation_answers_that_nothing_was_running_and_nothing_is_replied(self):
         tid = self.live("s-app", self.app)
@@ -204,6 +208,15 @@ class Interrupt(Served):
             self.assertEqual(self.post({"thread": tid}), (200, {"stopped": True, "answered": True, "thread": tid}))
         kill.assert_called_once_with(tid, why="interrupted", said=chat.INTERRUPTED)
         self.assertEqual(self.requests(), [])                                   # no host asked
+
+    def test_wbs_own_turn_is_ended_by_wb_even_while_a_terminal_shows_the_conversation(self):
+        # its third review: a TUI watching (or an attach's window) made it live, not dispatched,
+        # and the request went to a host that runs no turn of it
+        tid = self.live("s-app", self.app)
+        with mock.patch.object(headless, "running", lambda t: t == tid), \
+                mock.patch.object(headless, "kill", return_value=True) as kill:
+            self.assertEqual(self.post({"thread": tid})[1]["stopped"], True)
+        kill.assert_called_once_with(tid, why="interrupted", said=chat.INTERRUPTED)
 
     def test_a_hosts_second_answer_or_one_to_no_live_request_replies_nothing_more(self):
         tid = self.live("s-app", self.app)

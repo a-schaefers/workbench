@@ -705,17 +705,18 @@ with none of the three.
 ### `POST /api/interrupt`
 Stops the turn a conversation is running, as Escape would in its terminal (`wb chat interrupt`).
 JSON body, one of:
-- `{repo: <absolute path>}`: the live conversation in that project, the most recently active of
-  several, as *Where a send goes* picks one, but nothing is opened or made. If none is on the
-  roster, the listening session is used when its directory is in that project.
+- `{repo: <absolute path>}`: a live conversation in that project, nothing opened or made. Of
+  several, the one whose turn holds a message from the caller (the user's, or the agent token's
+  own) comes first, then the most recently active: not always where a send would go. If none is on
+  the roster, the listening session is used when its directory is in that project.
 - `{thread: <id>}`: that live conversation.
 - `{}`: the listening session's live conversation. A token scoped to one repository means that one.
 
 Several requests can be in flight at once, for the same conversation or for others.
 
 An agent's token stops what its sends would reach: by `thread`, a conversation its request
-opened or one lent to it (`403 not_yours`); by `repo` or `{}`, the conversation a send there would
-go to, never another token's headless one; always inside its repositories (`403 out_of_scope`; a
+opened or one lent to it (`403 not_yours`); by `repo` or `{}`, as above, never another token's
+headless one; always inside its repositories (`403 out_of_scope`; a
 token scoped to several names one with `repo`, else `400`).
 
 The answer is `200 {stopped, answered, thread}`:
@@ -728,8 +729,10 @@ The answer is `200 {stopped, answered, thread}`:
   route, or one busy).
 
 The conversation's host stops its own turn: the Claude Code mod through its host's turn abort,
-the OpenCode plugin through `session.interrupt`. Nothing is typed into a terminal, so a
-permission prompt that is up stays up. Workbench ends a headless conversation's turn itself.
+the OpenCode plugin through `session.interrupt`. Nothing is typed into a terminal, so no prompt
+is answered "no" on the user's behalf, but stopping the turn also ends any permission prompt or
+form it had open. Workbench ends a turn it runs itself (a headless conversation's), even while a
+terminal shows the conversation.
 
 `404 no_thread` when there is no such conversation, no live one in that project, or nothing
 listens. A Workbench from before this route answers `404 not_found`, the code for any path it

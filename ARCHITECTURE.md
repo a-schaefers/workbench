@@ -12061,7 +12061,8 @@ ending `TURN_ANSWER_CUT` (#1352, from #1340 F). It replaced a nudge turn (`OWED_
 the post failed): that cost
 Claude a turn, and a driver that doesn't follow the skill (OpenCode's, #1296) left the phone with
 nothing. A failed post (a toast, once: `chat-owed`), or a turn that said nothing (thinking only, an
-interrupt), leaves the message owed: the next turn's end posts again, the failed post's answer
+interrupt; one the mod stopped for `wb chat interrupt` drops the debt for wb's Interrupted reply
+instead, *Interrupting a turn*), leaves the message owed: the next turn's end posts again, the failed post's answer
 first (`Owed.answer`). `turn.complete` awaits the post; the turn-end record below waits on it.
 With the user's mirror on (`mem.mirror`, from `wb chat url --json`'s `mirror`, `mirrorOf`; never in
 the `chat` atom's shape), the turn's end then runs `wb chat mirror` for a workbench-mode turn that
@@ -12104,7 +12105,8 @@ same, as ExitPlanMode's empty input matches its dialog's plan; by tool alone a R
 rule finishing beside one asking cleared an away user's line and marked them back, the #1042 and
 #1350 reviews; in the hook's `finally`),
 `classic.ElicitationResult` an elicitation's, and `turn.complete` any left (an interrupt drops a
-waiting hook): `termDialogDone` drops it, runs `back` (settling is the user at the terminal, #1350)
+waiting hook): `termDialogDone` drops it, runs `back` (settling is the user at the terminal, #1350; never for
+a turn `wb chat interrupt` stopped)
 and `wb chat notice --done <id>`. In an agent's turn the same (#1042's cards are gone). The relay it
 replaced answered the dialog from the page; a permission is answerable there again only through
 the card below, opted in. **The state line** (#1355): `listen` puts
@@ -12354,7 +12356,13 @@ with use*): the rule still said `never on your own initiative` beside the skill'
 recommended what it was told to run (#1733's second review). The `/workbench` skill's text carries it the same way (`unsaid`).
 
 **Tests** (`register.test.tsx`: an in-memory filesystem, a fake `wb events`; `statHeld`, a path
-whose stat comes back late; `SURFACES`, the four the kit mounts on: the empty pane, the Tasks tab's
+whose stat comes back late; *Interrupting a turn*: a request aborts the turn once and answers
+`stopped --to` its dropped debts on every request at the aborted end, before `wb chat ended`, never
+posting the partial answer; idle answers at once; every request read, a stale, repeated, another
+thread's or another process's (`pid`) skipped, and a stood-by thread's; a second request joins the
+stop; a refused abort, or a turn that finished as Stop came, answers `idle`; `turn.step` keeps the
+turn after a reload; a debt holding an earlier turn's answer kept owed; a dialog the stop closed
+settled without marking the user back; `SURFACES`, the four the kit mounts on: the empty pane, the Tasks tab's
 review, stuck and failed rows, Stats, Settings, both consent dialogs on each, a wake after
 `session.attach` on desktop and vscode, the unanswered-dialog toast for a desktop surface that
 attaches after a surfaceless start, and `findWb`, #1200; the web app's key, #1707: each file tool and command
@@ -13468,8 +13476,12 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   at the interrupted end, before `wb chat ended`; idle answers `idle` at once; a named thread alone decides
   (another's, with this session's key, does nothing), as do a stale or a repeated request; every live
   request is read; a second request joins the stop; a refused or rejected call answers `idle`, an Escape
-  racing ours never; a turn that succeeds as Stop came posts its answer, then `idle`; with no
-  `session.interrupt` nothing is answered; wb's side in `tests/test_chat_opencode.py`),
+  racing ours never; a turn that succeeds as Stop came posts its answer and leaves the stop to an
+  interrupted end, `idle` only once `session.interrupt` finds nothing (a late end of the turn before
+  never takes the next one's stop); a turn with no started event seen is stopped; another process's
+  `pid` or a stood-by thread does nothing; a refused answer warns once; a debt holding an earlier
+  answer is posted, not in `--to`; a stop past a minute replaced; with no `session.interrupt` nothing
+  is answered; wb's side in `tests/test_chat_opencode.py`),
   `opencode-plugin/test/answers.test.ts` (#1708, *OpenCode's prompts answered from the web*: a card after
   2 s as its conversation, never an autoaccept's or an unregistered session's; the web's Allow once through
   `ctx.permission.reply` in the asking session's path, never `always`; answered at the terminal first, the user
@@ -13886,7 +13898,8 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
 - **The turn's answer** (#1340 F). Each delivered message is owed a reply by the session it went
   to (`turns`, by session: the listener may move since); the turn's answer is the
   last assistant message's text (`session.text.ended`, its parts joined). At the session's
-  execution end (succeeded, failed or interrupted), one `wb chat reply --turn-answer --if-owed
+  execution end (succeeded, failed or interrupted; not one interrupted for `wb chat interrupt`,
+  whose debts go to wb's Interrupted reply: *Interrupting a turn*), one `wb chat reply --turn-answer --if-owed
   --text=<answer> --to=<id>…` per sender (#1273), which posts only where the session still owes one
   (`chat.owed`: no `from: claude` row since the message's receipt answers it by `re`, or is the
   session's own, `opencode_session`, not an `auto` post, to its sender); a turn that said nothing
@@ -17459,7 +17472,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   same commit (`tests/test_settings.py`), and a new setting is a row there, never a page or a pane of its own.
   **`wb settings set`'s rule** (on the user's ask, their ask the yes, #1720; or unasked as the driver learns them, said with its way back, the owner 2026-12-04; spend, limits, GitHub posting and Asking first only on their word) → `skill/workbench/SKILL.md`, story.py's `settings.lead`. **`/api/top`'s events** (`top`, `down` `{why, retry}`) → the web app's
   Stats view, docs/chat-api.md.
-- **An interrupt** (*Interrupting a turn*): `chat/interrupt.json`'s `requests` and their fields, `INTERRUPT_FOR` and the answer `wb chat interrupt <id> stopped|idle [--to <id>]… [--thread]` ↔ the mod's `readInterrupt`/`stopForInterrupt`/`owedStopped` in `register.tsx` and the OpenCode plugin's `interrupt()`/`stopTarget`/`ended()` in `chat.ts` (each reads every request, acts once per id on its own conversation only, by thread when one is named, answers `stopped` only at the aborted turn's end with `--to` exactly the debts it dropped, and before its `wb chat ended`); `chat.INTERRUPTED` and `headless.kill`'s `said`; `chat.interrupt_target` ↔ `chat.route`'s choice of a live conversation; its 404 `no_thread` ↔ the Emacs commander, which reads `not_found` as a Workbench with no interrupt.
+- **An interrupt** (*Interrupting a turn*): `chat/interrupt.json`'s `requests` and their fields, `INTERRUPT_FOR` and the answer `wb chat interrupt <id> stopped|idle [--to <id>]… [--thread]` ↔ the mod's `readInterrupt`/`stopForInterrupt`/`owedStopped` in `register.tsx` and the OpenCode plugin's `interrupt()`/`stopTarget`/`ended()` in `chat.ts` (each reads every request, acts once per id on its own conversation only, by thread when one is named, answers `stopped` only at the aborted turn's end with `--to` exactly the debts it dropped, and before its `wb chat ended`); `chat.INTERRUPTED` and `headless.kill`'s `said`; `chat.interrupt_target` ↔ `chat.route`'s choice of a live conversation (the same, but the one holding the caller's message, `taken_in` `now` or `into`, first) and `headless.running` (wb's own turn: `headless.kill`); its 404 `no_thread` ↔ the Emacs commander, which reads `not_found` as a Workbench with no interrupt.
 - **The turn-end record** (`turns.jsonl`: the mod's `chatTurnEnd`, `wb chat ended`; its `by`, the mod's chat key, is
   listener.json's `session` and a reply's `turn_by`) → `chat.taken`, `chat.wait_state`, `wb chat reply`'s default `re`; written after the owed reply's post (`owedAtTurnEnd`, `wb chat reply --turn-answer`;
   the mod's `ANSWER_ARGV` above `chat.TURN_ANSWER_MAX`, #1352); the `[agent <name>] … [message <id>: …]` prompt → `chatPrompt`, `AGENT`, the
