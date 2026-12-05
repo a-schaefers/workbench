@@ -194,6 +194,18 @@ def _zombie(pid) -> bool:
         return False
 
 
+def until(cond, what: str, timeout: float = 120):
+    """Wait for ``cond()`` to hold and return its value. The deadline only bounds a hang: a test
+    waits on the state it needs, never on a guess at how long a busy CI runner takes to reach it
+    (no flaky tests: the owner, 2026-12-05)."""
+    deadline = time.monotonic() + timeout
+    while not (got := cond()):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"never {what} in {timeout:.0f} s")
+        time.sleep(POLL)
+    return got
+
+
 def wait_gone(pid, timeout=10) -> bool:
     # A killed process stays a zombie until its new parent reaps it, and kill(pid, 0) still finds
     # it: on a busy CI runner that outlasted the 10 s (2026-12-03, #1674's shard 3,
@@ -15192,9 +15204,12 @@ class Lane(Base):
 
     def test_a_directory_request_is_answered_by_wb_allow_path(self):
         self.start("t-lp", "hang")
-        deadline = time.time() + 20
-        while store.Task("t-lp").status.get("phase") != "running" and time.time() < deadline:
-            time.sleep(POLL)
+        # Every wait here is on the event, never the clock (CI runs 44677748016, 45977469625,
+        # 46097696887, 47361350863; made deterministic 2026-12-05): the round started (a 20 s
+        # deadline went on unchecked when a busy runner's setup outlasted it), the question's
+        # notice raised, the answer back (a 10 s join, then a KeyError). The deadlines only
+        # bound a hang.
+        until(lambda: store.Task("t-lp").status.get("phase") == "running", "a round running")
         task = store.Task("t-lp")
         want = Path(self.tmp.name) / "assets" / "shared"
         got = {}
@@ -15206,13 +15221,12 @@ class Lane(Base):
         # notify.jsonl between the two and found it empty
         questions = lambda: [r for r in store.read_jsonl(store.home() / "notify.jsonl")[0]  # noqa: E731
                              if r["task"] == "t-lp" and r["kind"] == "question"]
-        while not questions() and t.is_alive():
-            time.sleep(POLL)
+        until(lambda: questions() or not t.is_alive(), "a question notice")
         self.assertTrue(questions(), f"no question notice: {got}")
         note = questions()[-1]["text"]
         self.assertIn(f"wb allow t-lp --path {want}", note)
         run_wb("allow", "t-lp", "--path", str(want))
-        t.join(10)
+        until(lambda: not t.is_alive(), "the request answered", 60)   # inotify wakes it at once
         self.assertIn(f"Your reviewer allowed the directory {want}", got["a"])
         self.assertTrue(want.is_dir())                          # made, so a rule can hold it
         self.assertEqual(context.grants(task)["paths"], [str(want)])
