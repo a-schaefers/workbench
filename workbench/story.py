@@ -168,9 +168,9 @@ TEXTS: dict[str, str] = {
     # the owner, 2026-12-04: "tour says nothing of the connect button"
     "tour.connect": "Let other programs talk to {orchestrator}: scripts, bots and other AI tools. Each gets "
                     "a token of its own, and the setup for each is filled in for this computer.",
-    "tour.settings": "Models, spending, when to ask you first: a lot to take in. You don't need to: "
-                     "{orchestrator} sets these as it learns what you want and tells you each change. Change "
-                     "anything yourself whenever you like; you work on it together.",
+    # the owner, 2026-12-04: the longer card ("a lot to take in …", "tells you each change") was too long
+    "tour.settings": "These are set by {orchestrator} as it learns what you want. Change anything yourself "
+                     "whenever you like; you work on it together.",
     "tour.done": "You can show this tour again from Settings, under This device.",
     "skill.prompts": "Your prompts ({prompts}) are answered {answered}: the terminal "
                      "is where work gets done, the chat is for a message in a pinch. While one waits, the chat "
