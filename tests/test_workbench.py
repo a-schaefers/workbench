@@ -87,6 +87,7 @@ OPENCODE_CONFIG = {"provider": {
 
 
 REAL_BOOT_SETUP, REAL_BOOT_OFF = cli.boot_setup, cli.boot_off  # Base keeps every test off them; ChatBoot runs them over fakes
+REAL_UNIT_ACTIVE = cli.chat.unit_active  # Base reads every unit as stopped; ChatRestart runs it over a fake systemctl
 
 
 def run_wb(*argv) -> str:
@@ -484,6 +485,11 @@ class Base(unittest.TestCase):
             boot = mock.patch.object(cli, name, stub)
             boot.start()
             self.addCleanup(boot.stop)
+        # and never restarts it (2026-12-04): wb update restarts the web app's unit while it runs
+        # (cli._restart_chat_after_update), and a test's update read the user's running unit
+        unit = mock.patch.object(cli.chat, "unit_active", return_value=False)
+        unit.start()
+        self.addCleanup(unit.stop)
         cli.runner_scope.cache_clear()
         self.addCleanup(cli.runner_scope.cache_clear)
         runner.models._AUTH.clear()  # OpenCode's stored keys, per process (models.auth_key)
@@ -28053,6 +28059,67 @@ class Update(Base):
         os.environ.pop("GIT_SSH_COMMAND", None)
         self.assertIn("couldn't check for an update", self.update("--check"))
         self.assertIn("example.invalid", marker.read_text())
+
+    def restarter(self, code=0, said="restarted the web app on 127.0.0.1:8090"):
+        """A new commit on origin whose bin/wb logs its arguments and answers `chat restart` with
+        ``said`` and ``code`` (on stderr when it fails, as die does); this copy is a clone the user
+        owns, so a plain pull moves HEAD. The log."""
+        log = Path(self.tmp.name) / "wb-calls"
+        (self.origin / "bin").mkdir(exist_ok=True)
+        (self.origin / "bin/wb").write_text(
+            f"import sys\nopen({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+            f"if sys.argv[1:] == ['chat', 'restart']:\n"
+            f"    print({said!r}, file=sys.stderr if {code} else sys.stdout)\n    sys.exit({code})\n")
+        git = lambda *a: subprocess.run(["git", "-C", str(self.origin), "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa
+                                        check=True, capture_output=True)
+        git("add", "bin"); git("commit", "-qm", f"wb {code}")
+        os.environ.update(HOME=str(Path(self.tmp.name) / "home"), CLAUDE_CONFIG_DIR=str(Path(self.tmp.name) / "elsewhere"))
+        return log
+
+    def test_an_update_that_moved_head_restarts_the_running_web_app_through_the_updated_copy(self):
+        # 2026-12-04, the owner after wb update: "how do i reload or restart the server so that the
+        # web app is up to date too?": the unit went on serving the old code
+        log = self.restarter()
+        with mock.patch.object(cli.chat, "unit_active", return_value=True):
+            out = self.update()
+            self.assertIn("updated clone ", out)
+            self.assertIn("\nrestarted the web app on 127.0.0.1:8090\n", out)
+            self.assertEqual(log.read_text().splitlines(), ["completion --refresh", "chat restart"])
+            self.assertIn("already up to date", self.update())                  # nothing moved: no restart
+            self.update("--check")                                               # nor a check
+        self.assertEqual(log.read_text().splitlines(), ["completion --refresh", "chat restart"])
+
+    def test_an_update_leaves_a_stopped_web_app_alone_and_a_failed_restart_is_a_line_not_a_failed_update(self):
+        log = self.restarter()
+        self.assertIn("updated clone ", self.update())                           # Base: the unit stopped
+        self.assertNotIn("chat restart", log.read_text())
+        self.restarter(1, "wb: wb chat restart: restarted systemd's wb-chat, but the web app didn't answer")
+        buf = io.StringIO()
+        with mock.patch.object(cli.chat, "unit_active", return_value=True), redirect_stdout(buf), \
+                redirect_stderr(buf):
+            cli.main(["update"])                                                 # no SystemExit: exit 0
+        self.assertIn("\ncouldn't restart the web app (wb chat restart): restarted systemd's wb-chat, but the "
+                      "web app didn't answer\n", buf.getvalue())
+
+    def test_an_update_inside_the_web_apps_unit_leaves_its_restart_to_it_and_one_in_another_service_restarts_it(self):
+        # the review of 2026-12-04: any .service read as the web app's, so a scheduled backlog's wb
+        # update skipped the restart; inside wb-chat.service the restart would kill the update, and
+        # the server restarts itself onto the new code there (chat.watch_code)
+        log, cgroup = self.restarter(), Path(self.tmp.name) / "cgroup"
+        cgroup.write_text("0::/user.slice/user-1000.slice/user@1000.service/app.slice/wb-chat.service\n")
+        with mock.patch.object(cli.chat, "unit_active", return_value=True), \
+                mock.patch.object(cli, "SELF_CGROUP", cgroup), mock.patch.object(cli, "runner_scope", return_value=()):
+            out = self.update()
+            self.assertIn("updated clone ", out)
+            self.assertNotIn("web app", out)
+            self.assertNotIn("chat restart", log.read_text())
+            (self.origin / "more.txt").write_text("y")                       # another commit to pull
+            subprocess.run(["git", "-C", str(self.origin), "add", "more.txt"], check=True)
+            subprocess.run(["git", "-C", str(self.origin), "-c", "user.name=t", "-c", "user.email=t@t", "commit",
+                            "-qm", "more"], check=True)
+            cgroup.write_text("0::/user.slice/user-1000.slice/user@1000.service/app.slice/wb-schedule-nightly.service\n")
+            self.assertIn("\nrestarted the web app on 127.0.0.1:8090\n", self.update())
+        self.assertIn("chat restart", log.read_text())
 
     def test_without_claude_on_path_an_update_changes_nothing(self):
         # the audit: a clone pulled, then died with a traceback at the claude step
