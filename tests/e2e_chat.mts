@@ -2471,6 +2471,59 @@ async function run(engine: string, device?: string) {
     wb('chat', 'reply', '--text', 'Rehomed trays done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Rehomed trays done.')
   })
+  await check("a file removed in one tab never comes back from another tab's older list (#1793)", async () => {
+    // the review of #1793's flake fix (2026-12-05): a tab whose list predated a removal (or a send)
+    // in another wrote it back on its next change, and the removed file went with the next message.
+    // A removal is marked for every tab now: the older list written back is cleaned, not taken
+    const two = await ctx.newPage()
+    try {
+      await two.goto(base + '#chat')
+      await until(() => two.locator('#composer').isVisible())
+      await page.setInputFiles('#pick', { name: 'removed-elsewhere.txt', mimeType: 'text/plain', buffer: Buffer.from('gone') })
+      await until(async () => (await two.locator('#tray .att.done').count()) === 1)
+      const older = await two.evaluate(() => localStorage.getItem('wb-chat-files'))
+      if (!older) throw new Error('no shared list')
+      await page.click('#tray .att .x')
+      for (const p of [page, two]) await until(async () => (await p.locator('#tray .att').count()) === 0)
+      await two.evaluate((v: string) => localStorage.setItem('wb-chat-files', v), older)  // the late writer, its list from before
+      await until(async () => (await page.evaluate(() => localStorage.getItem('wb-chat-files'))) === null)
+        .catch(async () => { throw new Error('the older list stayed: ' + await page.locator('#tray .att').count() + ' chips') })
+      for (const p of [page, two]) if ((await p.locator('#tray .att').count()) !== 0) throw new Error('the removed file came back')
+    } finally {
+      if (!two.isClosed()) await two.close()
+    }
+  })
+  await check("after a reload, a file whose bytes are gone says so at once, never 'waiting for the connection' (#1793)", async () => {
+    // the review of #1793's flake fix (2026-12-05): another tab's file was tried again ELSEWHERE_TRIES
+    // times, and after a reload every file reads as another tab's (`picked` is memory), so a tab's
+    // own file whose bytes were gone waited for a connection 3 times before it said so. Only a
+    // file picked under ELSEWHERE_MS ago is waited for now
+    const lost = (r: any) => r.request().method() === 'PUT' ? r.abort() : r.continue()
+    await page.route('**/api/upload/**', lost)
+    try {
+      await page.setInputFiles('#pick', { name: 'bytes-lost.txt', mimeType: 'text/plain', buffer: Buffer.from('lost') })
+      await until(async () => (await page.locator('#tray .att.retry').count()) === 1)
+      await page.evaluate(async () => {  // picked a minute ago, its bytes since gone from this device
+        const k = 'wb-chat-files', list = JSON.parse(localStorage.getItem(k) || '[]')
+        for (const d of list) d.at = Date.now() - 60000
+        localStorage.setItem(k, JSON.stringify(list))
+        await new Promise<void>((ok, bad) => {
+          const o = indexedDB.open('wb-chat')
+          o.onerror = () => bad(o.error)
+          o.onsuccess = () => { const tx = o.result.transaction('files', 'readwrite'); for (const d of list) tx.objectStore('files').delete(d.id); tx.oncomplete = () => { o.result.close(); ok() }; tx.onerror = () => bad(tx.error) }
+        })
+      })
+      await page.unroute('**/api/upload/**', lost)
+      await page.reload()
+      await until(async () => (await page.locator('#tray .att.refused').count()) === 1, 2500)
+        .catch(async () => { throw new Error('tray: ' + await page.locator('#tray .att').first().textContent()) })
+      const said = await page.locator('#tray .att.refused').textContent() || ''
+      if (!said.includes('no longer on this device')) throw new Error('refused as: ' + said)
+    } finally {
+      await page.unroute('**/api/upload/**', lost).catch(() => {})
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+    }
+  })
   await check("a message sent before the list loads, from the view of a conversation that can't take one, goes where the box would send it once the list came (#1795)", async () => {
     // the review of #1795 (2026-12-04): before the server's first state the address's conversation
     // was the destination unseen, so an old link or a push's #t/ to a conversation whose terminal
