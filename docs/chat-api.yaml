@@ -81,7 +81,8 @@ paths:
         with `{topics}`, the web app's views whose data changed (`settings`, `studio`, `stats`,
         `connect`; never to an agent's token), `event: driver` with `{thread, driver: {tool, model,
         effort}}` (thread the conversation it resolved to) when the model or effort of the conversation the caller reaches with nothing named
-        changes (never on the first event; to agents too), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
+        changes, `event: usage` (GET /usage's answer) and `event: activity` (GET /activity's) when
+        that conversation's change (each never on the first event; to agents too), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
         way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource.
       responses:
         "200":
@@ -808,17 +809,31 @@ paths:
       operationId: active
       tags: [user]
       x-user-only: true
-      summary: A page is in use on this device, so the user is away from the terminal (never from a localhost Host).
+      summary: A page is in use on this device (never away from a localhost Host), or the user's own word that they are away or back.
+      description: >-
+        {} records a page in use, which marks the user away from the terminal while the chat is on,
+        except from a localhost Host (#1374). {away: true} marks them away now, {away: false} back
+        (2026-12-05), answered {away}.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              maxProperties: 0
+              additionalProperties: false
+              properties:
+                away:
+                  type: boolean
       responses:
         "200":
-          $ref: "#/components/responses/Empty"
+          description: recorded ({} for the bare form, {away} for the other)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  away:
+                    type: boolean
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1039,6 +1054,229 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NoThread"
+  /api/v1/compact:
+    post:
+      operationId: compact
+      tags: [agent, user]
+      summary: Make room in a conversation's context, its host compacting it as /compact does.
+      description: >-
+        The conversation is chosen as POST /interrupt chooses it. Its host compacts it natively (the
+        Claude Code mod between turns, the OpenCode plugin's session compaction queued behind a running
+        turn), with instructions, what the summary must keep, when given. applies now: compacting;
+        next_turn: a turn runs, it compacts at its end. compacted false: nothing to compact yet. 409
+        not_here for a conversation Workbench runs headless (it compacts by itself when full), refused
+        with the host's why, no_answer when no host answered in 5 seconds (one older than this route,
+        or none; the request is withdrawn). A Workbench before this route answers 404 not_found to a
+        user's token and 403 agent_forbidden to an agent's.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: repo or thread or neither, with instructions or none
+              properties:
+                repo:
+                  type: string
+                thread:
+                  type: string
+                instructions:
+                  type: string
+                  maxLength: 2000
+      responses:
+        "200":
+          description: its host's answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [thread, compacted, applies]
+                properties:
+                  thread:
+                    type: [string, "null"]
+                    description: the conversation the request resolved to; null for a listening session with none on the roster yet
+                  compacted:
+                    type: boolean
+                  applies:
+                    type: string
+                    enum: [now, next_turn]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
+        "409":
+          $ref: "#/components/responses/NotAnswered"
+  /api/v1/usage:
+    get:
+      operationId: usage
+      tags: [agent, user]
+      summary: How full a conversation's context is, and the account's rate limits.
+      description: >-
+        From what its host last reported (after each turn), never waiting on it: context from the
+        last request's tokens over the model's window, null with no report; limits the rate-limit
+        windows Claude Code names (kind as the host names it, five_hour, seven_day, a gateway's
+        spend_limit), null off a subscription and on OpenCode. The conversation is chosen as POST
+        /interrupt chooses it.
+      parameters:
+        - name: repo
+          in: query
+          schema:
+            type: string
+        - name: thread
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: the conversation's usage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Usage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
+  /api/v1/activity:
+    get:
+      operationId: activity
+      tags: [agent, user]
+      summary: What a conversation is doing now, in the web app's words.
+      description: >-
+        state idle, working or waiting (a dialog up in its terminal: tool and what say which), line the
+        web app's state line (empty while idle), since when (seconds, null unknown). The conversation is
+        chosen as POST /interrupt chooses it.
+      parameters:
+        - name: repo
+          in: query
+          schema:
+            type: string
+        - name: thread
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: the conversation's activity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Activity"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
+  /api/v1/mode:
+    get:
+      operationId: getMode
+      tags: [agent, user]
+      summary: A conversation's permission mode, and the ones it can switch to.
+      description: >-
+        Claude Code's mode as its hooks name it (default, acceptEdits, plan, bypassPermissions, …),
+        never settable from here. OpenCode's is the session's primary agent, among the primary agents
+        it lists (never Workbench's own task agents), settable once its plugin reported them. null
+        before the host reported one; a conversation Workbench runs headless has none.
+      parameters:
+        - name: repo
+          in: query
+          schema:
+            type: string
+        - name: thread
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: the conversation's mode
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [thread, mode, modes, settable]
+                properties:
+                  thread:
+                    type: [string, "null"]
+                  mode:
+                    type: [string, "null"]
+                  modes:
+                    type: array
+                    items:
+                      type: string
+                  settable:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
+    post:
+      operationId: setMode
+      tags: [agent, user]
+      summary: Switch a conversation's permission mode, from its next prompt (OpenCode only).
+      description: >-
+        409 not_settable on Claude Code ("press Shift+Tab in its terminal") or a host that listed no
+        modes; 400 bad_mode for one not among its modes; 403 user_only when an agent token names one
+        beyond OpenCode's build and plan; 409 not_here (headless), refused (the host's why) or
+        no_answer. The conversation gets an auto row "Mode: <m>, from the next prompt (by <token name
+        or you>)". On OpenCode a conversation off the Workbench agent stands by for the chat until
+        someone types in it on that agent again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode]
+              properties:
+                repo:
+                  type: string
+                thread:
+                  type: string
+                mode:
+                  type: string
+      responses:
+        "200":
+          description: switched, from the next prompt
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [thread, mode, applies]
+                properties:
+                  thread:
+                    type: [string, "null"]
+                  mode:
+                    type: string
+                  applies:
+                    type: string
+                    const: next_turn
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
+        "409":
+          $ref: "#/components/responses/NotAnswered"
   /api/v1/ask:
     post:
       operationId: ask
@@ -1488,6 +1726,15 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    NotAnswered:
+      description: >-
+        a conversation Workbench runs headless, with no host to ask (not_here); its host refused, the
+        line saying why (refused); no host answered in 5 seconds (no_answer); a mode Claude Code
+        can't switch from here, or a host that listed none (not_settable)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     Conflict:
       description: >-
         another sender's cid or upload id, something else where an upload goes, wb refusing a setting
@@ -1578,7 +1825,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, bad_model, bad_effort, no_effort, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, bad_model, bad_effort, no_effort, not_here, no_answer, refused, not_settable, bad_mode, user_only, bad_instructions, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
@@ -1634,6 +1881,62 @@ components:
         effort:
           type: string
           description: its reasoning effort, likewise (OpenCode's model variant; never on a Claude Code reply)
+    Usage:
+      type: object
+      required: [thread, context, limits]
+      properties:
+        thread:
+          type: [string, "null"]
+          description: the conversation the request resolved to; null for a listening session with none on the roster yet
+        context:
+          type: [object, "null"]
+          required: [used, limit, percent]
+          properties:
+            used:
+              type: integer
+              description: the last request's input tokens
+            limit:
+              type: integer
+              description: the model's context window
+            percent:
+              type: integer
+              minimum: 0
+              maximum: 100
+        limits:
+          type: [array, "null"]
+          items:
+            type: object
+            required: [kind, percent, resets_at]
+            properties:
+              kind:
+                type: string
+                description: as the host names it (five_hour, seven_day, spend_limit, …)
+              percent:
+                type: number
+              resets_at:
+                type: [string, "null"]
+                description: ISO 8601
+    Activity:
+      type: object
+      required: [thread, state, line, tool, what, since]
+      properties:
+        thread:
+          type: [string, "null"]
+        state:
+          type: string
+          enum: [idle, working, waiting]
+        line:
+          type: string
+          description: the web app's state line; empty while idle
+        tool:
+          type: [string, "null"]
+          description: waiting, the tool whose dialog is up
+        what:
+          type: [string, "null"]
+          description: waiting, what the dialog asks
+        since:
+          type: [number, "null"]
+          description: seconds since the epoch the state began; null unknown
     DriverNow:
       type: object
       description: what a conversation's next turn runs on; null fields are its host's own defaults, unknown here

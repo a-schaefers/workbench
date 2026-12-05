@@ -36,7 +36,7 @@ import type * as Core from '../mod/hooks/core.ts'
 import type { StatusFile, TaskFile } from '../mod/types/wire.d.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { AGENT } from './agent.ts'
-import { REPLY_ID, typedByUser } from './chat.ts'
+import { REPLY_ID, chatHosts, compactAsks, typedByUser } from './chat.ts'
 import { sessionRunner, whereOf, type SessionRun } from './commands.ts'
 import { wbEnv, wbHome, type Options } from './wb.ts'
 
@@ -263,6 +263,8 @@ export interface UpkeepHost {
   readonly event: { readonly subscribe: (options: { readonly types: readonly string[]; readonly signal?: AbortSignal }) => AsyncIterable<{ readonly type: string; readonly id?: string; readonly data?: any }> }
   // client `ModelListOutput`: each model's limit
   readonly model?: { readonly list?: (input?: object) => Promise<unknown> }
+  // client `AgentListOutput` (`{data: AgentInfo[]}`): the primary agents a conversation's mode may be
+  readonly agent?: { readonly list?: (input?: object) => Promise<unknown> }
 }
 
 // One session's state in this server, from the hooks and events that name it
@@ -282,6 +284,7 @@ export interface Sess {
   tasksSig: string             // the open tasks the `workbench` block was read for
   tasksText: string
   chain: Promise<void>         // its refreshes, in order
+  reported?: string            // the usage and mode last reported for it (report), once a change
 }
 
 export const EVENTS = ['session.agent.selected', 'session.execution.started', 'session.execution.succeeded',
@@ -292,6 +295,7 @@ export class Upkeep {
   private routesSeen: string | undefined = undefined
   private routesText = ''
   private windows = new Map<string, number>()
+  private agents: { at: number; ids: string[] } | undefined = undefined
 
   constructor(readonly k: Kernel, readonly host: UpkeepHost, readonly io: Io, readonly home: string) {}
 
@@ -437,6 +441,12 @@ export class Upkeep {
   // in our own boundary compaction, which follows the last task closing as often as not (the
   // mod's compactAtBoundary always passes KEEP_ON_COMPACT; #1315 review)
   compaction(input: { sessionID: string; system: { type: 'text'; text: string }[] }): void {
+    // what a client asked this compaction's summary to keep (POST /api/compact, 2026-12-05), once
+    const asked = compactAsks().get(input.sessionID)
+    if (asked) {
+      compactAsks().delete(input.sessionID)
+      input.system.push({ type: 'text', text: asked })
+    }
     const s = this.sessions.get(input.sessionID)
     if (!s?.delegated) return
     if (!s.keepNext && !openTasks(this.k, this.io, this.home, input.sessionID).length) return
@@ -456,6 +466,41 @@ export class Upkeep {
     s.boundary = plan.boundary
     await this.refresh(sessionID).catch(() => {})
     if (plan.check) await this.compactAtBoundary(sessionID, s, at)
+    await this.report(sessionID, s).catch(() => {})
+  }
+
+  // A conversation's controls (2026-12-05): GET /api/usage and /api/mode answer from what this
+  // reports for a conversation of the chat's here (chat.ts chatHosts): its context (the last
+  // step's prompt over the model's input window; OpenCode has no rate limits to say), its agent
+  // (the mode) and the primary agents it can switch to, through `wb chat thread --usage --mode
+  // --modes` as the session, once each change, after each turn and each agent switch.
+  async report(sessionID: string, s: Sess): Promise<void> {
+    if (!chatHosts(sessionID)) return
+    const window = await this.window(s.model)
+    const usage = { context: window > 0 ? { used: s.tokens, limit: window } : null, limits: null }
+    const modes = await this.primaryAgents()
+    const key = JSON.stringify([usage, s.agent, modes])
+    if (key === s.reported) return
+    s.reported = key
+    await this.io.run(['chat', 'thread', '--usage', JSON.stringify(usage), ...(s.agent ? ['--mode', s.agent] : []),
+      ...(modes.length ? ['--modes', modes.join(',')] : []), '--pid', String(process.pid)], { session: sessionID })
+  }
+
+  // OpenCode's primary agents (`mode` primary or all, not hidden), read at most once a minute;
+  // never wb's own task agents (`wb-…`, defined only in a task's layer)
+  async primaryAgents(): Promise<string[]> {
+    const now = this.io.now()
+    if (this.agents && now - this.agents.at < 60_000) return this.agents.ids
+    let ids: string[] = []
+    try {
+      const got = await this.host.agent?.list?.({})
+      const rows = (Array.isArray(got) ? got : (got as { data?: unknown })?.data) as
+        { id?: string; mode?: string; hidden?: boolean }[] | undefined
+      ids = (Array.isArray(rows) ? rows : []).filter(a => typeof a?.id === 'string' && a.id && !a.hidden &&
+        (a.mode === 'primary' || a.mode === 'all') && !a.id.startsWith('wb-')).map(a => a.id!)
+    } catch { /* none listed: the mode alone, and wb reads it as not settable */ }
+    this.agents = { at: now, ids }
+    return ids
   }
 
   async window(model: ModelRef | undefined): Promise<number> {
@@ -511,6 +556,7 @@ export class Upkeep {
     switch (ev.type) {
       case 'session.agent.selected':
         if (this.setAgent(s, String(ev.data?.agent ?? '')) || !s.put) await this.refresh(sid)
+        await this.report(sid, s).catch(() => {})
         return
       case 'session.execution.started': s.busy = true; return
       case 'session.step.ended': s.tokens = promptTokens(ev.data?.tokens); s.floor ??= s.tokens; return

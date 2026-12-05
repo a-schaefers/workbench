@@ -1,0 +1,249 @@
+"""A conversation's controls (2026-12-05): POST /api/compact, GET /api/usage, GET /api/activity,
+GET and POST /api/mode, `event: usage` and `event: activity` on the stream, and POST /api/active
+{away}. Routed as an interrupt (chat.interrupt_target: its reach, 403s and 404 `no_thread`); usage
+and mode come from what the hosts report (the listener claim, `wb chat thread --usage --mode
+--modes`: chat/hosts.json), compact and a mode switch are asked of the host through
+chat/control.json and answered with `wb chat control <id> <verdict>`. The Emacs commander sends
+these; any client may. Names of modes and agents here are fixtures."""
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
+
+from workbench import chat, store, story  # noqa: E402
+from tests.test_chat_route import Served  # noqa: E402
+from tests.test_workbench import run_wb  # noqa: E402
+
+ME = os.getpid()
+
+
+class Host:
+    """A conversation's host in a thread of the test: each control request it is asked, answered
+    with ``verdict`` (None: never), as the mod and the OpenCode plugin answer with `wb chat control`."""
+
+    def __init__(self, test, verdict: str | None, why: str | None = None):
+        self.asked: list[dict] = []
+        self.verdict, self.why, self.done = verdict, why, threading.Event()
+        t = threading.Thread(target=self.run, daemon=True)
+        t.start()
+        test.addCleanup(t.join, 5)
+        test.addCleanup(self.done.set)
+
+    def run(self):
+        seen = set()
+        while not self.done.is_set():
+            for r in chat._controls():
+                if r["id"] in seen:
+                    continue
+                seen.add(r["id"])
+                self.asked.append(r)
+                if self.verdict:
+                    chat.control_answered(r["id"], self.verdict, self.why)
+            time.sleep(0.02)
+
+
+class ControlsApi(Served):
+
+    def call(self, method, path, body=None, tok=None) -> tuple[int, dict]:
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        c.request(method, path, json.dumps(body) if body is not None else None, {
+            "Host": f"localhost:{self.port}", "Content-Type": "application/json",
+            "Authorization": f"Bearer {tok or chat.token()}"})
+        r = c.getresponse()
+        out = (r.status, json.loads(r.read() or b"{}"))
+        c.close()
+        return out
+
+    def listening(self) -> str:
+        """A live Claude Code conversation in the app whose mod listens: its thread."""
+        claude, events = self.proc(), self.proc()
+        tid = chat.thread_register("claude", "s-app", claude, events=events, cwd=self.app)[0]
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": "key-1", "pid": events, "parent": claude, "cwd": self.app, "ts": store.now()})
+        return tid
+
+    def opencode(self, **report) -> None:
+        """OpenCode listening in the app with no thread on the roster (its session key, `ses_a`),
+        its plugin having reported ``report`` for that session."""
+        store.write_json(store.beat_path(ME), {"tool": "opencode", "pid": ME, "ts": time.time(),
+                                               "sessions": {"ses_a": {"model": "p/m1", "dir": self.app}}})
+        self.assertEqual(run_wb("chat", "listener", "ses_a", "--pid", str(ME)).strip(), "listening")
+        if report:
+            chat.host_report(None, "ses_a", **report)
+
+    def test_the_listening_conversations_usage_and_mode_come_from_its_claim_for_an_agent_token(self):
+        tid = self.listening()
+        f = chat.chat_dir() / "listener.json"
+        usage = {"context": {"used": 50_000, "limit": 200_000, "percent": 25},
+                 "limits": [{"kind": "five_hour", "percent": 12.5, "resets_at": "2027-01-01T00:00:00Z"},
+                            {"kind": "seven_day", "percent": 40}]}
+        store.write_json(f, {**json.loads(f.read_text()), "usage": usage, "mode": "plan"})
+        tok = chat.agent_add("emacs-os-commander", repos=[self.app])
+        code, got = self.call("GET", "/api/v1/usage", tok=tok)
+        self.assertEqual((code, got["thread"], got["context"]), (200, tid, usage["context"]))
+        # the host's own names for its windows, a missing reset as null
+        self.assertEqual(got["limits"], [usage["limits"][0], {"kind": "seven_day", "percent": 40, "resets_at": None}])
+        code, got = self.call("GET", f"/api/v1/mode?repo={self.app}", tok=tok)
+        self.assertEqual((code, got), (200, {"thread": tid, "mode": "plan", "settable": False,
+                                             "modes": ["default", "acceptEdits", "plan", "bypassPermissions"]}))
+        code, got = self.call("POST", "/api/v1/mode", {"thread": tid, "mode": "default"})  # the user's, by thread
+        self.assertEqual((code, got["code"], got["error"]), (409, "not_settable", chat.NOT_SETTABLE))
+        # a lib it can't reach, and a conversation nothing runs: as an interrupt's
+        self.assertEqual(self.call("GET", f"/api/v1/usage?repo={self.lib}", tok=tok)[1]["code"], "out_of_scope")
+        self.assertEqual(self.call("GET", "/api/v1/activity?thread=claude:nope")[1]["code"], "no_thread")
+
+    def test_another_conversations_host_reports_its_usage_and_mode_through_wb_chat_thread(self):
+        self.listening()
+        other = self.live("s-lib", self.lib)
+        usage = {"context": {"used": 1000, "limit": 4000}, "limits": None}
+        self.assertEqual(run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--usage", json.dumps(usage),
+                                "--mode", "acceptEdits").strip(), f"{other} reported")
+        code, got = self.call("GET", f"/api/v1/usage?repo={self.lib}")
+        # the percent worked out when the host gave none
+        self.assertEqual((code, got), (200, {"thread": other, "context": {"used": 1000, "limit": 4000, "percent": 25},
+                                             "limits": None}))
+        self.assertEqual(self.call("GET", f"/api/v1/mode?repo={self.lib}")[1]["mode"], "acceptEdits")
+        mtime = (chat.chat_dir() / chat.HOSTS_FILE).stat().st_mtime_ns
+        run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--mode", "acceptEdits")
+        self.assertEqual((chat.chat_dir() / chat.HOSTS_FILE).stat().st_mtime_ns, mtime)  # no change: no write
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--usage", "[1]")
+
+    def test_a_compaction_is_answered_by_the_conversations_host_with_its_instructions(self):
+        tid = self.listening()
+        host = Host(self, "now")
+        code, got = self.call("POST", "/api/v1/compact", {"repo": self.app, "instructions": "keep the plan"})
+        self.assertEqual((code, got), (200, {"thread": tid, "compacted": True, "applies": "now"}))
+        self.assertEqual([(r["kind"], r["thread"], r["instructions"]) for r in host.asked], [("compact", tid, "keep the plan")])
+        self.assertEqual(chat._controls(), [])                                    # answered: withdrawn
+        host.verdict = "next_turn"
+        self.assertEqual(self.call("POST", "/api/v1/compact", {})[1], {"thread": tid, "compacted": True, "applies": "next_turn"})
+        host.verdict = "nothing"
+        self.assertEqual(self.call("POST", "/api/v1/compact", {})[1], {"thread": tid, "compacted": False, "applies": "now"})
+        code, got = self.call("POST", "/api/v1/compact", {"instructions": "x" * (chat.INSTRUCTIONS_MAX + 1)})
+        self.assertEqual((code, got["code"]), (400, "bad_instructions"))
+
+    def test_a_compaction_no_host_answers_is_409_no_answer_and_its_request_withdrawn(self):
+        self.listening()
+        host = Host(self, None)
+        with mock.patch.object(chat, "CONTROL_WAIT", 0.3):
+            code, got = self.call("POST", "/api/v1/compact", {})
+        self.assertEqual((code, got["code"]), (409, "no_answer"))
+        self.assertIn("predate compacting from here", got["error"])
+        self.assertEqual(len(host.asked), 1)
+        self.assertEqual(chat._controls(), [])
+        with self.assertRaises(ValueError):                                      # a late answer finds no request
+            chat.control_answered(host.asked[0]["id"], "now")
+
+    def test_a_headless_conversation_answers_compact_and_a_mode_switch_with_409_not_here(self):
+        self.listening()
+        other = self.live("s-lib", self.lib)
+        real = chat.dispatched
+        with mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == other or real(t)):
+            code, got = self.call("POST", "/api/v1/compact", {"thread": other})
+            self.assertEqual((code, got["code"]), (409, "not_here"))
+            self.assertEqual(self.call("POST", "/api/v1/mode", {"thread": other, "mode": "plan"})[1]["code"], "not_here")
+            self.assertEqual(self.call("GET", f"/api/v1/mode?thread={other}")[1],
+                             {"thread": other, "mode": None, "modes": [], "settable": False})
+        self.assertEqual(chat._controls(), [])                                    # nobody was asked
+
+    def test_opencodes_mode_is_its_agent_and_an_agent_token_switches_only_to_build_or_plan(self):
+        self.opencode(mode="workbench", modes=["build", "plan", "workbench", "mine", "wb-code"])
+        tok = chat.agent_add("emacs-os-commander")
+        code, got = self.call("GET", "/api/v1/mode", tok=tok)
+        # wb's own task agents are never offered
+        self.assertEqual((code, got), (200, {"thread": None, "mode": "workbench", "settable": True,
+                                             "modes": ["build", "plan", "workbench", "mine"]}))
+        code, got = self.call("POST", "/api/v1/mode", {"mode": "mine"}, tok)
+        self.assertEqual((code, got["code"], got["error"]),
+                         (403, "user_only", "an agent token switches only to build or plan: mine needs a user token"))
+        code, got = self.call("POST", "/api/v1/mode", {"mode": "turbo"})
+        self.assertEqual((code, got["code"], got["error"]),
+                         (400, "bad_mode", "turbo is no mode here: build, plan, workbench or mine"))
+        host = Host(self, "switched")
+        code, got = self.call("POST", "/api/v1/mode", {"mode": "plan"}, tok)
+        self.assertEqual((code, got), (200, {"thread": None, "mode": "plan", "applies": "next_turn"}))
+        self.assertEqual([(r["kind"], r["session"], r["mode"], r["pid"]) for r in host.asked], [("mode", "ses_a", "plan", ME)])
+        self.assertEqual(self.call("POST", "/api/v1/mode", {"mode": "mine"})[0], 200)  # the user's token: any
+        said = [r["text"] for r in chat.thread(50) if r.get("auto") and r.get("note") == "mode"]  # answering no message
+        self.assertEqual(said[-2:], ["Mode: plan, from the next prompt (by emacs-os-commander)",
+                                     "Mode: mine, from the next prompt (by you)"])
+        host.verdict, host.why = "refused", "the session is gone"
+        code, got = self.call("POST", "/api/v1/mode", {"mode": "build"})
+        self.assertEqual((code, got["code"], got["error"]), (409, "refused", "its host refused: the session is gone"))
+
+    def test_activity_says_the_page_lines_words_and_the_stream_sends_activity_and_usage_as_they_change(self):
+        tid = self.listening()
+        f = chat.chat_dir() / "listener.json"
+        claim = {**json.loads(f.read_text()), "busy": True, "since": 1_800_000_000.5}
+        store.write_json(f, claim)
+        code, got = self.call("GET", "/api/v1/activity")
+        line = story.text("state.working", "claude-code", where=chat._tilde(self.app))
+        self.assertEqual((code, got), (200, {"thread": tid, "state": "working", "line": line, "tool": None,
+                                             "what": None, "since": 1_800_000_000.5}))
+        store.write_json(f, {**claim, "waiting": {"kind": "permission", "tool": "Bash", "since": 1_800_000_001.0,
+                                                  "what": "rm -rf build"}})
+        got = self.call("GET", "/api/v1/activity")[1]
+        self.assertEqual((got["state"], got["tool"], got["what"], got["since"]), ("waiting", "Bash", "rm -rf build", 1_800_000_001.0))
+        self.assertTrue(got["line"].startswith(story.text("state.waiting", "claude-code", what="")[:20]))
+        tok = chat.agent_add("hermes", repos=[self.app])
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.addCleanup(s.close)
+        s.sendall((f"GET /api/v1/stream HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
+                   f"Authorization: Bearer {tok}\r\n\r\n").encode())
+        got = b""
+        while b"event: state" not in got:
+            got += s.recv(65536)
+        self.assertNotIn(b"event: activity", got)                                 # never on the first event
+        store.write_json(f, {**claim, "busy": False, "since": 1_800_000_002.0,
+                             "usage": {"context": {"used": 10, "limit": 100}, "limits": None}})
+        end = time.monotonic() + 10
+        while not (b"event: activity" in got and b"event: usage" in got) and time.monotonic() < end:
+            got += s.recv(65536)
+        data = lambda kind: json.loads(got.split(f"event: {kind}\ndata: ".encode(), 1)[1].split(b"\n", 1)[0])  # noqa: E731
+        self.assertEqual(data("activity"), {"thread": tid, "state": "idle", "line": "", "tool": None, "what": None,
+                                            "since": 1_800_000_002.0})
+        self.assertEqual(data("usage"), {"thread": tid, "context": {"used": 10, "limit": 100, "percent": 10}, "limits": None})
+
+    def test_post_active_away_marks_the_user_away_or_back_and_the_bare_form_keeps_its_meaning(self):
+        self.assertEqual(self.call("POST", "/api/v1/active", {"away": True}), (200, {"away": True}))
+        self.assertEqual(store.read_json(chat.chat_dir() / "away.json")["by"], "api")
+        self.assertGreater(chat.away_at(), 0)
+        self.assertEqual(self.call("POST", "/api/v1/active", {"away": False}), (200, {"away": False}))
+        self.assertEqual(chat.away_at(), 0)
+        self.assertEqual(self.call("POST", "/api/v1/active", {}), (200, {}))      # from localhost: a page in use, never away
+        self.assertEqual(chat.away_at(), 0)
+        self.assertEqual(self.call("POST", "/api/v1/active", {"away": "yes"})[0], 400)
+        code, got = self.call("POST", "/api/v1/active", {"away": True}, chat.agent_add("hermes"))
+        self.assertEqual((code, got["code"]), (403, "agent_forbidden"))           # the user's word alone
+        self.assertEqual(chat.away_at(), 0)
+
+    @unittest.skipUnless(shutil.which("curl"), "no curl here")
+    def test_the_connect_pages_four_requests_run_from_the_project_and_the_route_table_names_them(self):
+        tid = self.listening()
+        Host(self, "now")
+        tf = Path(self.tmp.name) / "hermes.token"
+        tf.write_text(chat.agent_add("hermes", repos=[self.app]) + "\n")
+        block = chat.connect_blocks(f"http://localhost:{self.port}", "m", "s")["controls_curl"]
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp.name, "WORKBENCH_TOKEN_FILE": str(tf), "PWD": self.app}
+        got = [json.loads(subprocess.run(["sh", "-c", line], env=env, cwd=self.app, capture_output=True, text=True,
+                                         timeout=60, check=True).stdout) for line in block.splitlines()]
+        self.assertEqual([g["thread"] for g in got], [tid] * 4)
+        self.assertEqual(got[3], {"thread": tid, "compacted": True, "applies": "now"})
+        rows = {(r["method"], r["path"]): r for r in chat.route_table()}
+        for method, path in (("POST", "compact"), ("GET", "usage"), ("GET", "activity"), ("GET", "mode"), ("POST", "mode")):
+            self.assertTrue(rows[(method, f"/api/v1/{path}")]["agent"] and rows[(method, f"/api/v1/{path}")]["says"])
+
+
+if __name__ == "__main__":
+    unittest.main()

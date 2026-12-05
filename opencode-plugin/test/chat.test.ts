@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS,
   SOURCE, WEB_NOTE,
-  WorkbenchChat, chat, chatPrompt, chatTui, inboxId, replyTool, type Run,
+  WorkbenchChat, chat, chatPrompt, chatTui, compactAsks, inboxId, replyTool, type Run,
 } from '../chat.ts'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -1597,4 +1597,54 @@ test('a Stop made before the plugin wakes a parked message is the ended turn\'s 
   await w.lane.poll()
   await flush()
   expect(host.calls.length).toBe(2)
+})
+
+// A conversation's controls (chat/control.json, 2026-12-05): POST /api/compact and /api/mode asked
+// of the conversation here, matched as an interrupt's request, answered with `wb chat control`
+test('a compaction asked of the listening session is queued behind its turn, its instructions kept for the compaction, and each request answered once', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  const compacted: unknown[] = []
+  w.lane.sessions!.compact = async input => { compacted.push(input) }
+  const ask = (id: string, extra: Record<string, unknown>, to: StopTo = { session: 'ses_root' }) => {
+    w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, id, to), ...extra }] })
+  }
+  const controls = () => w.calls.filter(c => c.args[1] === 'control').map(c => `${c.args.join(' ')} @${c.session}`)
+  ask('cccccccccccccc01', { kind: 'compact', instructions: 'keep the plan' })
+  await w.lane.poll()
+  await flush()
+  await w.lane.poll()                                                    // the same request: once
+  await flush()
+  expect(compacted).toEqual([{ sessionID: 'ses_root', delivery: 'queue' }])
+  expect(controls()).toEqual(['chat control cccccccccccccc01 now @ses_root'])
+  expect(compactAsks().get('ses_root')).toBe('keep the plan')
+  compactAsks().delete('ses_root')
+  await ev(w, 's', 'execution.started')
+  ask('cccccccccccccc02', { kind: 'compact' })
+  await w.lane.poll()
+  await flush()
+  expect(controls().at(-1)).toBe('chat control cccccccccccccc02 next_turn @ses_root')
+  ask('cccccccccccccc03', { kind: 'compact' }, { session: 'ses_other' })  // another conversation's: never
+  await w.lane.poll()
+  await flush()
+  expect(controls().length).toBe(2)
+})
+
+test('a mode asked of the session switches its agent, and a server that can\'t is refused with its why', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  const controls = () => w.calls.filter(c => c.args[1] === 'control').map(c => c.args.slice(2).join(' '))
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'dddddddddddddd01', { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  expect(controls()).toEqual(['dddddddddddddd01 refused --why this OpenCode can\'t switch a session\'s agent from a plugin'])
+  const switched: unknown[] = []
+  w.lane.sessions!.switchAgent = async input => { switched.push(input) }
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'dddddddddddddd02', { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_root', agent: 'plan' }])
+  expect(controls().at(-1)).toBe('dddddddddddddd02 switched')
 })

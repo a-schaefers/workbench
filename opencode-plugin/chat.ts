@@ -118,6 +118,12 @@ export interface ChatSessions {
   // active execution was stopped, resolved once accepted (the turn's end event follows). Optional:
   // an older server lacks it, and then a request is answered by nobody here
   interrupt?(input: { sessionID: string; resume?: boolean }): Promise<{ interrupted: boolean }>
+  // a conversation's controls (POST /api/compact, /api/mode, 2026-12-05): client/src/promise/
+  // generated/client.ts `session.compact` (`delivery: queue` waits for a running turn's end) and
+  // `session.switchAgent` (the next prompt's agent). Optional: an older server lacks them, and a
+  // request is then refused, never left unanswered
+  compact?(input: { sessionID: string; delivery?: 'steer' | 'queue' }): Promise<unknown>
+  switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
 }
 export interface ChatContext {
   readonly options: ServerContext['options']
@@ -295,6 +301,8 @@ export class ChatLane {
   // still on its way queues behind it, and each interrupted end takes the oldest
   readonly stops = new Map<string, Stop[]>()
   readonly warned = new Set<string>()
+  // chat/control.json's request ids seen (a conversation's controls, 2026-12-05): each once
+  readonly controls = new Set<string>()
   // each session's newest execution start (its started event's `created`): a request made before
   // it was for an execution already over
   readonly startedAt = new Map<string, number>()
@@ -540,6 +548,7 @@ export class ChatLane {
     await this.driver()
     if (!this.on) return
     await this.interrupt()
+    await this.control()
     await this.renew()
     await this.addressed()
     // the prompts' cards (#1708): every registered conversation's, whoever holds the claim
@@ -741,6 +750,67 @@ export class ChatLane {
         ...(thread ? ['--thread', thread] : [])], { session: root })
       if (!ok) this.warnOnce('chat-interrupt', `wb chat interrupt failed: ${out.split('\n').pop()?.slice(0, 200) || 'no output'}`)
     }
+  }
+
+  // A conversation's controls (chat/control.json, `{requests: [{id, kind, ts, thread, session, pid,
+  // by, instructions?, mode?}]}`, 2026-12-05): POST /api/compact and /api/mode asked of the
+  // conversation here, matched as an interrupt's request (stopTarget, the pid this server's), each
+  // id once, none older than INTERRUPT_STALE_S, answered with `wb chat control <id> <verdict>`
+  // (wb waits 5 s). A compaction is queued behind a running turn (`delivery: queue`: `next_turn`),
+  // else runs now; its instructions go to the compaction's prompt (upkeep.ts's hook, compactAsks).
+  // A mode is the session's agent: switched for the next prompt. Leaving the Workbench agent stands
+  // the conversation by for the chat (selected(), #1695) until the user types there on it again.
+  async control() {
+    let file: Row = {}
+    try { file = JSON.parse(this.deps.read(this.path('control.json')) ?? '{}') } catch { return }
+    const requests: Row[] = Array.isArray(file?.requests) ? file.requests : []
+    for (const req of requests) {
+      if (!req || typeof req !== 'object') continue
+      const id = typeof req.id === 'string' ? req.id : ''
+      if (!id || this.controls.has(id) || typeof req.ts !== 'number') continue
+      if (this.deps.now() - req.ts * 1000 > INTERRUPT_STALE_S * 1000) continue
+      if (req.pid != null && req.pid !== this.deps.pid) continue
+      const root = this.stopTarget(req)
+      if (!root) continue
+      this.controls.add(id)
+      if (this.controls.size > 200) this.controls.delete(this.controls.values().next().value!)
+      void this.controlOne(root, id, req)
+    }
+  }
+
+  async controlOne(root: string, id: string, req: Row) {
+    const answer = (verdict: string, why = '') => this.deps.run(['chat', 'control', id, verdict, ...(why ? ['--why', why.slice(0, 300)] : [])], { session: root })
+    const why = (e: unknown) => String((e as Error)?.message ?? e)
+    if (req.kind === 'compact') {
+      if (!this.sessions?.compact) return answer('refused', "this OpenCode can't compact a session from a plugin")
+      const busy = this.executing.has(root) || (root === this.listening && this.busy)
+      const text = typeof req.instructions === 'string' ? req.instructions.trim() : ''
+      if (text) compactAsks().set(root, text)
+      try {
+        await this.sessions.compact({ sessionID: root, delivery: 'queue' })
+      } catch (e) {
+        compactAsks().delete(root)
+        return answer('refused', `OpenCode refused it: ${why(e)}`)
+      }
+      return answer(busy ? 'next_turn' : 'now')
+    }
+    if (req.kind === 'mode') {
+      const agent = typeof req.mode === 'string' ? req.mode : ''
+      if (!agent || !this.sessions?.switchAgent) return answer('refused', "this OpenCode can't switch a session's agent from a plugin")
+      try {
+        await this.sessions.switchAgent({ sessionID: root, agent })
+      } catch (e) {
+        return answer('refused', `OpenCode refused it: ${why(e)}`)
+      }
+      return answer('switched')
+    }
+    return answer('refused', `no ${String(req.kind).slice(0, 40)} here`)
+  }
+
+  // Whether ``sid`` is a conversation of the chat's here, its host reporting for it (usage, mode:
+  // upkeep.ts): a thread this server registered, or the session it listens for and holds the claim of
+  hosts(sid: string): boolean {
+    return this.on && !!sid && (this.threads.get(sid) === 'on' || (sid === this.listening && this.holding))
   }
 
   warnOnce(key: string, message: string) {
@@ -1216,6 +1286,20 @@ export function whenShownHere(sid: string, ms?: number): Promise<boolean> {
 export function shownHere(sid: string): boolean {
   const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
   return s ? s.lane.shownAt.has(sid) : true
+}
+
+// Instructions a client gave a compaction (POST /api/compact), by session, for upkeep.ts's
+// `compaction` hook to add to that compaction's prompt once (OpenCode's session.compact takes none)
+const COMPACT_ASKS = '__workbenchCompactAsks'
+export function compactAsks(): Map<string, string> {
+  const g = globalThis as Record<string, unknown>
+  return (g[COMPACT_ASKS] ??= new Map<string, string>()) as Map<string, string>
+}
+
+// Whether the chat lane here hosts ``sid`` as one of its conversations (ChatLane.hosts); false with no lane
+export function chatHosts(sid: string): boolean {
+  const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
+  return !!s && s.lane.hosts(sid)
 }
 
 // The sessions a TUI on this server shows now (`onScreen`, SHOWN_NOW_MS), sorted, for the beat

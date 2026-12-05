@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import * as core from '../../mod/hooks/core.ts'
-import { ChatLane, lane } from '../chat.ts'
+import { ChatLane, compactAsks, lane } from '../chat.ts'
 import { autoCeiling, AWAY_NOTE, blocksOf, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, ROUTES_NOTE, routesSaid, Upkeep,
   TASKS_NOTE, upkeep, WAKE_OFF_NOTE, WORKFLOWS_RULE, type Io, type UpkeepHost } from '../upkeep.ts'
 import { CLAUDE_CODE } from '../../mod/hooks/story.ts'
@@ -503,4 +503,47 @@ test('the setup takes the kernel from the membrane and registers the prompt, con
   await stop!()
   // a server without the session hooks or the event stream: nothing
   expect(await upkeep({ options: {} } as unknown as UpkeepHost)).toBeUndefined()
+})
+
+// A conversation's controls (2026-12-05): GET /api/usage and /api/mode read what the plugin reports
+test('a conversation of the chat\'s reports its context, its agent and the primary agents once each change, and another session never', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  ;(host as { agent: unknown }).agent = { list: async () => ({ data: [
+    { id: 'build', mode: 'primary', hidden: false }, { id: 'plan', mode: 'primary', hidden: false },
+    { id: 'workbench', mode: 'all', hidden: false }, { id: 'explore', mode: 'subagent', hidden: false },
+    { id: 'title', mode: 'primary', hidden: true }, { id: 'wb-code', mode: 'primary', hidden: false }] }) }
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  try {
+    const u = new Upkeep(core, host, w.io, HOME)
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 20_000, cache: { read: 5_000 } } } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })   // nothing changed: no second report
+    const reports = () => w.ran.filter(r => r.args[0] === 'chat' && r.args[1] === 'thread')
+    expect(reports().map(r => [r.args, r.session])).toEqual([[['chat', 'thread', '--usage',
+      JSON.stringify({ context: { used: 25_000, limit: 100_000 }, limits: null }), '--mode', 'workbench',
+      '--modes', 'build,plan,workbench', '--pid', String(process.pid)], 's1']])
+    await u.event({ type: 'session.agent.selected', data: { sessionID: 's1', agent: 'plan' } })
+    expect(reports().at(-1)!.args.slice(4, 6)).toEqual(['--mode', 'plan'])
+    u.setAgent(u.sess('s2'), 'workbench')                                       // no conversation of the chat's
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's2' } })
+    expect(reports().length).toBe(2)
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+test('a client\'s instructions reach the next compaction of that session once', async () => {
+  const w = world({})
+  const u = new Upkeep(core, entriesHost().host, w.io, HOME)
+  compactAsks().set('s1', 'keep the plan')
+  const system: { type: 'text'; text: string }[] = []
+  u.compaction({ sessionID: 's2', system })
+  expect(system).toEqual([])                                                    // another session's
+  u.compaction({ sessionID: 's1', system })
+  u.compaction({ sessionID: 's1', system })
+  expect(system).toEqual([{ type: 'text', text: 'keep the plan' }])
 })

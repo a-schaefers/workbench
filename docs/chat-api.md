@@ -114,7 +114,8 @@ runs the new scripts.
     (*An agent's view*): never the user's messages or the user's settings.
     - It works on an allow-list: `GET /api/health`, `/api/wait`, `/api/state`, `/api/stream`,
       `/api/thread/state`, `/api/upload/<id>` and `/api/file/<id>`; `PUT /api/upload/<id>`; `POST /api/send`,
-      `POST /api/interrupt`, `GET` and `POST /api/driver` and `POST /api/a2a` (*A2A*: its methods as these routes; each at `/api/v1/` too). Every other path and method is `403 {"error": "agent tokens can't …",
+      `POST /api/interrupt`, `GET` and `POST /api/driver`, `POST /api/compact`, `GET /api/usage`,
+      `GET /api/activity`, `GET` and `POST /api/mode` (*A conversation's controls*) and `POST /api/a2a` (*A2A*: its methods as these routes; each at `/api/v1/` too). Every other path and method is `403 {"error": "agent tokens can't …",
       "code": "agent_forbidden"}`: `use <path>` for most, the older wording where there was one
       (`change notifications` for `/api/push`, `mark the user away` for `/api/active`, `mark
       what the user has seen` for `/api/seen`, `read the user's notifications` for
@@ -129,7 +130,7 @@ runs the new scripts.
       an agent's token `403 agent_forbidden` (`agent tokens can't use <path>`) for it, where it
       answers any other token `404 not_found`. A client reads either as "this Workbench is older
       than the route" (`wb update`), never as a bad token: `POST /api/interrupt` (and `GET`,
-      `POST /api/driver`) came in 2026-12, so an older server refuses them so.
+      `POST /api/driver`, and *A conversation's controls*) came in 2026-12, so an older server refuses them so.
     - It never answers for the user: a prompt, a form, a consent or a Settings change is
       `403 {"error": "agent tokens can't answer for the user: …", "code": "agent_forbidden"}`,
       checked apart from the allow-list. Today that is `POST /api/settings`, `POST /api/thread/new`
@@ -228,6 +229,16 @@ too (an unsupported method, a malformed request line):
 | 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local) |
 | 409 | `too_late` | `POST /api/ask` answering a headless conversation's ask after it closed unanswered: it was refused, nothing allowed |
 | 409 | `too_long` | `POST /api/ask` with `reply: "once"` on a card marked `cut`: too long to show in full, so only Reject from here (the terminal allows it) |
+| 400 | `bad_model` | `POST /api/driver` naming no model it takes (*POST /api/driver*) |
+| 400 | `bad_effort` | `POST /api/driver` naming a level the model doesn't take |
+| 400 | `no_effort` | `POST /api/driver` with an effort for a model that has no levels |
+| 400 | `bad_instructions` | `POST /api/compact` with instructions that aren't text of up to 2,000 characters |
+| 400 | `bad_mode` | `POST /api/mode` naming a mode the conversation doesn't list |
+| 403 | `user_only` | `POST /api/mode` from an agent's token, to a mode beyond OpenCode's `build` and `plan` |
+| 409 | `not_here` | `POST /api/compact` or `/api/mode` on a conversation Workbench runs headless: no host to ask |
+| 409 | `no_answer` | `POST /api/compact` or `/api/mode` that no host answered in 5 seconds (one older than the route, or none) |
+| 409 | `refused` | `POST /api/compact` or `/api/mode` its host refused: the line says why |
+| 409 | `not_settable` | `POST /api/mode` on Claude Code (press Shift+Tab in its terminal), or a host that listed no modes |
 | 409 | `cid_reused` | `POST /api/thread/new` with a `cid` sent before for another project, driver or message: an edited request takes a new `cid` |
 | 410 | `expired` | a message never passed to the driver (unread past 6 hours: send it again), or a screenshot pruned with its task |
 | 411 | `length_required` | an upload without its `Content-Length` |
@@ -821,6 +832,79 @@ A Workbench from before these routes answers `404 not_found` to a user's token, 
 agent_forbidden` (`agent tokens can't use /api/driver`) to an agent's, whose allow-list it checks
 before any route. Read both as a Workbench older than this route (`wb update`), never as a bad token.
 
+### A conversation's controls
+Four routes (2026-12-05) for a client that drives a conversation from elsewhere: make room in its
+context, read how full it is and the account's rate limits, follow what it is doing, and read or
+switch its permission mode, each as its terminal would (`/compact`, the status line, the page's
+state line, Shift+Tab or Tab). Each chooses the conversation as `POST /api/interrupt` does: `repo`
+(an absolute path, a trailing slash is fine), `thread`, or neither (the listening conversation; a
+token scoped to one repository means that one), with its `403 not_yours`, `403 out_of_scope` and
+`404 no_thread`; a `GET` takes them as `?repo=` or `?thread=`. Each answer's `thread` is the
+conversation the request resolved to, `null` for a listening session with none on the roster yet.
+An agent's token may use all of them for what its sends reach; switching to a mode beyond
+OpenCode's `build` and `plan` is the user's (`403 user_only`).
+
+What the hosts report comes from them after each turn (the Claude Code mod: `session.measure`'s
+figures and the permission mode its hooks see at each prompt, turn end and permission dialog; the
+OpenCode plugin: the last step's tokens, the model's window and the session's agent), so a `GET`
+never waits on a host and says nothing new until a turn has run. A compaction or a mode switch is
+asked of the conversation's host, which carries it out natively and answers within 5 seconds:
+`409 no_answer` when none does (a host older than these routes, or none; the request is
+withdrawn), `409 refused` with the host's reason, `409 not_here` for a conversation Workbench runs
+headless (no terminal hosts it: it compacts by itself when its context fills). A Workbench from
+before these routes answers `404 not_found` to the user's or a delegate's token and `403
+agent_forbidden` to an agent's: read either as not supported.
+
+#### `POST /api/compact`
+`{repo|thread, instructions?}` → `200 {thread, compacted, applies}`. `instructions`: what the
+summary must keep, up to 2,000 characters (`400 bad_instructions` past that), as typed after
+`/compact`. `applies: "now"`: the host is compacting it; `"next_turn"`: a turn runs, and it compacts
+once that turn ends (Claude Code compacts only between turns; OpenCode queues it behind the turn).
+`compacted: false` (`applies: "now"`): nothing to compact yet. The Claude Code mod compacts with
+its host's own call, the one `/compact` makes (Workbench's delegation summary rule still applies);
+the OpenCode plugin through `session.compact`, the instructions added to that compaction's prompt.
+
+#### `GET /api/usage`
+`200 {thread, context: {used, limit, percent}|null, limits: [{kind, percent, resets_at|null}]|null}`.
+`context`: the last request's input tokens (`used`) over the model's window (`limit`), `percent`
+0 to 100; `null` before its host reported a turn. `limits`: the rate-limit windows the last
+response reported, `kind` as the host names it (Claude Code says `five_hour`, `seven_day`, or a
+gateway's `spend_limit`: show it as given), `percent` used (past 100 on an exceeded spend limit),
+`resets_at` ISO 8601 or `null`; `null` off a subscription, on OpenCode, and with no report. The
+stream says each change as `event: usage`.
+
+#### `GET /api/activity`
+`200 {thread, state: "idle"|"working"|"waiting", line, tool, what, since}`, in the page's words:
+`line` is the state line the page keeps at the top of the chat (*GET /api/state*'s `driver`), `""`
+while idle. `waiting`: a dialog is up in its terminal, `tool` the tool asking and `what` what it
+asks (both `null` otherwise). `since`: when that state began, seconds since the epoch, `null`
+unknown. The listening conversation's comes from its host's claim; another's says `waiting` while
+a dialog's notice of its own is open and `working` while Workbench runs a turn in it, else `idle`.
+The stream says each change as `event: activity`.
+
+#### `GET /api/mode`
+`200 {thread, mode, modes: [...], settable}`. On Claude Code, `mode` is the permission mode as its
+hooks name it (`default`, `acceptEdits`, `plan`, `bypassPermissions`; one beyond those, as `auto`,
+joins `modes`), `null` before its host reported one, and `settable` is always `false`: a mod can't
+change it. On OpenCode the mode is the session's primary agent (`build`, `plan`, the Workbench
+agent `workbench`, the user's own), `modes` the primary agents OpenCode lists (never Workbench's
+own task agents), `settable` once its plugin has reported them. A conversation Workbench runs
+headless: `{mode: null, modes: [], settable: false}`.
+
+#### `POST /api/mode`
+`{repo|thread, mode}` → `200 {thread, mode, applies: "next_turn"}`: the host switches it for the
+next prompt (OpenCode's `session.switchAgent`), and the conversation gets a row saying so: `Mode:
+<mode>, from the next prompt (by <the token's name, or "you">)` (`auto`, `note: "mode"`: never an
+answer, pushed to no phone).
+- `409 not_settable` on Claude Code: `Claude Code's permission mode can't be changed from here:
+  press Shift+Tab in its terminal`; also on an OpenCode whose plugin listed no modes.
+- `400 bad_mode`: `<mode> is no mode here: build, plan or …`.
+- `403 user_only`: an agent's token names one beyond `build` and `plan` (a user's own agent may
+  allow everything).
+- On OpenCode the web chat reaches a conversation only while it runs on the Workbench agent:
+  switched to another, it stands by for the chat (its messages wait, `GET` routes answer `404
+  no_thread`) until someone types in it on the Workbench agent again.
+
 ### `PUT /api/upload/<id>`
 Store a file under an id of yours (`[A-Za-z0-9-]{8,64}`), once: the same id again stores nothing
 and answers with the first upload. The body is the raw bytes; headers: `Content-Length`
@@ -907,6 +991,11 @@ not seconds.
 `{}`: a page is in use on this device, so the user is away from the terminal while the chat is
 on → `{}`. A request whose Host is `localhost`, `127.*` or `::1` (a page on the computer itself)
 records only that a page is in use, never away (#1374).
+`{away: true}` (2026-12-05): the user says they are away from the terminal now, from any Host, as a
+web message delivered says it; `{away: false}`: back at it, as typing there says it → `{away}`.
+Away, the driver is told to answer in the chat rather than the terminal (for six hours, or while a
+task of its is open; typing in the terminal, or answering a dialog there, ends it too). The user's
+token or a delegate's; an agent's is `403 agent_forbidden` (`mark the user away`).
 
 ### `POST /api/thread` (user only)
 `{thread: <id>, muted: true|false}` (workbench 2.6.3): mutes one of the state's `threads` →
@@ -1193,6 +1282,10 @@ A **message** (`messages`, `replies`, `message`):
   repository's, else the listening one's) changed: a setting (`POST /api/driver`), or what its host
   reports running. Never on the first event (`GET /api/driver` and the state's `listener` say it),
   and to an agent's token too.
+- `event: usage`, `data: <GET /api/usage's answer>` and `event: activity`, `data: <GET
+  /api/activity's answer>` (2026-12-05), for the same conversation as `event: driver`: each time it
+  changes (its host's report after a turn; its state line), never on the first event, to an agent's
+  token too. Activity says `state: "idle"`, `line: ""` at a turn's end.
 - `: ping` (a comment) after 15 s with nothing to send.
 
 A patch comes when the thread, the listener or the driver's state changes, and when an open task's
@@ -1223,4 +1316,7 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   /api/install` (#1707); `GET /api/thread/state` and a send's `attach`, `say` and `thread_state`
   (#1748); `POST /api/interrupt` and `wb chat interrupt` (2026-12-05: stop a conversation's running
   turn; an older Workbench answers `404 not_found`, or an agent's token `403 agent_forbidden`); `GET`
-  and `POST /api/driver`, the stream's `event: driver` and `effort` on a `driver` (2026-12-05).
+  and `POST /api/driver`, the stream's `event: driver` and `effort` on a `driver` (2026-12-05);
+  `POST /api/compact`, `GET /api/usage`, `GET /api/activity`, `GET` and `POST /api/mode`, the
+  stream's `event: usage` and `event: activity`, and `POST /api/active {away}` (2026-12-05: an older
+  Workbench answers `404 not_found`, or an agent's token `403 agent_forbidden`).

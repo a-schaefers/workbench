@@ -2071,6 +2071,13 @@ const mem = {
   listening: false, // this session wrote the listener claim at its last look (listen): the claim carries `driver`
   ranSaid: '', // the roster report last made (`<thread>|<what ran>`): made once a change (reportRan)
   ranOff: false, // wb has no `chat thread --model`: not asked again this load
+  usage: null as HostUsage | null, // the session's usage as session.measure last said it (a conversation's controls, 2026-12-05)
+  mode: '', // the permission mode the main loop's classic hooks last named ('' none seen yet)
+  hostSaid: '', // the roster report of usage and mode last made (`<thread>|<usage>|<mode>`): once a change (reportHost)
+  hostOff: false, // wb has no `chat thread --usage`: not asked again this load
+  controlSeen: new Set<string>(), // chat/control.json requests this load acted on: each once
+  compactDue: null as { instructions: string } | null, // a compaction asked for mid-turn: run once the turn is over
+  compacting: false, // that compaction under way
   turnModel: { turn: '', model: '' }, // the model the engine named on that turn's first step: a later one naming another is its fallback (driverStep)
   stepAt: 0, // when that turn's latest main-loop step began, else its start (ms; 0 unknown: a reload, none unseen): a message given after it never reached the model (owedStopped)
   interruptSeen: new Set<string>(), // wb chat interrupt requests this load acted on: each once
@@ -2800,6 +2807,8 @@ async function poll($: any) {
     await keepThread($)
     await readDriver($) // the model and effort set for this conversation (2026-12-05)
     await readInterrupt($) // the web chat's Stop, in or out of workbench mode: its target alone acts (2026-12-05)
+    await readControl($) // a compaction asked from a client (POST /api/compact, 2026-12-05)
+    if (!mem.busy && mem.compactDue && !mem.compacting) void compactNow($, mem.compactDue.instructions)
     const now = await $.clock.now()
     const list = await scan($, mem.root, now)
     const drawn = JSON.stringify(list)
@@ -2847,6 +2856,7 @@ async function poll($: any) {
     await rewake($, now, list)
     await listen($, now)
     await reportRan($)
+    await reportHost($)
     await readSwitch($)
     await readDeep($)
     await settingsTurns($, now)
@@ -3487,7 +3497,11 @@ async function listen($: any, now: number) {
     const body = JSON.stringify({ session: st.key, cwd: mem.cwd, pid: mem.eventsPid,
       ...(mem.eventsStart ? { start: mem.eventsStart } : {}), ...(mem.machine ? { machine: mem.machine } : {}),
       ...(mem.claudePid ? { parent: mem.claudePid } : {}), busy: mem.busy, ...(waiting ? { waiting } : {}),
-      ...(mem.driverRan ? { driver: mem.driverRan } : {}) }) // what the last step ran on (driverRan, 2026-12-05)
+      ...(mem.driverRan ? { driver: mem.driverRan } : {}), // what the last step ran on (driverRan, 2026-12-05)
+      // a conversation's controls (2026-12-05): its usage and permission mode (reportHost's), and
+      // since when it is busy or idle (GET /api/activity's `since`, seconds)
+      ...(mem.usage ? { usage: mem.usage } : {}), ...(mem.mode ? { mode: mem.mode } : {}),
+      ...(activeSince() ? { since: activeSince() } : {}) })
     if (body !== mem.listenerBody || theirs || claim.session !== st.key) { // only on change: a write is an event
       mem.listenerBody = body
       await $.fs.write(`${dir}/listener.json`, body)
@@ -3903,6 +3917,106 @@ async function reportRan($: any) {
     ...(ran.set_ts !== undefined ? ['--set-ts', String(ran.set_ts)] : []), '--thread', mem.thread,
     '--session', mem.threadKey.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
   if (!r.ok && RAN_UNKNOWN.test(r.out)) mem.ranOff = true
+}
+
+// A conversation's controls (2026-12-05): GET /api/usage and /api/mode answer from what this
+// session reports, and POST /api/compact asks it to compact. The usage is session.measure's (the
+// status line's figures, pushed after each main-thread turn: the context's tokens and window, each
+// rate-limit window under the engine's own name, `five_hour`, `seven_day`, a gateway's
+// `spend_limit`; none off a subscription); the mode, the `permission_mode` the main loop's classic
+// hooks carry, at each prompt, each turn's end and each permission dialog (Claude Code raises no
+// event for Shift+Tab: a switch while idle shows at the next prompt). The listening session says
+// both in its claim (listen); another, with a thread on the roster, through `wb chat thread --usage
+// J --mode M` once each change. A mod can't set the permission mode: wb answers POST /api/mode for
+// Claude Code itself (409 not_settable), and a request reaching here anyway is refused.
+export type HostUsage = { context: { used: number; limit: number; percent: number } | null
+  limits: { kind: string; percent: number; resets_at: string | null }[] | null }
+export function usageOf(e: { context?: { tokens?: number; window?: number; percent?: number }
+  rateLimits?: readonly { kind: string; percentUsed: number; resetsAt?: string }[] }): HostUsage {
+  const c = e?.context
+  const window = Number(c?.window) || 0, used = Math.max(0, Math.round(Number(c?.tokens) || 0))
+  const context = window > 0 ? { used, limit: window, percent: Math.round(c?.percent ?? 100 * used / window) } : null
+  const rows = (Array.isArray(e?.rateLimits) ? e.rateLimits : []).filter(r => r && typeof r.kind === 'string' && r.kind && Number.isFinite(r.percentUsed))
+  return { context, limits: rows.length ? rows.map(r => ({ kind: r.kind, percent: r.percentUsed, resets_at: r.resetsAt ?? null })) : null }
+}
+// since when the main loop is busy or idle (ms; 0 unknown: a reload, no turn heard), in seconds
+const activeSince = (): number => {
+  const ms = mem.busy ? mem.turnStartedAt : mem.turnEndedAt
+  return Number.isFinite(ms) && ms > 0 ? Math.round(ms) / 1000 : 0
+}
+// the mode a main-loop classic hook names (a subagent's hooks carry `agent_id`: its own run)
+function noteMode($: any, e: { permission_mode?: unknown; agent_id?: unknown }) {
+  const m = e?.permission_mode
+  if (typeof m !== 'string' || !m || e.agent_id || m === mem.mode) return
+  mem.mode = m
+  void reportHost($)
+}
+async function reportHost($: any) {
+  if (mem.hostOff || mem.listening || !mem.thread || !mem.claudePid || (!mem.usage && !mem.mode)) return
+  const usage = mem.usage ? JSON.stringify(mem.usage) : ''
+  const key = `${mem.thread}|${usage}|${mem.mode}`
+  if (key === mem.hostSaid) return
+  mem.hostSaid = key
+  const r = await runWb($, ['chat', 'thread', ...(usage ? ['--usage', usage] : []), ...(mem.mode ? ['--mode', mem.mode] : []),
+    '--thread', mem.thread, '--session', mem.threadKey.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
+  if (!r.ok && RAN_UNKNOWN.test(r.out)) mem.hostOff = true
+}
+// chat/control.json (`{requests: [{id, kind, ts, thread, session, pid, by, instructions?}]}`), read
+// as interrupt.json is (its target alone acts: the thread, else the listener key; `pid` this Claude
+// Code's; each id once; none older than CONTROL_STALE_S). A compaction while idle: `nothing` with no
+// context yet, else `now` and `$.session.compact`; mid-turn `next_turn`, run once the turn is over
+// (compactDue, the poll's), as the engine compacts only between turns. wb waits 5 s on `wb chat
+// control <id> <verdict>`.
+type ControlRequest = { id: string; kind: string; ts: number; thread: string | null; session: string | null; pid: number | null; instructions?: string }
+const CONTROL_STALE_S = 30
+async function readControl($: any) {
+  const got = await readJson<{ requests: Partial<ControlRequest>[] }>($, `${mem.root}/chat/control.json`)
+  const reqs = Array.isArray(got.requests) ? got.requests : []
+  if (!reqs.length) return
+  const now = (await $.clock.now()) / 1000
+  const key = (await read($, chat)).key
+  for (const req of reqs) {
+    const id = req && typeof req.id === 'string' ? req.id : ''
+    if (!id || mem.controlSeen.has(id)) continue
+    if (!(now - Number(req.ts) <= CONTROL_STALE_S)) continue
+    if (req.pid != null && Number(req.pid) !== mem.claudePid) continue
+    const target = typeof req.thread === 'string' && req.thread
+      ? req.thread === mem.thread
+      : typeof req.session === 'string' && !!req.session && req.session === key
+    if (!target) continue
+    mem.controlSeen.add(id)
+    if (mem.controlSeen.size > 200) mem.controlSeen.delete(mem.controlSeen.values().next().value!)
+    if (req.kind === 'compact') void compactFor($, id, typeof req.instructions === 'string' ? req.instructions : '')
+    else void answerControl($, id, 'refused', "Claude Code's permission mode can't be changed from here: press Shift+Tab in its terminal")
+  }
+}
+async function answerControl($: any, id: string, verdict: string, why = '') {
+  const { ok, out, aborted } = await runWb($, ['chat', 'control', id, verdict, ...(why ? ['--why', why] : [])], 15_000)
+  if (!ok && !aborted) warnOnce($, 'chat-control', `wb chat control failed: ${brief(out)}`)
+}
+async function compactFor($: any, id: string, instructions: string) {
+  if (mem.busy || mem.compacting) {
+    mem.compactDue = { instructions }
+    return answerControl($, id, 'next_turn')
+  }
+  const used = (await $.session.usage().catch(() => undefined))?.context?.tokens
+  if (!(Number(used) > 0)) return answerControl($, id, 'nothing')
+  await answerControl($, id, 'now')
+  await compactNow($, instructions)
+}
+// One compaction, the person's /compact's call: a turn begun meanwhile rejects it, and it waits
+// for that turn's end; any other refusal (a hook's veto, nothing to compact) is the engine's own
+// line, never retried: retrying it would call compact at every poll
+async function compactNow($: any, instructions: string) {
+  mem.compactDue = null
+  mem.compacting = true
+  try {
+    await $.session.compact(instructions ? { instructions } : {})
+  } catch {
+    if (mem.busy) mem.compactDue = { instructions }
+  } finally {
+    mem.compacting = false
+  }
 }
 
 // The stopped turn's debts its model never read (given after its last step began, no answer
@@ -4642,6 +4756,7 @@ export const register: Register = (on, options) => {
   // user's Settings let the web answer, gets a card on the page too and waits for its answer, the
   // terminal's dialog live meanwhile: the first answer wins (webAnswer, #1712)
   on('classic.PermissionRequest', async ($, e, next) => {
+    noteMode($, e as any)
     const r = await next(e)
     if (r.decision) return r
     const kind = DIALOG_KIND[e.tool_name] ?? 'permission'
@@ -4790,6 +4905,15 @@ export const register: Register = (on, options) => {
   // Whoever compacts the main conversation, the summary keeps the delegation state: in a session
   // that delegated in this load, with a task of its own open. Any session's compaction got it
   // (the 2026-11-16 audit).
+  // a conversation's controls (2026-12-05): the usage and permission mode it reports (reportHost)
+  on('session.measure', async ($, e, next) => {
+    mem.usage = usageOf(e)
+    void reportHost($)
+    return next(e)
+  })
+  on('classic.UserPromptSubmit', async ($, e, next) => { noteMode($, e as any); return next(e) })
+  on('classic.Stop', async ($, e, next) => { noteMode($, e as any); return next(e) })
+
   on('session.compact', async ($, e, next) => {
     if (!e.agentId) mem.skillTurn = false // the blocks computed after it say everything again
     if (e.agentId || !mem.open.size || e.instructions?.includes(KEEP_ON_COMPACT)) return next(e)

@@ -193,7 +193,11 @@ AGENT_MAY = {("GET", "/api/health"), ("GET", "/api/wait"), ("GET", "/api/state")
              ("POST", "/api/a2a"),  # A2A (#1724): each method checked again as the route it maps to
              ("POST", "/api/interrupt"),  # a client's cancel (2026-12-05): only what it may send to
              # the model and effort a conversation runs on (2026-12-05): the same reach as the cancel's
-             ("GET", "/api/driver"), ("POST", "/api/driver")}
+             ("GET", "/api/driver"), ("POST", "/api/driver"),
+             # a conversation's controls (2026-12-05), its own only, as the cancel's: its context made
+             # room in, its usage, what it is doing, its permission mode (a switch: mode_set's rule)
+             ("POST", "/api/compact"), ("GET", "/api/usage"), ("GET", "/api/activity"),
+             ("GET", "/api/mode"), ("POST", "/api/mode")}
 # Only the wording of a refusal, kept from the deny-lists for the paths they named ("agent tokens
 # can't <this>"); any other path is "agent tokens can't use <path>". AGENT_MAY alone decides.
 AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user away",
@@ -1531,6 +1535,7 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
     whose = list(dict.fromkeys(["user"] * bool(to and "user" in to) + [
         "user" if rows[i].get("from") == "user" else str(rows[i].get("from")) for i in ids]))
     return send(text, "claude", re=ids, to=whose, **extra)
+
 
 
 def waiting_on_user() -> bool:
@@ -3157,11 +3162,17 @@ def hold(session: str, pid: int, busy: bool = False, cwd: str | None = None,
         if cur and not (cur.get("tool") == "opencode" and cur.get("pid") == pid
                         and cur.get("machine") in (None, store.machine())):
             return False, cur
+        # since when it has been busy or idle (2026-12-05: GET /api/activity's `since`): kept from
+        # the claim while the same server's session stays as it was, else now
+        was = store.read_json(chat_dir() / "listener.json", None) or {}
+        same = isinstance(was, dict) and was.get("pid") == pid and was.get("session") == session \
+            and bool(was.get("busy")) == bool(busy) and isinstance(was.get("since"), (int, float))
         body = {"session": session, "tool": "opencode", "driver": "opencode", "cwd": cwd or os.getcwd(), "pid": pid,
                 "start": _started(pid), "machine": store.machine(), "busy": bool(busy),
+                "since": was["since"] if same else round(store.now(), 3),
                 **({"waiting": {k: waiting[k] for k in ("kind", "tool", "since", "what") if k in waiting}}
                    if waiting else {})}
-        if store.read_json(chat_dir() / "listener.json", None) != body:
+        if was != body:
             store.write_json(chat_dir() / "listener.json", body)
         return True, body
 
@@ -4918,6 +4929,321 @@ def listening_driver(lst: dict) -> dict:
     return {"tool": d["tool"], **{k: v[k] for k in ("model", "effort") if v[k]}}
 
 
+# ---- a conversation's controls (2026-12-05): compact, usage, activity, permission mode ----
+# A client that drives a conversation from elsewhere (the Emacs commander, a script, another agent)
+# could stop it (interrupt) and set its model (driver), but not make room in its context, read how
+# full that context and the account's rate limits are, follow what it is doing, or read and switch
+# its permission mode: each only at its terminal (/compact, the status line, Shift+Tab, Tab). Routed
+# as the interrupt's (interrupt_target: the same reach, 403s and 404 `no_thread`), and answered from
+# what the hosts report, never a key pressed:
+# - usage and mode: the host's report. The listening Claude Code mod writes them in its claim
+#   (`usage`, `mode`: session.measure's figures, the permission mode its hooks see); any other
+#   conversation's host, and OpenCode's, through `wb chat thread --usage J --mode M --modes L`
+#   (HOSTS_FILE, written only on a change). A GET never waits on a host.
+# - activity: what the page's state line says (driver_state) for the listening conversation, with
+#   `since` from its claim; for another, its dialog's open notice (waiting) or wb's turn in it
+#   (working), else idle with an empty line.
+# - compact and mode changes: a request in CONTROL_FILE, as an interrupt's, which the host acts on
+#   natively (the mod's `$.session.compact` between turns; OpenCode's `session.compact` queued
+#   behind a running turn, `session.switchAgent`) and answers with `wb chat control <id> <verdict>`;
+#   the asker waits up to CONTROL_WAIT. No answer is 409 `no_answer`, the request withdrawn: a host
+#   from before them, or none. A conversation wb runs headless has no host to ask: 409 `not_here`.
+HOSTS_FILE = "hosts.json"      # {threads: {<tid>: {usage?, mode?, modes?, ts}}, sessions: {<key>: …}}
+CONTROL_FILE = "control.json"  # {requests: [{id, kind, ts, thread, session, pid, by, instructions?, mode?}]}
+CONTROLS = "controls.jsonl"    # the hosts' answers: {id, verdict, ts, why?}
+CONTROL_FOR = 30               # seconds a request is live for a host to take
+CONTROL_WAIT = 5.0             # seconds the asker waits for the host's answer
+CONTROL_KEEP = 20              # requests kept at once
+CONTROL_VERDICTS = {"compact": ("now", "next_turn", "nothing", "refused"), "mode": ("switched", "refused")}
+INSTRUCTIONS_MAX = 2000        # characters of what a compaction's summary must keep
+MODE_MAX = 64                  # characters of a mode's name
+# Claude Code's permission modes as its hooks name them (`permission_mode`); one it reports beyond
+# these (auto, dontAsk) is listed too
+CLAUDE_MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
+# OpenCode's own agents an agent token may switch a conversation to: the default and the read-only
+# one; any other (a user's own may allow everything) needs a user token (the owner, 2026-12-05)
+AGENT_MODES = ("build", "plan")
+NOT_SETTABLE = "Claude Code's permission mode can't be changed from here: press Shift+Tab in its terminal"
+NOT_HERE = "wb runs this conversation headless: no terminal hosts it to {what}"
+MODE_SAID = "Mode: {mode}, from the next prompt (by {by})"
+LIMITS_MAX = 10                # rate-limit windows a report may carry
+
+
+def _num(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else None
+
+
+def usage_of(u) -> dict | None:
+    """A host's usage report as the API serves it, `{context: {used, limit, percent}|null,
+    limits: [{kind, percent, resets_at|null}]|null}`, each part checked; None for no report."""
+    if not isinstance(u, dict):
+        return None
+    c, ctx = u.get("context"), None
+    if isinstance(c, dict) and (limit := _num(c.get("limit"))) and limit > 0:
+        used = max(0, int(_num(c.get("used")) or 0))
+        pct = _num(c.get("percent"))
+        pct = round(100 * used / limit) if pct is None else pct
+        ctx = {"used": used, "limit": int(limit), "percent": max(0, min(100, round(pct)))}
+    lim = u.get("limits")
+    limits = [{"kind": x["kind"][:40], "percent": round(_num(x.get("percent")) or 0.0, 1),
+               "resets_at": x["resets_at"][:40] if isinstance(x.get("resets_at"), str) and x["resets_at"] else None}
+              for x in lim if isinstance(x, dict) and isinstance(x.get("kind"), str) and x["kind"]
+              and _num(x.get("percent")) is not None][:LIMITS_MAX] if isinstance(lim, list) else None
+    return {"context": ctx, "limits": limits}
+
+
+def host_report(tid: str | None, key: str | None, **fields) -> dict:
+    """A host's report of its conversation (`wb chat thread --usage J --mode M --modes L`):
+    ``fields`` (`usage`, `mode`, `modes`; None: not said) merged into HOSTS_FILE's row for thread
+    ``tid``, else listener key ``key``, under hosts.lock, written only on a change (every write wakes
+    the streams). The row after it. ValueError for a field of another shape."""
+    if not (tid or key):
+        raise ValueError("a thread or a session")
+    row: dict = {}
+    if fields.get("usage") is not None:
+        if (u := usage_of(fields["usage"])) is None:
+            raise ValueError("usage is {context: {used, limit, percent?}|null, limits: [{kind, percent, resets_at?}]|null}")
+        row["usage"] = u
+    if fields.get("mode") is not None:
+        if not (isinstance(fields["mode"], str) and 0 < len(fields["mode"]) <= MODE_MAX and fields["mode"].isprintable()):
+            raise ValueError(f"a mode is a name of up to {MODE_MAX} printable characters")
+        row["mode"] = fields["mode"]
+    if fields.get("modes") is not None:
+        modes = fields["modes"]
+        if not (isinstance(modes, list) and all(isinstance(m, str) and 0 < len(m) <= MODE_MAX for m in modes)):
+            raise ValueError("modes is a list of names")
+        row["modes"] = list(dict.fromkeys(modes))[:50]
+    bucket, k = ("threads", tid) if tid else ("sessions", key)
+    with store.locked(chat_dir() / "hosts.lock"):
+        doc = hosts_doc()
+        was = doc[bucket].get(k) or {}
+        new = {**{f: v for f, v in was.items() if f != "ts"}, **row}
+        if new != {f: v for f, v in was.items() if f != "ts"}:
+            doc[bucket][k] = {**new, "ts": store.now()}
+            store.write_json(chat_dir() / HOSTS_FILE, doc)
+        return doc[bucket].get(k) or {}
+
+
+def hosts_doc() -> dict:
+    """HOSTS_FILE as `{threads: {…}, sessions: {…}}`, every row a dict; empty ones for none."""
+    got = store.read_json(chat_dir() / HOSTS_FILE, None)
+    got = got if isinstance(got, dict) else {}
+    return {k: {i: r for i, r in got[k].items() if isinstance(i, str) and isinstance(r, dict)}
+            if isinstance(got.get(k), dict) else {} for k in ("threads", "sessions")}
+
+
+def _is_listener(target: dict, lst: dict | None) -> bool:
+    """Whether interrupt_target's ``target`` is the listening conversation."""
+    if not lst:
+        return False
+    if not target.get("thread"):
+        return bool(target.get("session"))
+    t = thread_record(target["thread"])
+    return t is not None and _listens_in(t, lst)
+
+
+def host_row(target: dict, lst: dict | None = None) -> dict:
+    """What ``target``'s host last reported, `{usage?, mode?, modes?}`: HOSTS_FILE's row, with the
+    listener claim's fields over it for the listening conversation (the mod writes them there)."""
+    lst = listener() if lst is None else lst
+    doc = hosts_doc()
+    tid, key = target.get("thread"), target.get("session")
+    row = dict(doc["threads"].get(tid) or {}) if tid else dict(doc["sessions"].get(key) or {}) if key else {}
+    if not row and tid and lst and _is_listener(target, lst):
+        row = dict(doc["sessions"].get(lst.get("session")) or {})  # reported before its thread was known
+    if _is_listener(target, lst):
+        row.update({f: lst[f] for f in ("usage", "mode", "modes") if f in lst})
+    return row
+
+
+def _headless_here(target: dict, lst: dict | None = None) -> bool:
+    """Whether wb runs ``target`` headless now, with no host of its own to ask."""
+    tid = target.get("thread")
+    t = thread_record(tid) if tid else None
+    if t is None or _is_listener(target, lst):
+        return False
+    from . import headless
+    return dispatched(t) or headless.running(tid)
+
+
+def usage_view(target: dict, lst: dict | None = None) -> dict:
+    """GET /api/usage's answer for ``target``: `{thread, context, limits}` (usage_of; nulls with
+    no report)."""
+    u = usage_of(host_row(target, lst).get("usage")) or {"context": None, "limits": None}
+    return {"thread": target.get("thread"), **u}
+
+
+def activity_view(target: dict, lst: dict | None = None) -> dict:
+    """GET /api/activity's answer for ``target``: `{thread, state: idle|working|waiting, line,
+    tool, what, since}`, in the page's state line's words (driver_state; `line` "" while idle). The
+    listening conversation's from its claim (`busy`, `waiting`, `since`); another's from its dialog's
+    open notice (waiting) or a turn wb runs in it (working)."""
+    lst = listener() if lst is None else lst
+    tid = target.get("thread")
+    out = {"thread": tid, "state": "idle", "line": "", "tool": None, "what": None, "since": None}
+    if _is_listener(target, lst):
+        st = driver_state(lst, rows=[])
+        w = st.get("waiting") or {}
+        since = w.get("since") if st["state"] == "waiting" else _num(lst.get("since"))
+        if st["state"] not in ("working", "waiting"):
+            return {**out, "since": since}
+        return {**out, "state": st["state"], "line": st["line"], "tool": w.get("tool") or None,
+                "what": w.get("what") or None, "since": since}
+    t = thread_record(tid) if tid else None
+    if t is None:
+        return out
+    from . import headless
+    driver = story.driver_of(t["driver"])
+    now = store.now()
+    notice = next((r for r in reversed(thread(100, keep=lambda r: r.get("from") == "notice" and r.get("thread") == tid))
+                   if now - (r.get("ts") or 0) < ASK_STALE and r.get("kind") in WAIT_KINDS), None)
+    if notice:
+        tool = str(notice.get("tool") or "").removeprefix("mcp:") or "a tool"
+        what = story.text(f"wait.{notice['kind']}", driver, tool=tool)
+        return {**out, "state": "waiting", "line": story.text("state.waiting", driver, what=what),
+                "tool": notice.get("tool") or None, "what": notice.get("what") or None, "since": _num(notice.get("ts"))}
+    if (began := headless.turn_began(tid)) is not None or headless.running(tid):
+        where = _tilde(_where(t)) or "its directory"
+        return {**out, "state": "working", "line": story.text("state.working", driver, where=where), "since": began}
+    ends = [float(r["end"]) for r in headless.turns(tid) if _num(r.get("end")) is not None]
+    return {**out, "since": max(ends) if ends else None}
+
+
+def mode_view(target: dict, lst: dict | None = None) -> dict:
+    """GET /api/mode's answer for ``target``: `{thread, mode, modes, settable}`. Claude Code's mode
+    as its hooks name it, never settable from here; OpenCode's, the session's primary agent, among
+    the primary agents its plugin listed (never wb's own task agents), settable once it reported
+    them. A headless conversation wb runs: none."""
+    lst = listener() if lst is None else lst
+    out = {"thread": target.get("thread"), "mode": None, "modes": [], "settable": False}
+    if _headless_here(target, lst):
+        return out
+    row = host_row(target, lst)
+    mode = row.get("mode") if isinstance(row.get("mode"), str) and row["mode"] else None
+    if driver_tool(target, lst) == "claude":
+        return {**out, "mode": mode, "modes": [*CLAUDE_MODES, *([mode] if mode and mode not in CLAUDE_MODES else [])]}
+    modes = [m for m in row.get("modes") or [] if isinstance(m, str) and m and not m.startswith("wb-")]
+    return {**out, "mode": mode, "modes": modes or ([mode] if mode else []), "settable": bool(modes)}
+
+
+def _controls(edit=None) -> list[dict]:
+    """The live control requests (CONTROL_FILE), under CONTROL_FOR old; ``edit`` (a function of
+    that list returning the new one) rewrites them under control.lock."""
+    path = chat_dir() / CONTROL_FILE
+    with store.locked(chat_dir() / "control.lock"):
+        got = store.read_json(path, None)
+        now = store.now()
+        reqs = [r for r in (got.get("requests") if isinstance(got, dict) else None) or []
+                if isinstance(r, dict) and isinstance(r.get("id"), str) and now - float(r.get("ts") or 0) <= CONTROL_FOR]
+        if edit is not None:
+            reqs = edit(reqs)[-CONTROL_KEEP:]
+            store.write_json(path, {"requests": reqs})
+        return reqs
+
+
+def control_answer(rid: str) -> dict | None:
+    """The host's answer to control request ``rid`` (its first), else None."""
+    return next((r for r in store.read_jsonl_tail(chat_dir() / CONTROLS, 1 << 16)
+                 if isinstance(r, dict) and r.get("id") == rid), None)
+
+
+def control_ask(target: dict, kind: str, by: str = "user", wait: float | None = None, **extra) -> dict | None:
+    """Ask ``target``'s host for ``kind`` (`compact`, `mode`) through CONTROL_FILE, as an interrupt
+    is asked (the same `pid`: its hosting process alone acts), waiting up to ``wait`` seconds
+    (CONTROL_WAIT) for its answer, `{id, verdict, why?}`; None when none came. The request leaves
+    the file either way."""
+    tid, session = target.get("thread"), target.get("session")
+    t = thread_record(tid) if tid else None
+    lst = listener() or {}
+    pid = (t or {}).get("pid") if tid else (lst.get("pid") if lst.get("tool") == "opencode" else lst.get("parent"))
+    rid = secrets.token_hex(8)
+    req = {"id": rid, "kind": kind, "ts": store.now(), "thread": tid, "session": None if tid else session,
+           "pid": pid if isinstance(pid, int) else None, "by": str(by)[:80], **extra}
+    _controls(lambda reqs: [*reqs, req])
+    deadline = time.monotonic() + max(0.0, CONTROL_WAIT if wait is None else wait)
+    try:
+        while True:
+            got = control_answer(rid)
+            if got or time.monotonic() >= deadline:
+                return got
+            time.sleep(0.05)
+    finally:
+        _controls(lambda reqs: [r for r in reqs if r["id"] != rid])
+
+
+def control_answered(rid: str, verdict: str, why: str | None = None) -> dict:
+    """A host's `wb chat control <id> <verdict> [--why TEXT]`: its answer recorded once.
+    ValueError for a malformed id, an id no live request has, or a verdict its kind doesn't take."""
+    if not (isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{16}", rid)):
+        raise ValueError("an answer is <id> <verdict>")
+    req = next((r for r in _controls() if r["id"] == rid), None)
+    if req is None:
+        raise ValueError(f"{rid} is no request asked now")
+    takes = CONTROL_VERDICTS.get(str(req.get("kind")), ())
+    if verdict not in takes:
+        raise ValueError(f"a {req.get('kind')} answer is {'|'.join(takes)}")
+    return control_answer(rid) or store.append_jsonl(chat_dir() / CONTROLS, {
+        "id": rid, "verdict": verdict, "ts": store.now(), **({"why": why[:300]} if why else {})})
+
+
+def _no_answer(what: str) -> RouteRefused:
+    return RouteRefused(409, f"no host answered in {CONTROL_WAIT:g} seconds: the conversation's host may predate "
+                             f"{what} from here, or be gone", "no_answer")
+
+
+def compact(target: dict, instructions: str | None = None, by: str = "user") -> dict:
+    """POST /api/compact for ``target``: `{thread, compacted, applies}` from its host's answer:
+    `now` (compacting), `next_turn` (mid-turn: at its end), `nothing` (nothing to compact,
+    `compacted: false`). RouteRefused 409 `not_here` (headless), `refused` (the host's why),
+    `no_answer`."""
+    if _headless_here(target):
+        raise RouteRefused(409, NOT_HERE.format(what="compact it from here: it compacts by itself when its context "
+                                                     "fills"), "not_here")
+    got = control_ask(target, "compact", by, **({"instructions": instructions} if instructions else {}))
+    if not got:
+        raise _no_answer("compacting")
+    if got["verdict"] == "refused":
+        raise RouteRefused(409, f"its host refused: {got.get('why') or 'no reason given'}", "refused")
+    return {"thread": target.get("thread"), "compacted": got["verdict"] != "nothing",
+            "applies": "next_turn" if got["verdict"] == "next_turn" else "now"}
+
+
+def mode_set(target: dict, mode, agent: bool = False, by: str = "user") -> dict:
+    """POST /api/mode for ``target``: switched by its host from the next prompt, `{thread, mode,
+    applies: "next_turn"}`, an `auto` row in the conversation saying so. RouteRefused 409
+    `not_settable` (Claude Code, or a host that listed no modes), `not_here` (headless), 400
+    `bad_mode` (not one of its modes), 403 `user_only` (an agent token, beyond AGENT_MODES), 409
+    `refused` or `no_answer`."""
+    lst = listener()
+    if _headless_here(target, lst):
+        raise RouteRefused(409, NOT_HERE.format(what="switch its mode"), "not_here")
+    if driver_tool(target, lst) == "claude":
+        raise RouteRefused(409, NOT_SETTABLE, "not_settable")
+    view = mode_view(target, lst)
+    if not view["settable"]:
+        raise RouteRefused(409, "this conversation's host can't switch its mode from here (its plugin listed no "
+                                "modes: update it with wb setup --opencode)", "not_settable")
+    if not (isinstance(mode, str) and mode in view["modes"]):
+        modes = view["modes"]
+        said = ", ".join(modes[:-1]) + " or " + modes[-1] if len(modes) > 1 else modes[0]
+        raise RouteRefused(400, f"{str(mode)[:MODE_MAX]} is no mode here: {said}", "bad_mode")
+    if agent and mode not in AGENT_MODES:
+        raise RouteRefused(403, f"an agent token switches only to {' or '.join(AGENT_MODES)}: {mode} needs a user token",
+                           "user_only")
+    got = control_ask(target, "mode", by, mode=mode)
+    if not got:
+        raise _no_answer("switching modes")
+    if got["verdict"] == "refused":
+        raise RouteRefused(409, f"its host refused: {got.get('why') or 'no reason given'}", "refused")
+    # a note, as a driver change's: `note` keeps it from answering a message a turn owes (that one's review)
+    with contextlib.suppress(ValueError, OSError):
+        tid = target.get("thread")
+        row = send(MODE_SAID.format(mode=mode, by=driver_said_by(str(by))), "claude", auto=True, note="mode",
+                   to=["user"], claude_pid=None, driver=None, **({"thread": tid} if tid else {}))
+        mark_seen([row["id"]], "mode")
+    return {"thread": target.get("thread"), "mode": mode, "applies": "next_turn"}
+
+
 def route_view(msg: dict) -> dict:
     """What a send's answer says of where message ``msg`` went (#1709): `{thread, routed,
     resume, created?}`, from its row (a retry's answer is its first send's): the conversation it carries,
@@ -5915,6 +6241,11 @@ ROUTE_SAYS = {  # the Connect page's words for each route: plain, no issue numbe
     "POST /api/interrupt": "stop the turn a conversation is running",
     "GET /api/driver": "the model and effort a conversation's next turn runs on, and the choices",
     "POST /api/driver": "set the model or effort its next turn runs on",
+    "POST /api/compact": "make room in a conversation's context: its host compacts it",
+    "GET /api/usage": "how full a conversation's context is, and the account's rate limits",
+    "GET /api/activity": "what a conversation is doing now: idle, working, or waiting for an answer",
+    "GET /api/mode": "a conversation's permission mode, and the ones it can switch to",
+    "POST /api/mode": "switch a conversation's permission mode, from its next prompt",
     "POST /api/ask": "answer an OpenCode prompt: allow once, reject, or answer a question",
     "GET /api/thread/new": "what New chat offers: the projects and the orchestrator agents",
     "POST /api/thread/new": "start a conversation with no terminal in a project, with its first message",
@@ -6037,8 +6368,15 @@ def connect_blocks(url: str, mcp: str, skill: str) -> dict:
                         f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
                         f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\", \\"effort\\": \\"high\\"}}" '
                         f'{url}/api/v1/driver'),
+        # a conversation's controls (2026-12-05): its usage, what it is doing and its mode, then a
+        # compaction, each for the conversation in this directory's project
+        "controls_curl": "\n".join(
+            [f'curl -sS -G -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" --data-urlencode "repo=$PWD" '
+             f'{url}/api/v1/{what}' for what in ("usage", "activity", "mode")]
+            + [f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
+               f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\"}}" {url}/api/v1/compact']),
         # A2A (#1724): the card needs no token; a call is JSON-RPC with the bearer, as the API's
-        "a2a_card": f"curl -sS {url}{A2A_CARD}",
+        "a2a_card":f"curl -sS {url}{A2A_CARD}",
         "a2a_send": (f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
                      f'-H "Content-Type: application/json" -H "A2A-Version: 1.0" '
                      f'-d \'{{"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {{"message": '
@@ -6358,7 +6696,10 @@ ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", 
                "cid_reused",  # New chat's cid sent again with another request (#1796)
                "too_late",  # an answer to a headless turn's ask after it closed unanswered (#1710)
                "too_long",  # Allow once from the web on a card too long to show in full (#1813)
-               "bad_model", "bad_effort", "no_effort")  # POST /api/driver's (2026-12-05)
+               "bad_model", "bad_effort", "no_effort",  # POST /api/driver's (2026-12-05)
+               # a conversation's controls (2026-12-05): headless, no host's answer, its refusal, a
+               # mode it can't take or an agent token can't pick, compact's instructions too long
+               "not_here", "no_answer", "refused", "not_settable", "bad_mode", "user_only", "bad_instructions")
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
 # and a test checks it both ways and that each is a branch of its do_<method>; a route ending in
@@ -6367,11 +6708,11 @@ API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#11
 ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api/upload/", "/api/file/",
                   "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
                   "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new", "/api/install",
-                  "/api/driver"),
+                  "/api/driver", "/api/usage", "/api/activity", "/api/mode"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
                    "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask", "/api/a2a",
-                   "/api/interrupt", "/api/driver")}
+                   "/api/interrupt", "/api/driver", "/api/compact", "/api/mode")}
 
 
 def routed(method: str, path: str) -> bool:
@@ -7043,6 +7384,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._stream()
         if path == "/api/driver":  # the model and effort a conversation's next turn runs on (2026-12-05)
             return self._driver_get()
+        if path in ("/api/usage", "/api/activity", "/api/mode"):  # a conversation's controls (2026-12-05)
+            return self._control_get(path)
         if path == "/api/settings":  # the web app's Settings view: settings.py's rows (#1280)
             from . import settings as admin
             group = (parse_qs(urlsplit(self.path).query).get("group") or [""])[0]
@@ -7120,7 +7463,8 @@ class Handler(BaseHTTPRequestHandler):
             # `event: driver` (2026-12-05): the model and effort of the conversation the caller
             # reaches with nothing named, each time it changes (a setting, its host's report);
             # agents get it too. Not on the first event: GET /api/driver and the state's listener say it
-            drv = None
+            # `event: usage` and `event: activity` (2026-12-05) the same way, for the same conversation
+            ctl: dict = {}
             while True:
                 with hub.cond:
                     due = sent + (NUDGE_AFTER if nudge else PING_EVERY)
@@ -7145,10 +7489,12 @@ class Handler(BaseHTTPRequestHandler):
                     first, revs = revs is None, now_revs
                     if moved and not self.agent:
                         event = (event or "") + f"event: changed\ndata: {json.dumps({'topics': moved})}\n\n"
-                    now_drv = self._stream_driver()
-                    if not first and now_drv is not None and now_drv != drv:
-                        event = (event or "") + f"event: driver\ndata: {json.dumps(now_drv)}\n\n"
-                    drv = now_drv if now_drv is not None else drv
+                    # driver, usage, activity (2026-12-05): each only when it changed, never on the first
+                    for kind, now_v in self._stream_controls().items():
+                        if not first and now_v is not None and now_v != ctl.get(kind):
+                            event = (event or "") + f"event: {kind}\ndata: {json.dumps(now_v)}\n\n"
+                        if now_v is not None:
+                            ctl[kind] = now_v
                     if event:
                         self.wfile.write(event.encode())
                         self.wfile.flush()
@@ -7379,6 +7725,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._interrupt(body)
         if self.path == "/api/driver":  # set the model or effort a conversation's next turn runs on (2026-12-05)
             return self._driver_post(body)
+        if self.path == "/api/compact":  # make room in a conversation's context (2026-12-05)
+            return self._compact_post(body)
+        if self.path == "/api/mode":  # switch a conversation's permission mode (2026-12-05)
+            return self._mode_post(body)
         if self.path == "/api/withdraw":  # the user takes back a message no conversation has (#1704)
             mid = body.get("id")
             if set(body) != {"id"} or not (isinstance(mid, str) and 0 < len(mid) <= 64):
@@ -7391,8 +7741,14 @@ class Handler(BaseHTTPRequestHandler):
             code, out = new_chat(body, self.delegate)
             return self._json(code, {**out, "state": self._snap()} if code == 200 else out)
         if self.path == "/api/active":  # a page on screen and in use: the user is on this device (#959)
+            if set(body) == {"away"} and isinstance(body["away"], bool):
+                # a client's own word (2026-12-05): away from the terminal now, or back at it, what a
+                # web message delivered and the terminal's typing say (away.json, the mod's awayNow);
+                # the bare {} keeps its meaning, a page in use (from localhost never away: #1374)
+                (went_away("api") if body["away"] else back())
+                return self._json(200, {"away": body["away"]})
             if body:
-                return self._json(400, {"error": "active is {}"})
+                return self._json(400, {"error": "active is {} (a page in use) or {away: true|false}"})
             # the web app is the desk's admin too (Settings and Stats, from the modeline's link):
             # used there, the user at the terminal was made away, their next plan or question
             # refused into the chat (#1374, 2026-11-25)
@@ -7470,14 +7826,86 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
         return self._json(200, {"thread": target.get("thread"), "driver": view, "applies": "next_turn"})
 
-    def _stream_driver(self):
+    def _stream_driver(self, target=None):
         """The driver of the conversation this stream's caller reaches with nothing named (its one
         repository's, else the listener's), `{thread, driver}`; None when there is none."""
+        if target is None:
+            try:
+                target = self._driver_target(None, None)
+            except RouteRefused:
+                return None
+        return {"thread": target.get("thread"), "driver": driver_view(target)}
+
+    def _stream_controls(self) -> dict:
+        """The stream's per-conversation events (2026-12-05), each of the conversation its caller
+        reaches with nothing named: `driver`, `usage`, `activity`, None each when there is none.
+        The target and the listener are read once a wake for all three (the driver event's review
+        found this a hot path: every open stream pays it on every change)."""
         try:
             target = self._driver_target(None, None)
         except RouteRefused:
+            return {"driver": None, "usage": None, "activity": None}
+        lst = listener()
+        return {"driver": self._stream_driver(target), "usage": usage_view(target, lst),
+                "activity": activity_view(target, lst)}
+
+    def _control_target(self, q: dict, what: str) -> dict | None:
+        """interrupt_target for a GET's `?repo=` or `?thread=` or neither; None when refused (answered)."""
+        if set(q) - {"repo", "thread"} or any(len(v) > 1 for v in q.values()):
+            self._json(400, {"error": f"{what} is ?repo=<abs path> or ?thread=<id> or neither"})
             return None
-        return {"thread": target.get("thread"), "driver": driver_view(target)}
+        try:
+            return self._driver_target((q.get("repo") or [None])[0], (q.get("thread") or [None])[0])
+        except RouteRefused as e:
+            self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
+            return None
+
+    def _control_get(self, path: str) -> None:
+        """GET /api/usage, /api/activity, /api/mode `?repo=` or `?thread=` or neither: that
+        conversation's (usage_view, activity_view, mode_view), chosen as an interrupt's."""
+        what = path.rsplit("/", 1)[1]
+        target = self._control_target(parse_qs(urlsplit(self.path).query), what)
+        if target is None:
+            return None
+        view = {"usage": usage_view, "activity": activity_view, "mode": mode_view}[what]
+        return self._json(200, view(target))
+
+    def _control_body(self, body, what: str, fields: set, need: set = frozenset()):
+        """A control POST's body checked and its conversation chosen: (target, by), else None (answered)."""
+        if not isinstance(body, dict) or not set(body) <= {"repo", "thread"} | fields or not need <= set(body):
+            said = ", with " + " and ".join(sorted(need | fields)) if fields else ""
+            self._json(400, {"error": f"{what} is {{repo: <abs path>}} or {{thread: <id>}} or neither{said}"})
+            return None
+        by = self.agent or (f"via:{self.delegate}" if self.delegate else "user")
+        try:
+            return self._driver_target(body.get("repo"), body.get("thread")), by
+        except RouteRefused as e:
+            self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
+            return None
+
+    def _compact_post(self, body) -> None:
+        """POST /api/compact `{repo|thread, instructions?}`: compact() on that conversation."""
+        text = body.get("instructions") if isinstance(body, dict) else None
+        if text is not None and not (isinstance(text, str) and len(text) <= INSTRUCTIONS_MAX):
+            return self._json(400, {"error": f"instructions are what the summary must keep: text of up to "
+                                             f"{INSTRUCTIONS_MAX:,} characters", "code": "bad_instructions"})
+        got = self._control_body(body, "compact", {"instructions"})
+        if got is None:
+            return None
+        try:
+            return self._json(200, compact(got[0], (text or "").strip() or None, got[1]))
+        except RouteRefused as e:
+            return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
+
+    def _mode_post(self, body) -> None:
+        """POST /api/mode `{repo|thread, mode}`: mode_set() on that conversation."""
+        got = self._control_body(body, "mode", {"mode"}, {"mode"})
+        if got is None:
+            return None
+        try:
+            return self._json(200, mode_set(got[0], body["mode"], bool(self.agent), got[1]))
+        except RouteRefused as e:
+            return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
 
     def _send_once(self, body: dict, text: str, cid, key: str) -> None:
         """POST /api/send with an Idempotency-Key (#1138): the first answer's message again for a
