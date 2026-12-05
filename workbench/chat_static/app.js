@@ -2519,12 +2519,15 @@
         };
     })();
     let strays = false;
-    const keepDraft = () => {
+    // out: the files this tab just sent or removed, gone from every list. While strays, a refused
+    // move's copy in the old list too: left there, with its mark dropped or skipped on a full
+    // storage, it came back in that conversation's tray (the ninth review)
+    const keepDraft = (out = []) => {
         if (!draftKey)
             return true;
         const ok = saveFiles(draftKey, draft);
         if (ok && strays) { // this tab's picks, wherever a refused move or a rehome left them: here alone now
-            const mine = new Set(draft.filter(d => picked.has(d.id)).map(d => d.id)), lists = [];
+            const mine = new Set(draft.filter(d => picked.has(d.id)).map(d => d.id)), drop = new Set([...mine, ...out]), lists = [];
             try {
                 for (let i = 0; i < localStorage.length; i++) {
                     const k = localStorage.key(i);
@@ -2538,10 +2541,10 @@
             let all = true;
             for (const k of lists) {
                 const l = loadFiles(k), ids = l.filter(d => mine.has(d.id)).map(d => d.id);
-                if (!ids.length)
+                if (!l.some(d => drop.has(d.id)))
                     continue;
                 markLeft(k, ids);
-                all = saveFiles(k, l.filter(d => !mine.has(d.id))) && all;
+                all = saveFiles(k, l.filter(d => !drop.has(d.id))) && all;
             }
             strays = !all;
         }
@@ -2861,7 +2864,7 @@
         picked.drop([id]);
         syncDraft();
         draft = draft.filter(d => d.id !== id);
-        keepDraft();
+        keepDraft([id]);
         db.del(id);
         bytes.delete(id);
         drawTray();
@@ -3534,7 +3537,7 @@
         picked.drop(out);
         syncDraft();
         draft = draft.filter(d => !set.has(d.id));
-        keepDraft();
+        keepDraft(out);
         drawTray();
         armSend();
     }

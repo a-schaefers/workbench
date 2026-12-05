@@ -1910,11 +1910,14 @@
     }
   })()
   let strays = false
-  const keepDraft = (): boolean => {
+  // out: the files this tab just sent or removed, gone from every list. While strays, a refused
+  // move's copy in the old list too: left there, with its mark dropped or skipped on a full
+  // storage, it came back in that conversation's tray (the ninth review)
+  const keepDraft = (out: string[] = []): boolean => {
     if (!draftKey) return true
     const ok = saveFiles(draftKey, draft)
     if (ok && strays) {  // this tab's picks, wherever a refused move or a rehome left them: here alone now
-      const mine = new Set(draft.filter(d => picked.has(d.id)).map(d => d.id)), lists: string[] = []
+      const mine = new Set(draft.filter(d => picked.has(d.id)).map(d => d.id)), drop = new Set([...mine, ...out]), lists: string[] = []
       try {
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i)
@@ -1924,9 +1927,9 @@
       let all = true
       for (const k of lists) {
         const l = loadFiles(k), ids = l.filter(d => mine.has(d.id)).map(d => d.id)
-        if (!ids.length) continue
+        if (!l.some(d => drop.has(d.id))) continue
         markLeft(k, ids)
-        all = saveFiles(k, l.filter(d => !mine.has(d.id))) && all
+        all = saveFiles(k, l.filter(d => !drop.has(d.id))) && all
       }
       strays = !all
     }
@@ -2159,7 +2162,7 @@
   function unpick(id: string) {
     markGone([id]); picked.drop([id]); syncDraft()
     draft = draft.filter(d => d.id !== id)
-    keepDraft(); db.del(id); bytes.delete(id); drawTray(); armSend(); sweepSoon()
+    keepDraft([id]); db.del(id); bytes.delete(id); drawTray(); armSend(); sweepSoon()
   }
   const forgetFiles = (o?: { files?: WbFile[] } | null) => { for (const f of (o && o.files) || []) { db.del(f.id); bytes.delete(f.id) } }
 
@@ -2580,7 +2583,7 @@
     const out = [...ids, ...mine.map(d => d.id)], set = new Set(out)
     markGone(out); picked.drop(out); syncDraft()
     draft = draft.filter(d => !set.has(d.id))
-    keepDraft(); drawTray(); armSend()
+    keepDraft(out); drawTray(); armSend()
   }
 
   // ---- composer ----
