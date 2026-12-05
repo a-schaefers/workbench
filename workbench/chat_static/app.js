@@ -11,8 +11,9 @@
    - Always reconnecting. A fetch-streamed event stream (it carries the key as a header, which
      EventSource can't), a heartbeat watchdog, jittered backoff, a pause while hidden and an
      instant resync on return or when the network comes back.
-   - Never a reload. The stream's `changed` names the views whose files moved (live.py); the one
-     on screen reads its data again (liveView), and a reconnect reads it again too. */
+   - Never a reload for data. The stream's `changed` names the views whose files moved (live.py); the
+     one on screen reads its data again (liveView), and a reconnect reads it again too. New page
+     files (the server's `build`) are the one reload, by itself (reloadOnce). */
 (() => {
     'use strict';
     const K = { token: 'wb-chat-token', proof: 'wb-chat-proof', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint', grant: 'wb-chat-grant' };
@@ -1925,7 +1926,9 @@
     // ---- the connection ----
     let online = navigator.onLine, conn = null, failures = 0, retryTimer = 0, lastRx = 0, hiddenTimer = 0;
     let dials = 0; // the stream's whole states taken: each after the first is a reconnect
-    let build = ''; // the page's files when this page loaded (the server's `build`)
+    // the page's files when this page loaded: the server's `build`, served in index.html's wb-build meta,
+    // so files that changed between this page's load and its first state reload it too (2026-12-04)
+    let build = document.querySelector('meta[name="wb-build"]')?.content || '';
     const HELD = t("This browser's storage is full, so your message stays in the box until it's sent: keep this page open.");
     function banner(text, bad) {
         if (held) {
@@ -1979,7 +1982,7 @@
             skew = s.now - Date.now() / 1000;
             stamp = Math.max(stamp, s.now);
         }
-        if (s.build && build && s.build !== build && reloadOnce())
+        if (s.build && build && s.build !== build && reloadOnce('build:' + s.build))
             return; // updated: the new page
         if (s.build)
             build = s.build;
@@ -1994,7 +1997,7 @@
             if (langKept === undefined)
                 langKept = sl;
             else if (sl !== langKept) {
-                if (reloadOnce())
+                if (reloadOnce('lang:' + sl))
                     return;
                 langKept = sl;
             }
@@ -2042,22 +2045,62 @@
         return out.concat([...put.values()]);
     };
     const applyPatch = (p) => apply({ ...p, messages: merge(state.messages, p.messages) }, { quiet: !p.messages });
-    function reloadOnce() {
-        // at most once a minute, so a page whose files keep changing can't reload for ever; the draft
-        // and the outbox are in localStorage already
-        let last = 0;
+    // The page reloads itself onto a new build or language (2026-12-04, the owner: "nobody should ever
+    // have to manually hit refresh, for any reason"; `wb chat restart`, which wb update runs). Once for
+    // each (`to`, kept in sessionStorage): the page it loads is that one, so it never loops. At most once
+    // every RELOAD_GAP_MS, a sooner one waiting out the gap: dropped, as the once-a-minute limit dropped
+    // it, an update writing its files one by one left the page on the first files' build for good. And
+    // never under a form of a view being filled in (Settings' role forms), whose values live only on the
+    // page: it waits while a field of one has the focus, and EDIT_HOLD_MS after its last edit, as a form's
+    // choices and selects take the focus from its text (the review, 2026-12-04). The chat box's draft and
+    // the outbox are in localStorage.
+    const RELOAD_GAP_MS = 15000, EDIT_HOLD_MS = 60000, RELOADED = 'wb-chat-reloaded';
+    let reloadTimer = 0, editedAt = 0;
+    const edited = (e) => {
+        const el = e.target instanceof Element ? e.target : null;
+        if (el?.closest('[data-field]'))
+            editedAt = Date.now(); // a form's field: its text, choice, select or file
+    };
+    for (const k of ['input', 'change', 'click'])
+        document.addEventListener(k, edited, true);
+    function typingInAView() {
+        if (Date.now() - editedAt < EDIT_HOLD_MS)
+            return true;
+        const el = document.activeElement;
+        if (!el || el.id === 'input')
+            return false;
+        return el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
+            || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'range', 'file', 'color'].includes(el.type));
+    }
+    function reloadOnce(to) {
+        let last = {};
         try {
-            last = Number(sessionStorage.getItem('wb-chat-reloaded')) || 0;
+            last = JSON.parse(sessionStorage.getItem(RELOADED) || '{}') || {};
         }
         catch { }
-        if (Date.now() - last < 60000)
-            return false; // carry on with this page, taking the new build
-        try {
-            sessionStorage.setItem('wb-chat-reloaded', String(Date.now()));
-        }
-        catch { }
-        location.reload();
-        return true;
+        if (last.to === to)
+            return false; // this page is the reload for it: carry on, taking it
+        const go = () => {
+            reloadTimer = 0;
+            if (typingInAView()) {
+                reloadTimer = setTimeout(go, 5000);
+                return false;
+            }
+            try {
+                sessionStorage.setItem(RELOADED, JSON.stringify({ to, at: Date.now() }));
+            }
+            catch { }
+            location.reload();
+            return true;
+        };
+        clearTimeout(reloadTimer);
+        reloadTimer = 0;
+        const wait = (Number(last.at) || 0) + RELOAD_GAP_MS - Date.now();
+        if (wait > 0) {
+            reloadTimer = setTimeout(go, wait);
+            return false;
+        } // carry on until then
+        return go();
     }
     async function post(path, body) {
         const ctrl = new AbortController();

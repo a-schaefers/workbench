@@ -579,7 +579,7 @@ async function run(engine: string, device?: string) {
       if (!how.includes(want)) throw new Error(how)
     // Settings' rule is its lead, above the section bar, said once (settings.lead took in rule.settings, 2026-12-04)
     const lead = (await page.textContent('#view-settings .set-lead')).replace(/\s+/g, ' ')
-    if (!lead.startsWith("You don't need to set anything here. Tell Claude what you want in plain words") || how.includes('source of truth'))
+    if (!lead.startsWith('These are set by Claude') || !lead.includes('as it learns what you want. Change anything yourself whenever you like') || how.includes('source of truth'))
       throw new Error('lead: ' + lead)
     // #1720 (2026-12-03): the user's ask is the yes, Settings' rule never promises a second one
     if (/say yes/.test(how)) throw new Error('Settings still wait on a yes: ' + how)
@@ -863,15 +863,62 @@ async function run(engine: string, device?: string) {
       proxy.close()
     }
   })
-  await check('an updated page reloads itself, keyed, with the thread', async () => {
-    await page.evaluate(() => { window.sameLoad = true })
+  await check('an updated page reloads itself once per build, keyed, with the thread and the draft, a second update inside the gap waited out (2026-12-04)', async () => {
+    // the owner, 2026-12-04: "nobody should ever have to manually hit refresh, for any reason". A
+    // second build inside the once-a-minute limit was dropped, and the page stayed on the first
     const css = join(ROOT, 'workbench/chat_static/app.css'), was = statSync(css)
+    const served = /<meta name="wb-build" content="([0-9a-f]+)">/.exec(await (await fetch(base)).text())
+    if (!served) throw new Error('index.html carries no wb-build meta')
+    let loads = 0
+    const loaded = () => { loads++ }
+    const box = async () => {
+      if ((await page.inputValue('#input')) !== 'half a thought') throw new Error('the draft: ' + JSON.stringify(await page.inputValue('#input')))
+    }
+    const update = async (at: Date, said: string) => {
+      await page.evaluate(() => { window.sameLoad = true })
+      utimesSync(css, was.atime, at)
+      wb('chat', 'reply', '--text', said)  // any change sends the new build
+      await until(async () => !(await page.evaluate(() => window.sameLoad)), 30000)
+      await until(async () => (await page.locator('.row.claude .bubble').last().textContent()).includes(said))
+    }
+    await page.fill('#input', 'half a thought')
+    page.on('load', loaded)
     try {
-      utimesSync(css, was.atime, new Date())
-      wb('chat', 'reply', '--text', 'After the update.')  // any change sends the new build
-      await until(async () => !(await page.evaluate(() => window.sameLoad)), 20000)
-      await until(async () => (await page.locator('.row.claude .bubble').last().textContent()).includes('After the update.'))
-    } finally { utimesSync(css, was.atime, was.mtime) }
+      await update(new Date(), 'After the update.')
+      await box()
+      await update(new Date(Date.now() + 5000), 'After the second update.')  // inside RELOAD_GAP_MS
+      await sleep(2000)
+      if (loads !== 2) throw new Error(`${loads} loads for two builds`)
+      await box()
+    } finally {
+      utimesSync(css, was.atime, was.mtime)
+      await update(was.mtime, 'Back as it was.')  // and its reload, before the next check
+      page.off('load', loaded)
+      await page.fill('#input', '')
+    }
+  })
+  await check('a page served with older files than its first state\'s build reloads itself once: its build is index.html\'s wb-build meta (2026-12-04)', async () => {
+    // it took the first state's build as its own, so files changed between its load and that state
+    // left it on the old page (the review of 2026-12-04: the meta was checked, never read)
+    const c: any = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+    try {
+      const p = await c.newPage()
+      p.on('pageerror', onError)
+      let loads = 0, meta = true
+      p.on('load', () => { loads++ })
+      await c.route(base, async (r: any) => {  // index.html as the older files' build served it
+        const a = await r.fetch()
+        const body = (await a.text()).replace(/(<meta name="wb-build" content=")[0-9a-f]+/, '$1older')
+        if (!body.includes('content="older"')) meta = false
+        await r.fulfill({ response: a, body })
+      })
+      await p.goto(base + '#token=' + token)
+      await until(async () => !meta || loads >= 2, 20000)
+      if (!meta) throw new Error('index.html carries no wb-build meta')
+      await until(async () => await p.locator('#input').isVisible())
+      await sleep(2000)
+      if (loads !== 2) throw new Error(`${loads} loads, not the one reload`)
+    } finally { await c.close() }
   })
   await check('the strip over the thread names each open task\'s model, GPU or API, by the web app\'s one name for it (#1016, #1339)', async () => {
     const t = join(home, 'state/tasks/fix-auth')

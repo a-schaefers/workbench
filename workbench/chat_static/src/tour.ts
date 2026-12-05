@@ -38,6 +38,7 @@
     { title: t('Chat'), key: 'tour.chat', at: tab('chat') },
     { title: t('Stats'), key: 'tour.stats', at: tab('stats') },
     { title: t('Studio'), key: 'tour.studio', at: tab('studio') },
+    { title: t('Connect'), key: 'tour.connect', at: tab('connect') },
     { title: t('Settings'), key: 'tour.settings', at: tab('settings') },
     { title: t("You're all set"), key: 'tour.done' },
   ]

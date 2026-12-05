@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
 from workbench import chat, cli, schedule, store  # noqa: E402
-from tests.test_workbench import ROOT, Base, ThreadingHTTPServer, run_wb  # noqa: E402
+from tests.test_workbench import REAL_UNIT_ACTIVE, ROOT, Base, ThreadingHTTPServer, run_wb  # noqa: E402
 
 
 def free_port() -> int:
@@ -366,6 +366,125 @@ class SetupService(Base):
         code, out = self.setup()
         self.assertIn("--  web app off: no service installed (wb chat on, then wb setup)", out)
         self.assertFalse((self.home / ".config/systemd").exists())
+
+
+class ChatRestart(Base):
+    """`wb chat restart` (2026-12-04, the owner after wb update: "make a wb chat restart command"):
+    the unit that keeps the web app restarted, over a systemctl that logs each call and answers
+    is-enabled and is-active from the test's file; never the user's manager."""
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.tmp.name)
+        self.bin = tmp / "fakebin"
+        self.bin.mkdir()
+        self.calls, self.unit = tmp / "systemctl.calls", tmp / "unit"
+        (self.bin / "systemctl").write_text(
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{self.calls}"\n'
+            f'case "$2" in is-enabled) grep -qx enabled "{self.unit}";; is-active) grep -qx active "{self.unit}";;\n'
+            "*) exit 0;; esac\n")
+        (self.bin / "systemctl").chmod(0o755)
+        os.environ["PATH"] = os.pathsep.join([str(self.bin), os.environ["PATH"]])
+        self.unit.write_text("")
+        self.port = free_port()
+        chat.set_port(self.port)  # never 8090, where the user's own may answer
+        for patch in (mock.patch.object(chat, "_macos", return_value=False),
+                      mock.patch.object(chat, "unit_active", REAL_UNIT_ACTIVE)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def restart(self) -> tuple[int, str]:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            try:
+                cli.main(["chat", "restart"])
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue()
+
+    def ran(self) -> list[str]:
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def test_restart_restarts_the_unit_enabled_or_started_by_hand_and_says_so_once_it_answers(self):
+        for state in ("enabled\nactive\n", "active\n"):
+            self.calls.unlink(missing_ok=True)
+            self.unit.write_text(state)
+            with mock.patch.object(chat, "wait_up", return_value=True) as up:  # the fake starts nothing
+                code, out = self.restart()
+            self.assertEqual((code, out), (0, f"restarted the web app on 127.0.0.1:{self.port}\n"))
+            self.assertIn("--user restart wb-chat", self.ran())
+            up.assert_called_once_with(self.port, None)
+        with mock.patch.object(chat, "wait_up", return_value=False):          # restarted, never back
+            code, out = self.restart()
+        self.assertEqual(code, 1)
+        self.assertIn(f"restarted systemd's wb-chat, but the web app didn't answer on port {self.port} within "
+                      f"{chat.START_WAIT} s (systemctl --user status wb-chat)", out)
+
+    def test_restart_with_the_web_app_off_starts_nothing_not_even_an_enabled_stopped_unit(self):
+        # the review of 2026-12-04: an enabled unit stopped after `wb chat off` was started by the
+        # restart, which then said "restarted"
+        chat.set_on(False)
+        for state in ("", "enabled\n"):
+            self.unit.write_text(state)
+            with mock.patch.object(chat, "ensure") as ensured:
+                code, out = self.restart()
+            self.assertEqual((code, out), (1, "wb: wb chat restart: the web app is off: wb chat on turns it on\n"))
+            ensured.assert_not_called()
+            self.assertFalse([c for c in self.ran() if "is-" not in c], state)  # only the questions
+
+    def test_restart_with_the_web_app_on_but_down_starts_it_and_says_it_wasnt_running(self):
+        # the review of 2026-12-04: on by default, after a crash or on fresh state, "the web app is
+        # off" was untrue, and nothing came up
+        self.unit.write_text("enabled\n")                                      # enabled, stopped
+        with mock.patch.object(chat, "ensure", return_value={"state": "started", "url": "u"}) as ensured:
+            code, out = self.restart()
+        self.assertEqual((code, out), (0, f"the web app wasn't running: started it on 127.0.0.1:{self.port}\n"))
+        ensured.assert_called_once_with(self.port)
+        self.assertNotIn("--user restart wb-chat", self.ran())
+        with mock.patch.object(chat, "ensure", return_value={"state": "failed", "url": "u", "why": "no python"}):
+            code, out = self.restart()
+        self.assertEqual((code, out), (1, "wb: wb chat restart: the web app wasn't running and didn't start: no python\n"))
+
+    def test_restart_of_a_web_app_served_by_hand_says_where_to_restart_it_and_touches_nothing(self):
+        with mock.patch.object(chat, "running", return_value=True), mock.patch.object(chat, "ensure") as ensured:
+            code, out = self.restart()
+        self.assertEqual((code, out), (1, f"wb: wb chat restart: the web app on port {self.port} was started by hand "
+                                          "(wb chat serve): restart it where it runs\n"))
+        ensured.assert_not_called()
+        self.assertFalse([c for c in self.ran() if "is-" not in c])
+
+    def test_index_html_is_served_with_its_build_in_a_meta_before_the_real_head_end(self):
+        # the page reads its own build there (2026-12-04): files changed between its load and its
+        # first state reload it too
+        page = b"<html><head><title>t</title></head><body><p>&lt;/head&gt;</p></body></html>"
+        self.assertEqual(chat.built(page), page.replace(
+            b"</head>", f'<meta name="wb-build" content="{chat.build()}">\n</head>'.encode(), 1))
+        self.assertRegex(chat.build(), r"^[0-9a-f]+$")
+
+    def test_restart_in_an_agents_shell_is_refused_and_asks_no_manager(self):
+        self.unit.write_text("enabled\nactive\n")
+        os.environ["WB_TASK"] = "some-task"
+        self.addCleanup(os.environ.pop, "WB_TASK", None)
+        code, out = self.restart()
+        self.assertEqual((code, out), (1, "wb: wb chat restart: an agent's shell never restarts the user's web app\n"))
+        self.assertEqual(self.ran(), [])
+
+    def test_restart_stops_the_server_wb_started_and_starts_it_again_on_its_port_even_beside_a_running_unit(self):
+        # the review of 2026-12-04: wb's own server, which ensure starts when the unit never answers
+        # (#1343), holds the port; restarting the unit read that untouched server's answer as success
+        self.unit.write_text("enabled\nactive\n")
+        fake = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "chat", "serve"])
+        self.addCleanup(lambda: (fake.kill(), fake.wait()))
+        threading.Thread(target=fake.wait, daemon=True).start()               # reaped once stopped
+        store.write_json(chat.chat_dir() / "serve.pid", {"pid": fake.pid, "port": self.port,
+                                                          "start": chat._started(fake.pid)})
+        with mock.patch.object(chat, "ensure", return_value={"state": "started", "url": "u"}) as ensured:
+            code, out = self.restart()
+        self.assertEqual((code, out), (0, f"restarted the web app on 127.0.0.1:{self.port}\n"))
+        self.assertEqual(fake.wait(timeout=10), -signal.SIGTERM)
+        ensured.assert_called_once_with(self.port)
+        self.assertNotIn("--user restart wb-chat", self.ran())
 
 
 class SetupLaunchd(Base):

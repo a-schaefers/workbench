@@ -357,15 +357,18 @@ def kills_sessions() -> bool:
 SELF_CGROUP = Path("/proc/self/cgroup")
 
 
-def in_service() -> bool:
+def in_service(unit: str | None = None) -> bool:
     """This process runs in a systemd service's own cgroup (wb-chat.service's, for every wb the
     web app runs), which a stop or restart of the unit kills whole. A terminal's is a scope; an
-    INVOCATION_ID alone says nothing, as terminals pass theirs on. False off Linux."""
+    INVOCATION_ID alone says nothing, as terminals pass theirs on. False off Linux. ``unit``
+    ("wb-chat.service"): that service's alone; any service's read a scheduled backlog's wb update
+    (wb-schedule-<x>.service) as the web app's own (the review of 2026-12-04)."""
     try:
         lines = SELF_CGROUP.read_text().splitlines()
     except OSError:
         return False
-    return any(ctl in ("", "name=systemd") and path.rstrip().endswith(".service")
+    end = f"/{unit}" if unit else ".service"
+    return any(ctl in ("", "name=systemd") and path.rstrip().endswith(end)
                for _, ctl, path in (ln.split(":", 2) for ln in lines if ln.count(":") >= 2))
 
 
@@ -10225,6 +10228,16 @@ def cmd_chat(a):
         if a.verdict is not None or a.id not in (None, "on", "off"):
             die("wb chat mirror [on|off]")
         return chat_mirror(a)
+    if a.action == "restart":  # after wb update (2026-12-04, the owner: "make a wb chat restart command")
+        if a.id is not None or a.verdict is not None:
+            die("wb chat restart: no arguments")
+        if store.caller_kind() == "agent":  # its restart would cut the user's page mid-use
+            die("wb chat restart: an agent's shell never restarts the user's web app")
+        ok, said = chat.restart()
+        if not ok:
+            die(f"wb chat restart: {said}")
+        print(said)
+        return
     asked = a.port
     if a.boot and (a.action != "on" or store.under_model()):
         die(BOOT_REFUSED if a.action == "on" else "--boot goes with wb chat on")
@@ -12122,6 +12135,8 @@ def cmd_update(a):
                 print(r.stdout.strip())
         except (OSError, subprocess.TimeoutExpired):
             pass
+        if said := _restart_chat_after_update():
+            print(said)
     say_later()
     # OpenCode's plugin loads a copy of the clone's committed opencode-plugin/ (#1321's findings 16
     # and N2): moved to HEAD's when that changed. Claude Code's marketplace clone too, which wb
@@ -12140,6 +12155,28 @@ def cmd_update(a):
                 print(line)
         except gitops.GitError as e:
             print(f"couldn't check the upstream branches (wb patch list): {e}")
+
+
+def _restart_chat_after_update() -> str | None:
+    """After an update that moved HEAD: the web app's unit, when it runs, restarted by the updated
+    copy's `wb chat restart`, and its line (2026-12-04, the owner, after wb update: "how do i reload
+    or restart the server so that the web app is up to date too?"): now, where the server's own
+    watch (chat.watch_code) restarts it once the code has settled. A failure is a line, never a
+    failed update. None with the unit stopped (off, or wb's own server, which that watch restarts),
+    and inside the unit (a wb the web app runs), whose restart would kill this update with it:
+    the watch restarts it there."""
+    if not chat.unit_active() or in_service("wb-chat.service"):
+        return None
+    try:
+        r = subprocess.run([sys.executable, str(PKG_ROOT / "bin/wb"), "chat", "restart"], capture_output=True,
+                           text=True, timeout=chat.START_WAIT + 30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"couldn't restart the web app (wb chat restart): {e}"
+    said = ((r.stdout if r.returncode == 0 else r.stderr or r.stdout).strip().splitlines() or [""])[-1]
+    if r.returncode == 0:
+        return said or None
+    why = said.removeprefix("wb: ").removeprefix("wb chat restart: ") or f"exit {r.returncode}"
+    return f"couldn't restart the web app (wb chat restart): {why}"
 
 
 def _send_queued_pr(row: dict, body: str) -> str:
@@ -13748,8 +13785,8 @@ def parser() -> argparse.ArgumentParser:
                    help="seconds between ticks, 0.2 to 3600 (default: stats.json every, else 2)")
     s.set_defaults(f=cmd_top)
     s = sub.add_parser("chat", help="the web chat: turn it on or off (on starts a server; kept as "
-                       "left), serve it, its link, reply to the user there, takes or images for "
-                       "the user to pick by ear or eye (listen), "
+                       "left), restart it (onto new code: wb update does it while the unit runs), serve it, its "
+                       "link, reply to the user there, takes or images for the user to pick by ear or eye (listen), "
                        "the thread (log), receipts (ack, claim), what waits (pending), what this conversation still owes "
                        "an answer (owed), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
@@ -13759,7 +13796,7 @@ def parser() -> argparse.ArgumentParser:
                        "prompts (answers on|off) and the plugin's cards for them (ask; ask list), whether each turn's answer shows "
                        "there too (mirror on|off), whether it starts with the machine (boot on|off) and carries on a conversation a "
                        "restart cut (carry-on on|off), whether Claude's headless conversations run live in tmux (live on|off)")
-    s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
+    s.add_argument("action", choices=["serve", "url", "on", "off", "restart", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
                                       "away", "back", "theme", "newchat", "thread", "answers", "ask", "owed", "mirror", "boot", "carry-on",
                                       "live", "lang"], nargs="?",

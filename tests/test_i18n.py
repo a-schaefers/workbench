@@ -250,7 +250,8 @@ class Served(Base):
 
     def test_in_english_the_server_serves_the_page_and_manifest_exactly_as_the_theme_alone_does(self):
         # the owner, 2026-12-04: English byte for byte as before, whatever the browser asks for, and
-        # with a catalog installed too for a browser in English
+        # with a catalog installed too for a browser in English; the page's build meta is the one
+        # addition (chat.built, wb chat restart's reload, 2026-12-04)
         servers, _ = chat.make_servers(0)
         srv = servers[0]
         self.addCleanup(srv.server_close)
@@ -268,10 +269,10 @@ class Served(Base):
         self.assertNotIn(b"lang", manifest)
         for accept in (None, "en-US,en;q=0.9", "de-DE,de;q=0.9", "ar", "zh-CN"):
             with self.subTest(accept=accept):
-                self.assertEqual(get("/", accept), chat.themed(PAGE))
+                self.assertEqual(get("/", accept), chat.built(chat.themed(PAGE)))
                 self.assertEqual(get("/manifest.webmanifest", accept), manifest)
         (self.catalogs() / "de.json").write_text(json.dumps({"Send": "Senden"}))
-        self.assertEqual(get("/", "en-GB,de;q=0.5"), chat.themed(PAGE))
+        self.assertEqual(get("/", "en-GB,de;q=0.5"), chat.built(chat.themed(PAGE)))
         self.assertNotIn(b"wb-i18n", chat.themed(PAGE))
 
     def test_the_server_serves_the_page_in_the_setting_or_the_requests_language(self):

@@ -100,9 +100,10 @@ TEXTS: dict[str, str] = {
     # Settings' lead (the owner, 2026-12-04: "currently theres so much in the settings i cant find
     # anything"): above its section bar, once; it took in `rule.settings`, which said half of it
     # again in How the chat works
-    "settings.lead": "You don't need to set anything here. Tell {who} what you want in plain words: it changes "
-                     "these for you and tunes them as it learns how you work, telling you each change. Everything "
-                     "it set is shown here, and you can change any of it yourself.",
+    # the owner, 2026-12-04: the longer lead's grammar was broken ("Everything it set is shown here");
+    # the page says what the tour's Settings slide says, in the same words
+    "settings.lead": "These are set by {orchestrator} as it learns what you want. Change anything yourself "
+                     "whenever you like; you work on it together.",
     "state.none": "No session is listening: messages wait.",
     "state.idle": "{Who} is listening in {where}.",
     "state.working": "{Who} is working in {where}.",
@@ -149,7 +150,10 @@ TEXTS: dict[str, str] = {
                   "wb runs by, and you never undo a change the user made there.",
     # what {who} finds and learns (the owner-approved Studio vs Settings review, 2026-12-04): the
     # choices from a set or a number, Asking first and the paid limit with them, are Settings'
-    "studio.intro": "The tools {who} uses for pictures, sound, video and 3D, and how you like that work done.",
+    # the owner, 2026-12-04: the Studio opens with the tour's Studio slide, in the same words
+    "studio.intro": "Pictures, sound, video and 3D: the tools and online services {orchestrator} makes them "
+                    "with, and its notes on how you like your work done. It keeps this page up to date as it "
+                    "finds your tools and learns what you want.",
     "studio.precedence": "When these disagree: what you say in the chat wins, then the project's recipe, then "
                          "How you work, then {who}'s notes.",
     "tour.welcome": "In Workbench, {orchestrator_intro} hands work to subagents that run on your graphics card "
@@ -165,10 +169,12 @@ TEXTS: dict[str, str] = {
     "tour.studio": "Pictures, sound, video and 3D: the tools and online services {orchestrator} makes them "
                    "with, and its notes on how you like your work done. It keeps this page up to date as it "
                    "finds your tools and learns what you want.",
-    "tour.settings": "Models, spending, when to ask you first: a lot to take in. You don't need to: "
-                     "{orchestrator} sets these as it learns what you want and tells you each change. Change "
-                     "anything yourself whenever you like; you work on it together. It spends money only "
-                     "when you say so.",
+    # the owner, 2026-12-04: "tour says nothing of the connect button"
+    "tour.connect": "Let other programs talk to {orchestrator}: scripts, bots and other AI tools. Each gets "
+                    "a token of its own, and the setup for each is filled in for this computer.",
+    # the owner, 2026-12-04: the longer card ("a lot to take in …", "tells you each change") was too long
+    "tour.settings": "These are set by {orchestrator} as it learns what you want. Change anything yourself "
+                     "whenever you like; you work on it together.",
     # Settings' lead line has the link since 2026-12-04 (the owner): This device's was a screen down
     "tour.done": "You can show this tour again from Settings: Show the tour, at the top.",
     "skill.prompts": "Your prompts ({prompts}) are answered {answered}: the terminal "
@@ -215,8 +221,8 @@ HOST: tuple[str, ...] = ("refusal.question", "refusal.plan", "refusal.consent", 
 
 # What the web app's generated story.ts carries: the keys its page reads (`data-story`, app.ts; tour.ts's slides).
 PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "settings.lead", "receipt.blocked", "lane",
-                         "tour.welcome", "tour.terminal", "tour.chat", "tour.stats", "tour.studio", "tour.settings",
-                         "tour.done")
+                         "tour.welcome", "tour.terminal", "tour.chat", "tour.stats", "tour.studio", "tour.connect",
+                         "tour.settings",                          "tour.done")
 
 # What the page shows that the server says in the story's words: chat.driver_state's line, next and
 # grant, a notice's line (the service worker's title), Studio's opening line and footer (studio.py).
