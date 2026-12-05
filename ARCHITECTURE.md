@@ -11226,7 +11226,7 @@ alone, and a generic renderer: a new setting touches only Python.
 - **Read.** `WB.view('settings', …)`; each `show` (the tab, or the page back on screen), and the
   window's `focus` while shown (beside the terminal it stays shown, #1392), runs `GET
   /api/settings` (`{rows, ts}`, #1280) into `#settings-rows`, under the lead (`.set-lead`, story.py's
-  `settings.lead`: "You don't need to set anything here. Tell <who> what you want in plain words …", which took in
+  `settings.lead`: "These are set by <the orchestrator> as it learns what you want …", the tour's Settings slide's words, which took in
   `rule.settings`, 2026-12-04). A failed read
   keeps the last rows, or says `Settings couldn't load: <why>` with none yet, and a Try again button
   (`.set-retry`); the view shown is read again once the line is back (`reshowView`, a reconnect's
@@ -11415,8 +11415,8 @@ note changes no setting and moves no rev), on the window's `focus`, and when the
 Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), each dispatching
 `wb-settings-wrote` on `document` (true while it waits) so Settings doesn't toast it as another's change.
 
-- **The page**: the `h1` "Studio", `intro` (the `studio.page` row's, story.py's `studio.intro`: "The tools <who> uses
-  for pictures, sound, video and 3D, and how you like that work done.", the owner's unslop pass, 2026-12-04), the section
+- **The page**: the `h1` "Studio", `intro` (the `studio.page` row's, story.py's `studio.intro`: the tour's Studio slide's
+  words, "Pictures, sound, video and 3D: the tools and online services <the orchestrator> makes them with, …", the owner, 2026-12-04), the section
   bar (*The section bar*, ids `studio-<id>`), the sections, and `precedence` ending Your preferences (after its cards:
   last on the page it sat under Online services and read as theirs, the UX review, 2026-12-04). **Sections** (the owner,
   2026-12-04: "same with studio"), each a heading and a line naming the driver (said again at each fill, `S.blurb`):
