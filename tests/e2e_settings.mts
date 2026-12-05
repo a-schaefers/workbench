@@ -8,7 +8,7 @@
 // same table in Python, settings.rows() and settings.apply() on this run's WB_HOME, with #1280's
 // shapes and statuses, so a click still runs the real wb and writes the real file.
 import { execFile, execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -183,6 +183,84 @@ export async function check(page: any, ctx: E2eCtx) {
       const order = ['significant', 'trivial', 'writing', 'addrole', 'setup', 'shared', 'gpu', 'api', 'asking', 'media', 'workflows', 'terminal', 'experimental', 'web']
       const idx = got.groups.map((g: string) => order.indexOf(g.split(':')[0]))
       if (idx.some((v: number, i: number) => v < 0 || (i && v <= idx[i - 1]))) throw new Error('the groups out of order: ' + got.groups.join())
+      // Roles' grid holds the role cards alone, Add a role a button after it and what every subagent gets a
+      // section of its own, next in the bar (the owner, 2026-12-04: "it almost appears like 'Add a role' is
+      // itself a role, or 'What subagents get' is itself a role")
+      const roles = await page.evaluate(() => {
+        const sec = document.querySelector<HTMLElement>('#settings-rows .set-section[data-section="roles"]')!
+        return { grid: [...sec.querySelectorAll<HTMLElement>(':scope > .cards > .set-card')].map(c => c.dataset.group),
+          add: sec.querySelector(':scope > .cards + .set-addrole > button.set-add-role')?.textContent ?? null,
+          card: !!sec.querySelector('.set-add-role')?.closest('.card'),
+          next: (sec.nextElementSibling as HTMLElement | null)?.dataset.section,
+          jumps: [...document.querySelectorAll<HTMLElement>('#settings-bar .set-jump')].map(b => b.textContent).slice(0, 2).join() }
+      })
+      if (roles.grid.some((g: string | undefined) => g === 'addrole' || g === 'setup') || roles.grid.slice(0, 3).join() !== 'significant,trivial,writing'
+          || roles.add !== '+Add a role' || roles.card || roles.next !== 'subagents' || roles.jumps !== 'Roles,Every subagent') throw new Error(JSON.stringify(roles))
+      const sub = await page.evaluate(() => {
+        const sec = document.querySelector<HTMLElement>('#settings-rows .set-section[data-section="subagents"]')!
+        return { cards: [...sec.querySelectorAll<HTMLElement>('.set-card')].map(c => c.dataset.group).join(), h3: sec.querySelectorAll('.set-card h3').length,
+          blurb: sec.querySelector('.set-blurb')?.textContent ?? '' }
+      })
+      if (sub.cards !== 'setup' || sub.h3 || !sub.blurb.includes('whatever its role')) throw new Error('Every subagent: ' + JSON.stringify(sub))
+    })
+
+    await ctx.check('Settings\' lead line ends with Show the tour, which opens the tour and gives the focus back when it ends (2026-12-04)', async () => {
+      // the owner, 2026-12-04: the tour was found again only under Web app › This device, a screen down
+      await goTo('settings')
+      const link = page.locator('#view-settings .set-lead button.set-tour')
+      if (await link.textContent() !== 'Show the tour') throw new Error('the link: ' + await link.textContent())
+      await link.click()
+      await until(() => page.evaluate(() => { const t = document.getElementById('tour'); return !!t && !t.hidden }))
+      const first = await page.locator('#tour .tour-title').textContent()
+      if (first !== 'Welcome to Workbench') throw new Error('not from the start: ' + first)
+      await page.keyboard.press('Escape')
+      await until(() => page.evaluate(() => document.getElementById('tour')!.hidden))
+      await until(() => page.evaluate(() => !!document.activeElement?.classList.contains('set-tour')))
+      // the story's line names where it is now
+      if (!(await page.evaluate(() => (window as any).storyText('tour.done') as string)).includes('Show the tour, at the top')) throw new Error('tour.done')
+    })
+
+    await ctx.check('Studio and media has each kind\'s default engine row with an online service\'s models under it, filtered, and a kind with none named says None set, chosen nothing (2026-12-04)', async () => {
+      // the owner, 2026-12-04: the section was only "Media engines … Open Studio": a kind needed two engines of
+      // the user's own, and a service's models were left out unless one was the default
+      const PY = process.env.PYTHON || 'python3'
+      const images = env.WB_IMAGES!, svcs = env.WB_SERVICES!, adapter = join(env.WB_HOME!, 'pf-models.py')
+      const had = [images, svcs].map(f => existsSync(f) ? readFileSync(f, 'utf8') : null)
+      const models = [...Array.from({ length: 12 }, (_, i) => ({ id: `m${i + 1}`, kind: 'image', label: `Model ${i + 1}`, price: `$0.0${i % 9 + 1}` })),
+        { id: 'clip-1', kind: 'video', label: 'Clip One' }]
+      writeFileSync(adapter, `import json\nprint(json.dumps(${JSON.stringify(models)}))\n`)
+      writeFileSync(svcs, JSON.stringify({ pixelforge: { label: 'PixelForge', models: `${PY} ${adapter}`, command: `${PY} ${adapter} {model} {out}` } }))
+      writeFileSync(images, JSON.stringify({ sketch: { command: 'true {out}' } }))
+      execFileSync(PY, ['-c', 'from workbench import services; services.refresh()'], { cwd: ROOT, env, encoding: 'utf8' })
+      try {
+        unmock()
+        // the server's rows are kept ROWS_CACHE_S: shown again until they are read anew
+        await until(async () => { await reshow(); return await row('media-video').count() === 1 }, 40000)
+          .catch(async () => { throw new Error('no video row: ' + await page.locator('#settings-rows .set-section[data-section="media"]').textContent()) })
+        const look = () => page.evaluate(() => {
+          const r = (k: string) => document.querySelector<HTMLElement>(`#settings-rows .set-row[data-key="${k}"]`)
+          const img = r('media-image')!, vid = r('media-video')!
+          const sel = (x: HTMLElement) => x.querySelector('select') as HTMLSelectElement
+          return { filter: !!img.querySelector('input.set-filter'), value: sel(img).value,
+            groups: [...sel(img).querySelectorAll('optgroup')].map(g => `${g.label}:${g.children.length}`).join(),
+            video: sel(vid).value, videoFirst: sel(vid).options[0]?.textContent, videoFirstOff: sel(vid).options[0]?.disabled,
+            says: vid.querySelector('.set-says')?.textContent ?? '',
+            bare: !!document.querySelector('#settings-rows .set-section[data-section="media"] .set-row[data-key="studio-pointer"]') }
+        })
+        const g = await look()
+        if (!g.filter || g.value !== 'sketch' || g.groups !== 'PixelForge:12' || g.video !== '' || g.videoFirst !== 'None set'
+            || !g.videoFirstOff || !g.says.startsWith('None set')) throw new Error(JSON.stringify(g))
+        // a pick sets the default as wb image --default does
+        await row('media-image').locator('select').selectOption('pixelforge/m3')
+        // lit at once, then written by wb (the toast its answer)
+        await until(() => readFileSync(images, 'utf8').includes('pixelforge/m3'), 30000)
+          .catch(async () => { throw new Error(`images.json: ${readFileSync(images, 'utf8')}; toast: ${await toast()}`) })
+        await until(async () => (await look()).value === 'pixelforge/m3', 30000).catch(async () => { throw new Error('the pick: ' + JSON.stringify(await look())) })
+      } finally {
+        [images, svcs].forEach((f, i) => { if (had[i] === null) rmSync(f, { force: true }); else writeFileSync(f, had[i]!) })
+        rmSync(adapter, { force: true })
+        execFileSync(PY, ['-c', 'from workbench import services; services.refresh()'], { cwd: ROOT, env, encoding: 'utf8' })
+      }
     })
 
     await ctx.check('the section bar lists every section, stays at the top as the view scrolls, and a click brings its heading into view under it (2026-12-04)', async () => {
@@ -911,11 +989,35 @@ export async function check(page: any, ctx: E2eCtx) {
       await reshow()
       await until(async () => (await row('role-docs-fr').count()) === 1)
       const cards = await page.locator('#settings-rows .set-card').evaluateAll((cs: Element[]) => cs.map(c => (c as HTMLElement).dataset.group))
-      if (cards.indexOf('docs-fr') !== cards.indexOf('writing') + 1 || cards.indexOf('addrole') !== cards.indexOf('docs-fr') + 1) throw new Error(cards.join(' '))
+      // Add a role closed: a button after the role cards, never a card among them (the owner, 2026-12-04)
+      if (cards.indexOf('docs-fr') !== cards.indexOf('writing') + 1 || cards.includes('addrole')) throw new Error(cards.join(' '))
       const title = await page.locator('#settings-rows .set-card[data-group="docs-fr"] h3').textContent()
       if (title !== 'French docs') throw new Error(String(title))
+      const opener = page.locator('#settings-rows .set-section[data-section="roles"] button.set-add-role')
+      await opener.click()
+      await until(async () => (await row('add-role').count()) === 1)
+      // the form in the button's place, after the role cards, its first field focused; Cancel closes it, its fields dropped
+      const placed = await page.evaluate(() => ({ focus: (document.activeElement as HTMLElement | null)?.dataset.field,
+        after: !!document.querySelector('#settings-rows .set-section[data-section="roles"] > .cards + .set-addrole > .set-card[data-group="addrole"]'),
+        button: !!document.querySelector('.set-add-role') }))
+      if (placed.focus !== 'label' || !placed.after || placed.button) throw new Error('opened: ' + JSON.stringify(placed))
+      await row('add-role').locator('[data-field="label"]').fill('Dropped')
+      await row('add-role').locator('button.set-cancel').click()
+      await until(async () => (await row('add-role').count()) === 0 && (await opener.count()) === 1)
+      await until(() => page.evaluate(() => !!document.activeElement?.classList.contains('set-add-role')))
+      await opener.click()
+      await until(async () => (await row('add-role').count()) === 1)
+      if (await row('add-role').locator('[data-field="label"]').inputValue() !== '') throw new Error('Cancel kept the label')
+      // open through a live redraw while typing
+      const before = posts.length
+      await row('add-role').locator('[data-field="label"]').fill('Do')
+      await page.evaluate(() => dispatchEvent(new Event('focus')))
+      await sleep(800)
+      if (await row('add-role').count() !== 1 || await row('add-role').locator('[data-field="label"]').inputValue() !== 'Do' || posts.length !== before)
+        throw new Error('a redraw closed the form or lost its text')
+      await row('add-role').locator('[data-field="label"]').fill('')
       const form = row('add-role')
-      const add = form.locator('button.plain')
+      const add = form.locator('button.plain').first()   // Add, then Cancel (2026-12-04)
       const state = () => form.evaluate((f: HTMLElement) => ({
         add: (f.querySelector('button.plain') as HTMLButtonElement).disabled,
         // what it waits for, named under it, and drawn as waiting (the UX review, 2026-12-04: it looked
@@ -950,10 +1052,14 @@ export async function check(page: any, ctx: E2eCtx) {
       await until(() => posts.length === 1)
       if (posts[0].key !== 'add-role' || JSON.stringify(JSON.parse(posts[0].value)) !==
           JSON.stringify({ label: 'Docs (fr)', about: 'French docs', name: 'tests', does: 'write', via: 'api', api: 'prov/a' })) throw new Error(JSON.stringify(posts))
-      // sent: the form empty again, its draft gone; Makes images shows its engine, needed, and nothing of the side
-      await until(async () => (await form.locator('input[data-field="label"]').inputValue()) === '')
+      // sent: the form closed, its draft gone, the button back with the focus; opened again it is empty, and
+      // Makes images shows its engine, needed, and nothing of the side
+      await until(async () => (await form.count()) === 0 && (await opener.count()) === 1)
       // its toast by the row's label, never the fields' JSON (2026-12-04)
       await until(async () => (await toast()) === 'Add a role: done.').catch(async () => { throw new Error('toast: ' + await toast()) })
+      await opener.click()
+      await until(async () => (await form.locator('input[data-field="label"]').count()) === 1)
+      if (await form.locator('input[data-field="label"]').inputValue() !== '') throw new Error('the sent label kept')
       await form.locator('[data-field="does"][data-value="image"]').click()
       s = await state()
       if (s.shown !== 'label,about,does,engine-image' || !s.add) throw new Error('Makes images: ' + JSON.stringify(s))
@@ -981,6 +1087,9 @@ export async function check(page: any, ctx: E2eCtx) {
       unmock()
       mock(async (method: string) => { if (method !== 'POST') { reads++; return answer(200, { rows, ts: 1 }) } return answer(200, { ok: true, said: 'changed', rows }) })
       await reshow()
+      const opener = page.locator('#settings-rows button.set-add-role')
+      await until(async () => (await row('add-role').count()) + (await opener.count()) > 0)
+      if (await row('add-role').count() === 0) await opener.click()  // the button after the role cards (2026-12-04)
       await until(async () => (await row('add-role').count()) === 1)
       const form = row('add-role')
       await form.locator('[data-field="does"][data-value="image"]').click()
@@ -996,6 +1105,38 @@ export async function check(page: any, ctx: E2eCtx) {
         .catch(async () => { throw new Error(JSON.stringify(await got())) })
       const g = await got()
       if (g.boxes['api'] !== '' || g.boxes['engine-video'] !== '') throw new Error('the filter spread: ' + JSON.stringify(g))
+      unmock()
+    })
+
+    await ctx.check('Add a role: Cancel drops a refusal with the fields, so the form opened again is empty and unrefused (the review, 2026-12-04)', async () => {
+      // the review (2026-12-04): a refused add's line stayed under the empty form Cancel and + Add a role gave back
+      const rows: SettingRow[] = [
+        ...MOCK_ROWS,
+        { key: 'add-role', group: 'addrole', label: 'Add a role', kind: 'form', text: 'A role of your own.',
+          fields: [{ name: 'label', label: 'Label', kind: 'text' }, { name: 'about', label: 'Used for', kind: 'text' },
+            { name: 'does', label: 'What it does', kind: 'choice', value: 'write', choices: [{ value: 'write', label: 'Writes' }] }],
+          choices: [{ value: 'add', label: 'Add' }] }]
+      unmock()
+      mock(async (method: string) => method !== 'POST' ? answer(200, { rows, ts: 1 })
+        : answer(200, { ok: false, error: 'wb: that role is taken', rows }))
+      await reshow()
+      const opener = page.locator('#settings-rows button.set-add-role')
+      await until(async () => (await row('add-role').count()) + (await opener.count()) > 0)
+      if (await row('add-role').count() === 0) await opener.click()
+      await until(async () => (await row('add-role').count()) === 1)
+      await row('add-role').locator('[data-field="label"]').fill('Docs')
+      await row('add-role').locator('[data-field="about"]').fill('The docs')
+      await row('add-role').locator('button.plain').first().click()
+      await until(async () => (await row('add-role').locator('.set-refused').count()) === 1)
+      await row('add-role').locator('button.set-cancel').click()
+      await until(async () => (await row('add-role').count()) === 0 && (await opener.count()) === 1)
+      await opener.click()
+      await until(async () => (await row('add-role').count()) === 1)
+      const left = await row('add-role').locator('.set-refused').count()
+      if (left || await row('add-role').locator('[data-field="label"]').inputValue() !== '') throw new Error(`reopened with ${left} refusal(s) or its label`)
+      // the open form keeps the button's dashed edge: never one more role card (the review, 2026-12-04)
+      const edge = await page.locator('#settings-rows .set-card[data-group="addrole"]').evaluate((c: HTMLElement) => getComputedStyle(c).borderTopStyle)
+      if (edge !== 'dashed') throw new Error('the open form\'s edge: ' + edge)
       unmock()
     })
 

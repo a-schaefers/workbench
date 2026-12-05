@@ -1,6 +1,6 @@
 // The tour (the owner, 2026-12-02: "a popup splash click through next next next and a dont show me
 // this again", the primary features only, and how the work in the terminal connects with this page;
-// re-triggerable from Settings): a card over the dimmed page, a slide at a time, shown on a device's
+// re-triggerable from Settings: its lead line's Show the tour and This device's button): a card over the dimmed page, a slide at a time, shown on a device's
 // first load. Not interactive: each slide points at the real element it explains ("if you look over
 // here"), a ring around it and the card beside it, and never switches the view. The words are the
 // story's `tour.*` (workbench/story.py), naming the orchestrator as the page's state does.
@@ -220,7 +220,9 @@
     always.checked = alwaysOn
     always.addEventListener('change', () => { alwaysOn = always.checked; save(ALWAYS, alwaysOn) })
   }
-  document.getElementById('tour-now')?.addEventListener('click', () => open())
+  // and Settings' lead line's link (`data-tour-now`, the owner, 2026-12-04): This device's button alone
+  // was a screen down, under Web app
+  for (const b of document.querySelectorAll<HTMLElement>('#tour-now, [data-tour-now]')) b.addEventListener('click', () => open())
 
   if (alwaysOn || !load(SEEN)) { if (WB.driver() !== null) open(); else due = true }
 })()
