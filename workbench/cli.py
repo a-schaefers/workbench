@@ -10608,7 +10608,7 @@ def chat_thread(a) -> None:
     driver = "opencode" if oc and not a.session else "claude"
     session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     pid = a.pid or (int(os.environ["CLAUDE_PID"]) if os.environ.get("CLAUDE_PID", "").isdigit() else 0)
-    if a.model is not None or a.effort is not None or a.set_ts is not None:
+    if a.model is not None or a.effort is not None or a.set_ts is not None or a.refused is not None:
         return chat_thread_ran(a, session, pid)
     if a.standby or a.close:
         tid = chat.thread_mark("close" if a.close else "standby", driver, session, pid or None)
@@ -10630,19 +10630,20 @@ def chat_thread(a) -> None:
 
 
 def chat_thread_ran(a, session: str, pid: int) -> None:
-    """`wb chat thread --model M --effort E [--set-ts TS] [--thread T]` (2026-12-05): a host's report
-    of what its conversation ran on (``T``, else the one ``session`` names on the roster), for GET
+    """`wb chat thread --model M --effort E [--set-ts TS] [--refused SET] [--thread T]` (2026-12-05): a
+    host's report of what its conversation ran on (``T``, else the one ``session`` names on the roster), for GET
     /api/driver and health where no listener claim or heartbeat says it (chat.driver_report); "" for
-    none. `--pid` a process this wb runs under, as a registration's; prints `<thread> reported`."""
+    none. `--refused`: the set model its engine refused, so ``M`` ran instead (the driver's second review).
+    `--pid` a process this wb runs under, as a registration's; prints `<thread> reported`."""
     if not pid or pid not in store._lineage():
         die(f"wb chat thread: --pid {pid or '?'} isn't a process this wb runs under")
     tid = a.thread or store.thread_of(session)
     if not (tid and store.THREAD_RE.fullmatch(tid) and chat.thread_record(tid)):
         die("wb chat thread --model/--effort: no conversation of this session's on the roster (register it first)")
-    for v in (a.model, a.effort):
+    for v in (a.model, a.effort, a.refused):
         if v is not None and (len(v) > chat.DRIVER_MODEL_MAX or not v.isprintable()):
             die(f"wb chat thread: a model or effort is a name of up to {chat.DRIVER_MODEL_MAX} printable characters")
-    chat.driver_report(tid, a.model or None, a.effort or None, a.set_ts)
+    chat.driver_report(tid, a.model or None, a.effort or None, a.set_ts, a.refused or None)
     print(f"{tid} reported")
 
 
@@ -14056,6 +14057,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--model", help=argparse.SUPPRESS)
     s.add_argument("--effort", help=argparse.SUPPRESS)
     s.add_argument("--set-ts", type=float, help=argparse.SUPPRESS)  # thread: the setting's ts it ran with
+    s.add_argument("--refused", help=argparse.SUPPRESS)  # thread: the set model its engine refused
     # thread: no person at it; ask: the mod's hook in a Claude Code live in tmux (#1710)
     s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--standby", action="store_true", help=argparse.SUPPRESS)  # thread: workbench mode off

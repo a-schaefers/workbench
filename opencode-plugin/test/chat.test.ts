@@ -1549,7 +1549,7 @@ test('a thread\'s driver setting is applied only while wb\'s record names this s
   expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
 })
 
-test('the setting a session was switched to, or already ran, is kept for the beat\'s set_ts; cleared or refused, it goes', async () => {
+test('the setting a session was switched to, or already ran, is kept for the beat\'s set_ts; cleared, it goes; refused, it says so beside the model the session went back to (the driver\'s second review, 2026-12-05)', async () => {
   const { w, set } = driverWorld()
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
   w.mine()
@@ -1568,7 +1568,61 @@ test('the setting a session was switched to, or already ran, is kept for the bea
   expect(w.lane.driverSet.get('ses_root')?.ts).toBe(1_800_000_004)
   await ev(w, 's', 'execution.started')
   await w.lane.event({ id: 'f', type: 'session.execution.failed', data: { sessionID: 'ses_root', error: { type: 'unknown', message: 'Model unavailable: p/gone' } } })
-  expect(w.lane.driverSet.has('ses_root')).toBe(false)                 // back on what it ran on
+  // back on what it ran on, which the beat reports with the setting's ts: wb said p/gone ran next (2026-12-05)
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_004, model: 'p/m', refused: 'p/gone' })
+  set('threads', 'opencode:ses_root', { model: 'nonsense', effort: null, ts: 1_800_000_005 })  // no OpenCode ref: refused too
+  await w.lane.driver()
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_005, model: 'p/m', refused: 'nonsense' })
+  w.lane.sessions!.switchModel = async () => { throw new Error('session busy') }          // the switch refused: too
+  set('threads', 'opencode:ses_root', { model: 'p/again', effort: 'low', ts: 1_800_000_006 })
+  await w.lane.driver()
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_006, model: 'p/m', refused: 'p/again' })
+  set('threads', 'opencode:ses_root', { model: null, effort: null, ts: 1_800_000_007 })   // a new setting: gone
+  await w.lane.driver()
+  expect(w.lane.driverSet.has('ses_root')).toBe(false)
+})
+
+test('a model then an effort set between two turns goes back to the model before both when OpenCode can\'t run it (the driver\'s second review, 2026-12-05)', async () => {
+  // the effort's switch took the unrun model as the way back, and the session stayed on a model
+  // OpenCode can't run, every turn failing (2026-12-05)
+  const { w, switched, warned, set } = driverWorld()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/new', effort: null, ts: 1_800_000_001 })
+  await w.lane.driver()
+  set('threads', 'opencode:ses_root', { model: 'p/new', effort: 'high', ts: 1_800_000_002 })
+  await w.lane.driver()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'new', variant: 'high' } })
+  set('threads', 'opencode:ses_root', { model: 'p/new#high', effort: null, ts: 1_800_000_003 }) // already so: the way back stays
+  await w.lane.driver()
+  await ev(w, 's', 'execution.started')
+  await w.lane.event({ id: 'f', type: 'session.execution.failed', data: { sessionID: 'ses_root', error: { type: 'unknown', message: 'Model unavailable: p/new' } } })
+  await flush()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'm' } })
+  expect(warned.at(-1)).toBe("OpenCode can't run p/new#high (Model unavailable: p/new): the conversation is back on p/m")
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_003, model: 'p/m', refused: 'p/new#high' })
+})
+
+test('a root wb\'s record gives to another OpenCode server is registered here again at its next prompt, and the key\'s setting applies here meanwhile (the driver\'s second review, 2026-12-05)', async () => {
+  // a second TUI's server took the thread and closed; back in the first, a prompt never registered
+  // it again, and a POST's setting, written under the listener key, was never applied (2026-12-05)
+  const { w, switched, set } = driverWorld()
+  const registered = () => w.said().filter(c => c.startsWith('chat thread --pid 4242')).length
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'again' } })
+  expect(registered()).toBe(1)                                           // hosted here: once
+  const row = (r: Record<string, unknown>) => { w.files['threads.jsonl'] += JSON.stringify({ thread: 'opencode:ses_root', session: 'ses_root', ts: 2, ...r }) + '\n'; w.grow() }
+  row({ kind: 'attach', pid: 5151 })
+  w.mine()
+  set('sessions', 'ses_root', { model: 'p/big' })
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'back' } })
+  expect(registered()).toBe(2)
+  row({ kind: 'close', pid: 5151 })                                      // closed in wb: left so
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'still' } })
+  expect(registered()).toBe(2)
 })
 
 test('a Stop made before the plugin wakes a parked message is the ended turn\'s and never stops the woken one; one made after the wake stops it (review round 14)', async () => {

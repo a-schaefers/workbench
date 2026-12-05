@@ -2068,6 +2068,10 @@ const mem = {
   driverSet: null as DriverSetting | null, // chat/driver.json's model and effort for this conversation, as last read (readDriver)
   driverRan: null as DriverRan | null, // what the main loop's last step ran on: the listener claim's `driver` (driverStep)
   driverRefused: new Set<string>(), // set models the engine refused (`ts:model`): not tried again, said once
+  // the setting the running turn started under, pinned at its first step (driverStep): a newer row
+  // waits for the next turn; `reverted`: a step of it got no response on the set model, the rest of
+  // the turn runs on the session's own (the driver's second review, 2026-12-05)
+  turnSet: { turn: '', s: null as DriverSetting | null, reverted: false },
   listening: false, // this session wrote the listener claim at its last look (listen): the claim carries `driver`
   ranSaid: '', // the roster report last made (`<thread>|<what ran>`): made once a change (reportRan)
   ranOff: false, // wb has no `chat thread --model`: not asked again this load
@@ -2276,7 +2280,16 @@ async function keepThread($: any) {
   mem.threadKey = key
   // stood by, the thread is no longer this session's: kept, a Stop for it aborted this session's
   // later turn (wb chat interrupt's second review, 2026-12-05)
-  mem.thread = key && said ? said[1] : ''
+  const thread = key && said ? said[1] : ''
+  // another conversation (an in-process /resume of a registered one): what the last one ran on
+  // is no report of this one's (the driver's second review, 2026-12-05: its model and set_ts were
+  // claimed for the new one until its first answered step); /clear is the same thread, kept
+  if (thread !== mem.thread) {
+    mem.driverRan = null
+    mem.ranSaid = ''
+    mem.turnModel = { turn: '', model: '' }
+  }
+  mem.thread = thread
   // the fork guard (#1748): wb's headless turn still writes the conversation this terminal took
   const fork = key && r.ok ? r.out.split('\n').find(l => l.startsWith(FORK_SAID)) : undefined
   if (fork && said) {
@@ -3840,9 +3853,11 @@ async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string
 // only a model is set. A step the engine moved to its fallback keeps it. What ran is reported as the listener
 // claim's `driver: {tool: "claude", model, effort}`, the model the API says answered, for the page's
 // header and health. A model the engine refuses is said once and not tried again; the step runs on
-// the session's own. Workbench names no model: the user's setting is passed as given.
+// the session's own, and the claim says so (`refused`: the set model). The setting a turn runs
+// under is pinned at its first step (pinDriver). Workbench names no model: the user's setting is
+// passed as given.
 type DriverSetting = { model: string | null; effort: string | null; ts: number; key: string }
-type DriverRan = { tool: 'claude'; model: string; effort: string | null; set_ts?: number }
+type DriverRan = { tool: 'claude'; model: string; effort: string | null; set_ts?: number; refused?: string }
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']) // the engine's levels: a number a public build refuses
 async function readDriver($: any) {
   const got = await readJson<{ threads: Record<string, Row>; sessions: Record<string, Row> }>($, `${mem.root}/chat/driver.json`)
@@ -3866,24 +3881,54 @@ async function readDriver($: any) {
 //   rewritten back, the step went to the model that had just failed
 // - a model set with no effort runs at that model's own: the step's effort is the level the engine
 //   resolved for the session's model, so it is left out (the API's default for the model sent)
-// `ts`: the setting's, when it is in force for the step (null: none), the claim's `set_ts`.
-function driverStep<E extends { model: string; effort?: unknown }>(e: E): { sent: E; model: string | null; ts: number | null } {
-  const s = mem.driverSet
-  const since = mem.turnStartedAt || mem.startedAt
-  if (!s || !(s.ts * 1000 < since)) return { sent: e, model: null, ts: null } // set during this turn: the next one's
+// The driver's second review, 2026-12-05: every step read the newest row (each poll's readDriver),
+// so a setting changed or cleared mid-turn sent the rest of the turn to the session's own model
+// and effort, neither the old setting nor the new: the turn's setting is pinned at its first step
+// (pinDriver), and driverStep reads only that.
+// `ts`: the setting's, when it is in force for the step (null: none), the claim's `set_ts`;
+// `refused`: the set model the step was sent without, the engine having refused it (the claim's).
+function driverStep<E extends { turnId: string; model: string; effort?: unknown }>(e: E): { sent: E; model: string | null; ts: number | null; refused: string | null } {
+  const s = mem.turnSet.turn === e.turnId ? mem.turnSet.s : null
+  if (!s) return { sent: e, model: null, ts: null, refused: null } // none, or set during this turn: the next one's
   const fallback = !!mem.turnModel.model && e.model !== mem.turnModel.model
-  const model = s.model && !fallback && !mem.driverRefused.has(s.key) && s.model !== e.model ? s.model : null
+  const wanted = !!s.model && !fallback && s.model !== e.model
+  const out = mem.driverRefused.has(s.key) || mem.turnSet.reverted
+  const model = wanted && !out ? s.model : null
   const { effort: _, ...own } = e
   const sent = s.effort ? { ...e, effort: s.effort } : model ? own : e
-  return { sent: (model ? { ...sent, model } : sent) as E, model, ts: s.ts }
+  return { sent: (model ? { ...sent, model } : sent) as E, model, ts: s.ts, refused: wanted && out ? s.model : null }
+}
+// The turn's setting, at its first step (or the first this load hears): the row just read, if it
+// was made before the turn began (or before this load, for a turn whose start it never heard).
+function pinDriver(turn: string) {
+  const s = mem.driverSet
+  mem.turnSet = { turn, s: s && s.ts * 1000 < (mem.turnStartedAt || mem.startedAt) ? s : null, reverted: false }
+}
+// Why a step on the set model failed before a chunk (the driver's second review, 2026-12-05: an
+// expired login, a credit balance too low or a prompt too long, any request that failed so, was
+// taken for a refusal and disabled a valid setting until a new one was written). `model`: the
+// error says the model is the problem (a 404, or a 400 or no status naming the model or a
+// not-found): refused for the load. `other`: it says another (an HTTP status, or the words of a
+// login, credit, size or rate failure): it goes up untouched. `unknown`: neither, as a result with
+// no response: this turn runs on the session's own, the next tries the setting again.
+const NOT_THE_MODEL = /prompt is too long|too large|credit|billing|authenticat|oauth|api.?key|expired|permission|forbidden|rate.?limit|usage limit|quota|overloaded/i
+export function stepFailure(err: unknown): 'model' | 'other' | 'unknown' {
+  const status = Number((err as any)?.status ?? (err as any)?.statusCode) || 0
+  const text = String((err as any)?.message ?? err)
+  if (status === 404) return 'model'
+  if (status && status !== 400) return 'other'
+  if (NOT_THE_MODEL.test(text)) return 'other'
+  return /\bmodel\b|not[_ ]found/i.test(text) ? 'model' : status ? 'other' : 'unknown'
 }
 // `setTs`: the setting the step ran under (wb's chat._ran_since: a report naming it is of a turn on
 // that setting, where names can't say: an alias answered by its full id, the set model refused).
-function driverRan($: any, model: string, effort: unknown, setTs: number | null) {
+// `refused`: the set model the step ran without (the shared rule of the driver's second review,
+// 2026-12-05): wb reports this, what runs, rather than the setting it names.
+function driverRan($: any, model: string, effort: unknown, setTs: number | null, refused: string | null = null) {
   const ran: DriverRan = { tool: 'claude', model, effort: typeof effort === 'string' ? effort : null,
-    ...(setTs !== null ? { set_ts: setTs } : {}) }
+    ...(setTs !== null ? { set_ts: setTs } : {}), ...(refused ? { refused } : {}) }
   if (mem.driverRan && mem.driverRan.model === ran.model && mem.driverRan.effort === ran.effort &&
-    mem.driverRan.set_ts === ran.set_ts) return
+    mem.driverRan.set_ts === ran.set_ts && mem.driverRan.refused === ran.refused) return
   mem.driverRan = ran
   void poll($) // the claim says it now (the page's header), or the roster report (reportRan)
 }
@@ -3896,11 +3941,12 @@ const RAN_UNKNOWN = /unrecognized arguments|invalid choice/
 async function reportRan($: any) {
   const ran = mem.driverRan
   if (mem.ranOff || mem.listening || !ran || !mem.thread || !mem.claudePid) return
-  const key = `${mem.thread}|${ran.model}|${ran.effort ?? ''}|${ran.set_ts ?? ''}`
+  const key = `${mem.thread}|${ran.model}|${ran.effort ?? ''}|${ran.set_ts ?? ''}|${ran.refused ?? ''}`
   if (key === mem.ranSaid) return
   mem.ranSaid = key
   const r = await runWb($, ['chat', 'thread', '--model', ran.model, '--effort', ran.effort ?? '',
-    ...(ran.set_ts !== undefined ? ['--set-ts', String(ran.set_ts)] : []), '--thread', mem.thread,
+    ...(ran.set_ts !== undefined ? ['--set-ts', String(ran.set_ts)] : []),
+    ...(ran.refused ? ['--refused', ran.refused] : []), '--thread', mem.thread,
     '--session', mem.threadKey.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
   if (!r.ok && RAN_UNKNOWN.test(r.out)) mem.ranOff = true
 }
@@ -4881,23 +4927,31 @@ export const register: Register = (on, options) => {
     mem.stepAt = await $.clock.now() // what a stopped turn's model had read (owedStopped)
     // a reloaded module's first step reads it too: its turn's setting, applied from the step on
     // (the driver review, 2026-12-05)
-    if (e.index === 0 || unheard) await readDriver($).catch(() => {})
+    if (e.index === 0 || unheard || mem.turnSet.turn !== e.turnId) {
+      await readDriver($).catch(() => {})
+      pinDriver(e.turnId) // the turn's setting, for all its steps
+    }
     if (e.index === 0 || mem.turnModel.turn !== e.turnId) mem.turnModel = { turn: e.turnId, model: e.model }
     // what ran is said only from a response's usage: a step with none got no answer (the
     // driver review, 2026-12-05: the claim named a model that never answered)
-    const said = (r: any, sent: typeof e, ts: number | null) => { if (r?.usage) driverRan($, r.usage.model || sent.model, sent.effort, ts) }
-    const { sent, model, ts } = driverStep(e)
+    const said = (r: any, sent: typeof e, ts: number | null, refused: string | null) => {
+      if (r?.usage) driverRan($, r.usage.model || sent.model, sent.effort, ts, refused)
+    }
+    const { sent, model, ts, refused } = driverStep(e)
     if (!model) {
       const r = yield* next(sent)
-      said(r, sent, ts)
+      said(r, sent, ts, refused)
       return r
     }
-    // a model the engine refuses fails the step before anything streams, by an error or by a
-    // result with no response (stopReason and usage null, as the types say a failed request
-    // resolves: the driver review, 2026-12-05, found the fallback never ran on that one): said
-    // once, and the step runs again on the session's own; an abort (the user's Esc, a Stop: the
-    // hook's signal, or the error's own word) is no refusal, and is never run again
-    const s = mem.driverSet!
+    // a model the engine refuses fails the step before anything streams, by an error that says
+    // the model is the problem (stepFailure): said once, not tried again this load, and the step
+    // runs again on the session's own. An error that says another goes up untouched, the setting
+    // kept (the driver's second review, 2026-12-05). One that says neither, or a result with no
+    // response (stopReason and usage null, as the types say any failed request resolves: the
+    // driver review, 2026-12-05), can't say why: the step runs again on the session's own, as
+    // does the rest of this turn, and the next turn tries the setting again. An abort (the user's
+    // Esc, a Stop: the hook's signal, or the error's own word) is no refusal, never run again
+    const s = mem.turnSet.s!
     const stream = next(sent)
     let streamed = false
     let why: string
@@ -4905,20 +4959,24 @@ export const register: Register = (on, options) => {
       for await (const c of stream) { streamed = true; yield c }
       const r = await stream.result
       if (streamed || r?.usage || r?.stopReason != null || next.signal?.aborted) {
-        said(r, sent, ts)
+        said(r, sent, ts, null)
         return r
       }
       why = 'no response'
+      mem.turnSet.reverted = true
     } catch (err) {
-      if (streamed || next.signal?.aborted || isAbort(err)) throw err
-      why = brief(String((err as any)?.message ?? err))
+      const kind = streamed || next.signal?.aborted || isAbort(err) ? 'abort' : stepFailure(err)
+      if (kind === 'abort' || kind === 'other') throw err
+      why = brief(String((err as any)?.message ?? err)).split('\n')[0]
+      if (kind === 'model') mem.driverRefused.add(s.key)
+      else mem.turnSet.reverted = true
     }
-    mem.driverRefused.add(s.key)
-    warnOnce($, `driver:${s.key}`, `Claude Code refused the model ${model} set for this conversation ` +
-      `(${why}); it runs on ${e.model}. wb driver --model sets another`)
-    const back = driverStep(e).sent // the refused model left out: the session's, at the setting's effort or its own
-    const r = yield* next(back)
-    said(r, back, ts) // run under the setting all the same: its model refused
+    warnOnce($, `driver:${s.key}`, mem.driverRefused.has(s.key)
+      ? `Claude Code refused the model ${model} set for this conversation (${why}); it runs on ${e.model}. wb driver --model sets another`
+      : `Claude Code couldn't run the model ${model} set for this conversation (${why}); this turn runs on ${e.model}, the next tries it again`)
+    const back = driverStep(e) // the refused model left out: the session's, at the setting's effort or its own
+    const r = yield* next(back.sent)
+    said(r, back.sent, ts, back.refused) // run under the setting all the same: its model refused
     return r
   })
   on('turn.complete', async ($, e, next) => {

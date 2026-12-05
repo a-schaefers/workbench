@@ -231,8 +231,11 @@ const conflict = (e: unknown) => {
 }
 
 type Owed = { session: string; sender: string; answer: string }
-// a driver setting applied to a session: its driver.json `ts`, and the `provider/id` and variant it named
-export type DriverSet = { ts: number; model: string; variant?: string }
+// a driver setting applied to a session: its driver.json `ts`, and the `provider/id` and variant it named;
+// ``refused``: the setting's model, which OpenCode refused: the session runs what it ran before, and
+// the beat says so with this ts, so wb reports that, never the refused model (the driver's second
+// review, 2026-12-05)
+export type DriverSet = { ts: number; model: string; variant?: string; refused?: string }
 type Stop = { rids: string[]; thread: string; at: number; accepted: boolean }
 // a session's turn as its events tell it: the messages it took, messages.jsonl's size at its
 // start, and the last assistant message's text (its answer)
@@ -309,7 +312,8 @@ export class ChatLane {
   // its next turn shows whether OpenCode runs it (``prev``: the model to go back to)
   readonly executing = new Set<string>()
   readonly driverDone = new Map<string, string>()
-  readonly driverTried = new Map<string, { ref: string; prev?: ModelRef }>()
+  // (``ts``, ``refused``: the setting's, for the beat once OpenCode refuses it)
+  readonly driverTried = new Map<string, { ref: string; prev?: ModelRef; ts: number; refused: string }>()
   // the setting each session was switched to (or already ran): its driver.json `ts` and the model it
   // named, which the heartbeat says as `set_ts` while the session still runs that model (driver.ts beatOf)
   readonly driverSet = new Map<string, DriverSet>()
@@ -497,7 +501,12 @@ export class ChatLane {
     // a conversation wb runs for an agent (#1748, chat/headless/index.json) is registered at each
     // typed prompt: wb takes it back once no TUI shows it, and each registration hands it to the
     // user again (on the background service, its rules the Workbench agent's own from then on)
-    if (!this.on || was === 'refused' || (was === 'on' && !this.headless(root))) return
+    // registered here, but wb's record names another server now (the root opened since in another
+    // OpenCode TUI, `wb attach`, or stood by there): registered again, or thread-addressed settings
+    // and stops went to that server and never here (the driver's second review, 2026-12-05)
+    const t = was === 'on' ? this.threadHost(`opencode:${root}`) : undefined
+    const elsewhere = !!t && t.state !== 'closed' && !(t.state === 'on' && t.pid === this.deps.pid)
+    if (!this.on || was === 'refused' || (was === 'on' && !this.headless(root) && !elsewhere)) return
     const made = !was && prev && prev !== root
       ? (await this.sessions?.get({ sessionID: root }).catch(() => undefined))?.time?.created : undefined
     const follows = typeof made === 'number' && this.deps.now() - made < FOLLOWS_MS ? ['--follows', prev] : []
@@ -773,7 +782,11 @@ export class ChatLane {
       }
       const claim = this.claim()
       const set = keyed[this.listening]
-      if (this.listening && !targets.has(this.listening) && this.threads.get(this.listening) !== 'on' &&
+      // the listening root counts as a thread here only while wb's record names this server: a
+      // record another server took kept the key's setting from it, and wb wrote it under the key (the
+      // driver's second review, 2026-12-05)
+      const hosted = this.threads.get(this.listening) === 'on' && this.hostsThread(`opencode:${this.listening}`)
+      if (this.listening && !targets.has(this.listening) && !hosted &&
         set && typeof set === 'object' && claim.pid === this.deps.pid && claim.session === this.listening) targets.set(this.listening, set)
       for (const [root, s] of targets) await this.driverApply(root, s, byThread.has(root))
     } finally {
@@ -801,29 +814,53 @@ export class ChatLane {
       const parsed = parseRef(model)
       if (!parsed) {
         this.warnOnce(`driver:${key}`, `${model} isn't an OpenCode model (provider/id): the conversation stays on ${prev ? refText(prev) : 'its own'}`)
+        this.driverRefuse(root, s, model, prev)
         return
       }
       ref = effort ? { ...parsed, variant: effort } : parsed // a model alone: its own default effort, unless its ref names one
     } else if (prev) ref = { providerID: prev.providerID, id: prev.id, variant: effort }
     if (!ref) return // an effort with no model known to set it on
     const set: DriverSet = { ts: typeof s.ts === 'number' ? s.ts : 0, model: refText(ref), ...(variantOf(ref) ? { variant: variantOf(ref) } : {}) }
+    // a setting applied since the last turn and not yet run keeps the model before it as the way
+    // back: a model then an effort set between two turns went back to the unrun model, and stayed
+    // on one OpenCode can't run (the driver's second review, 2026-12-05)
+    const pending = this.driverTried.get(root)
+    const tried = { ref: driverText(ref), ts: set.ts, refused: model || driverText(ref) }
     if (prev && refText(prev) === refText(ref) && (prev.variant ?? 'default') === (ref.variant ?? 'default')) {
       if (set.ts) this.driverSet.set(root, set) // it runs the setting already
+      if (pending) this.driverTried.set(root, { ...pending, ...tried })
       return
     }
     try {
       await this.sessions!.switchModel!({ sessionID: root, model: ref })
     } catch (e) {
       this.warnOnce(`driver:${key}`, `OpenCode refused ${driverText(ref)}: ${String((e as Error)?.message ?? e)}`)
+      this.driverRefuse(root, s, tried.refused, prev)
       return
     }
     if (set.ts) this.driverSet.set(root, set)
-    this.driverTried.set(root, { ref: driverText(ref), ...(prev ? { prev } : {}) })
+    const back = pending ? pending.prev : prev
+    this.driverTried.set(root, { ...tried, ...(back ? { prev: back } : {}) })
+  }
+
+  // A setting OpenCode refused (its ref, the switch, or the turn after it): the beat reports what the
+  // session runs instead, with the setting's ts and ``refused``, the setting's model, so wb says that
+  // and never the refused model as what the next turn runs on (the driver's second review, 2026-12-05)
+  driverRefuse(root: string, s: Row, refused: string, runs?: ModelRef) {
+    const ts = typeof s.ts === 'number' ? s.ts : 0
+    if (!ts) { this.driverSet.delete(root); return }
+    this.driverSet.set(root, { ts, model: runs ? refText(runs) : '', ...(runs && variantOf(runs) ? { variant: variantOf(runs) } : {}), refused })
   }
 
   // Whether wb's record of thread ``tid`` (chat/threads.jsonl, folded as chat.threads does: a row's
   // pid is the host's, a `dispatch` drops it; `standby` and `close` end it) is on, hosted by this server
   hostsThread(tid: string): boolean {
+    const t = this.threadHost(tid)
+    return t?.state === 'on' && t.pid === this.deps.pid
+  }
+
+  // wb's record of thread ``tid``, folded (hostsThread), or undefined when it names none
+  threadHost(tid: string): { pid?: number; state: string } | undefined {
     const size = this.deps.size(this.path('threads.jsonl'))
     if (this.threadHosts?.size !== size) {
       const hosts = new Map<string, { pid?: number; state: string }>()
@@ -839,8 +876,7 @@ export class ChatLane {
       }
       this.threadHosts = { size, hosts }
     }
-    const t = this.threadHosts.hosts.get(tid)
-    return t?.state === 'on' && t.pid === this.deps.pid
+    return this.threadHosts.hosts.get(tid)
   }
 
   // The turn after a setting failed on its model (OpenCode resolves the selection only then: an
@@ -851,7 +887,7 @@ export class ChatLane {
     const tried = this.driverTried.get(sid)
     if (!tried || !/Model unavailable|Variant unavailable|No model is available/.test(message)) return
     this.driverTried.delete(sid)
-    this.driverSet.delete(sid)
+    this.driverRefuse(sid, { ts: tried.ts }, tried.refused, tried.prev)
     this.warnOnce(`driver-refused:${tried.ref}`, `OpenCode can't run ${tried.ref} (${message.slice(0, 200)}): ` +
       `the conversation is back on ${tried.prev ? driverText(tried.prev) : 'its own model'}`)
     if (tried.prev) void this.sessions?.switchModel?.({ sessionID: sid, model: tried.prev })?.catch(() => undefined)

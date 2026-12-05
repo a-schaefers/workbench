@@ -125,9 +125,12 @@ def installed(driver: str) -> bool:
         bool(schedule._opencode_bin()) if driver == "opencode" else False
 
 
-def unavailable(driver: str) -> str:
+def unavailable(driver: str, model: str | None = None) -> str:
     """Why a headless turn can't run on ``driver`` here, else "": its binary isn't found, or
-    OpenCode's orchestrator model is unnamed or local (no second orchestrator on the GPU)."""
+    OpenCode's orchestrator model is unnamed or local (no second orchestrator on the GPU).
+    ``model``: the one the turn runs (the conversation's setting, driver_args), judged in place of
+    opencode_model(): a GPU model set through POST /api/driver ran outside any lease, and an API
+    one set over a local pin was refused (the driver's second review, 2026-12-05)."""
     from . import models
     if driver == "claude":
         return "" if shutil.which("claude") else "claude (Claude Code) isn't on this PATH"
@@ -135,7 +138,7 @@ def unavailable(driver: str) -> str:
         return f"no driver {driver!r}"
     if not schedule._opencode_bin():
         return "opencode isn't on this PATH"
-    m = opencode_model()
+    m = model if model is not None else opencode_model()
     if not m:
         return "OpenCode names no model for the Workbench agent (its `model`, or wb route driver)"
     if models.gpu_side(m.split("#", 1)[0]):
@@ -1269,7 +1272,7 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     cut = store.read_json(cut_at, None)
     cut_at.unlink(missing_ok=True)  # quoted once, run or not
     (thread_dir(tid) / permit.FAILED).unlink(missing_ok=True)
-    if why := unavailable(driver):
+    if why := unavailable(driver, model if driver == "opencode" else None):
         row["why"] = why
     elif driver == "opencode" and on_service(t):  # live on OpenCode's background service (#1748)
         row.update(_service_row(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, "service"),

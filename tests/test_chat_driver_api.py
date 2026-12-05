@@ -71,7 +71,7 @@ class DriverApi(Served):
         code, got = self.call("POST", "/api/v1/driver", {"repo": self.app, "effort": "xhigh"}, tok)
         self.assertEqual(got["driver"], {"tool": "claude", "model": "fixture-b", "effort": "xhigh"})
         row = chat.driver_doc()["threads"][tid]
-        self.assertEqual((row["model"], row["effort"], row["by"]), ("fixture-b", "xhigh", "emacs-os-commander"))
+        self.assertEqual((row["model"], row["effort"], row["by"]), ("fixture-b", "xhigh", "agent:emacs-os-commander"))
         self.assertEqual(chat.driver_doc()["sessions"], {})
         self.assertEqual(self.said(tid), ["Model: fixture-b, from the next turn (by emacs-os-commander)",
                                           "Model: fixture-b · effort: xhigh, from the next turn (by emacs-os-commander)"])
@@ -227,6 +227,75 @@ class DriverApi(Served):
             with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
                 run_wb("chat", "thread", *argv)
         self.assertEqual(json.loads((chat.chat_dir() / chat.DRIVER_RAN).read_text())[tid]["model"], "fixture-r")
+
+    def test_an_agent_token_named_as_a_cli_caller_is_still_named_in_the_note(self):
+        # the driver's second review, 2026-12-05: a token named `terminal` read "by you", one named
+        # `opencode` or `other` "by the orchestrator"
+        tid = self.listening(model="fixture-a")
+        for name in ("terminal", "opencode", "other"):
+            code, _ = self.call("POST", "/api/v1/driver", {"repo": self.app, "model": f"fixture-{name}"}, chat.agent_add(name))
+            self.assertEqual(code, 200)
+            self.assertEqual(self.said(tid)[-1], f"Model: fixture-{name}, from the next turn (by {name})")
+            self.assertEqual(chat.driver_doc()["threads"][tid]["by"], f"agent:{name}")
+        self.assertEqual((chat.driver_said_by("terminal"), chat.driver_said_by("opencode")), ("you", "the orchestrator"))
+
+    def test_a_set_model_the_host_refused_reads_as_what_it_runs_instead(self):
+        # the driver's second review, 2026-12-05: a typo'd model stayed in GET /api/driver, health
+        # and `event: driver` while every turn ran on the session's own
+        tid = self.listening(model="fixture-a", effort="medium")
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "opsu"})
+        ts = chat.driver_setting({"thread": tid})["ts"]
+        self.claim(model="fixture-a", effort="medium", set_ts=ts - 1, refused="opsu")  # an older setting's refusal
+        self.assertEqual(chat.driver_view({"thread": tid})["model"], "opsu")
+        self.claim(model="fixture-a", effort="medium", set_ts=ts, refused="opsu")      # this one's
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-a", "effort": "medium"})
+        self.assertEqual(self.call("GET", f"/api/v1/driver?thread={tid}")[1]["driver"]["model"], "fixture-a")
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"]["model"], "fixture-a")
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "fixture-b"})      # a new setting: its own again
+        self.assertEqual(chat.driver_view({"thread": tid})["model"], "fixture-b")
+        # a conversation that doesn't listen: its host's roster report says the refusal the same way
+        rep = self.live("s-rep", self.app)
+        self.call("POST", "/api/v1/driver", {"thread": rep, "model": "opsu"})
+        ts = chat.driver_setting({"thread": rep})["ts"]
+        self.assertEqual(run_wb("chat", "thread", "--session", "s-rep", "--pid", str(ME), "--model", "fixture-r",
+                                "--set-ts", repr(ts), "--refused", "opsu").strip(), f"{rep} reported")
+        self.assertEqual(chat.driver_view({"thread": rep})["model"], "fixture-r")
+
+    def test_an_opencode_beat_keeps_the_refused_model_beside_what_the_session_runs(self):
+        # the driver's second review, 2026-12-05: write_beat dropped `refused`, so wb went on
+        # reporting the model OpenCode had refused and reverted
+        from workbench import driver
+        driver.write_beat({"pid": ME, "ts": time.time(), "sessions": {
+            "ses_r": {"model": "prov/a", "set_ts": 5, "refused": "prov/typo"},
+            "ses_s": {"model": "prov/a", "refused": "prov/typo"}}})                # no set_ts: no refusal kept
+        got = store.beat_of(ME)["sessions"]
+        self.assertEqual((got["ses_r"].get("refused"), got["ses_r"].get("set_ts")), ("prov/typo", 5))
+        self.assertNotIn("refused", got["ses_s"])
+
+    def test_a_headless_opencode_turn_is_judged_on_the_model_its_setting_runs(self):
+        # the driver's second review, 2026-12-05: unavailable() judged opencode_model() alone, so a
+        # GPU model set for a headless conversation ran as a second orchestrator outside any lease,
+        # and an API model set over an unnamed or local pin was refused
+        t = headless.open_thread(self.app, "hermes", {"driver": "claude", "dispatch": True})
+        t = {**t, "driver": "opencode", "thread": "opencode:ses_x", "session": "ses_x"}
+        def turn(pin, setting):
+            store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {
+                t["thread"]: {"model": setting, "effort": None, "ts": 1, "by": "user"}}, "sessions": {}})
+            done = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(headless.schedule, "_opencode_bin", return_value=["opencode"]), \
+                    mock.patch.object(headless, "opencode_model", return_value=pin), \
+                    mock.patch.object(models, "gpu_side", side_effect=lambda m: m.startswith("gpu/")), \
+                    mock.patch.object(headless, "on_service", return_value=False), \
+                    mock.patch.object(headless, "_run", return_value=done) as run:
+                row = headless.turn(t, [{"id": "m-none", "from": "user", "text": "status?"}])
+            return row, [c.args[1] for c in run.call_args_list]
+        row, ran = turn("api/remote-1", "gpu/local-1")
+        self.assertIn("gpu/local-1 is local", row.get("why", ""))
+        self.assertEqual(ran, [])
+        for pin in ("", "gpu/local-2"):
+            row, ran = turn(pin, "api/remote-2")
+            self.assertEqual(row.get("exit"), 0)                                 # it ran
+            self.assertIn("api/remote-2", ran[0][ran[0].index("-m") + 1])
 
     def test_a_headless_turn_carries_the_setting_in_its_argv(self):
         t = {"thread": "claude:s-h", "driver": "claude", "session": "s-h"}

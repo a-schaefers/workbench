@@ -1636,7 +1636,9 @@ components:
           description: its reasoning effort, likewise (OpenCode's model variant; never on a Claude Code reply)
     DriverNow:
       type: object
-      description: what a conversation's next turn runs on; null fields are its host's own defaults, unknown here
+      description: >-
+        what a conversation's next turn runs on; null fields are its host's own defaults, unknown here.
+        A set model its host refused reads as the model the host runs instead, once the host says so
       required: [tool, model, effort]
       properties:
         tool:
@@ -1753,6 +1755,13 @@ components:
             type: string
         driver:
           $ref: "#/components/schemas/Driver"
+        auto:
+          type: boolean
+          description: a row its host posted, not a reply the driver wrote (a turn's own answer, a mirror, a note)
+        note:
+          type: string
+          enum: [driver]
+          description: with auto, a change of the driver's model or effort (POST /driver); it answers nobody, no push, never in a wait's replies
         opencode_session:
           type: string
           description: on a row an OpenCode session wrote, that session's id (never session or claude_*)

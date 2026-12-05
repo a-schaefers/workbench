@@ -339,6 +339,15 @@ test('a beat says set_ts, the driver setting\'s ts, while the session still runs
   expect(beat.sessions.s4?.set_ts).toBeUndefined()
 })
 
+test('a setting OpenCode refused is in the beat as its set_ts and refused beside what the session runs instead (the driver\'s second review, 2026-12-05)', () => {
+  // wb kept saying the refused model was what the next turn ran on, the host back on its own (2026-12-05)
+  const applied = new Map([['s1', { ts: 1800000004, model: 'p/m', refused: 'p/gone' }], ['s2', { ts: 1800000005, model: '', refused: 'p/x' }]])
+  const used = new Map<string, Used>([['s1', { model: 'p/m', variant: 'high', used: 9 }]])
+  const beat = beatOf(1, undefined, 0, [{ id: 's1', model: { providerID: 'p', id: 'm' } }, { id: 's2', model: { providerID: 'p', id: 'own' } }], used, [], applied)
+  expect(beat.sessions.s1).toEqual({ model: 'p/m', variant: 'high', effort: 'high', used: 9, set_ts: 1800000004, refused: 'p/gone' })
+  expect(beat.sessions.s2).toEqual({ model: 'p/own', set_ts: 1800000005, refused: 'p/x' })
+})
+
 test('the beat wb gets carries the chat lane\'s applied driver settings as set_ts', async () => {
   const g = globalThis as Record<string, unknown>
   const lane = { shownAt: new Map(), onScreen: () => false, driverSet: new Map([['s1', { ts: 1800000007, model: 'p/big' }]]) }

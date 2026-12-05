@@ -40,8 +40,9 @@ runs the new scripts.
 
 - **Which driver listens:** `GET /api/health` says `driver` while one does, and the `listener`
   (in `/api/state`, `/api/wait` and `/api/send`) carries the same `driver`: `{"tool": "claude"}`
-  for Claude Code, `{"tool": "opencode", "model": "<provider>/<id>"}` for OpenCode (the model of
-  that session, when its server says); `model` and `effort` are what its next turn runs on, a
+  for Claude Code (with the `model` and `effort` that answered once a turn has run a step),
+  `{"tool": "opencode", "model": "<provider>/<id>"}` for OpenCode (the model of that session, when
+  its server says); `model` and `effort` are what its next turn runs on, a
   setting (`POST /api/driver`) over what its host reports, `effort` OpenCode's variant.
 - **Which driver answered:** each reply carries `driver`, its writer, in the same shape. Show it
   as the answer's author; the client script prints `[answered by …]`, and the web page names the
@@ -781,7 +782,8 @@ no_thread`. The answer is `200`:
 - `driver`: what its next turn runs on. `model` and `effort` are the setting where one is set,
   else what its host last reported running, else `null` (a model set but not run yet has no
   effort of the model before it: its own default, `null`, unless one is set; once the host reports
-  a turn run on the setting, whatever it calls the model, its effort is reported).
+  a turn run on the setting, whatever it calls the model, its effort is reported). A set model
+  its host refused reads as the model the host runs instead, once the host says so.
 - `models`: each once, in this order: the current one (`source: "current"`), those set before in
   this project, newest first, at most 20 (`history`), the user's own list
   (`driver-models.json` beside the chat config: `$WB_CHAT_CONFIG`'s directory, else
@@ -1145,13 +1147,16 @@ A **message** (`messages`, `replies`, `message`):
   messages that opened that turn or the user's delivered into it, the user's alone when the
   user's are among them; from another session than the listening one, of either driver, none:
   it is the user's; from any session, the messages sent to its own conversation that its turn
-  took), `driver?: {tool, model?}` (which driver wrote it: *The driver*),
+  took), `driver?: {tool, model?, effort?}` (which driver wrote it: *The driver*),
   `to?: ["user" | agent names]` (whose those messages are, or `"user"` for a question to the
   user, `wb chat reply --to user`; absent means the user's), `shots?`, `audio?` (a shortlist of
   takes: `{batch, clips: [{n, name, line}]}`), `images?` (a shortlist of images: `{batch, clips:
   [{n, name, line, w, h}]}`, `w` and `h` measured from the bytes), `auto?: true`
-  (the turn's own answer, which the mod posted when a turn that had the message ended with no
-  reply to it: at most 4,000 characters, the whole in the terminal), `mirror?: true` and `turn?`
+  (a row its host posted, not a reply the driver wrote: the turn's own answer, which the mod posted
+  when a turn that had the message ended with no reply to it, at most 4,000 characters, the whole
+  in the terminal; or a mirror or a note, below), `note?: "driver"` (with `auto`: a change of the
+  driver's model or effort said in its conversation, `POST /api/driver`; it answers nobody: no
+  push, no `GET /api/wait` returns it, and it ends no turn's debt), `mirror?: true` and `turn?`
   (workbench 2.6.3, with the user's mirror on: a turn's final answer in the terminal, posted by
   its host at the turn's end, `auto` too, `to: ["user"]`, anything key-shaped replaced; never a
   reply: it is no push, no `GET /api/wait` returns it, and no agent's view has it), `claude_pid?`
@@ -1161,7 +1166,8 @@ A **message** (`messages`, `replies`, `message`):
   `turn_by?` (on the listening session's reply: whose turn's end makes a wait on it `done`),
   `handed?` (on the reply to a turn stopped for a terminal: what was sent meanwhile, which waits
   for that terminal or the driver's next turn; a wait on one of those is not done by it); on a
-  row an OpenCode session wrote, `driver: {tool: "opencode", model?}` and `opencode_session?`
+  row an OpenCode session wrote, `driver: {tool: "opencode", model?, effort?}` (`effort` its
+  variant) and `opencode_session?`
   (that session's id, for the plugin's check that a turn still owes the user an answer), never
   `session` or `claude_*`. A notice from OpenCode says `OpenCode is waiting for you in the
   terminal.` and carries `driver: {tool: "opencode"}`.

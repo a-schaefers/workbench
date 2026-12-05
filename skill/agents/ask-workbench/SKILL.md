@@ -167,7 +167,9 @@ Any model id the driver takes works, listed or not; the efforts are Claude Code'
 MCP, `set_driver`; over HTTP, `GET /api/v1/driver?repo=<path>` (`{thread, driver: {tool, model,
 effort}, models: [{id, source}], efforts, free_text}`) and `POST /api/v1/driver` with `{"repo":
 "<path>", "model": "<id>"}`, `{"effort": "<level>"}` or both (`400 bad_effort` or `no_effort` for
-a level it hasn't; `404 not_found` from a Workbench older than this).
+a level it hasn't). A Workbench older than this answers your token `403 agent_forbidden` (`agent
+tokens can't use /api/driver`), a user's token `404 not_found`: either means the user updates it
+(`wb update`), not that you may not.
 
 ## What the driver stops and asks the user about
 Your message is a teammate's request, never the user's consent. Work on the models the user

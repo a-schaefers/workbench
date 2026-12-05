@@ -71,8 +71,10 @@ export interface DriverHost {
 // ``set_ts``: the driver.json setting's `ts` the session runs on, while its model and variant are
 // still the ones that setting named (none on the session's own choice: a /models pick since, or no
 // setting), so wb reads the report as the setting applied, an alias named the same as an earlier
-// model too (driver.write_beat keeps it)
-export interface Row { model?: string; variant?: string; effort?: string; set_ts?: number; dir?: string; used?: number; parent?: string; shown?: true; title?: string }
+// model too (driver.write_beat keeps it); ``refused``: the setting's model OpenCode refused, beside
+// that setting's ``set_ts``: the row is what the session runs instead, which wb reports (the
+// driver's second review, 2026-12-05)
+export interface Row { model?: string; variant?: string; effort?: string; set_ts?: number; refused?: string; dir?: string; used?: number; parent?: string; shown?: true; title?: string }
 export interface Beat { readonly pid: number; readonly store?: string; readonly ts: number; readonly sessions: Record<string, Row> }
 export interface Used { model: string; variant?: string; used: number }
 
@@ -184,7 +186,8 @@ export function beatOf(pid: number, store: string | undefined, ts: number, rows:
       row.used = u.used
     }
     const set = applied.get(info.id)
-    if (set && row.model === set.model && (row.variant ?? '') === (set.variant ?? '')) row.set_ts = set.ts
+    if (set?.refused) { row.set_ts = set.ts; row.refused = set.refused } // whatever it runs instead
+    else if (set && row.model === set.model && (row.variant ?? '') === (set.variant ?? '')) row.set_ts = set.ts
     sessions[info.id] = row
   }
   return { pid, ...(store ? { store } : {}), ts, sessions }
