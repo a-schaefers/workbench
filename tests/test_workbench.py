@@ -2955,12 +2955,20 @@ class Lifecycle(Base):
 
     def test_a_job_left_in_the_background_spares_a_thinking_model_no_nudge(self):
         # #1386's fix waits on a command in the foreground only: one a shell call left running
-        # (a dev server) is no wait, and the model thinking beside it is nudged, then stopped
-        self.start("t-bgthink", "bgthink", "--think-timeout", "2", "--silence-timeout", "120")
-        # 120 s: a loaded runner was still in round 2, on its way to the stop, at 40 (2026-11-28)
+        # (a dev server) is no wait, and the model thinking beside it is nudged, then stopped.
+        # It flaked on CI ten times (runs 47006170055, 47085322169, 47224242829, 47225125219: each
+        # still running in round 2, never stuck), read on 2026-11-28 as a slow runner and given
+        # more time. It was the runner: the snapshot of what the call left running read the
+        # command mid-exec and missed it, so it counted as one in the foreground and no think
+        # stop came. runner._procs gives such a process its parent's environ (2026-12-03, tested
+        # alone, deterministically, by test_a_command_caught_mid_exec_counts_as_its_parents_run),
+        # and no failure since. Silence is an hour here, so only the think guard can stop the
+        # task: one that regresses never sticks, and the deadline only bounds that hang, never
+        # races a guard of its own length (silence was 120 s, the deadline 120: 2026-12-05)
+        self.start("t-bgthink", "bgthink", "--think-timeout", "2", "--silence-timeout", "3600")
         st = wait_phase("t-bgthink", {"stuck"}, timeout=120)
         self.assertIn("even after a nudge", st["last"])
-        self.assertEqual((st["nudges"], st["round"]), (1, 2))
+        self.assertEqual((st["nudges"], st["round"], st.get("guards")), (1, 2, {"think": 1}))
 
     def test_a_round_waiting_on_a_background_job_keeps_its_model_loaded(self):
         # #864 (the third 2026-11-21 audit): a test run past Ollama's 5-minute keep-alive (each
