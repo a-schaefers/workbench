@@ -237,7 +237,7 @@ class Settings(Rows):
 
     def test_a_video_engine_is_a_roles_generator_choice_and_two_make_a_video_engine_row_1652(self):
         # #1652 (the owner, 2026-11-28): "video is one more generator kind", picked where image and
-        # audio engines are: a role's Generator row, and the default engine's row once there are two
+        # audio engines are: a role's Generator row, and the default engine's row (one engine is enough since 2026-12-04)
         os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"),  # none: the user's never read
                           WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
         Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({
@@ -563,6 +563,21 @@ class Settings(Rows):
         self.assertTrue(video["says"].startswith("None set"))
         self.assertEqual(settings.media_defaults(), [])                   # no default anywhere: nothing marked
         self.assertNotIn("video", {d["kind"] for d in settings.media_defaults()})
+
+    def test_an_engine_file_that_does_not_parse_is_never_said_as_no_engine_making_its_kind(self):
+        # the review (2026-12-04): images.json set to "{bad" read as "No engine makes images, …" with its
+        # engines all there; a kind left out of media is a broken file, not a kind with none
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_IMAGES"]).write_text("{bad")
+        point = {r["key"]: r for r in settings.rows(fresh=True)}[settings.STUDIO_POINTER]
+        self.assertEqual(point["text"], "No engine makes speech, sound effects, music or video yet.")
+        # every other kind has an engine: no kind to name, the line that points to Studio
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        Path(os.environ["WB_AUDIO"]).write_text(json.dumps({"say": {**cmd, "kind": "speech"}, "boom": {**cmd, "kind": "sfx"},
+                                                             "tune": {**cmd, "kind": "music"}}))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": cmd}))
+        point = {r["key"]: r for r in settings.rows(fresh=True)}[settings.STUDIO_POINTER]
+        self.assertEqual(point["text"], settings.STUDIO_POINTER_TEXT)
 
     def test_a_services_model_named_the_default_is_the_rows_value_and_studios_mark(self):
         cmd = {"command": f"{sys.executable} -c pass {{out}}"}

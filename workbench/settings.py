@@ -789,14 +789,19 @@ def _media_rows(m: dict | None) -> list[dict]:
 
 def _studio_pointer(m: dict | None) -> dict | None:
     """Studio and media's one line for the kinds with no engine at all, linking to Studio, or None when
-    every kind has one: the bare "Open Studio" card stood in for the rows the owner wanted (2026-12-04)."""
+    every kind has one: the bare "Open Studio" card stood in for the rows the owner wanted (2026-12-04).
+    A kind left out of media is one whose engine file doesn't parse (cli._media_json), not one with no
+    engine: a broken images.json said "No engine makes images" with its engines all there (the review,
+    2026-12-04), so it is never named, and with no kind to name the old line points to Studio."""
     if not isinstance((m or {}).get("media"), dict):  # unread: the line that says where they are
         return {**_info(STUDIO_POINTER, "media", "Studio", STUDIO_POINTER_TEXT), "view": "studio"}
     media = m["media"]
-    none = [_MEDIA_WORDS[kind] for kind, _, _ in MEDIA
-            if not any(isinstance(e, dict) for e in (media.get(kind) or {}).get("engines") or [])]
+    none = [_MEDIA_WORDS[kind] for kind, _, _ in MEDIA if isinstance(media.get(kind), dict)
+            and not any(isinstance(e, dict) for e in media[kind].get("engines") or [])]
     if not none:
-        return None
+        if all(isinstance(media.get(kind), dict) for kind, _, _ in MEDIA):
+            return None
+        return {**_info(STUDIO_POINTER, "media", "Studio", STUDIO_POINTER_TEXT), "view": "studio"}
     what = none[0] if len(none) == 1 else f"{', '.join(none[:-1])} or {none[-1]}"
     return {**_info(STUDIO_POINTER, "media", "Studio", STUDIO_NONE_TEXT.format(what=what)), "view": "studio"}
 
@@ -1488,7 +1493,7 @@ def setup_rows() -> list[dict]:
     try:
         said = context.setup_said(context.agent_setup())
     except (OSError, RuntimeError) as e:
-        return [_note("setup-why", "setup", f"What subagents get can't be read: {e}")]
+        return [_note("setup-why", "setup", f"What every subagent gets can't be read: {e}")]
     from . import studio
     found = studio.read_found()
     who = story.DRIVERS[_driver_key(found.get("who") if isinstance(found, dict) else None)]["who"]  # Studio's driver: the line points there

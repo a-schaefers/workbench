@@ -631,10 +631,12 @@
     })
     refresh()
     line.append(b, waits)
-    if (row.key === ADD_ROLE) {          // the form behind Roles' button: Cancel closes it, its fields dropped
+    // the form behind Roles' button: Cancel closes it, its fields and a refusal of them dropped (a reopened
+    // form showed an empty form under the old refusal: the review, 2026-12-04)
+    if (row.key === ADD_ROLE) {
       const no = el('button', 'plain set-cancel', t('Cancel'))
       no.type = 'button'
-      no.addEventListener('click', () => { addOpen = false; drafts.delete(ADD_ROLE); filters.forEach((_, k) => { if (k.startsWith(ADD_ROLE)) filters.delete(k) }); draw(); focusAdd() })
+      no.addEventListener('click', () => { addOpen = false; drafts.delete(ADD_ROLE); refused.delete(ADD_ROLE); filters.forEach((_, k) => { if (k.startsWith(ADD_ROLE)) filters.delete(k) }); draw(); focusAdd() })
       const btns = el('div', 'set-actions set-form-btns')
       b.remove(); waits.remove()
       btns.append(b, no)

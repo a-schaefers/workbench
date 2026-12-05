@@ -146,6 +146,10 @@
 .view-in .set-add-role:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent-soft) 40%, transparent); }
 .view-in .set-add-role:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .set-plus { font-size: 18px; line-height: 1; }
+/* the open form keeps the button's dashed edge, so it never reads as one more role card (the review,
+   2026-12-04: on a phone it was a role-shaped card titled Add a role) */
+.view-in .card.set-addrole-card { border: 1.5px dashed color-mix(in srgb, var(--accent) 45%, var(--line)); background: transparent; }
+.view-in .card.set-addrole-card > h3 { font-family: var(--sans); color: var(--accent-text); }
 .set-form .set-form-btns { margin-top: 0; align-self: flex-start; }
 /* Settings' lead line's Show the tour (2026-12-04): a link's look in the sentence's flow */
 .view-in .set-lead .set-tour { display: inline; margin: 0; padding: 2px 0; border: 0; background: none; color: var(--accent-text);

@@ -1108,6 +1108,38 @@ export async function check(page: any, ctx: E2eCtx) {
       unmock()
     })
 
+    await ctx.check('Add a role: Cancel drops a refusal with the fields, so the form opened again is empty and unrefused (the review, 2026-12-04)', async () => {
+      // the review (2026-12-04): a refused add's line stayed under the empty form Cancel and + Add a role gave back
+      const rows: SettingRow[] = [
+        ...MOCK_ROWS,
+        { key: 'add-role', group: 'addrole', label: 'Add a role', kind: 'form', text: 'A role of your own.',
+          fields: [{ name: 'label', label: 'Label', kind: 'text' }, { name: 'about', label: 'Used for', kind: 'text' },
+            { name: 'does', label: 'What it does', kind: 'choice', value: 'write', choices: [{ value: 'write', label: 'Writes' }] }],
+          choices: [{ value: 'add', label: 'Add' }] }]
+      unmock()
+      mock(async (method: string) => method !== 'POST' ? answer(200, { rows, ts: 1 })
+        : answer(200, { ok: false, error: 'wb: that role is taken', rows }))
+      await reshow()
+      const opener = page.locator('#settings-rows button.set-add-role')
+      await until(async () => (await row('add-role').count()) + (await opener.count()) > 0)
+      if (await row('add-role').count() === 0) await opener.click()
+      await until(async () => (await row('add-role').count()) === 1)
+      await row('add-role').locator('[data-field="label"]').fill('Docs')
+      await row('add-role').locator('[data-field="about"]').fill('The docs')
+      await row('add-role').locator('button.plain').first().click()
+      await until(async () => (await row('add-role').locator('.set-refused').count()) === 1)
+      await row('add-role').locator('button.set-cancel').click()
+      await until(async () => (await row('add-role').count()) === 0 && (await opener.count()) === 1)
+      await opener.click()
+      await until(async () => (await row('add-role').count()) === 1)
+      const left = await row('add-role').locator('.set-refused').count()
+      if (left || await row('add-role').locator('[data-field="label"]').inputValue() !== '') throw new Error(`reopened with ${left} refusal(s) or its label`)
+      // the open form keeps the button's dashed edge: never one more role card (the review, 2026-12-04)
+      const edge = await page.locator('#settings-rows .set-card[data-group="addrole"]').evaluate((c: HTMLElement) => getComputedStyle(c).borderTopStyle)
+      if (edge !== 'dashed') throw new Error('the open form\'s edge: ' + edge)
+      unmock()
+    })
+
     await ctx.check('the toast hides by its look, never display:none, lasts 60 ms a character (3.5 s at least), and waits while hovered', async () => {
       // the web app's review (2026-11-26): a live region that starts display:none is missed by some
       // screen readers, and a 236-character refusal went in 3.5 s (#1563)

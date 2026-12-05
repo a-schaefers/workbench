@@ -10942,7 +10942,9 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   page). Then `studio-pointer` (`_studio_pointer`), an info row with `view: "studio"`, only for the kinds with no
   engine at all, `STUDIO_NONE_TEXT` (`No engine makes speech, sound effects or music yet.`), or `STUDIO_POINTER_TEXT`
   ("Pictures, sound and video have a view of their own.") while `wb models --json`'s media can't be read; none when
-  every kind has an engine. `wb settings` lists a row's own engines and its chosen one, and counts the other services'
+  every kind has an engine. A kind missing from media is an engine file that doesn't parse, never named as one with no
+  engine (the review, 2026-12-04: a broken images.json said "No engine makes images"): with no other kind to name, the
+  line is `STUDIO_POINTER_TEXT`. `wb settings` lists a row's own engines and its chosen one, and counts the other services'
   models (`and N online service models (wb image, wb audio or wb video --list names them)`), each role's Engine too:
   a service lists hundreds.
 - *api* (one `api-none` note, `NO_PROVIDER`, with no stored key and no role's API model; with
@@ -11267,8 +11269,9 @@ alone, and a generic renderer: a new setting touches only Python.
   `+ Add a role`, a dashed full-width button in the accent's text, no card (the owner, 2026-12-04: "it almost appears
   like 'Add a role' is itself a role, or 'What subagents get' is itself a role. This is the most confusing part of the
   Settings menu"), which opens Add a role's form in its place, `.set-card.set-addrole-card[data-group="addrole"]`, its
-  first field focused, with a `button.set-cancel` Cancel beside Add (`.set-form-btns`) that closes it and drops its
-  fields; an add that goes through closes it too and gives the button the focus; open or closed is `addOpen`, kept
+  first field focused, drawn with the button's dashed edge and no panel so it never reads as one more role card (the
+  review, 2026-12-04), with a `button.set-cancel` Cancel beside Add (`.set-form-btns`) that closes it and drops its
+  fields and a refusal of them (`refused`); an add that goes through closes it too and gives the button the focus; open or closed is `addOpen`, kept
   through a live redraw), Every subagent (`subagents`: `setup`, one card named as the section, its line "What every
   subagent gets, whatever its role: …"), Models and spending (`models`: `shared`, `gpu`, `api`), Asking first, Studio and media (`media`),
   Deep workflows (`workflows`, and a deep workflow's role's card, its row's `section`), Terminal, Experimental (and a
@@ -16403,7 +16406,8 @@ view's (#1286): the groups in order, a card per role first, its role row unlabel
 closed More, then "Orchestrator and subagents" (#1553), above the device cards (the gear's old cards are
 `#settings`'s alone); Roles' grid the role cards alone, `+ Add a role` after it as no card, Every subagent a section
 of its own next in the bar (2026-12-04), and Add a role opened (its first field focused), kept open through a live
-redraw while typing, closed by Cancel (its fields dropped, the button focused) and by an add that went through; the
+redraw while typing, closed by Cancel (its fields dropped, the button focused; a refusal dropped too, so the form opened
+again is unrefused, its edge dashed) and by an add that went through; the
 lead line's Show the tour opening the tour from its first slide, the focus back on the link after Esc; Studio and
 media with a made-up service's twelve image models and one video model: the image row filtered, the twelve under the
 service's `<optgroup>`, its own engine the value, the video row `None set` and nothing chosen, and a pick written to
