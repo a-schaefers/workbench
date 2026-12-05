@@ -34230,13 +34230,13 @@ class WebChat(Base):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
 
-    def test_the_launchd_agent_runs_wb_chat_serve_and_keeps_it_up(self):
+    def test_the_launchd_agent_runs_wb_server_serve_and_keeps_it_up(self):
         # #449: the docs named a launchd agent for macOS and none shipped
         import plistlib
         with open(ROOT / "launchd" / "workbench.chat.plist", "rb") as f:
             agent = plistlib.load(f)
         self.assertEqual(agent["Label"], "workbench.chat")
-        self.assertIn('"$HOME/.local/bin/wb" chat serve', agent["ProgramArguments"][-1])
+        self.assertIn('"$HOME/.local/bin/wb" server serve', agent["ProgramArguments"][-1])  # wb server (2026-12-04)
         self.assertTrue(agent["RunAtLoad"] and agent["KeepAlive"])
         self.assertIn("/opt/homebrew/bin", agent["EnvironmentVariables"]["PATH"])  # not the stub python3
         self.assertIn("/usr/sbin", agent["EnvironmentVariables"]["PATH"].split(":"))  # #1305
