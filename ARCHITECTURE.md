@@ -9492,9 +9492,47 @@ itself, `picked`, and leaves the rest, `trayTo`: the whole shared list, taken by
 Alpha, emptied Alpha's tray and went with Beta's message, the #1793 review). A conversation's list
 is kept only while that conversation can take a message (listed and live, `trayThread`); on the
 server's state, each time that set changes, every other conversation's list joins All's
-(`rehome`): `picked` is one tab's memory, so after a reload, or from a tab since closed, the files
-picked in Alpha's view sat under Alpha's key once the list went, read by no view, and Alpha's
-message went without them (the second #1793 review). Bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
+(`rehome`): a file picked from a tab since closed (or, while `picked` was memory alone, before a
+reload) sat under Alpha's key once the list went, read by no view, and Alpha's
+message went without them (the second #1793 review).
+
+Marks for every tab are kept in `wb-chat-files-gone` (`GONE`, `{id, at, key?, owner?}`, kept a day, at most 500). Additions go through `addMarks`; removals go through `dropMarks`, which writes the smaller stored list alone, so it fits where an addition wouldn't:
+- `markGone`: a mark without a key, for a file removed (✕, `unpick`) or sent (`clearTray`, which also drops the refused files this tab picked; another tab's refused files stay for it to decide). The file is gone from every list.
+- `markLeft`: a mark with a key, for a file a tab took along to another conversation (`trayTo`, or `rehome` into All's). The file is gone from that one list. `unmarkLeft` clears it when the file is taken back to that list.
+- `unmark`: Edit, taking an unsent message back, clears every mark of its files, then marks them with its tab as `owner`: gone from every other tab's picks (`pickGone`), from no list. Without it, a tab that had picked the file and was frozen meanwhile woke with no mark to read and wrote the file into its own conversation's list (the twelfth review).
+
+The same file picked again (`claim`: name, size and modification time; the outbox keeps the time, so a file Edit put back matches too) is never added twice. A live copy becomes this tab's (`own`, an owner mark), so another tab's move to another conversation no longer takes it from this tray. Two earlier versions failed: skipped for another tab's copy, the file left with that tab (the fourteenth review); counted only among this tab's picks, a copy from a closed tab went twice (the fifteenth). A refused copy this tab picked is replaced when no live one is there: kept, its "pick it again" did nothing (the twelfth). Edit claims the same way: a file picked again since under a new id is the one kept. `trayTo` and `rehome` merge by the same test (`twin`), not by id alone: a moved file whose twin is already in the list it joins is marked gone, and the twin kept (this tab's, if it moved the file), unless the moved one is uploaded (or has its bytes here and isn't refused) and the twin isn't (`better`): then the twin goes, in `trayTo` only once the new list is saved (refused, the twin stays and the moved one is merged into it: marked first, it left the other tabs' tray, the eighteenth review). Merged by id, the message sent it twice (the sixteenth review); kept the other way, an uploaded file was discarded for one this tab couldn't upload (the seventeenth). `trayTo` takes a merged file out of the old list even when the new list's save is refused (a shrink fits), (the seventeenth). A hand-over reading IndexedDB is kept by the id it gives to (`handing`), and `upload` waits for it before it looks for the bytes: a pump the same state event ran first refused the kept copy (the eighteenth). Whenever a copy is kept for another, `handOver` gives it the other's bytes (or the file just picked) unless it is uploaded or has its own here, and the upload waits for them: adopted without them, a copy whose picking tab never stored its bytes was refused at once (the sixteenth review). Edit does nothing on a message already taken back or retried (its stored copy gone, or its error): run, it put the file in a second conversation's tray, or back in a tray while the message landed (the thirteenth and fourteenth reviews).
+
+A storage too full for a new mark drops moves' marks first: no tab writes a moved file back into the list it left. Next it drops removals, sends and Edit's owner marks over an hour old (`KEEP_MS`); dropped younger, a frozen tab woke and wrote back a file already sent (the seventh review). Past that, the new mark is not kept, and the list is still written without the file: when the tab's whole list doesn't fit (a file of its own the stored list lacks makes it longer), `keepDraft(out)` writes the stored list without the removed or sent files, a shrink that fits (the eleventh review). `unpick` and `clearTray` then try the mark once more, in the room that shrink made: skipped, a tab still holding the file wrote it back and it was sent twice (the tenth review). No mark is held in a tab's memory: earlier versions held refused marks there, and the reviews found problems in three rounds running (the fourth, fifth and sixth):
+- they outlived other tabs' `unmark` and `unmarkLeft`;
+- they set off loops of tabs rewriting the list;
+- they brought sent files back.
+
+`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab and survives its reload. An id leaves `picked` when its file is marked gone. Beside the ids it keeps the tab's id. A duplicated tab copies sessionStorage, so on load a tab asks on the BroadcastChannel `wb-chat-tabs` whether a live tab holds its id. A copy is answered, takes a new id and starts with no picks. Without this, a copy claimed the original's files and took them to its own conversation (the fourth review). Only a tab that loads asks, and the asker always loses. So if the original was discarded while it was copied, the copy keeps the id, and the original takes a new one when it reloads; that case cannot be told apart from a real copy. A tab that was only frozen asks nothing when it wakes.
+
+A tab merges its tray with the stored list (`syncDraft`) at these points:
+- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo` (on both the list it leaves and the one it enters). `trayTo` saves the list it enters before the old one loses its files. If that save fails (a full storage), the files stay in the old list and stay shown in this tab from its picks. The next save of this tab's list that fits takes this tab's picks out of every other list (`strays`), wherever a refused move or a refused rehome left them, and with them any file this tab just sent or removed (`keepDraft(out)`, swept from every other list whether or not a move is pending: a held send's tab could move on before it landed; the ninth review: left in the old list, with its mark dropped or skipped, it came back there). Those go even when this tab's own save is refused, since a shrink fits (the tenth review: kept for a later save, they were forgotten). Three earlier versions failed: emptying first left them in no stored list (the fifth review); remembering the move lost track of where they were (the seventh); hiding them in the new list lost the ones no stored list held (the eighth);
+- after `rehome`, when the tab shows All's. `rehome` saves All's list before it marks and empties the lists it moved; if the save fails it stops, and tries again at the next state. Emptying first, a full storage made a tab's own files leave every tray (the fourth review);
+- on each storage event of its list or `GONE`;
+- on a `pageshow` back from the bfcache.
+
+How the merge decides:
+- The stored list, minus the files marked gone from it, is the truth for other tabs' files. A stored mark on a file still in the list is cause to write the cleaned list.
+- A tab keeps its own picks the read lacks, because the read can be older than its own write, and writes them back.
+- A chip finished here is never set back: a `done`, and a `refused` this tab picked.
+- A file this tab picked and still holds the bytes of keeps uploading, whatever refusal another tab without them stored. That tab's refusal gives way to the picker's state.
+
+Why each rule exists:
+- Without the merge, an upload finishing in one tab saved its older list over a file just picked in another, and the file left the tray (the #1793 check's flake, 2026-12-04).
+- Without the marks, a tab with an older list wrote back a file another tab had removed, sent or moved. A removed file went with the next message, a sent one twice (the review of the fix, 2026-12-05), and a moved one sat in two trays (the third review).
+- With `picked` in memory only, a reload made a tab's own files read as another's. And after an Edit in another tab, two tabs claimed one file (the second review).
+
+Bytes missing:
+- A file another tab picked under `ELSEWHERE_MS` (30 s) ago (`at`, the pick's time; the outbox keeps it, with `by` when the sending tab picked the file, so a send's upload in another tab waits too, and the sending tab's own after a reload doesn't), whose bytes aren't stored here yet, is tried again. It was refused at once while the picking tab still wrote them.
+- This tab's own file without bytes, after a reload too, is refused after one check.
+- So is any other file without bytes.
+
+Bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
 at a time (XHR; `STALL_MS` 30 s without progress retries the same id), after a `GET` asking whether the
 computer has it, given up after `POST_MS` (one that never answered held `pump` and `flush`, #1390); edit restores the files, the
 `about` (`setAbout`, #843) and the words before the box's (#958); thumbnails load near view
@@ -17428,7 +17466,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   (`how: "withdrawn"`) ↔ `chat.thread`'s `withdrawn` ↔ `app.ts`'s `addressedMeta` ↔ docs/chat-api.md and chat-api.yaml;
   `chat.taken_in` ↔ the hosts' acks (`--how now`, the thread on the receipt) and turn ends; `test_chat_threads.Addressed`'s
   `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 and #1795 checks ↔ `sendTo`, `destFor`, `askTo`, `address`, `heldTo`, `Outgoing.tab`, `Outgoing.view`, `#th-pick`, `#th-ro`; their
-  #1793 checks ↔ `filesKey`, `trayThread`, `trayTo`, `rehome`, `picked`.
+  #1793 checks ↔ `filesKey`, `trayThread`, `trayTo`, `rehome`, `picked`, `syncDraft`, `addMarks`, `dropMarks`, `keepDraft`.
 - **Owed answers** (#1705): `chat.OWED_HOW` ↔ the hosts' ack `--how` words; `chat.answers` ↔ the mod's `owedAtTurnEnd` and
   `chat.owed` (one rule, by conversation there); `wb status`'s `owed: ` opening ↔ the mod's prompt.context and the plugin's
   `openListed` (kept after `no open tasks`); `chat.owed_note` ↔ `Task.notify`'s kinds and the skill's *Agents on the web chat*;
