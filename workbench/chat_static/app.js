@@ -2526,6 +2526,11 @@
         if (!draftKey)
             return true;
         const ok = saveFiles(draftKey, draft);
+        if (!ok && out.length) { // refused (a file of this tab's own the list lacks made it longer): the stored list without them, a shrink that fits (the eleventh review)
+            const l = loadFiles(draftKey), set = new Set(out);
+            if (l.some(d => set.has(d.id)))
+                saveFiles(draftKey, l.filter(d => !set.has(d.id)));
+        }
         // this tab's picks, wherever a refused move or a rehome left them: here alone now, once this
         // list holds them. The ids sent or removed go even when it doesn't: a shrink fits, and kept for
         // a later save they were forgotten, the file back in the old list (the tenth review)
