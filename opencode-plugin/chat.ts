@@ -46,6 +46,10 @@ export const NOTICE_AFTER_MS = 30_000 // a dialog up this long gets the page's l
 export const BACK_AFTER_MS = 2_000
 export const ANSWER_ARGV = 16_000     // the most of a turn's answer put on wb's command line (the mod's)
 export const RUN_MS = 15_000          // a wb call's limit
+// `wb chat interrupt` (chat/interrupt.json): a request older than this is the page's past, never
+// acted on; a session this server stopped skips its partial answer only at an end this soon after
+export const INTERRUPT_STALE_S = 30
+export const INTERRUPT_END_MS = 60_000
 export const SOURCE = 'workbench.chat' // the metadata our own prompts carry: never the user typing
 // A prompt with no metadata comes from a TUI or from `opencode run` alike (a script's, a hook's),
 // which since 2.4 goes through the same background service and took the chat into its one-shot
@@ -104,6 +108,11 @@ export interface ChatSessions {
   // client/src/promise/generated/client.ts `session.prompt`: `id` the inbox id (idempotent)
   prompt(input: { sessionID: string; id?: string; text: string; metadata?: Row; delivery?: 'steer' | 'queue' }): Promise<unknown>
   hook(name: 'prompt', cb: (e: { sessionID: string; prompt: { text: string }; metadata?: Row }) => unknown): Promise<unknown>
+  // `wb chat interrupt` (2.4: plugin/src/promise/session.ts `SessionDomain.interrupt`, adapter.ts
+  // `session.interrupt`, core/src/plugin/host.ts; client SessionInterruptInput/Output): whether an
+  // active execution was stopped, resolved once accepted (the turn's end event follows). Optional:
+  // an older server lacks it, and then a request is answered by nobody here
+  interrupt?(input: { sessionID: string; resume?: boolean }): Promise<{ interrupted: boolean }>
 }
 export interface ChatContext {
   readonly options: ServerContext['options']
@@ -255,6 +264,11 @@ export class ChatLane {
   readonly threads = new Map<string, 'on' | 'standby' | 'refused'>()
   // the prompts the web may answer (#1708, answers.ts): set by chat(), none in a lane made alone
   answers: WebAnswers | undefined
+  // every session in an execution now, whoever's (a thread's turn with the mirror off has no Turn)
+  readonly running = new Set<string>()
+  // `wb chat interrupt`: the request ids acted on, and the sessions this server stopped (since when)
+  readonly interrupts = new Set<string>()
+  readonly stopping = new Map<string, number>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -474,6 +488,7 @@ export class ChatLane {
     this.polledAt = at
     await this.check()
     if (!this.on) return
+    await this.interrupt()
     await this.renew()
     await this.addressed()
     // the prompts' cards (#1708): every registered conversation's, whoever holds the claim
@@ -563,6 +578,44 @@ export class ChatLane {
     }
   }
 
+  // `wb chat interrupt` (chat/interrupt.json, the newest request): the page's Stop for a conversation
+  // here, a thread this server registered (`opencode:<root>`) or the session it listens for while
+  // listener.json is its claim. A running turn is stopped in-process (`session.interrupt`, never
+  // `resume`: a web message parked in the inbox must not start the next turn by itself), and wb is
+  // answered `stopped` or `idle`; each request once, none older than INTERRUPT_STALE_S. A server
+  // without the session domain's interrupt answers nothing: wb's wait ends and says so. The same
+  // outcomes as the Claude Code mod's (`turn.abort`), never a key pressed.
+  async interrupt() {
+    let req: Row = {}
+    try { req = JSON.parse(this.deps.read(this.path('interrupt.json')) ?? '{}') } catch { return }
+    const id = typeof req?.id === 'string' ? req.id : ''
+    if (!id || this.interrupts.has(id) || typeof req.ts !== 'number') return
+    if (this.deps.now() - req.ts * 1000 > INTERRUPT_STALE_S * 1000) return
+    const thread = typeof req.thread === 'string' ? req.thread : ''
+    const byThread = thread.startsWith('opencode:') ? thread.slice('opencode:'.length) : ''
+    const claim = this.claim()
+    let root = ''
+    if (byThread && (this.threads.get(byThread) === 'on' || this.threads.get(byThread) === 'standby')) root = byThread
+    else if (typeof req.session === 'string' && req.session && req.session === this.listening &&
+      claim.pid === this.deps.pid && claim.session === this.listening) root = this.listening
+    if (!root) return
+    this.interrupts.add(id)
+    if (this.interrupts.size > 200) this.interrupts.delete(this.interrupts.values().next().value!)
+    const stop = this.sessions?.interrupt
+    if (!stop) return
+    let verdict = 'idle'
+    if (this.running.has(root) || (root === this.listening && this.busy)) {
+      // marked before the call: the end event may come before it resolves
+      this.stopping.set(root, this.deps.now())
+      const done = await stop.call(this.sessions, { sessionID: root, resume: false }).catch(() => undefined)
+      if (done?.interrupted === true) verdict = 'stopped'
+      else this.stopping.delete(root)
+    }
+    const known = this.threads.get(root)
+    await this.deps.run(['chat', 'interrupt', id, verdict,
+      ...(known === 'on' || known === 'standby' ? ['--thread', `opencode:${root}`] : [])], { session: root })
+  }
+
   // wb's claim on each message OpenCode still holds, renewed every CLAIM_RENEW_MS (#1760): the same
   // session's claim again moves its time, so the page's Withdraw says it is on its way
   async renew() {
@@ -615,6 +668,7 @@ export class ChatLane {
   }
 
   async started(sid: string) {
+    if (sid) this.running.add(sid)
     if (!this.ours(sid) && !this.mirrored(sid)) return
     const t = this.turn(sid) // its ids stay: a message delivered to an idle session comes first
     t.size = this.deps.size(this.path('messages.jsonl'))
@@ -635,10 +689,19 @@ export class ChatLane {
 
   // The turn ended: its answer posted to whoever it still owes (one post per sender, #1273), then
   // the turn-end record (after the post, #1352), the dialogs' lines cleared, `busy` off
-  // ``done``: it succeeded, so its answer is whole (a failed or interrupted one's is never mirrored)
-  async ended(sid: string, done = false) {
+  // ``done``: it succeeded, so its answer is whole (a failed or interrupted one's is never mirrored).
+  // ``interrupted``: a turn this server stopped for `wb chat interrupt` posts no partial answer, and
+  // what that session owes is dropped: wb posts one "Interrupted" reply to the messages it had taken
+  // (the protocol's, the mod's too); `wb chat ended` still runs, as agents' waits end on it
+  async ended(sid: string, done = false, interrupted = false) {
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
+    this.running.delete(sid)
+    const at = this.stopping.get(sid)
+    this.stopping.delete(sid)
+    if (interrupted && at !== undefined && this.deps.now() - at < INTERRUPT_END_MS) {
+      for (const [id, o] of [...this.owed]) if (o.session === sid) this.owed.delete(id)
+    }
     const t = this.turns.get(sid)
     this.turns.delete(sid)
     if (t) await this.answered(sid, t, done)
@@ -739,8 +802,8 @@ export class ChatLane {
     switch (ev.type) {
       case 'session.execution.started': return this.started(sid)
       case 'session.execution.succeeded': return this.ended(sid, true)
-      case 'session.execution.failed':
-      case 'session.execution.interrupted': return this.ended(sid)
+      case 'session.execution.failed': return this.ended(sid)
+      case 'session.execution.interrupted': return this.ended(sid, false, true)
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
       case 'session.text.ended': return this.text(sid, String(d.assistantMessageID ?? ''), String(d.text ?? ''))

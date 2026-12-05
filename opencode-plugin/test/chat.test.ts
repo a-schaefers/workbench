@@ -805,3 +805,125 @@ test('#1706: with the mirror off, as by default, no turn runs wb chat mirror', a
   await mirrorTurn(w, 'ses_root', 'All green.')
   expect(mirrors(w)).toEqual([])
 })
+
+// `wb chat interrupt` (chat/interrupt.json): the page's Stop, carried out in-process
+const stopReq = (w: ReturnType<typeof world>, id: string, to: { session?: string; thread?: string }, ago = 0) => {
+  w.files['interrupt.json'] = JSON.stringify({ id, ts: (w.now() - ago) / 1000, thread: to.thread ?? null, session: to.session ?? null, by: 'web' })
+}
+const stopsOf = (w: ReturnType<typeof world>, interrupted = true) => {
+  const stops: unknown[] = []
+  w.lane.sessions!.interrupt = async input => { stops.push(input); return { interrupted } }
+  return stops
+}
+const interruptsSaid = (w: ReturnType<typeof world>) => w.calls.filter(c => c.args[1] === 'interrupt').map(c => `${c.args.join(' ')} @${c.session}`)
+
+test('wb chat interrupt for the listening session stops its running turn once, never resuming the inbox, and answers stopped', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  const stops = stopsOf(w)
+  await w.lane.event({ id: 's', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
+  stopReq(w, 'aaaaaaaaaaaaaaa1', { session: 'ses_root' })
+  await w.lane.poll()
+  await w.lane.poll()                                                    // the same request: once
+  expect(stops).toEqual([{ sessionID: 'ses_root', resume: false }])
+  expect(interruptsSaid(w)).toEqual(['chat interrupt aaaaaaaaaaaaaaa1 stopped --thread opencode:ses_root @ses_root'])
+})
+
+test('wb chat interrupt for an idle session answers idle and stops nothing; one the host could not stop is idle too', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  const stops = stopsOf(w, false)
+  stopReq(w, 'aaaaaaaaaaaaaaa2', { session: 'ses_root' })
+  await w.lane.poll()
+  expect(stops).toEqual([])
+  await w.lane.event({ id: 's', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
+  stopReq(w, 'aaaaaaaaaaaaaaa3', { thread: 'opencode:ses_root' })
+  await w.lane.poll()
+  expect(stops.length).toBe(1)                                           // tried, but nothing was running
+  expect(interruptsSaid(w)).toEqual([
+    'chat interrupt aaaaaaaaaaaaaaa2 idle --thread opencode:ses_root @ses_root',
+    'chat interrupt aaaaaaaaaaaaaaa3 idle --thread opencode:ses_root @ses_root',
+  ])
+  expect(w.lane.stopping.size).toBe(0)
+})
+
+test('wb chat interrupt for another session or thread, a stale request, a repeated id or a claim not this server\'s does nothing', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  const stops = stopsOf(w)
+  await w.lane.event({ id: 's', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
+  for (const [n, to] of [[1, { session: 'ses_other' }], [2, { thread: 'opencode:ses_other' }], [3, { thread: 'claude:abc' }],
+    [4, { session: 'ses_child' }], [5, {}]] as const) {
+    stopReq(w, `bbbbbbbbbbbbbbb${n}`, to)
+    await w.lane.poll()
+  }
+  stopReq(w, 'bbbbbbbbbbbbbbb6', { session: 'ses_root' }, 31_000)        // older than 30 s
+  await w.lane.poll()
+  w.files['listener.json'] = JSON.stringify({ session: 'ses_root', tool: 'opencode', pid: 999 }) // another server's claim
+  stopReq(w, 'bbbbbbbbbbbbbbb7', { session: 'ses_root' })
+  await w.lane.poll()
+  expect(stops).toEqual([])
+  expect(interruptsSaid(w)).toEqual([])
+  w.mine()
+  stopReq(w, 'bbbbbbbbbbbbbbb8', { session: 'ses_root' })
+  await w.lane.poll()
+  await w.lane.event({ id: 'x', type: 'session.execution.interrupted', data: { sessionID: 'ses_root', reason: 'user' } })
+  await w.lane.event({ id: 's2', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
+  await w.lane.poll()                                                    // the answered id again: never a second stop
+  expect(stops.length).toBe(1)
+  expect(interruptsSaid(w).length).toBe(1)
+})
+
+test('wb chat interrupt by thread id stops a conversation this server registered though it does not listen', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'one' } })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'two' } })
+  w.mine()
+  expect(w.lane.listening).toBe('ses_root')
+  const stops = stopsOf(w)
+  await w.lane.event({ id: 's', type: 'session.execution.started', data: { sessionID: 'ses_two' } })
+  stopReq(w, 'ccccccccccccccc1', { thread: 'opencode:ses_two' })
+  await w.lane.poll()
+  expect(stops).toEqual([{ sessionID: 'ses_two', resume: false }])
+  expect(interruptsSaid(w)).toEqual(['chat interrupt ccccccccccccccc1 stopped --thread opencode:ses_two @ses_two'])
+})
+
+test('a turn this server stopped for wb chat interrupt posts no partial answer, drops what it owed, and still ends', async () => {
+  const id = '1800000000000-abc123'
+  const w = world({ 'open.json': waiting(message(id, 'status?')) })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  stopsOf(w)
+  await w.lane.event({ id: 's', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
+  await w.lane.poll()
+  await w.lane.event({ id: 'd', type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(id) } })
+  await w.lane.event({ id: 't', type: 'session.text.ended', data: { sessionID: 'ses_root', assistantMessageID: 'm', text: 'Half of it' } })
+  stopReq(w, 'ddddddddddddddd1', { session: 'ses_root' })
+  await w.lane.poll()
+  w.calls.length = 0
+  await w.lane.event({ id: 'x', type: 'session.execution.interrupted', data: { sessionID: 'ses_root', reason: 'user' } })
+  expect(w.said().some(s => s.startsWith('chat reply'))).toBe(false)     // wb posts the one "Interrupted"
+  expect(w.said().includes(`chat ended ${id} --by ses_root`)).toBe(true) // agents' waits end on it
+  expect(w.lane.owed.size).toBe(0)
+  // the next turn's answer is its own, never posted to the message the stopped turn took
+  await w.lane.event({ id: 's2', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
+  await w.lane.event({ id: 't2', type: 'session.text.ended', data: { sessionID: 'ses_root', assistantMessageID: 'm2', text: 'Later.' } })
+  await w.lane.event({ id: 'x2', type: 'session.execution.succeeded', data: { sessionID: 'ses_root' } })
+  expect(w.said().some(s => s.startsWith('chat reply'))).toBe(false)
+})
+
+test('a server whose session domain has no interrupt answers no wb chat interrupt request, so wb says the plugin may be older', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  expect(w.lane.sessions!.interrupt).toBeUndefined()
+  await w.lane.event({ id: 's', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
+  stopReq(w, 'eeeeeeeeeeeeeee1', { session: 'ses_root' })
+  await w.lane.poll()
+  stopReq(w, 'eeeeeeeeeeeeeee2', { thread: 'opencode:ses_root' })
+  await w.lane.poll()
+  expect(interruptsSaid(w)).toEqual([])
+})

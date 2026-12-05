@@ -2063,6 +2063,9 @@ const mem = {
   person: false, // someone can be at this session (not a bare `claude -p` or SDK run)
   started: false, // the ears and timers run
   busy: false, // Claude's main loop is mid-turn: a wake would queue and arrive stale
+  turnId: '', // that turn's id (turn.start, or turn.step for a module reloaded mid-turn): `wb chat interrupt` stops it
+  interruptSeen: new Set<string>(), // wb chat interrupt requests this load acted on: each once
+  interrupted: '', // the turn this mod stopped for one: its end posts no partial answer (readInterrupt)
   queued: [] as string[], // turns for Claude that a command asked for
   deepcodeRule: '', // `wb deepmode --rule`, read at the first deepcode (deepcodeRule)
   queuedRetryAt: 0, // a queued turn the engine dropped is tried again from then
@@ -2784,6 +2787,7 @@ async function poll($: any) {
   try {
     await noteSession($)
     await keepThread($)
+    await readInterrupt($) // the web chat's Stop, in or out of workbench mode: its target alone acts (2026-12-05)
     const now = await $.clock.now()
     const list = await scan($, mem.root, now)
     const drawn = JSON.stringify(list)
@@ -3664,6 +3668,54 @@ async function owedAtTurnEnd($: any, answer: string) {
     const { ok, out, aborted } = await runWb($, ['chat', 'reply', '--turn-answer', `--text=${text}`, ...ids.map(id => `--to=${id}`), ...threadArgs()], 15_000)
     if (ok) for (const id of ids) mem.chatOwed.delete(id)
     else if (!aborted) warnOnce($, 'chat-owed', `the turn's answer didn't reach the web chat (${brief(out)}); trying again when the next turn ends`)
+  }
+}
+
+// wb chat interrupt (2026-12-05): the web chat's Stop. wb owns the request, chat/interrupt.json
+// (`{id, ts, thread, session, by}`, the newest alone), and each host carries it out natively: here
+// `$.turn.abort` on the main loop's running turn, never keys pressed into a terminal. The file is
+// under chat/, which `wb events` watches, so its line wakes the poll that reads it at once. Acted on
+// once per id, only while fresh (INTERRUPT_STALE_S: an old one, read again at a restart, must not
+// stop a later turn), and only by its target: the thread this session registered (keepThread) or
+// this session's listener key (listener.json's `session`). The answer, `wb chat interrupt <id>
+// stopped|idle`, is what wb waits on (5 s) to tell the page; `idle` when no turn ran or the abort
+// was refused (the turn ended meanwhile). Off the poll's path: a wb call takes a moment.
+type InterruptRequest = { id: string; ts: number; thread: string | null; session: string | null; by: string }
+const INTERRUPT_STALE_S = 30
+async function readInterrupt($: any) {
+  const req = await readJson<InterruptRequest>($, `${mem.root}/chat/interrupt.json`)
+  const id = typeof req.id === 'string' ? req.id : ''
+  if (!id || mem.interruptSeen.has(id)) return
+  if (!((await $.clock.now()) / 1000 - Number(req.ts) <= INTERRUPT_STALE_S)) return // stale, or no ts at all
+  const key = (await read($, chat)).key
+  const target = (typeof req.thread === 'string' && !!req.thread && req.thread === mem.thread) ||
+    (typeof req.session === 'string' && !!req.session && req.session === key)
+  if (!target || mem.interruptSeen.has(id)) return // another poll's read took it meanwhile
+  mem.interruptSeen.add(id)
+  void stopForInterrupt($, id)
+}
+async function stopForInterrupt($: any, id: string) {
+  const turnId = mem.turnId
+  let verdict = 'idle'
+  if (turnId) {
+    mem.interrupted = turnId // before the abort: its turn.complete can come before the abort resolves
+    try {
+      await $.turn.abort({ turnId })
+      verdict = 'stopped'
+    } catch {
+      if (mem.interrupted === turnId) mem.interrupted = '' // not the running turn (it ended): nothing stopped
+    }
+  }
+  const { ok, out, aborted } = await runWb($, ['chat', 'interrupt', id, verdict, ...threadArgs()], 15_000)
+  if (!ok && !aborted) warnOnce($, 'chat-interrupt', `wb chat interrupt failed: ${brief(out)}`)
+}
+// A turn this mod stopped for a request (2026-12-05) posts no partial answer as the owed reply: wb
+// posts one "Interrupted" reply to the messages that turn had taken, so their debts go. A message
+// still queued behind it (grace) stays owed, the next turn's, as owedAtTurnEnd would leave it.
+function owedStopped() {
+  for (const [id, o] of [...mem.chatOwed]) {
+    if (o.grace > 0) o.grace--
+    else mem.chatOwed.delete(id)
   }
 }
 
@@ -4589,11 +4641,18 @@ export const register: Register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     if (!e.agentId) {
       mem.busy = true
+      mem.turnId = e.turnId // what `wb chat interrupt` aborts (readInterrupt)
       mem.submitted = false
       chatTurnStart($)
       void poll($) // the chat page shows "working" now
     }
     return next(e)
+  })
+  // A module reloaded mid-turn heard no turn.start: the turn's next step names it, so a
+  // `wb chat interrupt` can still stop it (2026-12-05). The step itself passes untouched.
+  on('turn.step', async function* ($, e, next) {
+    if (!e.agentId && !mem.turnId) mem.turnId = e.turnId
+    return yield* next(e)
   })
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) {
@@ -4602,13 +4661,17 @@ export const register: Register = (on, options) => {
       for (const d of [...mem.termDialogs]) await termDialogDone($, d)
       mem.busy = false
       mem.skillTurn = false
+      // stopped for `wb chat interrupt` (2026-12-05): its partial answer is no reply, wb says
+      // "Interrupted"; the turn-end record still goes, agents' waits end on it
+      const stopped = !!mem.interrupted && e.turnId === mem.interrupted
+      mem.turnId = mem.interrupted = ''
       if (mem.chatQueued.size) void readQueued($)
       // the turn's answer to an owed web message goes first, then the turn-end record: raced, an
       // agent's wait could end on the record before the answer was in the thread (#1352). The
       // record takes its start size at once, before a next turn's start replaces it, and the end
       // waits on the post alone, as it did, not on the record's stat
-      const owed = owedAtTurnEnd($, String(e.answer ?? '')).catch(() => {})
-      void chatTurnEnd($, owed, e)
+      const owed = stopped ? Promise.resolve(owedStopped()) : owedAtTurnEnd($, String(e.answer ?? '')).catch(() => {})
+      void chatTurnEnd($, owed, stopped ? { ...e, isAborted: true } : e)
       await owed
       mem.sawTurn = true
       mem.turnEndedAt = await $.clock.now()

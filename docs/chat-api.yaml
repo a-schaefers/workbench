@@ -864,6 +864,51 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+  /api/v1/interrupt:
+    post:
+      operationId: interrupt
+      tags: [agent, user]
+      summary: Stop the turn a conversation is running, as Escape would in its terminal (wb chat interrupt).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: one of repo or thread, or neither (the listening session's)
+              properties:
+                repo:
+                  type: string
+                  description: the project, an absolute path; its live conversation, the most recently active
+                thread:
+                  type: string
+                  description: a live conversation's id (claude:… or opencode:…)
+      responses:
+        "200":
+          description: >-
+            stopped (its messages answered as interrupted), nothing running, or no answer from its
+            host within 5 seconds (answered false)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stopped, answered, thread]
+                properties:
+                  stopped:
+                    type: boolean
+                  answered:
+                    type: boolean
+                  thread:
+                    type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/ask:
     post:
       operationId: ask

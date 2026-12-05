@@ -190,7 +190,8 @@ USED_EVERY = 60  # seconds: a token's `used` is written at most this often (a st
 AGENT_MAY = {("GET", "/api/health"), ("GET", "/api/wait"), ("GET", "/api/state"), ("GET", "/api/stream"),
              ("GET", "/api/thread/state"),
              ("GET", "/api/upload/"), ("PUT", "/api/upload/"), ("GET", "/api/file/"), ("POST", "/api/send"),
-             ("POST", "/api/a2a")}  # A2A (#1724): each method checked again as the route it maps to
+             ("POST", "/api/a2a"),  # A2A (#1724): each method checked again as the route it maps to
+             ("POST", "/api/interrupt")}  # a client's cancel (2026-12-05): only what it may send to
 # Only the wording of a refusal, kept from the deny-lists for the paths they named ("agent tokens
 # can't <this>"); any other path is "agent tokens can't use <path>". AGENT_MAY alone decides.
 AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user away",
@@ -4320,6 +4321,134 @@ def named_repo_or_none(path) -> str | None:
         return None
 
 
+# ---- wb chat interrupt (2026-12-05): stop the turn a conversation is running ----
+# The chat could send to a conversation and never stop one: a client's cancel (the Emacs commander's
+# C-c C-c) only stopped its own wait while the orchestrator went on. Typing Escape into a tmux pane
+# would break the hosts' rule (wb never presses a key there) and answer a pending permission prompt
+# "no"; so wb, the system of record, writes one request and the host that runs the conversation
+# stops its own turn natively (the mod `$.turn.abort`, the OpenCode plugin `session.interrupt`); a
+# headless conversation's turn wb runs itself is ended by headless.kill. The host answers with
+# `wb chat interrupt <id> stopped|idle`; a stopped turn's messages get INTERRUPTED as their reply,
+# so none stays owed and an agent's wait on one ends.
+INTERRUPT_FILE = "interrupt.json"     # the one request: {id, ts, thread, session, by, ids}
+INTERRUPTS = "interrupts.jsonl"       # the hosts' answers: {id, verdict, ts, thread?}
+INTERRUPT_FOR = 30                    # seconds: a request older than this, no host acts on
+INTERRUPT_WAIT = 5.0                  # seconds the asker waits for the host's answer
+INTERRUPT_VERDICTS = ("stopped", "idle")
+INTERRUPTED = "Interrupted: the turn was stopped before it answered."
+
+
+def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict | None = None) -> dict:
+    """Which conversation an interrupt that names ``repo`` or ``thread`` stops: `{thread, session}`
+    (`thread` None for the listener with no conversation on the roster; `session` its claim's key).
+    As route() picks a send's, without anything a send may do (open a headless conversation, make a
+    project): only a live conversation is stopped. Neither, from an unscoped token or the user: the
+    listener's. RouteRefused as route()'s, and 404 `no_thread` when nothing there runs (never the
+    bare `not_found`, which a client reads as a Workbench with no interrupt)."""
+    scopes = token_scopes(rec)
+    agent = rec is not None and token_tier(rec) == "agent"
+    lst = listener()
+    if repo is not None and thread is not None:
+        raise RouteRefused(400, "an interrupt names repo or thread, not both")
+    if thread is not None:
+        if not (isinstance(thread, str) and store.THREAD_RE.fullmatch(thread)):
+            raise RouteRefused(400, "thread is a conversation's id (claude:… or opencode:…)")
+        t = next((x for x in threads() if x["thread"] == thread), None)
+        if t is None:
+            raise RouteRefused(404, f"no live conversation {thread[:80]}", "no_thread")
+        if agent and not (_created(t, name) or thread in (rec.get("threads") or [])):
+            raise RouteRefused(403, f"conversation {thread[:80]} isn't this token's: the user lends one with "
+                                    f"wb server token lend {name} --thread <id>", "not_yours")
+        if scopes and not _within(_where(t), scopes):
+            raise RouteRefused(403, f"conversation {thread[:80]} is outside this token's repositories", "out_of_scope")
+        return {"thread": thread, "session": lst.get("session") if _listens_in(t, lst) else None}
+    if repo is None and scopes:
+        if len(scopes) > 1:
+            raise RouteRefused(400, "this token reaches several repositories: name one with repo")
+        repo = scopes[0]
+    if repo is None:
+        if not (lst and lst.get("session")):
+            raise RouteRefused(404, "no conversation listens now", "no_thread")
+        t = next((x for x in threads() if _listens_in(x, lst)), None)
+        return {"thread": t["thread"] if t else None, "session": lst["session"]}
+    want = named_repo(repo)
+    if scopes and not _within(want, scopes):
+        raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
+    live = [t for t in threads() if t.get("live") and _where(t) == want
+            and not (agent and dispatched(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
+    if live:
+        idx = _offsets()
+        t = max(live, key=lambda x: _active_at(x, idx))
+        return {"thread": t["thread"], "session": lst.get("session") if _listens_in(t, lst) else None}
+    if lst and lst.get("session") and named_repo_or_none(lst.get("cwd")) == want:
+        return {"thread": None, "session": lst["session"]}
+    raise RouteRefused(404, f"no conversation in {want} runs now", "no_thread")
+
+
+def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict:
+    """Stop the turn ``target`` (interrupt_target's) runs: `{stopped, answered, thread}`. A
+    conversation wb runs headless (dispatched) is ended here (headless.kill, INTERRUPTED its
+    reply); any other is asked of its host through INTERRUPT_FILE, waiting up to ``wait`` seconds
+    (INTERRUPT_WAIT) for its answer (`answered` False: none came, a host from before interrupts or one busy)."""
+    tid, session = target.get("thread"), target.get("session")
+    t = thread_record(tid) if tid else None
+    if t is not None and dispatched(t):
+        from . import headless
+        return {"stopped": headless.kill(tid, why="interrupted", said=INTERRUPTED), "answered": True, "thread": tid}
+    ids = [i for i, _ in taken_in(tid)] if tid else []
+    if session and not ids:
+        ids = taken(session)
+    if tid:  # and what it still owes from a turn before (one that said nothing): the host drops those debts too
+        mine = [t for t in store.all_tasks() if t.spec.get("chat") and store.thread_of(t.spec.get("session")) == tid]
+        how = {i: r.get("how") for i, r in newest_receipts().items()}
+        # a task's: its end answers; one queued behind this turn: the next turn's, as the hosts keep it
+        ids += [o["id"] for o in owed_list(tid, mine)
+                if o.get("id") not in ids and not o.get("tasks") and how.get(o.get("id")) != "queued"]
+    rid = secrets.token_hex(8)
+    store.write_json(chat_dir() / INTERRUPT_FILE, {"id": rid, "ts": store.now(), "thread": tid, "session": session,
+                                                   "by": str(by)[:80], "ids": ids[:200]})
+    deadline = time.monotonic() + max(0.0, INTERRUPT_WAIT if wait is None else wait)
+    while True:
+        got = interrupt_answer(rid)
+        if got or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    return {"stopped": bool(got) and got.get("verdict") == "stopped", "answered": bool(got), "thread": tid}
+
+
+def interrupt_answer(rid: str) -> dict | None:
+    """The host's answer to interrupt request ``rid`` (its first), else None."""
+    return next((r for r in store.read_jsonl_tail(chat_dir() / INTERRUPTS, 1 << 16)
+                 if isinstance(r, dict) and r.get("id") == rid), None)
+
+
+def interrupt_answered(rid: str, verdict: str, thread: str | None = None) -> dict:
+    """A host's `wb chat interrupt <id> stopped|idle`: its answer recorded once; stopped, the
+    messages its turn had taken (the request's `ids`) that nothing answered since get INTERRUPTED,
+    an `auto` reply naming them (`re`), so none stays owed and a wait on one ends. ValueError for a
+    malformed id or verdict, or an id that is no request's."""
+    if not (isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{16}", rid)) or verdict not in INTERRUPT_VERDICTS:
+        raise ValueError(f"an answer is <id> {'|'.join(INTERRUPT_VERDICTS)}")
+    req = store.read_json(chat_dir() / INTERRUPT_FILE, None)
+    if not (isinstance(req, dict) and req.get("id") == rid):
+        raise ValueError(f"{rid} is no interrupt asked now")
+    if had := interrupt_answer(rid):
+        return had
+    row = store.append_jsonl(chat_dir() / INTERRUPTS, {"id": rid, "verdict": verdict, "ts": store.now(),
+                                                      **({"thread": thread} if thread else {})})
+    tid = thread or req.get("thread")
+    asked = float(req.get("ts") or 0)
+    ids = [i for i in req.get("ids") or [] if isinstance(i, str)]
+    if verdict == "stopped" and ids:
+        rows = [r for r in store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
+                if isinstance(r, dict) and r.get("from") == "claude" and r.get("ts", 0) >= asked - INTERRUPT_FOR]
+        open_ids = [i for i in ids if not any(i in (r.get("re") or []) for r in rows)]
+        if open_ids:
+            with contextlib.suppress(ValueError):
+                reply(INTERRUPTED, to=open_ids, auto=True, **({"thread": tid} if tid else {}))
+    return row
+
+
 def route_view(msg: dict) -> dict:
     """What a send's answer says of where message ``msg`` went (#1709): `{thread, routed,
     resume, created?}`, from its row (a retry's answer is its first send's): the conversation it carries,
@@ -5310,6 +5439,7 @@ ROUTE_SAYS = {  # the Connect page's words for each route: plain, no issue numbe
     "POST /api/transcribe/": "the text of a voice clip",
     "POST /api/thread": "mute or unmute a conversation",
     "POST /api/withdraw": "take back a message no conversation has picked up yet",
+    "POST /api/interrupt": "stop the turn a conversation is running",
     "POST /api/ask": "answer an OpenCode prompt: allow once, reject, or answer a question",
     "GET /api/thread/new": "what New chat offers: the projects and the orchestrator agents",
     "POST /api/thread/new": "start a conversation with no terminal in a project, with its first message",
@@ -5752,7 +5882,8 @@ ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api
                   "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new", "/api/install"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
-                   "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask", "/api/a2a")}
+                   "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask", "/api/a2a",
+                   "/api/interrupt")}
 
 
 def routed(method: str, path: str) -> bool:
@@ -6746,6 +6877,8 @@ class Handler(BaseHTTPRequestHandler):
             if not mute(tid, muted):
                 return self._json(404, {"error": f"no conversation {tid[:80]}"})
             return self._json(200, {"thread": tid, "muted": muted})
+        if self.path == "/api/interrupt":  # stop the turn a conversation runs (wb chat interrupt, 2026-12-05)
+            return self._interrupt(body)
         if self.path == "/api/withdraw":  # the user takes back a message no conversation has (#1704)
             mid = body.get("id")
             if set(body) != {"id"} or not (isinstance(mid, str) and 0 < len(mid) <= 64):
@@ -6784,6 +6917,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/tokens":  # the Connect page's tokens (#1724): make one, or revoke one
             return self._json(*tokens_post(body))
         return None
+
+    def _interrupt(self, body) -> None:
+        """POST /api/interrupt `{repo}`, `{thread}` or `{}`: the turn that conversation runs stopped
+        (interrupt_target, interrupt), `{stopped, answered, thread}`; an agent's only where its sends
+        may go. Answered here once its host answers, up to INTERRUPT_WAIT."""
+        if not isinstance(body, dict) or not set(body) <= {"repo", "thread"}:
+            return self._json(400, {"error": "interrupt is {repo: <abs path>} or {thread: <id>} or {}"})
+        name = self.agent or self.delegate
+        try:
+            target = interrupt_target(body.get("repo"), body.get("thread"), name,
+                                      agent_tokens().get(name) if name else None)
+        except RouteRefused as e:
+            return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
+        by = self.agent or (f"via:{self.delegate}" if self.delegate else "user")
+        return self._json(200, interrupt(target, by))
 
     def _send_once(self, body: dict, text: str, cid, key: str) -> None:
         """POST /api/send with an Idempotency-Key (#1138): the first answer's message again for a

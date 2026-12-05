@@ -8493,6 +8493,148 @@ test('#1706: wb chat url --json\'s mirror is read only when it says true, and a 
 })
 
 
+// wb chat interrupt (2026-12-05): the web chat's Stop. wb writes chat/interrupt.json, `wb events`
+// says a line, and the session it names (by thread or listener key) aborts its main loop's turn
+// with $.turn.abort and answers `wb chat interrupt <id> stopped|idle`. A session in workbench mode
+// with its thread registered (claude:sess-1); its `wb events` says a line whenever `line()` is called.
+async function interruptSession($: any, on: any, refuse = false) {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  let wake = () => {}
+  on('process.spawn', async function* () {     // `wb events`: its parent is this Claude Code, so the thread registers
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    for (;;) {
+      await new Promise<void>(r => { wake = r })
+      yield { stream: 'stdout', text: '{"chat": "interrupt"}\n' }
+    }
+  })
+  chatOn(files)
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  const calls: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    const a = e.argv.slice(1)
+    calls.push(a)
+    if (a[0] === 'chat' && a[1] === 'thread') return { value: { exitCode: 0, stdout: 'claude:sess-1 open\n', stderr: '' } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  const aborted: string[] = []
+  on('turn.abort', (_: any, e: any) => {
+    aborted.push(e.turnId)
+    if (refuse) throw new Error(`turn ${e.turnId} is not the running turn`)
+    return { value: undefined }
+  })
+  on('turn.step', async function* (_: any, e: any) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
+  })
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  on('tool.call', () => ({ result: { stdout: '' }, text: '' }))
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '', turnId: 't0' })
+  await $.tool.call({ tool: 'Bash', command: 'wb start t --spec s.md' })  // workbench mode
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(3000)
+  await clock.advance(31_000)                                         // the poll registers its thread
+  // a request as wb writes it, `age` seconds old, and the watcher's line for it
+  const request = async (id: string, to: { thread?: string; session?: string }, age = 0) => {
+    files['/wb/chat/interrupt.json'] = JSON.stringify({ id, ts: clock.now() / 1000 - age,
+      thread: to.thread ?? null, session: to.session ?? null, by: 'web' })
+    wake()
+    await clock.advance(10)
+  }
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'interrupt')
+  const key = JSON.parse(files['/wb/chat/listener.json']).session as string
+  return { clock, files, calls, aborted, asked, request, answers, key }
+}
+
+test('wb chat interrupt: a request for this session\'s thread mid-turn aborts that turn once and answers stopped', async ($, on) => {
+  const { clock, aborted, request, answers } = await interruptSession($, on)
+  await $.turn.start({ text: 'refactor everything', turnId: 't1' })
+  await request('i1', { thread: 'claude:sess-1' })
+  expect(aborted).toEqual(['t1'])
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--thread', 'claude:sess-1']])
+  await clock.advance(3000)                                           // the same request, read again: nothing more
+  await request('i1', { thread: 'claude:sess-1' })
+  expect(aborted).toEqual(['t1'])
+  expect(answers()).toHaveLength(1)
+  await $.turn.complete({ ...endTurn('t1'), isAborted: true, reason: 'aborted' })
+  await clock.advance(3000)
+  await request('i2', { thread: 'claude:sess-1' })                   // the turn over: a new request finds none
+  expect(aborted).toEqual(['t1'])
+  expect(answers().at(-1)?.slice(2, 4)).toEqual(['i2', 'idle'])
+})
+
+test('wb chat interrupt: with no turn running the answer is idle and nothing is aborted', async ($, on) => {
+  const { aborted, request, answers } = await interruptSession($, on)
+  await request('i1', { thread: 'claude:sess-1' })
+  expect(aborted).toEqual([])
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'idle', '--thread', 'claude:sess-1']])
+})
+
+test('wb chat interrupt: an abort the host refuses (the turn ended meanwhile) answers idle', async ($, on) => {
+  const { aborted, request, answers } = await interruptSession($, on, true)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await request('i1', { thread: 'claude:sess-1' })
+  expect(aborted).toEqual(['t1'])
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'idle', '--thread', 'claude:sess-1']])
+})
+
+test('wb chat interrupt: a request for another thread or session, a stale one, or one with no id does nothing', async ($, on) => {
+  const { aborted, request, answers } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await request('i1', { thread: 'claude:sess-other' })
+  await request('i2', { session: 'another-key' })
+  await request('i3', { thread: 'claude:sess-1' }, 31)               // past 30 seconds: stale
+  await request('', { thread: 'claude:sess-1' })
+  expect(aborted).toEqual([])
+  expect(answers()).toEqual([])
+  await request('i4', { thread: 'claude:sess-1' }, 29)               // still fresh
+  expect(aborted).toEqual(['t1'])
+})
+
+test('wb chat interrupt: a request naming this session\'s listener key stops its turn', async ($, on) => {
+  const { aborted, request, answers, key } = await interruptSession($, on)
+  expect(key).toBeTruthy()
+  await $.turn.start({ text: '', turnId: 't1' })
+  await request('i1', { session: key })
+  expect(aborted).toEqual(['t1'])
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--thread', 'claude:sess-1']])
+})
+
+test('wb chat interrupt: the stopped turn\'s partial answer is not posted as the owed reply, and its turn end is still recorded', async ($, on) => {
+  const { clock, files, calls, request, asked } = await interruptSession($, on)
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'user', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  expect(asked.filter(a => a.startsWith('[web chat] Status'))).toHaveLength(1)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await request('i1', { thread: 'claude:sess-1' })
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Half an ans', isAborted: true, reason: 'aborted' })
+  await clock.advance(3000)
+  const posted = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--turn-answer'))
+  expect(posted()).toEqual([])
+  expect(calls.filter(a => a[0] === 'chat' && a[1] === 'ended').at(-1)?.slice(2, 3)).toEqual(['m1'])
+  await $.turn.start({ text: '', turnId: 't2' })                     // the debt went with it: no later turn posts for it
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Something else.' })
+  await clock.advance(3000)
+  expect(posted()).toEqual([])
+})
+
+test('wb chat interrupt: a module reloaded mid-turn takes the turn\'s id from its next main-loop step', async ($, on) => {
+  const { aborted, request, answers } = await interruptSession($, on)
+  const step = async (turnId: string, agentId?: string) => {
+    for await (const _ of $.turn.step({ turnId, index: 1, model: 'm', messageCount: 3, ...(agentId ? { agentId } : {}) })) { /* drained */ }
+  }
+  await step('sub-turn', 'agent-1')                                  // a subagent's step: not the main loop's
+  await request('i1', { thread: 'claude:sess-1' })
+  expect(answers().at(-1)?.[3]).toBe('idle')
+  await step('t7')                                                   // no turn.start heard for it
+  await request('i2', { thread: 'claude:sess-1' })
+  expect(aborted).toEqual(['t7'])
+  expect(answers().at(-1)?.slice(2, 4)).toEqual(['i2', 'stopped'])
+})
+
 // --- Asking first (#1720, the owner, 2026-12-03: Workbench is never more annoying than a default
 // Claude Code session; one verdict, `wb studio asks`, decides every ask)
 

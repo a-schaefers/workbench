@@ -1361,7 +1361,7 @@ STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SI
 
 
 def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False,
-         holder: int | None = None) -> bool:
+         holder: int | None = None, said: str = STOP_REPLY) -> bool:
     """`wb attach --stop` (#1748): end the turn running in thread ``tid`` now. Its driver and the
     driver's turn (turn.json `pgid`, `child`) get SIGTERM, then SIGKILL past STOP_GRACE; then, as
     recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
@@ -1371,7 +1371,8 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     starts (start), STOP_NEXT saying so; either way the reply names them (`handed`: a wait on one
     goes on to the answer that turn gives). A tmux host it was starting is ended too (#1772), what
     its mod took answered as stopped (_end_owed), and one that registered meanwhile leaves the
-    thread stood by again (for ``holder``, stop's). Its tasks run on. False when no turn ran."""
+    thread stood by again (for ``holder``, stop's). ``said``: the reply's first sentence (`wb chat
+    interrupt`'s own, chat.INTERRUPTED). Its tasks run on. False when no turn ran."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
         cur = store.read_json(d / "turn.json", None)
@@ -1412,7 +1413,7 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         # in no host's open.json and no turn's, until some later send started a driver)
         later = waiting(tid) if t else []
         handed = later if t and (hand_off or not chat.dispatched(t)) else []
-        said = STOP_REPLY + (STOP_HANDED if handed else STOP_NEXT if later else "")
+        said = said + (STOP_HANDED if handed else STOP_NEXT if later else "")
         later_ids = [m["id"] for m in later]
         ids = [i for i in ids if i not in later_ids]  # journaled, never taken (#1802): still the next turn's
         if starting:
