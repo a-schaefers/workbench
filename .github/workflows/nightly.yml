@@ -1,13 +1,22 @@
 # Runs check.yml's suite once a day on the newest Claude Code. The mod API can change between
 # releases, so a red run here means "a new Claude Code broke the mod", not "main is broken":
 # check.yml is the one pinned to the version the mod was last verified with. The README shows
-# this run's status as a badge. Its `macos` job runs the Python suite on macOS on Apple silicon
-# (no /proc, no inotify, no Landlock) with OpenCode, and its `wsl` job on WSL2's Debian (dash as
-# /bin/sh, as a user who isn't root: scripts/ci-wsl.sh), both of which the README says workbench
-# runs on. Either one failing turns the run red, and a release waits for a green run on its commit
-# (docs/release-checklist.md; the 2026-11-19 audit: the macOS job could fail unseen and ran
-# without OpenCode, and nothing ran WSL at all). Its first macOS shard also runs the kernel's
-# `scripts/kernel.py check` (#1356): the same bundle bytes on macOS as on Linux.
+# this run's status as a badge. Its `macos` job runs the platform tests (PLATFORM_TESTS below) on
+# macOS on Apple silicon (no /proc, no inotify, no Landlock) with OpenCode, and its `wsl` job the
+# same on WSL2's Debian (dash as /bin/sh, as a user who isn't root: scripts/ci-wsl.sh), both of
+# which the README says workbench runs on. Either one failing turns the run red, and a release
+# waits for a green run on its commit (docs/release-checklist.md; the 2026-11-19 audit: the macOS
+# job could fail unseen and ran without OpenCode, and nothing ran WSL at all). The macOS job also
+# runs the kernel's `scripts/kernel.py check` (#1356): the same bundle bytes on macOS as on Linux.
+#
+# Stripped down on 2026-12-05: macOS and WSL ran the whole suite (five and three shards), and each
+# night a different timing-sensitive test failed on a slow runner, mostly a macOS shard (run
+# 47452329315: macos 1 and 2); chasing them didn't converge. The owner: "i cant afford you fixing
+# nightly jobs for hours every single night... if not, we'll need to just start stripping down CI
+# bullshit so that things pass more often". So those two run only the tests about the OS (paths,
+# signals and process groups, the shell shim, git's guard, Seatbelt, inotify or its polling, the
+# hardware read, real OpenCode); everything else is platform-neutral and runs on Linux in `check`
+# here, in check.yml on every pull request, and in opencode.yml.
 #
 # The real-OpenCode tests run against the OpenCode pinned below (OPENCODE_VERSION, installed from
 # its release with the hash pinned here); opencode.yml runs them on the newest OpenCode. The Lane
@@ -22,6 +31,18 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # the platform tests, `macos`'s and `wsl`'s (2026-12-05, above): one list for both
+  PLATFORM_TESTS: >-
+    tests.test_portable
+    tests.test_workbench.Watch
+    tests.test_workbench.GitGuard
+    tests.test_workbench.Lane
+    tests.test_workbench.Hardware
+    tests.test_workbench.KeepAwake
+    tests.test_workbench.RealOpenCode
+    tests.test_workbench.RealOpenCodeRun
 
 concurrency:
   group: nightly-${{ github.ref }}
@@ -83,30 +104,20 @@ jobs:
 
   macos:
     runs-on: macos-latest
-    # 21 minutes without OpenCode (no inotify there: waits poll), past 30 with it (2026-11-20),
-    # then past 60 once the suite doubled, cancelled every run with nothing reported: unittest
-    # prints failures only at the end (#950). So shards (tests/__init__.py, WB_TEST_SHARD: every
-    # fifth test), each test's name as it runs (-v), and a test hung past WB_TEST_HANG_SECS fails
-    # with every thread's stack instead of eating the budget. Three took up to 50 minutes each
-    # (2026-11-21); five, the most macOS jobs GitHub Free runs at once, so none waits for a runner.
-    # 90: green shards ran 38 to 54.6 minutes (2026-12-03 to 04), the slowest 5 short of the 60
-    # it had; SUITE_DEADLINE below sits between them.
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
+    # The platform tests in one job, no shards (2026-12-05, the header): 405 of the suite's 3,594
+    # tests, about a ninth of what five shards ran in 38 to 55 minutes each, so some 25 minutes;
+    # 60 leaves room for a slow runner. Each test's name as it runs (-v), and a test hung past
+    # WB_TEST_HANG_SECS fails with every thread's stack instead of eating the budget (#950).
+    timeout-minutes: 60
     env:
       # check.yml's OpenCode, its Apple silicon asset's hash
       OPENCODE_VERSION: '2.3.0'
       OPENCODE_SHA256: '7907df2b12720a840fbb49c5b978b9b82925b6bf75479a5fd216afa8932b6702'
-      WB_TEST_SHARD: ${{ matrix.shard }}/5
       WB_TEST_HANG_SECS: '600'
-      # past this the process dumps every thread's stack and fails: before the job's 90-minute
+      # past this the process dumps every thread's stack and fails: before the job's 60-minute
       # timeout cancels it unnamed (tests/__init__.py: no scripts/suite.sh here, 2026-12-04).
-      # 75 minutes: 20 past the slowest green shard (54.6, run 47361350863), as 2700 failed green
-      # ones (its review, 2026-12-04); tests/test_workflows.py holds it there
-      SUITE_DEADLINE: '4500'
+      # 45 minutes: an educated guess, nearly twice the estimate above (2026-12-05)
+      SUITE_DEADLINE: '2700'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,40 +133,34 @@ jobs:
       - name: Seatbelt
         run: |
           python3 -c 'from workbench import lane; print("lane:", lane.kind() or "none here: the Seatbelt test skips")'
-      - run: python3 -X faulthandler -m unittest -v
-      # The kernel on macOS, on one shard (#1356): its bundle must build to the same bytes here as on
-      # check.yml's Linux, and its props run under OpenCode's Bun. The toolchain as check.yml's.
-      - if: matrix.shard == 1
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # PLATFORM_TESTS unquoted: one name a word
+      - run: python3 -X faulthandler -m unittest -v $PLATFORM_TESTS
+      # The kernel on macOS (#1356): its bundle must build to the same bytes here as on check.yml's
+      # Linux, and its props run under OpenCode's Bun. The toolchain as check.yml's.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/workbench/kernel
           key: kernel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('kernel/toolchain.json', 'kernel/spago.lock') }}
-      - if: matrix.shard == 1
-        run: python3 scripts/kernel.py fetch
-      - if: matrix.shard == 1
-        run: python3 scripts/kernel.py check
+      - run: python3 scripts/kernel.py fetch
+      - run: python3 scripts/kernel.py check
 
   wsl:
     runs-on: windows-2025
-    # 29 minutes at 24dfb6d (#950), then past 60 in one process, cancelled in the last two runs
-    # before 2.1 (run 45707953076, 2026-11-25): `check`'s three shards, each four processes
-    # (scripts/suite.sh, in scripts/ci-wsl.sh; WSL2's VM has the runner's four CPUs)
+    # The platform tests in one job, one process (2026-12-05, the header), as `macos`: it ran the
+    # whole suite in three shards of four processes (scripts/suite.sh), and in one process past 60
+    # minutes (run 45707953076, 2026-11-25); the platform tests are a ninth of it.
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
     env:
       # check.yml's OpenCode, its Linux x64 asset's hash
       OPENCODE_VERSION: '2.3.0'
       OPENCODE_SHA256: 'fc0f81522aceeabac47693d88389efa2bc517ce74c2c38fd6967819fcc6e4d3b'
-      WB_TEST_SHARD: ${{ matrix.shard }}/3
       WB_TEST_HANG_SECS: '600'  # a hung test fails, named (tests/__init__.py, #950)
-      # past this the shard dumps every test process's stack and log, then fails: before the
-      # job's 60-minute timeout cancels it unnamed (scripts/suite.sh, 2026-12-04)
+      # past this the process dumps every thread's stack and fails, before the job's 60-minute
+      # timeout cancels it unnamed (tests/__init__.py, as `macos`: 2026-12-05)
       SUITE_DEADLINE: '2700'
-      # into WSL too: without SUITE_DEADLINE its suite.sh kept no deadline (2026-12-04)
-      WSLENV: OPENCODE_VERSION:OPENCODE_SHA256:WB_TEST_SHARD:WB_TEST_HANG_SECS:SUITE_DEADLINE
+      # into WSL too: without SUITE_DEADLINE its suite.sh kept no deadline (2026-12-04); with
+      # PLATFORM_TESTS scripts/ci-wsl.sh runs those, not the suite (2026-12-05)
+      WSLENV: OPENCODE_VERSION:OPENCODE_SHA256:WB_TEST_HANG_SECS:SUITE_DEADLINE:PLATFORM_TESTS
     steps:
       # LF endings and the repo's own text: the clone inside WSL is made from this checkout
       - run: git config --global core.autocrlf false
@@ -173,33 +178,29 @@ jobs:
           wsl -d Debian -u root -- cat /etc/os-release
       - run: wsl -d Debian -u root -- bash scripts/ci-wsl.sh
 
-  # A shard GitHub never gave a machine ran none of our code (2026-12-04: "The job was not acquired
-  # by Runner of type hosted even after multiple attempts", macOS arm64 at capacity: 4 of 5 shards at
-  # 15:07, 1 of 5 at 18:37), so it is asked for once more: nightly-retry.yml re-runs the run's failed
-  # jobs once this run has ended (a run can't re-run its own jobs while it is going). Only when every
-  # job that didn't pass is one that never started: a real failure stays red, never retried into
-  # green. Only the first attempt asks, and this job is skipped on the re-run: never a loop.
-  retry-unstarted:
+  # A failed job is run once more (2026-12-05): nightly-retry.yml re-runs the run's failed jobs once
+  # this run has ended (a run can't re-run its own jobs while it is going). The owner prefers green
+  # over chasing one-off flakes ("i cant afford you fixing nightly jobs for hours every single
+  # night"), so a test is fixed only when it fails twice in a row: on the first attempt and on its
+  # re-run. Until then this asked only for jobs GitHub never gave a machine (2026-12-04, macOS arm64
+  # at capacity), and every one-off timing flake on a slow runner turned the run red. Only the first
+  # attempt asks, and this job is skipped on the re-run: never a loop. A cancelled run asks nothing.
+  retry-failed:
     needs: [check, macos, wsl]
-    if: always() && github.run_attempt == 1
+    if: >-
+      ${{ !cancelled() && github.run_attempt == 1 &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
     steps:
-      - name: Ask once more for the jobs GitHub never started
+      - name: Ask once more for the failed jobs
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN: ${{ github.run_id }}
           REF: ${{ github.ref_name }}
         run: |
-          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=100" --jq '[.jobs[] | select(.name != "retry-unstarted")]')
-          unstarted=$(jq '[.[] | select((.conclusion == "cancelled" or .conclusion == "failure") and ((.steps // []) | length) == 0)] | length' <<<"$jobs")
-          bad=$(jq '[.[] | select(.conclusion != "success" and .conclusion != "skipped")] | length' <<<"$jobs")
-          if [ "$unstarted" = 0 ]; then echo "every job started"; exit 0; fi
-          if [ "$unstarted" != "$bad" ]; then
-            echo "$unstarted never started, but $((bad - unstarted)) failed on their own: no retry, the run stays red"; exit 0
-          fi
-          echo "$unstarted never started: asking nightly-retry.yml to run them again once this run ends"
+          echo "a job failed: asking nightly-retry.yml to run the failed jobs again once this run ends"
           gh workflow run nightly-retry.yml --repo "$REPO" --ref "$REF" -f run_id="$RUN"

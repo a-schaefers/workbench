@@ -12558,7 +12558,7 @@ one shared types module).
   scripts/kernel.py check` among a patch's tests when it changes `kernel/`, with the mod's and the
   OpenCode plugin's, which both load the bundle (`patches.SUITES`, #1328).
 - **CI**: `check.yml`'s `kernel` job (fetch, `check` with its props) and `opencode-plugin` job (the
-  Bun goldens, #1328) are part of the required `check`; the first shard of `nightly.yml`'s `macos` runs `check` too (the same bundle bytes
+  Bun goldens, #1328) are part of the required `check`; `nightly.yml`'s `macos` runs `check` too (the same bundle bytes
   on macOS), and `opencode.yml` the Bun goldens on the newest OpenCode (`BUN_BE_BUN` is undocumented).
 
 ## Workbench in OpenCode
@@ -15982,23 +15982,30 @@ check` with its props, then `python3 scripts/web.py build` and `git diff --exit-
 `tests.test_docs` and `tests.test_workflows` in shard 1; the suite reads ARCHITECTURE.md, CLAUDE.md, the skill, the
 handbook and the release checklist, so a change to any runs it all, as does every push to main. No path filter on the trigger: a required check must report on every pull request.
 `nightly.yml`, daily: `check`, the suite on the newest Claude Code (red: a new Claude Code broke the mod, not main) in three
-shards, each `scripts/suite.sh K/3 4`, the mod's test in shard 1 only, plus `macos` (Apple silicon, 3.11, OpenCode's `darwin-arm64` zip
-with its own hash, `WB_TEST_SHARD=K/5`; shard 1 then runs `kernel.py fetch` and `check`, the kernel's cache as `kernel`'s) and `wsl` (WSL2's Debian on a Windows runner via `scripts/ci-wsl.sh`: dash as
-`/bin/sh`, non-root, a clone in WSL's FS; no third-party action; three shards as `check`'s, `WB_TEST_SHARD` passed in through
-`WSLENV` and sudo's `--preserve-env`). `check` and `wsl` ran the suite in one process until it outgrew their 60 minutes (cancelled in
-the last two runs before 2.1, run 45707953076, 2026-11-25). Not required, but a release waits for a green nightly
+shards, each `scripts/suite.sh K/3 4`, the mod's test in shard 1 only, plus `macos` and `wsl`, which run only the platform tests,
+the workflow's `PLATFORM_TESTS` (`tests.test_portable` and `test_workbench`'s `Watch`, `GitGuard`, `Lane`, `Hardware`, `KeepAwake`,
+`RealOpenCode`, `RealOpenCodeRun`: paths, signals and process groups, the shell shim, Seatbelt, inotify or its polling, real OpenCode),
+one job each, one `python3 -X faulthandler -m unittest -v` process. They ran the whole suite (five and three shards) until
+2026-12-05, when each night a different timing-sensitive test failed on a slow runner, mostly a macOS shard (run 47452329315), and the
+owner asked for CI stripped "so that things pass more often"; the rest is platform-neutral and runs on Linux. `macos`: Apple silicon,
+3.11, OpenCode's `darwin-arm64` zip with its own hash, then `kernel.py fetch` and `check`, the kernel's cache as `kernel`'s. `wsl`:
+WSL2's Debian on a Windows runner via `scripts/ci-wsl.sh` (dash as `/bin/sh`, non-root, a clone in WSL's FS; no third-party
+action), `PLATFORM_TESTS` passed in through `WSLENV` and sudo's `--preserve-env`; without it the script runs the suite,
+`scripts/suite.sh ${WB_TEST_SHARD:-1/1} 4`. Not required, but a release waits for a green nightly
 on its commit (`docs/release-checklist.md`; the 2026-11-19 audit: macOS failed unseen, nothing ran WSL).
-Its last job, `retry-unstarted` (first attempt only), reads the run's jobs: when every one that didn't pass never
-started (no steps: GitHub gave it no machine, as macOS arm64 at capacity did to 4 of 5 shards on 2026-12-04), it starts
+Its last job, `retry-failed` (first attempt only, and only when a job failed or was cancelled in a run that wasn't), starts
 `nightly-retry.yml` (`workflow_dispatch`, `run_id`), which waits for the run to end and asks GitHub to re-run its failed
-jobs once; a run with a real failure is never retried (the event policy needs nothing new: `workflow_dispatch` is allowed).
+jobs once; the re-run is attempt 2, where `retry-failed` is skipped: never a loop. The owner prefers green over chasing one-off
+flakes ("i cant afford you fixing nightly jobs for hours every single night", 2026-12-05), so a test is fixed only when it fails
+twice in a row; until then only jobs GitHub never gave a machine were retried (macOS arm64 at capacity, 2026-12-04). The event
+policy needs nothing new: `workflow_dispatch` is allowed.
 `opencode.yml`: the suite daily on the newest OpenCode (the highest release, not GitHub's "Latest"), then the kernel's Bun goldens on it. Sharding:
 `tests/__init__.py`'s `load_tests` deals the i-th test of discovery's sorted order to shard i mod N, once, by the
 outermost `load_tests` (nested, it sharded twice); `python3 -m unittest tests` is sharded too, named modules, classes or
 tests run as named; no test has class or module fixtures. It sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` unless set: the
 OpenCode plugin's weekly `wb update --check --if-due` in a real-OpenCode test fetched the clone the suite runs from
 and outlived it under `opencode.yml`, which didn't set it (2026-11-28); the update check's tests unset it.
-The macOS shards run `python3 -X faulthandler -m unittest -v`, each test named in the log as it runs (unnamed, a
+The macOS and WSL jobs run `python3 -X faulthandler -m unittest -v`, each test named in the log as it runs (unnamed, a
 cancelled hour reported nothing, #950). `opencode.yml`'s suite runs as the nightly's Linux one, three shards of four processes (in one process it outgrew its 60 minutes: five runs cancelled, 2026-11-26 to 27), the Bun goldens on shard 1. Every suite job sets `WB_TEST_HANG_SECS` (600, via `WSLENV` for
 WSL; `check.yml`'s 300: its slowest test takes under 30 s, and a hang held a pull request 10 minutes past its other shards): `SIGALRM` around each test dumps every thread's stack and fails it with `tests.Hung: <test id> hung past
 WB_TEST_HANG_SECS (N s)`, a `BaseException` (as a `TimeoutError` it was swallowed by `socket.getfqdn`'s `except
@@ -16007,11 +16014,11 @@ cleanups (a `p.wait()` on what the hang left sat unnamed to the job's timeout, 2
 raises `Hung` again, `… hung past WB_TEST_HANG_SECS (N s) again, after its Hung …`. Beside
 `WB_TEST_HANG_SECS`, `SUITE_DEADLINE` makes a `python3 -m unittest` stop itself past that many seconds
 (`faulthandler.dump_traceback_later`, every thread's stack, exit 1): a hang no test's alarm sees (an import,
-a `tearDownModule`, a thread joined at exit) is named on the macOS nightly, which runs no `scripts/suite.sh`:
-4500 there, 20 minutes past the slowest green shard (54.6 minutes, 2026-12-04; 2700 would have failed
-green ones), and its job's timeout 90 minutes (`tests/test_workflows.py` holds both).
+a `tearDownModule`, a thread joined at exit) is named on the macOS and WSL nightlies, which run no `scripts/suite.sh`:
+2700 there (an educated guess, 2026-12-05: the platform tests are about a ninth of the suite, some 25 minutes on
+macOS), 15 minutes short of their jobs' 60-minute timeout (`tests/test_workflows.py` holds 10 at least).
 `suite.sh` keeps the deadline to itself (its test processes run without `SUITE_DEADLINE`), and `WSLENV` and
-`scripts/ci-wsl.sh` carry it into WSL. Job limits 60 min (macOS 90), `check.yml`'s shards 30. Linux jobs install `OPENCODE_VERSION` via
+`scripts/ci-wsl.sh` carry it into WSL. Job limits 60 min, `check.yml`'s shards 30. Linux jobs install `OPENCODE_VERSION` via
 `scripts/install-opencode.sh` against `OPENCODE_SHA256` (2.x isn't on npm), print the Landlock ABI (the macOS job its lane's kind, `seatbelt`), and `check.yml`'s
 `Git LFS` step installs git-lfs. Credential-hiding tests skip when the home is in a temp root (`home_outside_the_lane`);
 a profile without a git identity gets a scratch one. Credential-read enforcement needs Landlock (Seatbelt's real test,
@@ -16230,7 +16237,7 @@ Python twin, the goldens read through Bun) and `Checker`, which breaks a copy of
 a hand copy of a table or a phase set back in `register.tsx` or `tasks.ts`, a `require`, `.mts`, `.cts`, `.cjs` or `.jsx`
 importer of the kernel and a host file taking `core.ts`'s untyped record among them); `test_workflows.py` (the merge gate in plain text: every action pinned to a commit with its version,
 every workflow its own permissions, `check` never path-filtered and required from GitHub Actions, green only when every
-`suite` shard, `mod`, `kernel` and `opencode-plugin` are, the `kernel` job's steps in order, the `opencode-plugin` job's (#1328: OpenCode, then `patches.PLUGIN_TESTS`' two), the macOS nightly's kernel `check` on shard 1 and `opencode.yml`'s Bun goldens, the shards dealing each test once, the ruleset without bypass, the plugin without
+`suite` shard, `mod`, `kernel` and `opencode-plugin` are, the `kernel` job's steps in order, the `opencode-plugin` job's (#1328: OpenCode, then `patches.PLUGIN_TESTS`' two), the macOS nightly's kernel `check` after its tests and `opencode.yml`'s Bun goldens, the nightly's `macos` and `wsl` running only `PLATFORM_TESTS` (each name loads), its `retry-failed` once, the shards dealing each test once, the ruleset without bypass, the plugin without
 `version`, `owner-merge.yml` approving only the owner's pull requests without running their code); `test_docs.py`
 (every command and flag in *Every `wb` command*, every module in CLAUDE.md's layout, every `WB_*` variable in CLAUDE.md,
 CLAUDE.md under 25,000 characters; since #1288 the README naming the web app's settings and stats and its chat, no Settings or Stats tab in the README or the skill, the terminal primary in the skill, driving.md and here, and
@@ -17507,7 +17514,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **The Python floor** → the launchers' guard, `check.yml`'s and `macos`'s `python-version`, *The tests*, the README's
   *What you need* (a new OpenCode major too).
 - **The merge gate** (`owner-merge.yml`, the ruleset, `check` and its `needs`, the shard count, `WB_TEST_SHARD`,
-  `scripts/suite.sh`'s process count, which matches the runner's CPUs; the nightly's `check` and `wsl` shards too) →
+  `scripts/suite.sh`'s process count, which matches the runner's CPUs; the nightly's `check` shards too, and its `PLATFORM_TESTS`) →
   `tests/test_workflows.py`, `scripts/github-settings.sh apply`, *Shipping to main*.
 - **`mod/` for users** → nothing: no `version` in plugin.json (*Installing*). **A release** (by hand, when the owner
   calls it) → `__version__` in `workbench/__init__.py` (`wb --version`, `wb_version`, the ask server's `serverInfo`),

@@ -14,10 +14,13 @@ three apart: a skip is not a pass. A release may ship with a skip only when its 
       `gh run watch`. Its three jobs:
   - [ ] `check`: the newest Claude Code, the runner's newer Python, its three shards each
         finished (the mod's test in shard 1).
-  - [ ] `macos`: Apple silicon, Python 3.11, OpenCode (no /proc, no inotify, no Landlock), its
-        five shards each finished (not cancelled), every failure fixed or with an issue.
-  - [ ] `wsl`: WSL2's Debian, dash, a user who isn't root, OpenCode, its three shards each
+  - [ ] `macos`: Apple silicon, Python 3.11, OpenCode (no /proc, no inotify, no Landlock), the
+        platform tests (`PLATFORM_TESTS` in nightly.yml) and the kernel's check, finished (not
+        cancelled), every failure fixed or with an issue.
+  - [ ] `wsl`: WSL2's Debian, dash, a user who isn't root, OpenCode, the platform tests,
         finished.
+  - A job that failed once and passed on its one automatic re-run (`retry-failed`, 2026-12-05)
+    counts as green; one that failed twice in a row is fixed or has an issue.
 - [ ] `opencode`: the newest OpenCode, or the break it found has an issue.
 - [ ] `chat`, when the web chat changed since the last release.
 
