@@ -2063,6 +2063,11 @@ const mem = {
   person: false, // someone can be at this session (not a bare `claude -p` or SDK run)
   started: false, // the ears and timers run
   busy: false, // Claude's main loop is mid-turn: a wake would queue and arrive stale
+  turnId: '', // that turn's id (turn.start, or turn.step for a module reloaded mid-turn): `wb chat interrupt` stops it
+  turnStartedAt: 0, // and when it started (ms; 0 unknown, after a reload): an older Stop never stops it (stopForInterrupt)
+  stepAt: 0, // when that turn's latest main-loop step began, else its start (ms; 0 unknown: a reload, none unseen): a message given after it never reached the model (owedStopped)
+  interruptSeen: new Set<string>(), // wb chat interrupt requests this load acted on: each once
+  stop: null as Stop | null, // the stop of that turn in progress, and the requests waiting on it (readInterrupt)
   queued: [] as string[], // turns for Claude that a command asked for
   deepcodeRule: '', // `wb deepmode --rule`, read at the first deepcode (deepcodeRule)
   queuedRetryAt: 0, // a queued turn the engine dropped is tried again from then
@@ -2262,7 +2267,9 @@ async function keepThread($: any) {
   const said = key && r.ok ? THREAD_SAID.exec(r.out.split('\n').pop()?.trim() ?? '') : null
   if (!r.ok && !olderWb(r.out)) { mem.threadRetry = now + THREAD_RETRY_MS; return } // the key stays: tried again
   mem.threadKey = key
-  if (key) mem.thread = said ? said[1] : ''
+  // stood by, the thread is no longer this session's: kept, a Stop for it aborted this session's
+  // later turn (wb chat interrupt's second review, 2026-12-05)
+  mem.thread = key && said ? said[1] : ''
   // the fork guard (#1748): wb's headless turn still writes the conversation this terminal took
   const fork = key && r.ok ? r.out.split('\n').find(l => l.startsWith(FORK_SAID)) : undefined
   if (fork && said) {
@@ -2784,6 +2791,7 @@ async function poll($: any) {
   try {
     await noteSession($)
     await keepThread($)
+    await readInterrupt($) // the web chat's Stop, in or out of workbench mode: its target alone acts (2026-12-05)
     const now = await $.clock.now()
     const list = await scan($, mem.root, now)
     const drawn = JSON.stringify(list)
@@ -3118,14 +3126,21 @@ async function noticeDone($: any, d: TermDialog) {
 // ``denied``: how its call ended, when it did (undefined: the turn ended under it). One the page
 // answered (#1712) was the web's if the call went as the page said, and then never brings the
 // user back; a call that went the other way was the terminal's answer, given first.
-async function termDialogDone($: any, d: TermDialog, denied?: boolean) {
+// A web Stop of the running turn under way (mem.stop is set before the abort, cleared only at
+// turn.complete): a dialog its abort closes settles then, in the tool call's end or the form's
+// result, before the stopped end runs, and settled as an answer it wrote the away user back
+// (wb chat interrupt's tenth review, 2026-12-05)
+const stopping = (): boolean => !!mem.stop && mem.stop.turn === mem.turnId
+async function termDialogDone($: any, d: TermDialog, denied?: boolean, stopped = false) {
   d.done = true
   mem.termDialogs = mem.termDialogs.filter(x => x !== d)
   const webs = !!d.web && denied !== undefined && denied === (d.web === 'reject')
   const how = webs ? 'web' : denied === undefined ? 'cancelled' : 'terminal'
   if (d.card) void settleCard($, d, how)
   else d.ended = how // a card wb was still posting (headlessAnswer) is settled so when it comes
-  if (!webs && !d.headless) await back($) // a headless conversation's pane: nobody came back (#1710)
+  // a headless conversation's pane: nobody came back (#1710); nor did the user who stopped the turn
+  // from the web chat (wb chat interrupt's second review, 2026-12-05: a web Stop wrote them back)
+  if (!webs && !d.headless && !stopped) await back($)
   if (!d.sending) void noticeDone($, d)
 }
 
@@ -3538,10 +3553,20 @@ async function listen($: any, now: number) {
     }
     const text = chatPrompt(m, elsewhereNote + about + deep)
     // Mid-turn, into the running turn, as a message typed mid-turn would be; else, or if that is
-    // refused, as a prompt of its own (which waits for the turn to end).
-    if (mem.busy) {
+    // refused, as a prompt of its own (which waits for the turn to end). A turn a web Stop is
+    // ending takes nothing: sent into it, the message rode its abort, wb answered it
+    // "Interrupted" though Claude never read it, and the turn Claude Code then ran for it owed
+    // nothing (wb chat interrupt's thirteenth review, 2026-12-05): queued, it is its own turn's.
+    if (stopping()) {
+      void sendWeb($, id, text, 'queued', st.key, agentOf(m) ? 'into' : 'now')
+      mem.chatOwed.set(id, { at: now, grace: 1, answer: '', agent: agentOf(m) })
+    } else if (mem.busy) {
       const r = await $.session.send({ to: { sessionId: await $.session.id() }, text: `${text}\n\n${agentOf(m) ? AGENT_NOTE : WEB_NOTE}` })
         .catch(() => ({ isDelivered: false }))
+      // when it went in, not the poll's start: a step that began meanwhile never had it, and read
+      // by the poll's time it was named for "Interrupted" (wb chat interrupt's fourteenth review,
+      // 2026-12-05); a reply settles it from then on, which is as true
+      const into = await $.clock.now()
       // an agent's is `into`, not `now`: it didn't open this turn, so the turn's plain `wb chat
       // reply` isn't its answer. A wake turn's report to the away user went to the agent alone,
       // pushed to no phone (#1175, 2026-11-24); AGENT_NOTE says to answer it with `--to <id>`.
@@ -3551,7 +3576,7 @@ async function listen($: any, now: number) {
       // the away user went to the agent alone, pushed to no phone (#1212, 2026-11-24).
       if (r.isDelivered) await runWb($, ['chat', 'ack', id, '--by', st.key, '--how', agentOf(m) ? 'into' : 'now', ...threadArgs()])
       else void sendWeb($, id, text, 'queued', st.key, agentOf(m) ? 'into' : 'now')
-      mem.chatOwed.set(id, { at: now, grace: r.isDelivered ? 0 : 1, answer: '', agent: agentOf(m) }) // queued: maybe the next turn's
+      mem.chatOwed.set(id, { at: into, grace: r.isDelivered ? 0 : 1, answer: '', agent: agentOf(m) }) // queued: maybe the next turn's
     } else {
       // behind a prompt submitted this poll (a wake, a queued turn, another web message) whose
       // turn hasn't started yet, it enters only the turn after: that turn's end, Claude not yet
@@ -3636,21 +3661,33 @@ const ANSWER_ARGV = 16_000
 function userOwedClear() {
   for (const [id, o] of [...mem.chatOwed]) if (!o.agent) mem.chatOwed.delete(id)
 }
-async function owedAtTurnEnd($: any, answer: string) {
-  if (!mem.chatOwed.size) return
+// Claude's rows in the chat's tail, for whether a debt is settled (owedAtTurnEnd, owedStopped)
+async function claudeReplies($: any): Promise<Row[]> {
   const tail = await readTail($, `${mem.root}/chat/messages.jsonl`, NOTIFY_TAIL)
-  // a reply settles it when it answers the message (`re`) or this Claude Code wrote it to the
-  // message's sender (`claude_pid`, unknown: yes; `to`, none: the user's): another session's
-  // report, posted meanwhile, read as the answer (#1129); a reply to the user, as an agent's (#1273).
-  // The mod's own post (`auto`) only by `re`: always this Claude Code's, m1's answer settled m2,
-  // given in the same poll, and m2's answer never went (the #1352 review, 2026-11-25)
+  return parseLines(tail?.text ?? '').filter(m => m.from === 'claude')
+}
+// a reply settles it when it answers the message (`re`) or this Claude Code wrote it to the
+// message's sender (`claude_pid`, unknown: yes; `to`, none: the user's): another session's
+// report, posted meanwhile, read as the answer (#1129); a reply to the user, as an agent's (#1273).
+// The mod's own post (`auto`) only by `re`: always this Claude Code's, m1's answer settled m2,
+// given in the same poll, and m2's answer never went (the #1352 review, 2026-11-25)
+function settledBy(replied: Row[], id: string, o: Owed): boolean {
   const mine = (m: any) => !m.auto && (!mem.claudePid || !Number(m.claude_pid ?? 0) || Number(m.claude_pid) === mem.claudePid)
-  const toWhom = (m: any, o: Owed) => (Array.isArray(m.to) && m.to.length ? m.to : ['user']).includes(o.agent || 'user')
-  const replied = parseLines(tail?.text ?? '').filter(m => m.from === 'claude')
+  const toWhom = (m: any) => (Array.isArray(m.to) && m.to.length ? m.to : ['user']).includes(o.agent || 'user')
+  return replied.some(m => Number(m.ts ?? 0) * 1000 >= o.at && ((mine(m) && toWhom(m)) || (Array.isArray(m.re) && m.re.includes(id))))
+}
+// `owedIds`: the debts as the turn ended, taken before any await (turn.complete): a message the
+// listener gave meanwhile, the turn already over (not busy), is the next turn's, and read live
+// after the tail's read it was settled or named here (wb chat interrupt's sixth review, 2026-12-05)
+async function owedAtTurnEnd($: any, answer: string, owedIds: string[]) {
+  if (!owedIds.length) return
+  const replied = await claudeReplies($)
   // an answer to post, for one sender → the messages it answers
   const due = new Map<string, { text: string; ids: string[] }>()
-  for (const [id, o] of [...mem.chatOwed]) {
-    if (replied.some(m => Number(m.ts ?? 0) * 1000 >= o.at && ((mine(m) && toWhom(m, o)) || (Array.isArray(m.re) && m.re.includes(id))))) {
+  for (const id of owedIds) {
+    const o = mem.chatOwed.get(id)
+    if (!o) continue
+    if (settledBy(replied, id, o)) {
       mem.chatOwed.delete(id)
       continue
     }
@@ -3665,6 +3702,142 @@ async function owedAtTurnEnd($: any, answer: string) {
     if (ok) for (const id of ids) mem.chatOwed.delete(id)
     else if (!aborted) warnOnce($, 'chat-owed', `the turn's answer didn't reach the web chat (${brief(out)}); trying again when the next turn ends`)
   }
+}
+
+// wb chat interrupt (2026-12-05): the web chat's Stop. wb owns the requests, chat/interrupt.json
+// (`{requests: [{id, ts, thread, session, pid, by}, …]}`, oldest first, several live at once: every
+// entry is read), and each host carries them out natively: here `$.turn.abort` on the main loop's
+// running turn, never keys pressed into a terminal. The file is under chat/, which `wb events`
+// watches, so its line wakes the poll that reads it at once. Each id acted on once, only while
+// fresh (INTERRUPT_STALE_S: an old one, read again at a restart, must not stop a later turn), and
+// only by its target: with `thread` set, the thread this session registered (keepThread) and
+// nothing else, for a request for another conversation of this process must not stop this one;
+// with none, this session's listener key (listener.json's `session`) (wb chat interrupt's review,
+// 2026-12-05). wb waits 5 s on `wb chat interrupt <id> stopped|idle`: `idle` at once with no turn
+// running, or when the abort is refused and the turn didn't end stopped; `stopped` only at the
+// stopped turn's end (turnEndStopped), never when the abort resolves: a turn that finished on its
+// own as the Stop came was no stopped turn (the review). Off the poll's path: a wb call takes a moment.
+// `pid`, the process wb names as the target's host (the roster's, the listener's `parent`), must be
+// this Claude Code's when set: an older process that once registered the thread, still holding it
+// in mem.thread after another resumed the conversation, aborted its own unrelated turn (wb chat
+// interrupt's second review, 2026-12-05).
+type InterruptRequest = { id: string; ts: number; thread: string | null; session: string | null; pid: number | null; by: string }
+type Stop = { turn: string; rids: string[] }
+const INTERRUPT_STALE_S = 30
+async function readInterrupt($: any) {
+  const got = await readJson<{ requests: Partial<InterruptRequest>[] }>($, `${mem.root}/chat/interrupt.json`)
+  const reqs = Array.isArray(got.requests) ? got.requests : []
+  if (!reqs.length) return
+  const now = (await $.clock.now()) / 1000
+  const key = (await read($, chat)).key
+  for (const req of reqs) {
+    const id = req && typeof req.id === 'string' ? req.id : ''
+    if (!id || mem.interruptSeen.has(id)) continue
+    if (!(now - Number(req.ts) <= INTERRUPT_STALE_S)) continue // stale, or no ts at all
+    if (req.pid != null && Number(req.pid) !== mem.claudePid) continue // another process hosts it
+    const target = typeof req.thread === 'string' && req.thread
+      ? req.thread === mem.thread
+      : typeof req.session === 'string' && !!req.session && req.session === key
+    if (!target) continue
+    mem.interruptSeen.add(id) // no await since the check: another poll's read can't take it too
+    void stopForInterrupt($, id, Number(req.ts))
+  }
+}
+async function answerInterrupt($: any, id: string, verdict: 'stopped' | 'idle', to: string[] = []) {
+  const { ok, out, aborted } = await runWb($, ['chat', 'interrupt', id, verdict, ...to.flatMap(d => ['--to', d]), ...threadArgs()], 15_000)
+  if (!ok && !aborted) warnOnce($, 'chat-interrupt', `wb chat interrupt failed: ${brief(out)}`)
+}
+// A request for a turn already stopping joins that stop, never aborts again, and its own refused
+// abort could never clear the first's (wb chat interrupt's review, 2026-12-05). The stop is set
+// before the abort, with no await between the check and it: the turn's end can come before the
+// abort resolves, and two requests read at once must find one stop.
+// A Stop pressed before this turn began is for the turn before it, which ended on its own: read
+// after a wake or a queued message had started the next, it aborted that turn, its notice lost or
+// its message told "Interrupted" (wb chat interrupt's seventh review, 2026-12-05). `ts`, wb's
+// seconds; it joins a stop already under way all the same.
+async function stopForInterrupt($: any, id: string, ts: number) {
+  const turnId = mem.turnId
+  if (!turnId) return answerInterrupt($, id, 'idle')
+  if (mem.stop?.turn === turnId) { mem.stop.rids.push(id); return }
+  if (ts * 1000 < mem.turnStartedAt) return answerInterrupt($, id, 'idle')
+  const old = mem.stop // a stop of a turn that ended unheard: its requests get their answer
+  const stop: Stop = { turn: turnId, rids: [id] }
+  mem.stop = stop
+  if (old) for (const rid of old.rids) void answerInterrupt($, rid, 'idle')
+  try {
+    await $.turn.abort({ turnId })
+  } catch {
+    if (mem.stop !== stop) return // the turn ended meanwhile: its end answered them
+    mem.stop = null
+    for (const rid of stop.rids) await answerInterrupt($, rid, 'idle')
+  }
+}
+// The stopped turn's end, the only place `stopped` is said: its debts with no grace left go
+// unposted (wb's one "Interrupted" reply answers them, `--to` each), and the answers are awaited
+// before the turn-end record, for an agent's wait ends on that record: first, it ended with no
+// reply (wb chat interrupt's review, 2026-12-05). Every rid's answer carries the dropped ids, wb
+// replying once: on the first alone, a refused or late first answer lost them (the second review).
+async function turnEndStopped($: any, stop: Stop, owedIds: string[], unseen: ReadonlySet<string>) {
+  const dropped = await owedStopped($, owedIds, unseen)
+  for (const rid of stop.rids) await answerInterrupt($, rid, 'stopped', dropped)
+}
+// A turn this mod stopped for a request (2026-12-05) posts no partial answer as the owed reply: wb
+// posts one "Interrupted" reply to the messages that turn had taken, so their debts go, and their
+// ids are returned for it. A message still queued behind it (grace) stays owed, the next turn's,
+// as owedAtTurnEnd would leave it; so does one holding an answer already, an earlier turn's whose
+// post failed: answered "Interrupted", its real answer was thrown away (wb chat interrupt's second
+// review, 2026-12-05). The next turn's end posts it, as owedAtTurnEnd retries any. One Claude
+// answered in the turn (`wb chat reply --to user`, naming no id) is settled as owedAtTurnEnd
+// settles it, never named for "Interrupted": the stopped path skipped that check (wb chat
+// interrupt's fourth review, 2026-12-05; wb filters such ids too). Only the debts as the turn
+// ended (`owedIds`, owedAtTurnEnd's): one given during the tail's read, for the next turn, was
+// answered "Interrupted" and that turn's real answer never posted (the sixth review).
+// A message given after the turn's last step began never reached the model either (a step's
+// request carries what came before it): `unseen` (unseenAtStop), handed to the next turn whole,
+// the turn Claude Code runs for it answers it (the thirteenth review). No reply settles it here:
+// none was to it; and dated from the stop's end, no reply the stopped turn wrote settles it at the
+// next turn's end either (a `wb chat reply --to user` written after it went in did, and its answer
+// was never posted: the fourteenth review, 2026-12-05).
+async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string>): Promise<string[]> {
+  const dropped: string[] = []
+  const endAt = unseen.size ? await $.clock.now() : 0
+  const replied = owedIds.length ? await claudeReplies($) : []
+  for (const id of owedIds) {
+    const o = mem.chatOwed.get(id)
+    if (!o) continue
+    if (unseen.has(id)) { // the next turn's, as unseenAtStop made it
+      o.grace = Math.max(0, o.grace - 1)
+      o.at = Math.max(o.at, endAt)
+    } else if (settledBy(replied, id, o)) mem.chatOwed.delete(id)
+    else if (o.grace > 0) o.grace--
+    else if (!o.answer) {
+      mem.chatOwed.delete(id)
+      dropped.push(id)
+    }
+  }
+  return dropped
+}
+
+// The stopped turn's debts its model never read (given after its last step began, no answer
+// held), decided with no await at its end and handed to the next turn: grace 1 for the debt and
+// the turn-end record alike, so owedStopped and chatTurnEnd step past them and the next turn
+// answers and ends them. chatTurnEnd ended them at once, before owedStopped kept them owed: wb
+// counted the message's turn done and an agent's wait ended with no reply (wb chat interrupt's
+// fourteenth review, 2026-12-05). With no step yet, the floor is the turn's start (turn.start): a
+// message given into it before its first step was in no request either (it went into --to and was
+// called Interrupted: the fifteenth review), while its own prompt, given before the start, was
+// read. 0, a module reloaded mid-turn with no step heard: what it had is unknown, none unseen.
+function unseenAtStop(owedIds: string[]): Set<string> {
+  const unseen = new Set<string>()
+  if (!mem.stepAt) return unseen
+  for (const id of owedIds) {
+    const o = mem.chatOwed.get(id)
+    if (!o || o.grace > 0 || o.answer || !(o.at > mem.stepAt)) continue
+    o.grace = 1
+    mem.chatTurn.set(id, 1)
+    unseen.add(id)
+  }
+  return unseen
 }
 
 // The turn-end record (#1042): `wb chat ended <ids>` once a main-loop turn ends, the ids the web
@@ -4372,7 +4545,8 @@ export const register: Register = (on, options) => {
       if (kept.tasks.length) await noteCall($, kept.tasks, kept.row, at, name, denied ? 'denied' : 'over').catch(() => {})
       const agent = e.agentId ?? ''
       const d = mem.termDialogs.find(d => d.tool === e.tool && d.agent === agent && sameCall(d.input, e as Row))
-      if (d) await termDialogDone($, d, denied)
+      const stop = stopping() // a web Stop cancelled it: nobody answered, nor came back (stopping)
+      if (d) await termDialogDone($, d, stop ? undefined : denied, stop)
     }
   })
 
@@ -4404,7 +4578,7 @@ export const register: Register = (on, options) => {
   })
   on('classic.ElicitationResult', async ($, e, next) => {
     const d = mem.termDialogs.find(d => d.kind === 'elicitation' && d.tool === `mcp:${e.mcp_server_name}`)
-    if (d) await termDialogDone($, d)
+    if (d) await termDialogDone($, d, undefined, stopping()) // a web Stop's abort closed it: nobody came back
     return next(e)
   })
 
@@ -4589,25 +4763,66 @@ export const register: Register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     if (!e.agentId) {
       mem.busy = true
+      mem.turnId = e.turnId // what `wb chat interrupt` aborts (readInterrupt)
+      mem.turnStartedAt = Infinity // until the clock answers: a Stop read meanwhile came before it
+      mem.stepAt = 0 // no step of this turn yet: its start once the clock answers
       mem.submitted = false
       chatTurnStart($)
       void poll($) // the chat page shows "working" now
+      const at = await $.clock.now()
+      if (mem.turnId === e.turnId) {
+        mem.turnStartedAt = at
+        // a message given after the start, before the first step, was in no request (unseenAtStop,
+        // the fifteenth review, 2026-12-05); a step begun meanwhile has its own time
+        if (!mem.stepAt) mem.stepAt = at
+      }
     }
     return next(e)
   })
+  // A module reloaded mid-turn heard no turn.start: the turn's next step names it, so a
+  // `wb chat interrupt` can still stop it (2026-12-05). The step itself passes untouched.
+  on('turn.step', async function* ($, e, next) {
+    if (!e.agentId && !mem.turnId) {
+      mem.turnId = e.turnId
+      mem.turnStartedAt = 0 // its start unheard: any fresh Stop may stop it
+    }
+    if (!e.agentId) mem.stepAt = await $.clock.now() // what a stopped turn's model had read (owedStopped)
+    return yield* next(e)
+  })
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) {
-      // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's
-      // subagents ended with it, and one left open here would hold every later notice back
-      for (const d of [...mem.termDialogs]) await termDialogDone($, d)
+      // stopped for `wb chat interrupt` (2026-12-05): only an aborted end of the stop's turn. Its
+      // partial answer is no reply, wb says "Interrupted"; the turn-end record still goes after
+      // it, agents' waits end on it. One that finished on its own as the Stop came ends as any
+      // turn does, its real answer posted and mirrored, and its requests are told idle (wb chat
+      // interrupt's review, 2026-12-05). Read before the awaits below: the dialogs' settling
+      // needs it (the second review), and a request meanwhile finds no turn to stop
+      const stop = mem.stop
+      mem.stop = null
+      mem.turnId = ''
+      const stopped = !!stop && stop.turn === e.turnId && e.isAborted === true
+      // the turn's debts, taken with no await before the poll may give a message to the next turn
+      // (not busy from here): only these are this turn's to post, drop or settle (the sixth review).
+      // Before the dialogs' settling too: busy while it awaited, a message the poll gave meanwhile
+      // went into this ended turn, got its answer (or "Interrupted") and its turn-end record
+      // (the sixteenth review, 2026-12-05)
+      const owedIds = [...mem.chatOwed.keys()]
       mem.busy = false
       mem.skillTurn = false
       if (mem.chatQueued.size) void readQueued($)
+      const unseen = stopped ? unseenAtStop(owedIds) : new Set<string>() // before the record below takes its ids
+      // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's
+      // subagents ended with it, and one left open here would hold every later notice back.
+      // Settled before the answers go, as before: one the turn ended under brings the user back
+      // (away.json), which wb reads for who waits on the chat
+      const dialogs = (async () => { for (const d of [...mem.termDialogs]) await termDialogDone($, d, undefined, stopped) })()
       // the turn's answer to an owed web message goes first, then the turn-end record: raced, an
       // agent's wait could end on the record before the answer was in the thread (#1352). The
-      // record takes its start size at once, before a next turn's start replaces it, and the end
-      // waits on the post alone, as it did, not on the record's stat
-      const owed = owedAtTurnEnd($, String(e.answer ?? '')).catch(() => {})
+      // record takes its ids and start size at once, before a next turn's start replaces them, and
+      // the end waits on the post alone, as it did, not on the record's stat
+      const owed = dialogs.catch(() => {}).then(() => stopped ? turnEndStopped($, stop!, owedIds, unseen)
+        : owedAtTurnEnd($, String(e.answer ?? ''), owedIds)).catch(() => {})
+      if (stop && !stopped) void owed.then(async () => { for (const rid of stop.rids) await answerInterrupt($, rid, 'idle') })
       void chatTurnEnd($, owed, e)
       await owed
       mem.sawTurn = true

@@ -112,8 +112,8 @@ runs the new scripts.
     and `-`). It can check health, send, upload, wait for replies, and read its own conversation
     (*An agent's view*): never the user's messages or the user's settings.
     - It works on an allow-list: `GET /api/health`, `/api/wait`, `/api/state`, `/api/stream`,
-      `/api/thread/state`, `/api/upload/<id>` and `/api/file/<id>`; `PUT /api/upload/<id>`; `POST /api/send`
-      and `POST /api/a2a` (*A2A*: its methods as these routes; each at `/api/v1/` too). Every other path and method is `403 {"error": "agent tokens can't …",
+      `/api/thread/state`, `/api/upload/<id>` and `/api/file/<id>`; `PUT /api/upload/<id>`; `POST /api/send`,
+      `POST /api/interrupt` and `POST /api/a2a` (*A2A*: its methods as these routes; each at `/api/v1/` too). Every other path and method is `403 {"error": "agent tokens can't …",
       "code": "agent_forbidden"}`: `use <path>` for most, the older wording where there was one
       (`change notifications` for `/api/push`, `mark the user away` for `/api/active`, `mark
       what the user has seen` for `/api/seen`, `read the user's notifications` for
@@ -702,6 +702,48 @@ The message names it too: `thread` and `repo` on its row, so the page shows it i
 conversation, from the agent. The page's own send without `repo` or `thread` answers as before,
 with none of the three.
 
+### `POST /api/interrupt`
+Stops the turn a conversation is running, as Escape would in its terminal (`wb chat interrupt`).
+JSON body, one of:
+- `{repo: <absolute path>}`: a live conversation in that project, nothing opened or made. Of
+  several, the one whose turn holds a message from the caller (the user's, or the agent token's
+  own) comes first, then the most recently active: not always where a send would go. For the user's
+  token, an OpenCode session whose server still runs though no TUI shows it counts too, after every
+  live one unless its running turn took the caller's message (then it comes first). If none is on the roster, the listening session is used when its directory is in that
+  project.
+- `{thread: <id>}`: that conversation, while its host can stop it (live, or an OpenCode session
+  whose server still runs though no TUI shows it).
+- `{}`: the listening session's live conversation. A token scoped to one repository means that one.
+
+Several requests can be in flight at once, for the same conversation or for others.
+
+An agent's token stops what its sends would reach: by `thread`, a conversation its request
+opened or one lent to it (`403 not_yours`); by `repo` or `{}`, as above, but live ones only (never a
+session no TUI shows) and never another token's headless one; always inside its repositories (`403 out_of_scope`; a
+token scoped to several names one with `repo`, else `400`).
+
+The answer is `200 {stopped, answered, thread}`:
+- `stopped: true`: a turn was running and is stopped. The messages it owed get one reply,
+  "Interrupted: the turn was stopped before it answered." (`auto`, `re` naming them), so none stays
+  owed and a wait on one ends with that reply. A message that arrived behind the turn waits for the
+  next one.
+- `stopped: false, answered: true`: nothing was stopped: nothing was running, the turn finished
+  as the Stop came, or its host couldn't stop it.
+- `answered: false`: the conversation's host didn't answer within 5 seconds. One busy may still
+  stop the turn and post the Interrupted reply later (up to 2 minutes); one from before this route
+  never will.
+
+The conversation's host stops its own turn: the Claude Code mod through its host's turn abort,
+the OpenCode plugin through `session.interrupt`. Nothing is typed into a terminal, so no prompt
+is answered "no" on the user's behalf, but stopping the turn also ends any permission prompt or
+form it had open. Workbench ends a turn it runs itself (a headless conversation's), even while a
+terminal shows the conversation.
+
+`404 no_thread` when there is no such conversation, no live one in that project, or nothing
+listens. A Workbench from before this route answers `404 not_found`, the code for any path it
+doesn't serve, to the user's or a delegate's token, and `403 agent_forbidden` to an agent's (the
+route is outside its allow-list there): read either as no interrupt.
+
 ### `PUT /api/upload/<id>`
 Store a file under an id of yours (`[A-Za-z0-9-]{8,64}`), once: the same id again stores nothing
 and answers with the first upload. The body is the raw bytes; headers: `Content-Length`
@@ -1096,4 +1138,5 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   `repos` and lent conversations (#1709); the delegate's token, `GET /api/connect`, `POST
   /api/tokens` and *A2A* (#1724); the page's session in place of a kept token, and `GET
   /api/install` (#1707); `GET /api/thread/state` and a send's `attach`, `say` and `thread_state`
-  (#1748).
+  (#1748); `POST /api/interrupt` and `wb chat interrupt` (2026-12-05: stop a conversation's running
+  turn; an older Workbench answers `404 not_found`, or an agent's token `403 agent_forbidden`).

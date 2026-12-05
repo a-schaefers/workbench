@@ -46,6 +46,10 @@ export const NOTICE_AFTER_MS = 30_000 // a dialog up this long gets the page's l
 export const BACK_AFTER_MS = 2_000
 export const ANSWER_ARGV = 16_000     // the most of a turn's answer put on wb's command line (the mod's)
 export const RUN_MS = 15_000          // a wb call's limit
+// `wb chat interrupt` (chat/interrupt.json): a request older than this is the page's past, never
+// acted on; a session this server stopped skips its partial answer only at an end this soon after
+export const INTERRUPT_STALE_S = 30
+export const INTERRUPT_END_MS = 60_000
 export const SOURCE = 'workbench.chat' // the metadata our own prompts carry: never the user typing
 // A prompt with no metadata comes from a TUI or from `opencode run` alike (a script's, a hook's),
 // which since 2.4 goes through the same background service and took the chat into its one-shot
@@ -104,6 +108,11 @@ export interface ChatSessions {
   // client/src/promise/generated/client.ts `session.prompt`: `id` the inbox id (idempotent)
   prompt(input: { sessionID: string; id?: string; text: string; metadata?: Row; delivery?: 'steer' | 'queue' }): Promise<unknown>
   hook(name: 'prompt', cb: (e: { sessionID: string; prompt: { text: string }; metadata?: Row }) => unknown): Promise<unknown>
+  // `wb chat interrupt` (2.4: plugin/src/promise/session.ts `SessionDomain.interrupt`, adapter.ts
+  // `session.interrupt`, core/src/plugin/host.ts; client SessionInterruptInput/Output): whether an
+  // active execution was stopped, resolved once accepted (the turn's end event follows). Optional:
+  // an older server lacks it, and then a request is answered by nobody here
+  interrupt?(input: { sessionID: string; resume?: boolean }): Promise<{ interrupted: boolean }>
 }
 export interface ChatContext {
   readonly options: ServerContext['options']
@@ -125,7 +134,10 @@ export interface ToolEditor {
   }): void
 }
 // client/src/promise/generated/types.ts: every event is `{id, type, data}`
-export interface OcEvent { readonly id?: string; readonly type: string; readonly data?: Row }
+// `created`: when OpenCode published it (core/src/bus.ts, `Clock.currentTimeMillis`, this very
+// process's clock: the server part runs in it), on every event (schema/src/event.ts, 2.3.2 and 2.4.1;
+// plugin/src/promise/event.ts hands the client's whole `OpenCodeEvent` over)
+export interface OcEvent { readonly id?: string; readonly type: string; readonly data?: Row; readonly created?: number }
 
 export const EVENTS = [
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed',
@@ -198,12 +210,20 @@ export const typedByUser = (e: { prompt?: { text?: string }; metadata?: Row }) =
   return !e.metadata || Object.keys(e.metadata).length === 0
 }
 
+// a session's time in ``map``, the newest last, at most 500 sessions kept
+const when = (map: Map<string, number>, sid: string, at: number) => {
+  map.delete(sid)
+  map.set(sid, at)
+  if (map.size > 500) map.delete(map.keys().next().value!)
+}
+
 const conflict = (e: unknown) => {
   const x = e as Row | undefined
   return x?.status === 409 || /conflict|409/i.test(`${String(x?._tag ?? x?.name ?? '')} ${String(x?.message ?? '')}`)
 }
 
 type Owed = { session: string; sender: string; answer: string }
+type Stop = { rids: string[]; thread: string; at: number; accepted: boolean }
 // a session's turn as its events tell it: the messages it took, messages.jsonl's size at its
 // start, and the last assistant message's text (its answer)
 type Turn = { ids: string[]; size: number; message: string; parts: string[] }
@@ -218,6 +238,8 @@ export interface LaneDeps {
   readonly home: string
   // a file's last bytes (answers.ts's look at chat/asks.jsonl), else `read` whole
   readonly tail?: (path: string, bytes: number) => string | undefined
+  // a warning for the user (the notices' toast, chat()), once per key a load: the mod's warnOnce
+  readonly warn?: (key: string, message: string) => void
 }
 
 export class ChatLane {
@@ -233,7 +255,8 @@ export class ChatLane {
   readonly expired = new Set<string>()
   readonly retry = new Map<string, number>()
   // inbox id → message, and wb's claim on it (its session, thread, when last renewed: CLAIM_RENEW_MS)
-  readonly inflight = new Map<string, { id: string; agent: string; via?: string; into: boolean; sid: string; thread: string; claimed: number }>()
+  // (``text``: the prompt it went in as, sent again under its inbox id to wake a stopped session)
+  readonly inflight = new Map<string, { id: string; agent: string; via?: string; into: boolean; sid: string; thread: string; claimed: number; text: string }>()
   readonly owed = new Map<string, Owed>()  // delivered messages no reply has answered yet
   // by session: the listener may move to another session (the user typed there) while a message
   // given to the first is still owed its answer, which only that session's turn gives
@@ -255,6 +278,22 @@ export class ChatLane {
   readonly threads = new Map<string, 'on' | 'standby' | 'refused'>()
   // the prompts the web may answer (#1708, answers.ts): set by chat(), none in a lane made alone
   answers: WebAnswers | undefined
+  // `wb chat interrupt`: the request ids seen, and each session's stop in progress: the requests it
+  // answers (`rids`, the first started it), its thread for the answer, since when
+  readonly interrupts = new Set<string>()
+  // a session's stops oldest first: a newer turn stopped while the last one's interrupted end is
+  // still on its way queues behind it, and each interrupted end takes the oldest
+  readonly stops = new Map<string, Stop[]>()
+  readonly warned = new Set<string>()
+  // each session's newest execution start (its started event's `created`): a request made before
+  // it was for an execution already over
+  readonly startedAt = new Map<string, number>()
+  // and its newest execution end (any kind, its event's `created`), set before ended() awaits
+  // anything: the next execution's started event may wait in the feed behind that slow turn end
+  readonly endedAt = new Map<string, number>()
+  // each session's receipts (`wb chat ack`) still running: a stopped turn's end waits for those
+  // begun before it, so wb holds the receipt before the Interrupted reply (review round 10)
+  readonly acks = new Map<string, Set<Promise<unknown>>>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -473,6 +512,10 @@ export class ChatLane {
     if (this.polledAt !== undefined && at - this.polledAt > SHOWN_FOR_MS) this.wokeAt = at
     this.polledAt = at
     await this.check()
+    // a Stop is read whatever the chat's state, as the mod reads it: `wb chat interrupt` needs no
+    // server, and with the chat off the request sat unread while wb said "no answer yet" (wb chat
+    // interrupt's seventeenth review, 2026-12-05)
+    await this.interrupt()
     if (!this.on) return
     await this.renew()
     await this.addressed()
@@ -551,9 +594,10 @@ export class ChatLane {
     if (!inbox) return // no id of wb's shape (chat.send's): never one to hand over
     this.sent.add(id)
     // an agent's into a turn it didn't open is `into`: that turn's plain reply isn't its answer (#1175)
-    this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && sid === this.listening && this.busy, sid, thread, claimed: now })
+    const text = chatPrompt(m, late)
+    this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && sid === this.listening && this.busy, sid, thread, claimed: now, text })
     try {
-      await this.sessions!.prompt({ sessionID: sid, id: inbox, text: chatPrompt(m, late),
+      await this.sessions!.prompt({ sessionID: sid, id: inbox, text,
         metadata: { source: SOURCE, chat: id }, delivery: 'steer' })
     } catch (err) {
       this.inflight.delete(inbox)
@@ -561,6 +605,125 @@ export class ChatLane {
       this.sent.delete(id)
       this.retry.set(id, now + RETRY_MS)
     }
+  }
+
+  // `wb chat interrupt` (chat/interrupt.json, `{requests: [...]}`, every live one; the protocol's
+  // version 3): the Stop for a conversation here. A request naming a host pid is this server's
+  // only when it is its own (an older server that once registered the thread never acts). One
+  // naming a thread is this server's only when it is a root it registered and still on
+  // (`opencode:<root>`, never one stood by), whatever it listens for: another conversation's Stop
+  // never stops this one; one naming none, when its session is the one this server listens for and
+  // listener.json is its claim. Each id once, none older than INTERRUPT_STALE_S. The session is
+  // always asked to stop in-process (`session.interrupt`, never `resume`: a web message parked in
+  // the inbox must not start the next turn by itself), with no look at whether it runs: the
+  // execution events say so only from the feed's subscription on, and a turn begun before it (the
+  // first after a start, a reconnect) or whose start is queued behind a slow turn end was answered
+  // idle and never stopped (the second review, 2026-12-05); OpenCode says `{interrupted: false}` for
+  // an idle one. A second request for a stop not yet accepted joins it; one after it was accepted
+  // asks again, as a newer turn may have begun while the stopped one's end is on its way (review
+  // round 4, 2026-12-05): OpenCode stopping it, its stop queues behind; nothing to stop (the first
+  // still stopping), it joins the first. `stopped` is answered only at
+  // that turn's interrupted end (`ended`), `idle` when the stop didn't take. A server without the
+  // session domain's interrupt answers nothing: wb's wait ends and says so. The same outcomes as
+  // the Claude Code mod's (`turn.abort`), never a key pressed.
+  async interrupt() {
+    let file: Row = {}
+    try { file = JSON.parse(this.deps.read(this.path('interrupt.json')) ?? '{}') } catch { return }
+    const requests: Row[] = Array.isArray(file?.requests) ? file.requests : []
+    for (const req of requests) {
+      if (!req || typeof req !== 'object') continue
+      const id = typeof req.id === 'string' ? req.id : ''
+      if (!id || this.interrupts.has(id) || typeof req.ts !== 'number') continue
+      if (this.deps.now() - req.ts * 1000 > INTERRUPT_STALE_S * 1000) continue
+      if (req.pid != null && req.pid !== this.deps.pid) continue
+      const root = this.stopTarget(req)
+      if (!root) continue
+      this.interrupts.add(id)
+      if (this.interrupts.size > 200) this.interrupts.delete(this.interrupts.values().next().value!)
+      if (!this.sessions?.interrupt) continue
+      const thread = this.threads.get(root) === 'on' ? `opencode:${root}` : ''
+      const queue = this.stopQueue(root)
+      const last = queue.at(-1)
+      if (last && !last.accepted) { last.rids.push(id); continue } // joins it: never a second interrupt
+      // made before the session's newest execution began: Stop was pressed as the turn it meant
+      // ended on its own, and the next (a parked inbox item) was stopped, a turn begun after the
+      // Stop (review round 7, 2026-12-05). It joins a stop still on its way to its end, else it is
+      // idle; with no start seen (begun before the feed), the session is asked as ever
+      // made before the newest end too: the turn it meant ended on its own, and the next one's
+      // started event still waits behind that end's wb calls (review round 9, 2026-12-05)
+      const began = Math.max(this.startedAt.get(root) ?? -Infinity, this.endedAt.get(root) ?? -Infinity)
+      if (began > -Infinity && req.ts * 1000 < began) {
+        if (last) last.rids.push(id)
+        else await this.stopAnswer(root, [id], 'idle', thread)
+        continue
+      }
+      // kept before the call: the end event may come before it resolves
+      const stop: Stop = { rids: [id], thread, at: this.deps.now(), accepted: false }
+      queue.push(stop)
+      this.stops.set(root, queue)
+      void this.stopCall(root, stop)
+    }
+  }
+
+  // ``root``'s stops still live: one INTERRUPT_END_MS old ended unheard (its end event lost), and
+  // goes with no answer, wb's requests long gone
+  stopQueue(root: string): Stop[] {
+    const queue = (this.stops.get(root) ?? []).filter(s => this.deps.now() - s.at < INTERRUPT_END_MS)
+    if (queue.length) this.stops.set(root, queue)
+    else this.stops.delete(root)
+    return queue
+  }
+
+  // The session a request is this server's for, else ''
+  stopTarget(req: Row): string {
+    const thread = typeof req.thread === 'string' ? req.thread : ''
+    if (thread) {
+      const root = thread.startsWith('opencode:') ? thread.slice('opencode:'.length) : ''
+      return root && this.threads.get(root) === 'on' ? root : ''
+    }
+    const claim = this.claim()
+    return typeof req.session === 'string' && req.session && req.session === this.listening &&
+      claim.pid === this.deps.pid && claim.session === this.listening ? this.listening : ''
+  }
+
+  // The interrupt call: accepted (`{interrupted: true}`), the stop waits for its turn's interrupted
+  // end; resolving `{interrupted: false}` (nothing ran) or rejecting while the turn has not ended as
+  // stopped (the stop still pending), every request it holds is `idle`, unless an earlier stop's
+  // turn is still on its way to its interrupted end: they join that one. Not awaited by the poll:
+  // OpenCode resolves it once the stop is accepted, and its end event may come first
+  async stopCall(root: string, stop: Stop) {
+    const done = await this.sessions!.interrupt!({ sessionID: root, resume: false }).catch(() => undefined)
+    if (done?.interrupted === true) { stop.accepted = true; return }
+    const queue = this.stops.get(root) ?? []
+    const at = queue.indexOf(stop)
+    if (at < 0) return // its turn ended as stopped meanwhile: answered there
+    queue.splice(at, 1)
+    if (!queue.length) this.stops.delete(root)
+    const earlier = queue[at - 1]
+    if (earlier) { earlier.rids.push(...stop.rids); return }
+    await this.stopAnswer(root, stop.rids, 'idle', stop.thread)
+    // a Stop in the settlement window (the turn's fiber gone, its settle not yet run) is refused
+    // by OpenCode 2.4.1 (run-coordinator `interrupt`: false), which also clears the pending wake:
+    // a steer admitted after the drain's last look stayed parked, its claim renewed forever (review
+    // round 13, 2026-12-05). Sent again under its inbox id it starts; nothing parked, it is a no-op
+    await this.wakeParked(root)
+  }
+
+  // wb chat interrupt <rid> <verdict> [--to <d>…] [--thread T], the ``to`` ids on every one (wb
+  // replies once, skipping an id a reply names already): a refused answer leaves the dropped debts
+  // with no reply, so it is said, once a load, as the mod's warnOnce
+  async stopAnswer(root: string, rids: string[], verdict: 'stopped' | 'idle', thread: string, to: string[] = []) {
+    for (const rid of rids) {
+      const { ok, out } = await this.deps.run(['chat', 'interrupt', rid, verdict, ...to.flatMap(d => ['--to', d]),
+        ...(thread ? ['--thread', thread] : [])], { session: root })
+      if (!ok) this.warnOnce('chat-interrupt', `wb chat interrupt failed: ${out.split('\n').pop()?.slice(0, 200) || 'no output'}`)
+    }
+  }
+
+  warnOnce(key: string, message: string) {
+    if (this.warned.has(key)) return
+    this.warned.add(key)
+    try { this.deps.warn?.(key, message) } catch { /* no TUI to say it */ }
   }
 
   // wb's claim on each message OpenCode still holds, renewed every CLAIM_RENEW_MS (#1760): the same
@@ -585,10 +748,19 @@ export class ChatLane {
     const f = this.inflight.get(inbox)
     if (!f) return
     this.inflight.delete(inbox)
-    await this.deps.run(['chat', 'ack', f.id, '--by', sid, '--how', f.into ? 'into' : 'now',
-      ...(f.agent || f.via ? [] : ['--away'])], { session: sid })  // a delegate's never makes the user away (#1724)
+    // owed and the turn's before the receipt's await: a stopped turn's end arriving on another feed
+    // meanwhile left it out of `--to`, owed after the Interrupted reply (review round 10, 2026-12-05)
     this.owed.set(f.id, { session: sid, sender: f.agent || 'user', answer: '' })
     this.turn(sid).ids.push(f.id)
+    const ack = this.deps.run(['chat', 'ack', f.id, '--by', sid, '--how', f.into ? 'into' : 'now',
+      ...(f.agent || f.via ? [] : ['--away'])], { session: sid })  // a delegate's never makes the user away (#1724)
+    const running = this.acks.get(sid) ?? new Set<Promise<unknown>>()
+    this.acks.set(sid, running)
+    running.add(ack)
+    try { await ack } finally {
+      running.delete(ack)
+      if (!running.size && this.acks.get(sid) === running) this.acks.delete(sid)
+    }
   }
 
   // The user cancelled it in OpenCode (only Session.cancelInbox publishes this: the TUI's or the
@@ -614,7 +786,8 @@ export class ChatLane {
     return this.mirror && !!sid && ((sid === this.listening && this.mode) || this.threads.get(sid) === 'on')
   }
 
-  async started(sid: string) {
+  async started(sid: string, at?: number) {
+    if (sid && at !== undefined) when(this.startedAt, sid, at)
     if (!this.ours(sid) && !this.mirrored(sid)) return
     const t = this.turn(sid) // its ids stay: a message delivered to an idle session comes first
     t.size = this.deps.size(this.path('messages.jsonl'))
@@ -635,23 +808,86 @@ export class ChatLane {
 
   // The turn ended: its answer posted to whoever it still owes (one post per sender, #1273), then
   // the turn-end record (after the post, #1352), the dialogs' lines cleared, `busy` off
-  // ``done``: it succeeded, so its answer is whole (a failed or interrupted one's is never mirrored)
-  async ended(sid: string, done = false) {
+  // ``done``: it succeeded, so its answer is whole (a failed or interrupted one's is never mirrored).
+  // ``interrupted``: with a stop of `wb chat interrupt` pending or accepted (the protocol's version
+  // 3), the turn posts no partial answer: what that session owes is dropped (a debt that holds an
+  // earlier turn's answer awaiting its retry stays, and is posted as ever), and wb is told exactly those ids
+  // (`wb chat interrupt <rid> stopped --to …`, awaited), so its one "Interrupted" reply is written
+  // before the turn-end record (an agent's wait ended with no reply when the record came first).
+  // Only an interrupted end takes a stop: a succeeded or failed one takes the usual path and leaves
+  // it, for the feed hands events over one at a time behind the poll, and the previous turn's late
+  // end took the stop meant for the turn it stopped, answered idle, and that turn's interrupted end
+  // then posted its partial answer (review round 3, 2026-12-05). A turn that finished as Stop came
+  // is answered idle by stopCall (`{interrupted: false}`); a stop INTERRUPT_END_MS old ended unheard,
+  // and goes at the next end with no answer: its requests are long gone at wb.
+  // ``at``: when OpenCode published the interrupted end (its event's `created`)
+  async ended(sid: string, done = false, interrupted = false, at?: number) {
+    if (sid && at !== undefined) when(this.endedAt, sid, at) // before any await (review round 9)
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
+    // the turn and its debts taken before any await: several feeds hand events over at once, and
+    // a message delivered into this session meanwhile went into this turn, given its partial text
+    // and its turn-end record (review round 4, 2026-12-05); it waits for its own turn
     const t = this.turns.get(sid)
     this.turns.delete(sid)
-    if (t) await this.answered(sid, t, done)
+    const debts = new Set([...this.owed].filter(([, o]) => o.session === sid).map(([id]) => id))
+    const acks = [...this.acks.get(sid) ?? []] // the receipts begun before this end, never one after
+    const queue = this.stopQueue(sid)
+    // a stop is tied to the execution it stopped by time, for OpenCode's events name no execution
+    // and session.interrupt returns only whether it stopped one: an interrupted end published
+    // before the stop's call is an earlier execution's, the user's own Escape still queued in the
+    // feed while the next turn began and the Stop stopped that one, and took its stop: wb was told
+    // `stopped` with the earlier turn's debts, and the stopped turn's end posted its partial answer
+    // (review round 6, 2026-12-05). An event without `created` (none OpenCode sends) takes it as ever
+    let stop = interrupted && queue[0] && (at === undefined || at >= queue[0].at) ? queue.shift() : undefined
+    // an accepted stop for a newer execution is made only after the older one ended, so every
+    // accepted stop at or before this end is this execution's or one whose end was lost (a feed
+    // reconnect): they end here together, else the lost one took this Stop's end and this Stop
+    // went unanswered, to take a later turn's (review round 19, 2026-12-05)
+    while (stop && at !== undefined && queue[0]?.accepted && queue[0].at <= at) {
+      const more = queue.shift()!
+      stop = { ...stop, rids: [...stop.rids, ...more.rids] }
+    }
+    if (!queue.length) this.stops.delete(sid)
+    // the receipts begun before this end land first on every end, a stopped one's or not: a reply
+    // posted before its message's receipt read as still owed for hours (review round 18, 2026-12-05)
+    await Promise.all(acks.map(a => a.catch(() => undefined)))
+    if (stop) {
+      const dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
+      for (const id of dropped) { this.owed.delete(id); debts.delete(id) }
+      await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
+      await this.wakeParked(sid)
+    }
+    if (t) await this.answered(sid, t, done, debts)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)
   }
 
-  async answered(sid: string, t: Turn, done = false) {
+  // A stopped session's web messages still parked in OpenCode's inbox (the stop's `resume: false`
+  // left them there) start their own turn: one went in again under its inbox id, which OpenCode
+  // takes as the first admission and wakes the session for (core session.ts `prompt`: reconcile,
+  // then `execution.wake`), and the wake promotes every parked steer. The plugin's session domain
+  // has no resume or inbox cancel; left parked, a message never ran, its claim renewed forever and
+  // its sender's wait never ended (review round 10, 2026-12-05). Its receipt is `now`: its own turn.
+  async wakeParked(sid: string) {
+    const parked = [...this.inflight].find(([, f]) => f.sid === sid)
+    if (!parked || !this.sessions) return
+    const [inbox, f] = parked
+    for (const g of this.inflight.values()) if (g.sid === sid) g.into = false
+    // the wake starts the next execution: a Stop made before it was for the turn that ended, and
+    // stopped the woken one, its started event not yet seen (review round 14, 2026-12-05)
+    when(this.endedAt, sid, this.deps.now())
+    await this.sessions.prompt({ sessionID: sid, id: inbox, text: f.text, metadata: { source: SOURCE, chat: f.id }, delivery: 'steer' })
+      .catch(() => undefined) // delivered meanwhile, or gone: nothing parked to wake
+  }
+
+  // ``only``: the debts the turn's end found (ended's), never one delivered since
+  async answered(sid: string, t: Turn, done = false, only?: Set<string>) {
     const answer = t.parts.join('\n\n').trim().slice(0, ANSWER_ARGV)
     const due = new Map<string, string[]>()
     for (const [id, o] of this.owed) {
-      if (o.session !== sid) continue
+      if (o.session !== sid || (only && !only.has(id))) continue
       o.answer ||= answer
       if (!o.answer) continue // an interrupt, thinking only: the next turn's end tries again
       const key = JSON.stringify([o.sender, o.answer])
@@ -737,10 +973,10 @@ export class ChatLane {
     const d = ev.data ?? {}
     const sid = String(d.sessionID ?? '')
     switch (ev.type) {
-      case 'session.execution.started': return this.started(sid)
-      case 'session.execution.succeeded': return this.ended(sid, true)
-      case 'session.execution.failed':
-      case 'session.execution.interrupted': return this.ended(sid)
+      case 'session.execution.started': return this.started(sid, typeof ev.created === 'number' ? ev.created : undefined)
+      case 'session.execution.succeeded': return this.ended(sid, true, false, typeof ev.created === 'number' ? ev.created : undefined)
+      case 'session.execution.failed': return this.ended(sid, false, false, typeof ev.created === 'number' ? ev.created : undefined)
+      case 'session.execution.interrupted': return this.ended(sid, false, true, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
       case 'session.text.ended': return this.text(sid, String(d.assistantMessageID ?? ''), String(d.text ?? ''))
@@ -929,6 +1165,10 @@ export async function chat(ctx: ServerContext): Promise<(() => Promise<void>) | 
     read: path => { try { return readFileSync(path, 'utf8') } catch { return undefined } },
     size: path => statSync(path, { throwIfNoEntry: false })?.size ?? -1,
     tail,
+    // the notices' lane's toast (notices.ts, on globalThis: it imports this module, so no import back)
+    warn: (key, message) => ((globalThis as Record<string, unknown>).__workbenchNotices as
+      { lane?: { toast?: (k: string, m: string, s: string, n: boolean, v?: 'warning') => void } } | undefined)
+      ?.lane?.toast?.(`chat:${key}`, message, '', false, 'warning'),
   }))
   const l = s.lane
   // the web's answers to OpenCode's prompts (#1708): its own reply path, `opencode api` for a form

@@ -390,6 +390,8 @@ const mtimes: Record<string, number> = {}
 const links: Record<string, string> = {}
 // a path whose stat in fakeTasks comes back only once its promise settles: a slow disk
 const statHeld: Record<string, Promise<void>> = {}
+// a path whose write in fakeTasks lands only once its promise settles
+const writeHeld: Record<string, Promise<void>> = {}
 
 function fakeTasks(on: any, files: Record<string, string>, dirs = ['fix-it'], scouted = true, ui: string[] = [], ears = true) {
   on('session.version', () => {
@@ -408,8 +410,8 @@ function fakeTasks(on: any, files: Record<string, string>, dirs = ['fix-it'], sc
     return { value: files[e.path] }
   })
   on('fs.write', (_: any, e: any) => {
-    files[e.path] = e.text
-    return { value: undefined }
+    const put = () => { files[e.path] = e.text; return { value: undefined } }
+    return e.path in writeHeld ? writeHeld[e.path].then(put) : put()
   })
   on('fs.exists', (_: any, e: any) => ({ value: Object.keys(files).some(p => p.startsWith(e.path)) }))
   const stat = (path: string) => {
@@ -8492,6 +8494,530 @@ test('#1706: wb chat url --json\'s mirror is read only when it says true, and a 
   expect(answersTo([reply, mirrored], { id: 'u1', from: 'user', ts: 30, text: 'yes' })).toEqual(reply)
 })
 
+
+// wb chat interrupt (2026-12-05): the web chat's Stop. wb writes chat/interrupt.json's requests,
+// `wb events` says a line, and the session each names (by thread, else listener key) aborts its
+// main loop's turn with $.turn.abort and answers `wb chat interrupt <id> stopped|idle`. A session in
+// workbench mode with its thread registered (claude:sess-1). `abort`: how the host's abort answers
+// (refuse: it rejects; hold: it never settles, the turn left to end as it will).
+async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold' = 'ok') {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  let wake = () => {}
+  on('process.spawn', async function* () {     // `wb events`: its parent is this Claude Code, so the thread registers
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    for (;;) {
+      await new Promise<void>(r => { wake = r })
+      yield { stream: 'stdout', text: '{"chat": "interrupt"}\n' }
+    }
+  })
+  chatOn(files)
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  const calls: string[][] = []
+  const failing = { reply: false }                                    // `wb chat reply` failing (a post to retry)
+  on('process.run', (_: any, e: any) => {
+    const a = e.argv.slice(1)
+    calls.push(a)
+    if (a[0] === 'chat' && a[1] === 'thread') {
+      return { value: { exitCode: 0, stdout: a.includes('--standby') ? 'claude:sess-1 standby\n' : 'claude:sess-1 open\n', stderr: '' } }
+    }
+    if (failing.reply && a[0] === 'chat' && a[1] === 'reply') return { value: { exitCode: 1, stdout: '', stderr: 'wb chat: the server is down' } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  on('classic.Elicitation', () => ({}))                               // an MCP server's form: a dialog at the terminal
+  // a message sent into a running turn: refused unless `into.delivers` (a running turn takes it)
+  // (`into.hold`: the send answers only once it settles, a turn's step meanwhile)
+  const into = { delivers: false, sent: [] as string[], hold: null as Promise<void> | null }
+  on('session.send', async (_: any, e: any) => {
+    into.sent.push(e.text)
+    if (into.hold) await into.hold
+    return { isDelivered: into.delivers }
+  })
+  on('classic.ElicitationResult', () => ({}))
+  on('classic.PermissionRequest', () => ({}))                         // no settings hook decides: the dialog
+  const aborted: string[] = []
+  on('turn.abort', (_: any, e: any) => {
+    aborted.push(e.turnId)
+    if (abort === 'refuse') return Promise.reject(new Error(`turn ${e.turnId} is not the running turn`))
+    if (abort === 'hold') return new Promise(() => {})
+    return { value: undefined }
+  })
+  on('turn.step', async function* (_: any, e: any) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
+  })
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  on('tool.call', () => ({ result: { stdout: '' }, text: '' }))
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '', turnId: 't0' })
+  await $.tool.call({ tool: 'Bash', command: 'wb start t --spec s.md' })  // workbench mode
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(3000)
+  await clock.advance(31_000)                                         // the poll registers its thread
+  type Req = { id: string; thread?: string; session?: string; age?: number; pid?: number }
+  // the requests as wb writes them, each `age` seconds old, and the watcher's line for them
+  const requests = async (...list: Req[]) => {
+    files['/wb/chat/interrupt.json'] = JSON.stringify({ requests: list.map(r => ({ id: r.id, ts: clock.now() / 1000 - (r.age ?? 0),
+      thread: r.thread ?? null, session: r.session ?? null, ...(r.pid !== undefined ? { pid: r.pid } : {}), by: 'web' })) })
+    wake()
+    await clock.advance(10)
+  }
+  const request = (id: string, to: { thread?: string; session?: string }, age = 0) => requests({ id, ...to, age })
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'interrupt')
+  const aborts = (turnId: string, answer = '') => $.turn.complete({ ...endTurn(turnId), answer, isAborted: true, reason: 'aborted' })
+  const key = JSON.parse(files['/wb/chat/listener.json']).session as string
+  const line = async () => { wake(); await clock.advance(10) }       // a watcher's line: a poll
+  return { clock, files, calls, aborted, asked, request, requests, answers, aborts, key, failing, line, into }
+}
+const T1 = 'claude:sess-1'
+const THREAD = ['--thread', T1]
+
+test('wb chat interrupt: a request for this session\'s thread mid-turn aborts that turn once, and stopped is said at its aborted end', async ($, on) => {
+  const { clock, aborted, request, answers, aborts } = await interruptSession($, on)
+  await $.turn.start({ text: 'refactor everything', turnId: 't1' })
+  await request('i1', { thread: T1 })
+  expect(aborted).toEqual(['t1'])
+  expect(answers()).toEqual([])                                       // not at the abort: at the turn's end
+  await request('i1', { thread: T1 })                                 // the same request, read again: nothing more
+  expect(aborted).toEqual(['t1'])
+  await aborts('t1')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', ...THREAD]])
+  await request('i2', { thread: T1 })                                 // the turn over: a new request finds none
+  expect(aborted).toEqual(['t1'])
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i2', 'idle', ...THREAD])
+})
+
+test('wb chat interrupt: with no turn running the answer is idle at once and nothing is aborted', async ($, on) => {
+  const { aborted, request, answers } = await interruptSession($, on)
+  await request('i1', { thread: T1 })
+  expect(aborted).toEqual([])
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'idle', ...THREAD]])
+})
+
+test('wb chat interrupt: every fresh request of the list is read, foreign and stale ones skipped, and two for one turn share one abort', async ($, on) => {
+  const { clock, aborted, requests, answers, aborts } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await requests({ id: 'x1', thread: 'claude:sess-other' }, { id: 'x2', thread: T1, age: 31 }, { id: '' , thread: T1 },
+    { id: 'i1', thread: T1 }, { id: 'i2', thread: T1, age: 29 })
+  expect(aborted).toEqual(['t1'])                                     // one abort for both
+  await aborts('t1')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', ...THREAD], ['chat', 'interrupt', 'i2', 'stopped', ...THREAD]])
+})
+
+test('wb chat interrupt: a request with a thread is matched on the thread alone, the listener key only when it names none', async ($, on) => {
+  const { clock, aborted, request, answers, aborts, key } = await interruptSession($, on)
+  expect(key).toBeTruthy()
+  await $.turn.start({ text: '', turnId: 't1' })
+  await request('i1', { thread: 'claude:sess-other', session: key })  // another conversation of this process
+  await request('i2', { session: 'another-key' })
+  expect(aborted).toEqual([])
+  expect(answers()).toEqual([])
+  await request('i3', { session: key })
+  expect(aborted).toEqual(['t1'])
+  await aborts('t1')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i3', 'stopped', ...THREAD]])
+})
+
+test('wb chat interrupt: a second request for a turn already stopping joins the stop and never aborts again', async ($, on) => {
+  const { clock, aborted, request, answers, aborts } = await interruptSession($, on, 'hold')
+  await $.turn.start({ text: '', turnId: 't1' })
+  await request('i1', { thread: T1 })
+  await request('i2', { thread: T1 })
+  expect(aborted).toEqual(['t1'])
+  expect(answers()).toEqual([])
+  await aborts('t1')
+  await clock.advance(3000)
+  expect(answers().map(a => a.slice(2, 4))).toEqual([['i1', 'stopped'], ['i2', 'stopped']])
+})
+
+test('wb chat interrupt: an abort refused with the turn still running answers every request idle and clears the stop', async ($, on) => {
+  const { clock, aborted, requests, request, answers } = await interruptSession($, on, 'refuse')
+  await $.turn.start({ text: '', turnId: 't1' })
+  await requests({ id: 'i1', thread: T1 }, { id: 'i2', thread: T1 })
+  expect(aborted).toEqual(['t1'])
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'idle', ...THREAD], ['chat', 'interrupt', 'i2', 'idle', ...THREAD]])
+  await request('i3', { thread: T1 })                                 // the stop cleared: a new one tries again
+  expect(aborted).toEqual(['t1', 't1'])
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Done.' })
+  await clock.advance(3000)
+  expect(answers().map(a => a.slice(2, 4))).toEqual([['i1', 'idle'], ['i2', 'idle'], ['i3', 'idle']])
+})
+
+test('wb chat interrupt: a turn that finished on its own as the stop came posts its real answer, then its requests are told idle', async ($, on) => {
+  const { clock, files, calls, request, asked, answers } = await interruptSession($, on, 'hold')
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'user', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await request('i1', { thread: T1 })
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Two tasks run.' })   // not aborted
+  await clock.advance(3000)
+  const posted = calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--turn-answer'))
+  expect(posted.map(a => a.slice(2, 5))).toEqual([['--turn-answer', '--text=Two tasks run.', '--to=m1']])
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'idle', ...THREAD]])
+  const at = (pred: (a: string[]) => boolean) => calls.findIndex(pred)
+  expect(at(a => a[1] === 'interrupt')).toBeGreaterThan(at(a => a[1] === 'reply'))
+})
+
+test('wb chat interrupt: the stopped turn\'s messages go to wb\'s Interrupted reply, said before the turn-end record, and its partial answer is never posted', async ($, on) => {
+  const { clock, files, calls, requests, asked, answers, aborts } = await interruptSession($, on, 'hold')
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'user', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  expect(asked.filter(a => a.startsWith('[web chat] Status'))).toHaveLength(1)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await requests({ id: 'i1', thread: T1 }, { id: 'i2', thread: T1 })
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  // every answer names the dropped messages: wb replies once, and a refused or late first answer lost them (the second review)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD], ['chat', 'interrupt', 'i2', 'stopped', '--to', 'm1', ...THREAD]])
+  const posted = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--turn-answer'))
+  expect(posted()).toEqual([])
+  const ended = calls.findIndex(a => a[0] === 'chat' && a[1] === 'ended')
+  expect(calls[ended].slice(2, 3)).toEqual(['m1'])
+  expect(ended).toBeGreaterThan(calls.findLastIndex(a => a[1] === 'interrupt'))
+  expect(calls.filter(a => a[1] === 'mirror')).toEqual([])
+  await $.turn.start({ text: '', turnId: 't2' })                     // the debt went with it: no later turn posts for it
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Something else.' })
+  await clock.advance(3000)
+  expect(posted()).toEqual([])
+})
+
+test('wb chat interrupt: a message Claude answered in the stopped turn with a reply naming no id is not named for wb\'s Interrupted reply', async ($, on) => {
+  // the fourth review, 2026-12-05: `wb chat reply --to user` settles a debt at a turn's end
+  // (owedAtTurnEnd), but the stopped path never looked, and wb called the answered message Interrupted
+  const { clock, files, calls, request, asked, answers, aborts } = await interruptSession($, on, 'hold')
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'user', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  files['/wb/chat/messages.jsonl'] += JSON.stringify({ id: 'r1', ts: clock.now() / 1000, from: 'claude', text: 'Two tasks run.', to: ['user'] }) + '\n'
+  await request('i1', { thread: T1 })
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', ...THREAD]])
+  await $.turn.start({ text: '', turnId: 't2' })                     // settled: no later turn posts for it either
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Something else.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer'))).toEqual([])
+})
+
+// The sixth review, 2026-12-05: a turn's end read the debts live after its read of the chat's tail,
+// and the turn already over (not busy), a poll meanwhile gave a message to the next turn: a
+// stopped end named it for "Interrupted", a finished one posted its own answer to it
+async function debtDuringTurnEnd($: any, on: any, stopped: boolean) {
+  const { clock, files, calls, request, asked, answers, aborts, line } = await interruptSession($, on, 'hold')
+  const msg = (id: string, ts: number) => ({ id, ts, from: 'user', text: `Status ${id}`, thread: T1 })
+  const open = (...ms: any[]) => { files['/wb/chat/open.json'] = JSON.stringify({ messages: Object.fromEntries(ms.map(m => [m.id, m])) }) }
+  files['/wb/chat/messages.jsonl'] = JSON.stringify(msg('m1', 1_800_000_040)) + '\n'
+  open(msg('m1', 1_800_000_040))
+  await clock.advance(31_000)
+  expect(asked.filter(a => a.includes('Status m1'))).toHaveLength(1)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  if (stopped) await request('i1', { thread: T1 })
+  let release = () => {}
+  statHeld['/wb/chat/messages.jsonl'] = new Promise<void>(r => { release = r })   // the end's read of the tail waits
+  const ended = stopped ? aborts('t1', 'Half an ans') : $.turn.complete({ ...endTurn('t1'), answer: 'Answer one.' })
+  await clock.advance(10)
+  open(msg('m1', 1_800_000_040), msg('m2', clock.now() / 1000))       // a message for the next turn, meanwhile
+  await line()
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  delete statHeld['/wb/chat/messages.jsonl']
+  release()
+  await ended
+  await clock.advance(3000)
+  const posted = () => calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))
+  if (stopped) expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD]])
+  else expect(posted()).toEqual([['--text=Answer one.', '--to=m1']])
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't2' })           // m2's own turn answers it
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(posted().at(-1)).toEqual(['--text=Answer two.', '--to=m2'])
+}
+
+test('wb chat interrupt: a message given while the stopped turn\'s end reads the chat stays owed to the next turn, never named for Interrupted', async ($, on) => {
+  await debtDuringTurnEnd($, on, true)
+})
+
+test('a message given while a turn\'s end reads the chat stays owed to the next turn, never sent that turn\'s answer', async ($, on) => {
+  await debtDuringTurnEnd($, on, false)
+})
+
+test('a message given while a turn\'s end settles a dialog left open at the terminal is the next turn\'s, never sent that turn\'s answer', async ($, on) => {
+  // the sixteenth review, 2026-12-05: the end took its debts only after settling the dialogs, still
+  // busy, so a message the poll gave meanwhile went into the ended turn: it got that turn's answer
+  // and its turn-end record
+  const { clock, files, calls, asked, line, into } = await interruptSession($, on, 'hold')
+  into.delivers = true                                                // a running turn would take it
+  files['/wb/chat/away.json'] = JSON.stringify({ at: clock.now() / 1000, by: 'page' })
+  await messageTo(files, line, 'm1')
+  await clock.advance(31_000)
+  expect(asked.filter(a => a.includes('Status m1'))).toHaveLength(1)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'make deploy' } } as any)
+  let release = () => {}
+  writeHeld['/wb/chat/away.json'] = new Promise<void>(r => { release = r })  // settling it brings the user back: held
+  const ended = $.turn.complete({ ...endTurn('t1'), answer: 'Answer one.' })
+  await clock.advance(10)
+  await messageTo(files, line, 'm1', 'm2')                            // meanwhile
+  const into2 = into.sent.filter(t => t.includes('Status m2')), asked2 = asked.filter(a => a.includes('Status m2'))
+  const early = calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer'))  // the answer waits on the dialog's settling
+  delete writeHeld['/wb/chat/away.json']                              // released before any expect: no later test waits on it
+  release()
+  expect(into2).toEqual([])                                           // not into the ended turn
+  expect(asked2).toHaveLength(1)                                      // its own turn
+  expect(early).toEqual([])
+  await ended                                                         // the dialog settled: the end waited on it
+  await clock.advance(3000)
+  const posted = () => calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))
+  const turnsEnded = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(posted()).toEqual([['--text=Answer one.', '--to=m1']])
+  expect(turnsEnded()).toEqual([['m1']])
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(posted().at(-1)).toEqual(['--text=Answer two.', '--to=m2'])
+  expect(turnsEnded()).toEqual([['m1'], ['m2']])
+})
+
+test('wb chat interrupt: a Stop pressed before the running turn began is answered idle, unless that turn\'s stop is already under way', async ($, on) => {
+  // the seventh review, 2026-12-05: t1 ended on its own as Stop was pressed, a wake started t2
+  // before the request was read, and the still-fresh request aborted t2
+  const { clock, aborted, requests, answers, aborts } = await interruptSession($, on, 'hold')
+  await $.turn.start({ text: '', turnId: 't1' })
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Done.' })
+  await clock.advance(5000)
+  await $.turn.start({ text: '[workbench] fix-it is ready for review', turnId: 't2' })
+  await requests({ id: 'i1', thread: T1, age: 2 })                    // pressed 2 s before t2 began
+  expect(aborted).toEqual([])
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'idle', ...THREAD]])
+  await clock.advance(1000)
+  await requests({ id: 'i2', thread: T1 }, { id: 'i3', thread: T1, age: 4 })  // one for t2, then an older one: it joins
+  expect(aborted).toEqual(['t2'])
+  await aborts('t2')
+  await clock.advance(3000)
+  expect(answers().slice(1).map(a => a.slice(2, 4))).toEqual([['i2', 'stopped'], ['i3', 'stopped']])
+})
+
+test('wb chat interrupt: a permission prompt or a form the web Stop closes settles without bringing the away user back', async ($, on) => {
+  // the tenth review, 2026-12-05: the abort ends the tool call (and the form) before the stopped
+  // end runs, and settling the dialog there as the terminal's answer wrote away.json back to 0
+  const { clock, files, request, aborts } = await interruptSession($, on, 'hold')
+  const away = () => { files['/wb/chat/away.json'] = JSON.stringify({ at: clock.now() / 1000, by: 'page' }) }
+  const at = () => JSON.parse(files['/wb/chat/away.json']).at
+  away()
+  await $.turn.start({ text: '', turnId: 't1' })
+  await $.classic.Elicitation({ mcp_server_name: 'tracker', message: 'Sign in to the tracker' } as any)
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'make deploy' } } as any)
+  await request('i1', { thread: T1 })                                 // the stop under way
+  await $.classic.ElicitationResult({ mcp_server_name: 'tracker', action: 'cancel' } as any)
+  expect(at()).toBeGreaterThan(0)
+  await $.tool.call({ tool: 'Bash', command: 'make deploy' } as any)  // the abort cancels the call
+  expect(at()).toBeGreaterThan(0)
+  await aborts('t1')
+  await clock.advance(3000)
+  expect(at()).toBeGreaterThan(0)
+  await $.turn.start({ text: '', turnId: 't2' })                      // no Stop: the terminal's answer brings them back
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'make test' } } as any)
+  await $.tool.call({ tool: 'Bash', command: 'make test' } as any)
+  expect(at()).toBe(0)
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
+})
+
+// The thirteenth review, 2026-12-05: a message read while a Stop's abort was under way went into
+// the dying turn, the stopped end named it for "Interrupted" and ended it, though the model never
+// read it, and the turn Claude Code then ran for it had no debt left to post its answer
+async function messageTo(files: Record<string, string>, line: () => Promise<void>, ...ids: string[]) {
+  files['/wb/chat/open.json'] = JSON.stringify({ messages: Object.fromEntries(ids.map((id, i) =>
+    [id, { id, ts: 1_800_000_040 + i, from: 'user', text: `Status ${id}`, thread: T1 }])) })
+  await line()
+}
+
+test('wb chat interrupt: a message that comes while a Stop\'s abort is under way waits for its own turn, never named for Interrupted', async ($, on) => {
+  const { clock, files, calls, request, asked, answers, aborts, line, into } = await interruptSession($, on, 'hold')
+  into.delivers = true                                                // a running turn would take it
+  await $.turn.start({ text: '', turnId: 't1' })
+  await request('i1', { thread: T1 })                                 // the abort under way
+  await messageTo(files, line, 'm2')
+  expect(into.sent).toEqual([])                                       // not into the dying turn
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)  // a prompt of its own, after it
+  expect(calls.find(a => a[1] === 'ack' && a[2] === 'm2')).toContain('queued')
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', ...THREAD]])
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+})
+
+test('wb chat interrupt: a message given into the turn after its last step began stays owed through the Stop, and the next turn answers it', async ($, on) => {
+  const { clock, files, calls, request, asked, answers, aborts, line, into } = await interruptSession($, on, 'hold')
+  into.delivers = true
+  await messageTo(files, line, 'm1')
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'm', messageCount: 1 })) { /* the model reads m1 */ }
+  await clock.advance(1000)
+  await messageTo(files, line, 'm1', 'm2')                            // into the running turn, after its step
+  expect(into.sent.filter(t => t.includes('Status m2'))).toHaveLength(1)
+  // Claude's reply to the user in the stopped turn answers m1, never m2, which it never read
+  files['/wb/chat/messages.jsonl'] = (files['/wb/chat/messages.jsonl'] ?? '') +
+    JSON.stringify({ id: 'r1', ts: clock.now() / 1000, from: 'claude', text: 'Two tasks run.', to: ['user'] }) + '\n'
+  await request('i1', { thread: T1 })
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', ...THREAD]])
+  // the stopped turn's record ends m1 alone: m2's turn is the next one's (the fourteenth review,
+  // 2026-12-05: ended with it, an agent's wait on m2 ended with no reply)
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(ended()).toEqual([['m1']])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m1'], ['m2']])
+})
+
+test('wb chat interrupt: a message is dated from when it went into the turn, so a step that began while it was sent never had it', async ($, on) => {
+  // the fourteenth review, 2026-12-05: dated from the poll's start, a message sent after a step
+  // began read as seen, and the Stop named it for "Interrupted"
+  const { clock, files, calls, request, asked, answers, aborts, line, into } = await interruptSession($, on, 'hold')
+  into.delivers = true
+  await messageTo(files, line, 'm1')
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  const step = async (index: number) => { for await (const _ of $.turn.step({ turnId: 't1', index, model: 'm', messageCount: 1 })) { /* drained */ } }
+  await step(0)
+  await clock.advance(1000)
+  let release = () => {}
+  into.hold = new Promise<void>(r => { release = r })
+  await messageTo(files, line, 'm1', 'm2')                            // the poll reads m2; its send waits
+  expect(into.sent.filter(t => t.includes('Status m2'))).toHaveLength(1)
+  await clock.advance(1000)
+  await step(1)                                                       // a step begins before it goes in
+  await clock.advance(1000)
+  into.hold = null
+  release()
+  await clock.advance(10)
+  await request('i1', { thread: T1 })
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD]])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+})
+
+test('wb chat interrupt: a message given into the turn before its first step stays owed through the Stop, and the next turn answers it', async ($, on) => {
+  // the fifteenth review, 2026-12-05: with no step heard the turn had read "everything", so a
+  // message it took before its first step went into --to and was told Interrupted, unread
+  const { clock, files, calls, request, asked, answers, aborts, line, into } = await interruptSession($, on, 'hold')
+  into.delivers = true
+  await messageTo(files, line, 'm1')
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })           // m1, the turn's own prompt: read
+  await clock.advance(1000)
+  await messageTo(files, line, 'm1', 'm2')                            // into the turn, no step yet
+  expect(into.sent.filter(t => t.includes('Status m2'))).toHaveLength(1)
+  await request('i1', { thread: T1 })
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD]])
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(ended()).toEqual([['m1']])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m1'], ['m2']])
+})
+
+test('wb chat interrupt: a module reloaded mid-turn takes the turn\'s id from its next main-loop step', async ($, on) => {
+  const { clock, aborted, request, answers, aborts } = await interruptSession($, on)
+  const step = async (turnId: string, agentId?: string) => {
+    for await (const _ of $.turn.step({ turnId, index: 1, model: 'm', messageCount: 3, ...(agentId ? { agentId } : {}) })) { /* drained */ }
+  }
+  await step('sub-turn', 'agent-1')                                  // a subagent's step: not the main loop's
+  await request('i1', { thread: T1 })
+  expect(answers().at(-1)?.slice(2, 4)).toEqual(['i1', 'idle'])
+  await step('t7')                                                   // no turn.start heard for it
+  await request('i2', { thread: T1 })
+  expect(aborted).toEqual(['t7'])
+  await aborts('t7')
+  await clock.advance(3000)
+  expect(answers().at(-1)?.slice(2, 4)).toEqual(['i2', 'stopped'])
+})
+
+test('wb chat interrupt: a request naming another process as its host is never acted on, one naming this Claude Code is', async ($, on) => {
+  // the second review, 2026-12-05: an older process that once registered the thread still held it
+  // after another resumed the conversation, and a Stop for it aborted the older one's own turn
+  const { clock, aborted, requests, answers, aborts } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await requests({ id: 'i1', thread: T1, pid: 9001 })
+  expect(aborted).toEqual([])
+  expect(answers()).toEqual([])
+  await requests({ id: 'i2', thread: T1, pid: 9000 })                 // this Claude Code, as the hello said
+  expect(aborted).toEqual(['t1'])
+  await aborts('t1')
+  await clock.advance(3000)
+  expect(answers().map(a => a.slice(2, 4))).toEqual([['i2', 'stopped']])
+})
+
+test('wb chat interrupt: a session that left workbench mode no longer answers for the thread it stood by', async ($, on) => {
+  const { clock, calls, aborted, request, answers } = await interruptSession($, on)
+  await $.command.run({ command: 'workbench-quit', args: '' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'thread' && a.includes('--standby'))).toHaveLength(1)
+  await $.turn.start({ text: 'something else', turnId: 't1' })
+  await request('i1', { thread: T1 })
+  expect(aborted).toEqual([])
+  expect(answers()).toEqual([])
+})
+
+test('wb chat interrupt: a stopped turn keeps owed a message holding an earlier turn\'s answer whose post failed, and the next turn posts it', async ($, on) => {
+  const { clock, files, calls, request, asked, answers, aborts, failing } = await interruptSession($, on)
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'user', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  failing.reply = true
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Two tasks run.' })  // its post fails: kept to retry
+  await clock.advance(3000)
+  failing.reply = false
+  await $.turn.start({ text: '', turnId: 't2' })
+  await request('i1', { thread: T1 })
+  await aborts('t2', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', ...THREAD]])  // m1 is not wb's to call Interrupted
+  await $.turn.start({ text: '', turnId: 't3' })
+  await $.turn.complete({ ...endTurn('t3'), answer: 'Something else.' })
+  await clock.advance(3000)
+  const posted = calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer'))
+  expect(posted.at(-1)?.slice(2, 5)).toEqual(['--turn-answer', '--text=Two tasks run.', '--to=m1'])
+})
+
+test('wb chat interrupt: a dialog the stopped turn left at the terminal is settled without bringing the away user back', async ($, on) => {
+  // the second review, 2026-12-05: settling it wrote away.json back to 0, though the user had
+  // stopped the turn from the web chat; a turn that ends otherwise still brings them back
+  const { clock, files, request, aborts } = await interruptSession($, on)
+  const away = () => { files['/wb/chat/away.json'] = JSON.stringify({ at: clock.now() / 1000, by: 'page' }) }
+  away()
+  await $.turn.start({ text: '', turnId: 't1' })
+  await $.classic.Elicitation({ mcp_server_name: 'tracker', message: 'Sign in to the tracker' } as any)
+  await request('i1', { thread: T1 })
+  await aborts('t1')
+  await clock.advance(3000)
+  expect(JSON.parse(files['/wb/chat/away.json']).at).toBeGreaterThan(0)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.classic.Elicitation({ mcp_server_name: 'tracker', message: 'Sign in to the tracker' } as any)
+  await $.turn.complete({ ...endTurn('t2'), isAborted: true, reason: 'aborted' })  // the terminal's own Esc
+  await clock.advance(3000)
+  expect(JSON.parse(files['/wb/chat/away.json']).at).toBe(0)
+})
 
 // --- Asking first (#1720, the owner, 2026-12-03: Workbench is never more annoying than a default
 // Claude Code session; one verdict, `wb studio asks`, decides every ask)

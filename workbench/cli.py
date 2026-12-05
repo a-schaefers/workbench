@@ -10450,6 +10450,8 @@ def cmd_chat(a):
             print(json.dumps(r))
     elif a.action == "owed":  # what the caller's conversation still owes an answer (#1705)
         chat_owed(a)
+    elif a.action == "interrupt":  # stop a conversation's running turn; a host's answer (2026-12-05)
+        chat_interrupt(a)
     elif a.action == "notice":  # the mod: a dialog waits in the terminal (#959, #1350)
         if a.done:  # and settled there: no push for it, and the page's line clears
             if not chat.notice_done(a.done, a.thread):
@@ -10493,6 +10495,39 @@ def chat_owed(a) -> None:
                  else f"; its task {', '.join(o['done'])} ended" if o["done"] else "")
         print(f"{o['id']} {chat.owed_who(o)}, {ago(o['ts'])} ago{about}: {json.dumps(o['text'], ensure_ascii=False)}")
     print("answer each with `wb chat reply --to <id> --text \"…\"`")
+
+
+def chat_interrupt(a) -> None:
+    """`wb chat interrupt [--thread T]`: stop the turn the listening conversation (or ``T``) is
+    running, as Escape would in its terminal, its messages answered as interrupted (chat.interrupt);
+    `wb chat interrupt <id> stopped|idle [--to <id>]…`: a host's answer to that request (the mod's,
+    the OpenCode plugin's), with the debts its stopped turn dropped."""
+    if store.caller_kind() == "agent":
+        die("wb chat interrupt: an agent stops no conversation")
+    if a.id is not None:
+        try:
+            chat.interrupt_answered(a.id, a.verdict or "", a.thread, a.to or ())
+        except ValueError as e:
+            die(f"wb chat interrupt: {e}")
+        print("ok")
+        return
+    if refused := user_decides("stopping a conversation's turn", "wb chat interrupt"):
+        die(refused)
+    try:
+        target = chat.interrupt_target(thread=a.thread)
+    except chat.RouteRefused as e:
+        die(f"wb chat interrupt: {e}")
+    # the caller's own conversation: its host would stop the very turn running this (its review:
+    # the headless-only check before it could never fire, user_decides refusing those first)
+    own = chat.writer_thread()
+    if (target["thread"] and target["thread"] == own) or (target["session"] and chat.caller_listens()):
+        die("wb chat interrupt: that is this conversation's own turn")
+    got = chat.interrupt(target, by="terminal")
+    who = got["thread"] or "the listening session"
+    # `idle` is also a host that couldn't stop it, and a host that answers past the wait still
+    # stops it (its sixth review)
+    print(f"{who}: stopped" if got["stopped"] else f"{who}: nothing was stopped" if got["answered"]
+          else f"{who}: no answer yet (its host may still stop it, or predates wb chat interrupt)")
 
 
 def chat_thread(a) -> None:
@@ -13049,7 +13084,7 @@ def _candidates(v: str) -> int:
 # server's, the hosts' post of a turn's answer (--text) chat's: `wb chat` takes both forms, `wb server`
 # only on|off (its parser has no --text, --after or --turn: nothing posts a turn's answer through it).
 CHAT_VERBS = ("reply", "listen", "log", "ack", "claim", "pending", "notice", "ended", "listener", "away", "back",
-              "thread", "ask", "owed", "mirror")
+              "thread", "ask", "owed", "mirror", "interrupt")
 SERVER_VERBS = ("serve", "on", "off", "restart", "url", "token", "boot", "live", "carry-on", "theme", "lang",
                 "newchat", "answers", "mirror")
 
@@ -13901,7 +13936,8 @@ def parser() -> argparse.ArgumentParser:
                        "in the terminal (notice: the mod's), a turn's end (ended: the mod's), the OpenCode plugin's "
                        "claim on it (listener), away and back, the hosts' conversations (thread; thread list; thread "
                        "attach <id>: continue one in a terminal), the plugin's cards for prompts (ask; ask list) and "
-                       "a turn's answer mirrored there (mirror --text: the hosts'); the server itself is wb server")
+                       "a turn's answer mirrored there (mirror --text: the hosts'), stopping a conversation's running "
+                       "turn (interrupt [--thread]); the server itself is wb server")
     s.add_argument("action", choices=ServerVerbs(CHAT_VERBS, SERVER_VERBS), nargs="?", default="log",
                    metavar="{" + ",".join(CHAT_VERBS) + "}")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
@@ -13923,7 +13959,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="owed: the list")
     s.add_argument("--text", help="reply, notice, listen: the text"); s.add_argument("--message", help="reply: file, or -")
     s.add_argument("--to", action="append", metavar="ID", help="reply: the message it answers (again "
-                   "for more; `user`: the user's thread; default: those this turn took, the user's alone if any)")
+                   "for more; `user`: the user's thread; default: those this turn took, the user's alone if any); "
+                   "interrupt <id> stopped: a debt the stopped turn dropped (the hosts')")
     s.add_argument("--by", help=argparse.SUPPRESS); s.add_argument("-n", type=int, default=10)
     # into: an agent's message delivered into a running turn it didn't open (#1175, 2026-11-24)
     s.add_argument("--how", choices=["now", "into", "queued"], default="now", help=argparse.SUPPRESS)
@@ -13936,7 +13973,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--if-owed", action="store_true", help=argparse.SUPPRESS)  # reply: owed ones only
     # the hosts' (#1702): their conversation's registration (thread), and its id on the rows they write
     s.add_argument("--thread", help="the hosts' reply, ack, ended and notice: the writer's; claim: the one it "
-                   "delivers into (#1704); owed: whose")
+                   "delivers into (#1704); owed: whose; interrupt: the one to stop (default: the listener's)")
     s.add_argument("--session", help=argparse.SUPPRESS)  # thread: the Claude Code session
     s.add_argument("--events", type=int, help=argparse.SUPPRESS)  # thread: the mod's `wb events` child
     s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory

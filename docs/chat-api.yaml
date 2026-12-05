@@ -864,6 +864,52 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+  /api/v1/interrupt:
+    post:
+      operationId: interrupt
+      tags: [agent, user]
+      summary: Stop the turn a conversation is running, as Escape would in its terminal (wb chat interrupt).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: one of repo or thread, or neither (the listening session's)
+              properties:
+                repo:
+                  type: string
+                  description: the project, an absolute path; its live conversation, the one holding the caller's message first, else the most recently active (for the user's token, then an OpenCode session no TUI shows, first when its running turn took the caller's message)
+                thread:
+                  type: string
+                  description: a conversation's id (claude:… or opencode:…), live or an OpenCode session whose server still runs
+      responses:
+        "200":
+          description: >-
+            stopped (its messages answered as interrupted), nothing stopped (nothing running, done as
+            the Stop came, or its host couldn't stop it), or no answer from its host within 5 seconds
+            (answered false: a busy host may still stop it and reply later)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stopped, answered, thread]
+                properties:
+                  stopped:
+                    type: boolean
+                  answered:
+                    type: boolean
+                  thread:
+                    type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
   /api/v1/ask:
     post:
       operationId: ask
@@ -1301,6 +1347,14 @@ components:
             $ref: "#/components/schemas/Error"
     NotFound:
       description: no such path, message, upload, file, screenshot, take, open task, listener or conversation; for an agent, also one not in its view (not_found)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NoThread:
+      description: >-
+        no such conversation, none whose host can stop it in that project, or nothing listens (no_thread); a
+        Workbench without the route answers not_found (an agent's token: 403 agent_forbidden)
       content:
         application/json:
           schema:
