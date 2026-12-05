@@ -19412,19 +19412,81 @@ class Images(Base):
 
     def killed(self, argv: list[str], pidfile: Path) -> None:
         """Run ``wb <argv>``, SIGTERM it (as Claude's Bash does at its 2 minutes) once its engine's
-        worker is running, and check the worker, the temp directory and the GPU lease went too."""
-        proc = subprocess.Popen([str(ROOT / "bin" / "wb"), *argv], stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
-        end = time.monotonic() + 30
-        while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < end:
-            time.sleep(0.1)
+        worker is running, and check the worker, the temp directory and the GPU lease went too.
+        Every wait is on the event (CI runs 46082261068, 47067790659, 47430692551; 2026-12-05):
+        the pid file's write wakes an inotify watch, wb's and the worker's ends a pidfd, and each
+        deadline only bounds a hang. A wb that ends before its worker runs fails here with its
+        own output, not FileNotFoundError 30 s on (47430692551: a SyntaxError on 3.11)."""
+        from workbench import watch
+        out = Path(tempfile.mkstemp(dir=pidfile.parent, prefix="wb-out-")[1])
+        with watch.Watcher(pidfile.parent) as w:
+            with out.open("w") as f:
+                proc = subprocess.Popen([str(ROOT / "bin" / "wb"), *argv], stdout=f,
+                                        stderr=subprocess.STDOUT)
+            self.addCleanup(lambda: proc.poll() is None and proc.kill())
+            end = time.monotonic() + 120
+            while not (pidfile.exists() and pidfile.read_text().endswith("\n")):
+                if proc.poll() is not None:
+                    self.fail(f"wb ended ({proc.returncode}) before its engine's worker ran:\n"
+                              f"{out.read_text()}")
+                self.assertLess(time.monotonic(), end, "the engine's worker never started")
+                w.wait(1)
         worker = int(pidfile.read_text())
         self.addCleanup(lambda: subprocess.run(["kill", "-9", str(worker)], capture_output=True))
         proc.terminate()
-        self.assertEqual(proc.wait(30), 128 + signal.SIGTERM)
-        self.assertTrue(wait_gone(worker, 10), "the engine's worker outlived wb")
+        self.assertEqual(proc.wait(120), 128 + signal.SIGTERM, out.read_text())
+        # pidfd wakes on the exit itself, a zombie never reaped included (wait_gone's #1674 case)
+        self.assertTrue(watch.wait_exit(worker, 60), "the engine's worker outlived wb")
         gpu = store.read_json(store.home() / "gpu.json", {}) or {}
         self.assertNotIn(str(proc.pid), gpu)                     # the lease let go of, not left
+
+    def test_a_kill_that_lands_inside_popens_wait_still_ends_the_engine_and_returns(self):
+        # CI run 46082261068 (2026-11-27, found 2026-12-05): wb audio, SIGTERMed, never ended.
+        # Popen's wait with a timeout takes its _waitpid_lock a line before its `try`; the
+        # SystemExit _ends_cleanly raised there left the lock held, and run_group's p.wait()
+        # blocked on it for ever. The signal is made to land on that line here, every time.
+        real_popen, procs = subprocess.Popen, []
+
+        class Landing(real_popen):
+            """A Popen whose first non-blocking lock grab is followed by the signal's SystemExit."""
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                procs.append(self)
+                lock, fired = self._waitpid_lock, []
+
+                class Lock:
+                    def acquire(_, blocking=True, timeout=-1):
+                        got = lock.acquire(blocking, timeout)
+                        if got and not blocking and not fired:
+                            fired.append(1)
+                            raise SystemExit(128 + signal.SIGTERM)  # the handler, on that line
+                        return got
+                    release = lock.release
+                    locked = lock.locked
+                    __enter__ = lambda _: lock.__enter__()
+                    __exit__ = lambda _, *x: lock.__exit__(*x)
+                self._waitpid_lock = Lock()
+
+        got = queue.Queue()
+
+        def run():
+            try:
+                media.run_group(["sleep", "300"], 600)
+            except BaseException as e:  # noqa: BLE001 — what the run ended with, read below
+                got.put(e)
+
+        with mock.patch.object(subprocess, "Popen", Landing):
+            t = threading.Thread(target=run, daemon=True)  # daemon: a hang never holds the suite
+            t.start()
+            try:
+                e = got.get(timeout=60)                     # only bounds the hang it guards
+            except queue.Empty:
+                e = None
+        for p in procs:
+            self.addCleanup(lambda p=p: subprocess.run(["kill", "-9", str(p.pid)], capture_output=True))
+        self.assertIsInstance(e, SystemExit, "run_group hung on Popen's lock after the kill")
+        self.assertEqual(e.code, 128 + signal.SIGTERM)
+        self.assertEqual(procs[0].returncode, -signal.SIGKILL)  # its group killed and reaped
 
     def test_a_killed_image_run_ends_its_engines_worker_and_leaves_no_temp_or_lease(self):
         # #589, the audit of 1.90 (reproduced): SIGTERM 2 s into wb image with a wrapper engine
