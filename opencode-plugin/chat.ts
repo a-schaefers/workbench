@@ -213,7 +213,7 @@ const conflict = (e: unknown) => {
 }
 
 type Owed = { session: string; sender: string; answer: string }
-type Stop = { rids: string[]; thread: string; at: number }
+type Stop = { rids: string[]; thread: string; at: number; accepted: boolean }
 // a session's turn as its events tell it: the messages it took, messages.jsonl's size at its
 // start, and the last assistant message's text (its answer)
 type Turn = { ids: string[]; size: number; message: string; parts: string[] }
@@ -228,6 +228,8 @@ export interface LaneDeps {
   readonly home: string
   // a file's last bytes (answers.ts's look at chat/asks.jsonl), else `read` whole
   readonly tail?: (path: string, bytes: number) => string | undefined
+  // a warning for the user (the notices' toast, chat()), once per key a load: the mod's warnOnce
+  readonly warn?: (key: string, message: string) => void
 }
 
 export class ChatLane {
@@ -265,12 +267,11 @@ export class ChatLane {
   readonly threads = new Map<string, 'on' | 'standby' | 'refused'>()
   // the prompts the web may answer (#1708, answers.ts): set by chat(), none in a lane made alone
   answers: WebAnswers | undefined
-  // every session in an execution now, whoever's (a thread's turn with the mirror off has no Turn)
-  readonly running = new Set<string>()
   // `wb chat interrupt`: the request ids seen, and each session's stop in progress: the requests it
   // answers (`rids`, the first started it), its thread for the answer, since when
   readonly interrupts = new Set<string>()
   readonly stops = new Map<string, Stop>()
+  readonly warned = new Set<string>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -581,16 +582,21 @@ export class ChatLane {
   }
 
   // `wb chat interrupt` (chat/interrupt.json, `{requests: [...]}`, every live one; the protocol's
-  // version 2): the Stop for a conversation here. A request naming a thread is this server's only
-  // when it is a root it registered (`opencode:<root>`), whatever it listens for: another
-  // conversation's Stop never stops this one; one naming none, when its session is the one this
-  // server listens for and listener.json is its claim. Each id once, none older than
-  // INTERRUPT_STALE_S. A running turn is stopped in-process (`session.interrupt`, never `resume`: a
-  // web message parked in the inbox must not start the next turn by itself); a second request for
-  // a stop in progress joins it. `stopped` is answered only at that turn's interrupted end
-  // (`ended`), `idle` when nothing ran or the stop didn't take. A server without the session
-  // domain's interrupt answers nothing: wb's wait ends and says so. The same outcomes as the Claude
-  // Code mod's (`turn.abort`), never a key pressed.
+  // version 3): the Stop for a conversation here. A request naming a host pid is this server's
+  // only when it is its own (an older server that once registered the thread never acts). One
+  // naming a thread is this server's only when it is a root it registered and still on
+  // (`opencode:<root>`, never one stood by), whatever it listens for: another conversation's Stop
+  // never stops this one; one naming none, when its session is the one this server listens for and
+  // listener.json is its claim. Each id once, none older than INTERRUPT_STALE_S. The session is
+  // always asked to stop in-process (`session.interrupt`, never `resume`: a web message parked in
+  // the inbox must not start the next turn by itself), with no look at whether it runs: the
+  // execution events say so only from the feed's subscription on, and a turn begun before it (the
+  // first after a start, a reconnect) or whose start is queued behind a slow turn end was answered
+  // idle and never stopped (the second review, 2026-12-05); OpenCode says `{interrupted: false}` for
+  // an idle one. A second request for a stop in progress joins it. `stopped` is answered only at
+  // that turn's interrupted end (`ended`), `idle` when the stop didn't take. A server without the
+  // session domain's interrupt answers nothing: wb's wait ends and says so. The same outcomes as
+  // the Claude Code mod's (`turn.abort`), never a key pressed.
   async interrupt() {
     let file: Row = {}
     try { file = JSON.parse(this.deps.read(this.path('interrupt.json')) ?? '{}') } catch { return }
@@ -600,21 +606,19 @@ export class ChatLane {
       const id = typeof req.id === 'string' ? req.id : ''
       if (!id || this.interrupts.has(id) || typeof req.ts !== 'number') continue
       if (this.deps.now() - req.ts * 1000 > INTERRUPT_STALE_S * 1000) continue
+      if (req.pid != null && req.pid !== this.deps.pid) continue
       const root = this.stopTarget(req)
       if (!root) continue
       this.interrupts.add(id)
       if (this.interrupts.size > 200) this.interrupts.delete(this.interrupts.values().next().value!)
       if (!this.sessions?.interrupt) continue
-      const known = this.threads.get(root)
-      const thread = known === 'on' || known === 'standby' ? `opencode:${root}` : ''
+      const thread = this.threads.get(root) === 'on' ? `opencode:${root}` : ''
       const pending = this.stops.get(root)
-      if (pending) { pending.rids.push(id); continue } // joins it: never a second interrupt
-      if (!this.running.has(root) && !(root === this.listening && this.busy)) {
-        await this.stopAnswer(root, [id], 'idle', thread)
-        continue
-      }
+      // joins it: never a second interrupt. One INTERRUPT_END_MS old ended unheard (its end event
+      // lost): wb's requests are long gone, and a new stop takes its place
+      if (pending && this.deps.now() - pending.at < INTERRUPT_END_MS) { pending.rids.push(id); continue }
       // kept before the call: the end event may come before it resolves
-      const stop: Stop = { rids: [id], thread, at: this.deps.now() }
+      const stop: Stop = { rids: [id], thread, at: this.deps.now(), accepted: false }
       this.stops.set(root, stop)
       void this.stopCall(root, stop)
     }
@@ -625,30 +629,40 @@ export class ChatLane {
     const thread = typeof req.thread === 'string' ? req.thread : ''
     if (thread) {
       const root = thread.startsWith('opencode:') ? thread.slice('opencode:'.length) : ''
-      const known = root ? this.threads.get(root) : undefined
-      return known === 'on' || known === 'standby' ? root : ''
+      return root && this.threads.get(root) === 'on' ? root : ''
     }
     const claim = this.claim()
     return typeof req.session === 'string' && req.session && req.session === this.listening &&
       claim.pid === this.deps.pid && claim.session === this.listening ? this.listening : ''
   }
 
-  // The interrupt call: resolving `{interrupted: false}` or rejecting while the turn has not ended
-  // as stopped (the stop still pending), every request it holds is `idle`. Not awaited by the poll:
+  // The interrupt call: accepted (`{interrupted: true}`), the stop waits for its turn's interrupted
+  // end; resolving `{interrupted: false}` (nothing ran) or rejecting while the turn has not ended as
+  // stopped (the stop still pending), every request it holds is `idle`. Not awaited by the poll:
   // OpenCode resolves it once the stop is accepted, and its end event may come first
   async stopCall(root: string, stop: Stop) {
     const done = await this.sessions!.interrupt!({ sessionID: root, resume: false }).catch(() => undefined)
-    if (done?.interrupted === true || this.stops.get(root) !== stop) return
+    if (done?.interrupted === true) { stop.accepted = true; return }
+    if (this.stops.get(root) !== stop) return
     this.stops.delete(root)
     await this.stopAnswer(root, stop.rids, 'idle', stop.thread)
   }
 
-  // wb chat interrupt <rid> <verdict> [--to <d>…] [--thread T]: the ``to`` ids on the first only
+  // wb chat interrupt <rid> <verdict> [--to <d>…] [--thread T], the ``to`` ids on every one (wb
+  // replies once, skipping an id a reply names already): a refused answer leaves the dropped debts
+  // with no reply, so it is said, once a load, as the mod's warnOnce
   async stopAnswer(root: string, rids: string[], verdict: 'stopped' | 'idle', thread: string, to: string[] = []) {
-    for (const [i, rid] of rids.entries()) {
-      await this.deps.run(['chat', 'interrupt', rid, verdict, ...(i === 0 ? to.flatMap(d => ['--to', d]) : []),
+    for (const rid of rids) {
+      const { ok, out } = await this.deps.run(['chat', 'interrupt', rid, verdict, ...to.flatMap(d => ['--to', d]),
         ...(thread ? ['--thread', thread] : [])], { session: root })
+      if (!ok) this.warnOnce('chat-interrupt', `wb chat interrupt failed: ${out.split('\n').pop()?.slice(0, 200) || 'no output'}`)
     }
+  }
+
+  warnOnce(key: string, message: string) {
+    if (this.warned.has(key)) return
+    this.warned.add(key)
+    try { this.deps.warn?.(key, message) } catch { /* no TUI to say it */ }
   }
 
   // wb's claim on each message OpenCode still holds, renewed every CLAIM_RENEW_MS (#1760): the same
@@ -703,7 +717,6 @@ export class ChatLane {
   }
 
   async started(sid: string) {
-    if (sid) this.running.add(sid)
     if (!this.ours(sid) && !this.mirrored(sid)) return
     const t = this.turn(sid) // its ids stay: a message delivered to an idle session comes first
     t.size = this.deps.size(this.path('messages.jsonl'))
@@ -725,28 +738,29 @@ export class ChatLane {
   // The turn ended: its answer posted to whoever it still owes (one post per sender, #1273), then
   // the turn-end record (after the post, #1352), the dialogs' lines cleared, `busy` off
   // ``done``: it succeeded, so its answer is whole (a failed or interrupted one's is never mirrored).
-  // ``interrupted``: with a stop of `wb chat interrupt` pending (the protocol's version 2), the turn
-  // posts no partial answer: what that session owes is dropped, and wb is told exactly those ids
+  // ``interrupted``: with a stop of `wb chat interrupt` pending or accepted (the protocol's version
+  // 3), the turn posts no partial answer: what that session owes is dropped (a debt that holds an
+  // earlier turn's answer awaiting its retry stays, and is posted as ever), and wb is told exactly those ids
   // (`wb chat interrupt <rid> stopped --to …`, awaited), so its one "Interrupted" reply is written
   // before the turn-end record (an agent's wait ended with no reply when the record came first). A
   // pending stop's turn that ended otherwise (it finished as Stop came) takes the usual path, then
-  // its requests are `idle`.
+  // its requests are `idle`; one INTERRUPT_END_MS old ended unheard, its requests long gone at wb.
   async ended(sid: string, done = false, interrupted = false) {
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
-    this.running.delete(sid)
     const stop = this.stops.get(sid)
     this.stops.delete(sid)
-    const stopped = !!stop && interrupted && this.deps.now() - stop.at < INTERRUPT_END_MS
+    const live = !!stop && this.deps.now() - stop.at < INTERRUPT_END_MS
+    const stopped = live && interrupted
     if (stop && stopped) {
-      const dropped = [...this.owed].filter(([, o]) => o.session === sid).map(([id]) => id)
+      const dropped = [...this.owed].filter(([, o]) => o.session === sid && !o.answer).map(([id]) => id)
       for (const id of dropped) this.owed.delete(id)
       await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
     }
     const t = this.turns.get(sid)
     this.turns.delete(sid)
     if (t) await this.answered(sid, t, done)
-    if (stop && !stopped) await this.stopAnswer(sid, stop.rids, 'idle', stop.thread)
+    if (stop && live && !stopped) await this.stopAnswer(sid, stop.rids, 'idle', stop.thread)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)
@@ -1034,6 +1048,10 @@ export async function chat(ctx: ServerContext): Promise<(() => Promise<void>) | 
     read: path => { try { return readFileSync(path, 'utf8') } catch { return undefined } },
     size: path => statSync(path, { throwIfNoEntry: false })?.size ?? -1,
     tail,
+    // the notices' lane's toast (notices.ts, on globalThis: it imports this module, so no import back)
+    warn: (key, message) => ((globalThis as Record<string, unknown>).__workbenchNotices as
+      { lane?: { toast?: (k: string, m: string, s: string, n: boolean, v?: 'warning') => void } } | undefined)
+      ?.lane?.toast?.(`chat:${key}`, message, '', false, 'warning'),
   }))
   const l = s.lane
   // the web's answers to OpenCode's prompts (#1708): its own reply path, `opencode api` for a form

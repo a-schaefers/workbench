@@ -73,6 +73,7 @@ class Interrupt(Served):
         code, got = self.post({"repo": self.app + "/"}, chat.agent_add("emacs-os-commander"))
         self.assertEqual((code, got), (200, {"stopped": True, "answered": True, "thread": tid}))
         self.assertEqual((seen[0]["thread"], seen[0]["session"], seen[0]["by"]), (tid, None, "emacs-os-commander"))
+        self.assertEqual(seen[0]["pid"], chat.thread_record(tid)["pid"])       # only its host acts
         self.assertEqual([(r["text"], r["re"], r.get("auto"), r.get("turn_by")) for r in self.said(tid)],
                          [(chat.INTERRUPTED, [mid], True, "key-1")])
         waited = chat.wait_state(mid, "hermes")                                 # hermes's GET /api/wait
@@ -113,6 +114,43 @@ class Interrupt(Served):
         self.assertEqual(sorted(code for code, _ in out), [200, 200])
         self.assertTrue(all(got["stopped"] for _, got in out))
         self.assertEqual([r["re"] for r in self.said(tid)], [[mid]])            # one reply for the one turn
+
+    def test_a_hosts_answer_after_the_askers_wait_still_replies_to_the_debts_it_dropped(self):
+        # its second review: a turn that ended past the 5 s wait had dropped its debts, and wb
+        # refused the answer that would have replied to them
+        tid = self.live("s-app", self.app)
+        mid = self.taken(tid)
+        with mock.patch.object(chat, "INTERRUPT_WAIT", 0.2):
+            self.assertFalse(self.post({"thread": tid})[1]["answered"])
+        self.assertEqual(self.requests(), [])                                   # no host acts on it now
+        rid = store.read_json(chat.chat_dir() / chat.INTERRUPT_FILE, None)["asked"][0]["id"]
+        self.assertEqual(run_wb("chat", "interrupt", rid, "stopped", "--to", mid).strip(), "ok")
+        self.assertEqual([r["re"] for r in self.said(tid)], [[mid]])
+        with mock.patch.object(store, "now", lambda: time.time() + chat.INTERRUPT_FOR + 1):
+            self.assertIn("no interrupt asked now", fails("chat", "interrupt", rid, "stopped"))
+
+    def test_a_second_answer_with_debts_the_first_lacked_replies_to_those(self):
+        tid = self.live("s-app", self.app)
+        a, b = self.taken(tid), self.taken(tid, "and this")
+        self.host("stopped", [], to=[a])
+        self.post({"thread": tid})
+        rid = store.read_json(chat.chat_dir() / chat.INTERRUPT_FILE, None)["asked"][0]["id"]
+        run_wb("chat", "interrupt", rid, "stopped", "--to", a, "--to", b)
+        self.assertEqual([r["re"] for r in self.said(tid)], [[a], [b]])         # a once, b now
+
+    def test_by_project_the_conversation_holding_the_callers_message_is_stopped_not_the_newest(self):
+        # its second review: a row in the user's own conversation there made it the newest, and
+        # the commander's Stop aborted the user's turn while its own ran on
+        mine = self.live("s-1", self.app)
+        chat.agent_add("emacs-os-commander")
+        m = chat.send("refactor it", "emacs-os-commander", thread=mine, role="agent")
+        chat.ack(m["id"], "key-1", "now", mine)
+        users = self.live("s-2", self.app)
+        with mock.patch.object(store, "now", lambda: time.time() + 5):
+            chat.send("done", "claude", thread=users)                           # the user's is newer
+        self.assertEqual(chat.interrupt_target(self.app, name="emacs-os-commander",
+                                               rec=chat.agent_tokens()["emacs-os-commander"])["thread"], mine)
+        self.assertEqual(chat.interrupt_target(self.app)["thread"], users)      # the user's own: the newest
 
     def test_an_idle_conversation_answers_that_nothing_was_running_and_nothing_is_replied(self):
         tid = self.live("s-app", self.app)
@@ -185,7 +223,7 @@ class Interrupt(Served):
         self.assertEqual([r["re"] for r in self.said(tid)], [[mid]])
         self.assertEqual([r["verdict"] for r in store.read_jsonl_tail(chat.chat_dir() / chat.INTERRUPTS, 1 << 16)],
                          ["stopped"])
-        self.assertIn("no interrupt asked now", fails("chat", "interrupt", rid[0], "stopped"))  # it left the file
+        self.assertIn("no interrupt asked now", fails("chat", "interrupt", "0123456789abcdef", "stopped"))
         self.assertIn("stopped|idle", fails("chat", "interrupt", rid[0], "maybe"))
 
     def test_wb_chat_interrupt_stops_the_named_conversation_and_says_so_never_its_own(self):

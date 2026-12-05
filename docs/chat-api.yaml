@@ -908,7 +908,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/NotFound"
+          $ref: "#/components/responses/NoThread"
   /api/v1/ask:
     post:
       operationId: ask
@@ -1346,6 +1346,14 @@ components:
             $ref: "#/components/schemas/Error"
     NotFound:
       description: no such path, message, upload, file, screenshot, take, open task, listener or conversation; for an agent, also one not in its view (not_found)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NoThread:
+      description: >-
+        no such conversation, no live one in that project, or nothing listens (no_thread); a
+        Workbench without the route answers not_found
       content:
         application/json:
           schema:

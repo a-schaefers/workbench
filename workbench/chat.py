@@ -4332,7 +4332,7 @@ def named_repo_or_none(path) -> str | None:
 # turn end), so those messages get INTERRUPTED and none stays owed; `idle` when nothing stopped.
 # Its review (2026-12-05): one request file lost a request a second one overwrote, and an id set wb
 # fixed at request time answered messages the hosts kept for the next turn and missed ones they dropped.
-INTERRUPT_FILE = "interrupt.json"     # {requests: [{id, ts, thread, session, by}]}, the live ones
+INTERRUPT_FILE = "interrupt.json"     # {requests: [{id, ts, thread, session, pid, by}], asked: [{id, ts, thread}]}
 INTERRUPTS = "interrupts.jsonl"       # the hosts' answers: {id, verdict, ts, thread?, to?}
 INTERRUPT_FOR = 30                    # seconds: a request older than this, no host acts on
 INTERRUPT_WAIT = 5.0                  # seconds the asker waits for the host's answer
@@ -4388,26 +4388,40 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
     live = [t for t in threads() if t.get("live") and _where(t) == want
             and not (agent and dispatched(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
     if live:
+        # the one whose turn has the caller's message, before the most recently active: a later row
+        # in the user's own conversation there made that one the newest, and the commander's Stop
+        # aborted the user's turn while its own ran on (its second review)
+        who = name if agent else "user"
+        holds = [t for t in live if any((inbound_at(i) or {}).get("from") == who for i, _ in taken_in(t["thread"]))]
         idx = _offsets()
-        return {"thread": max(live, key=lambda x: _active_at(x, idx))["thread"], "session": None}
+        return {"thread": max(holds or live, key=lambda x: _active_at(x, idx))["thread"], "session": None}
     if lst and lst.get("session") and named_repo_or_none(lst.get("cwd")) == want:
         return {"thread": None, "session": lst["session"]}
     raise RouteRefused(404, f"no conversation in {want} runs now", "no_thread")
 
 
 def _requests(edit=None) -> list[dict]:
-    """The live interrupt requests (INTERRUPT_FILE), under INTERRUPT_FOR old; ``edit`` (a function
-    of that list returning the new one) rewrites the file under its lock."""
+    """The live interrupt requests (INTERRUPT_FILE `requests`), under INTERRUPT_FOR old; ``edit`` (a
+    function of that list returning the new one) rewrites them under its lock. A request taken out
+    stays in `asked` until INTERRUPT_FOR: no host acts on it, but its host's late answer still lands
+    (its second review: a turn that ended past the asker's wait had its debts dropped, and wb
+    refused the answer that would have replied to them)."""
     path = chat_dir() / INTERRUPT_FILE
     with store.locked(chat_dir() / "interrupt.lock"):
         got = store.read_json(path, None)
         now = store.now()
-        reqs = [r for r in (got.get("requests") if isinstance(got, dict) else None) or []
-                if isinstance(r, dict) and isinstance(r.get("id"), str) and now - float(r.get("ts") or 0) <= INTERRUPT_FOR]
+        fresh = lambda key: [r for r in (got.get(key) if isinstance(got, dict) else None) or []  # noqa: E731
+                             if isinstance(r, dict) and isinstance(r.get("id"), str)
+                             and now - float(r.get("ts") or 0) <= INTERRUPT_FOR]
+        reqs, asked = fresh("requests"), fresh("asked")
         if edit is not None:
-            reqs = edit(reqs)[-INTERRUPT_KEEP:]
-            store.write_json(path, {"requests": reqs})
-        return reqs
+            new = edit(reqs)[-INTERRUPT_KEEP:]
+            kept = {r["id"] for r in new}
+            asked = [*asked, *({"id": r["id"], "ts": r["ts"], "thread": r.get("thread")}
+                               for r in reqs if r["id"] not in kept)][-4 * INTERRUPT_KEEP:]
+            store.write_json(path, {"requests": new, "asked": asked})
+            reqs = new
+        return reqs + [{**r, "asked": True} for r in asked]
 
 
 def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict:
@@ -4422,8 +4436,13 @@ def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict
         from . import headless
         return {"stopped": headless.kill(tid, why="interrupted", said=INTERRUPTED), "answered": True, "thread": tid}
     rid = secrets.token_hex(8)
-    req = {"id": rid, "ts": store.now(), "thread": tid, "session": None if tid else session, "by": str(by)[:80]}
-    _requests(lambda reqs: [*reqs, req])
+    # the process that hosts it: an older one that once registered the thread, or stood it by,
+    # never acts (its second review: a resumed conversation's first process stopped its own turn)
+    lst = listener() or {}
+    pid = (t or {}).get("pid") if tid else (lst.get("pid") if lst.get("tool") == "opencode" else lst.get("parent"))
+    req = {"id": rid, "ts": store.now(), "thread": tid, "session": None if tid else session,
+           "pid": pid if isinstance(pid, int) else None, "by": str(by)[:80]}
+    _requests(lambda reqs: [*[r for r in reqs if not r.get("asked")], req])
     deadline = time.monotonic() + max(0.0, INTERRUPT_WAIT if wait is None else wait)
     try:
         while True:
@@ -4432,7 +4451,7 @@ def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict
                 break
             time.sleep(0.05)
     finally:
-        _requests(lambda reqs: [r for r in reqs if r["id"] != rid])
+        _requests(lambda reqs: [r for r in reqs if r["id"] != rid and not r.get("asked")])
     return {"stopped": bool(got) and got.get("verdict") == "stopped", "answered": bool(got), "thread": tid}
 
 
@@ -4448,18 +4467,19 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
     row of Claude's answered since their delivery get INTERRUPTED, an `auto` reply naming them
     (`re`) as the turn that had them (`turn_by`, their receipt's `by`), and that turn's end for
     them, so none stays owed and a wait on one ends with that reply. ValueError for a malformed id
-    or verdict, or an id that is no live request."""
+    or verdict, or an id no request had in the last INTERRUPT_FOR. A second answer to one id records
+    nothing more, but its ``to`` ids no reply names yet still get one (each host's answer carries
+    them, so a refused first one lost none)."""
     if not (isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{16}", rid)) or verdict not in INTERRUPT_VERDICTS:
         raise ValueError(f"an answer is <id> {'|'.join(INTERRUPT_VERDICTS)}")
     req = next((r for r in _requests() if r["id"] == rid), None)
     if req is None:
         raise ValueError(f"{rid} is no interrupt asked now")
-    if had := interrupt_answer(rid):
-        return had
     to = [i for i in dict.fromkeys(to or ()) if isinstance(i, str) and 0 < len(i) <= 64][:200]
     tid = thread or req.get("thread")
-    row = store.append_jsonl(chat_dir() / INTERRUPTS, {"id": rid, "verdict": verdict, "ts": store.now(),
-                                                      **({"thread": tid} if tid else {}), **({"to": to} if to else {})})
+    row = interrupt_answer(rid) or store.append_jsonl(
+        chat_dir() / INTERRUPTS, {"id": rid, "verdict": verdict, "ts": store.now(),
+                                  **({"thread": tid} if tid else {}), **({"to": to} if to else {})})
     if verdict != "stopped" or not to:
         return row
     got = newest_receipts()
