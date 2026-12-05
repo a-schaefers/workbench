@@ -196,5 +196,27 @@ class McpSetDriver(Base):
             self.assertNotIn("refused", r["content"][0]["text"], token)
 
 
+class DocsSayIt(Base):
+    """The docs count the MCP server's tools right (the driver's second review, 2026-12-05:
+    ARCHITECTURE.md's MCP section still gave an agent three tools and a user five, with no
+    set_driver)."""
+    ROOT = Path(__file__).resolve().parent.parent
+    server = McpSetDriver.server
+    WORDS = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven"}
+
+    def test_architectures_mcp_section_counts_each_tiers_tools_and_has_an_entry_for_each(self):
+        arch = (self.ROOT / "ARCHITECTURE.md").read_text()
+        start = arch.index("- **The MCP server** (#1138")
+        part = arch[start:arch.index("Local only, by design:", start)]
+        flat = " ".join(part.split())
+        seen = {}
+        for token in ("wba-x", "wbu-x"):
+            seen[token] = [t["name"] for t in self.server(Stub(self), token)("tools/list", {})["tools"]]
+        self.assertIn(f"An agent's token gets {self.WORDS[len(seen['wba-x'])]} tools, a user-tier token's "
+                      f"{self.WORDS[len(seen['wbu-x'])]}", flat)
+        for name in seen["wbu-x"]:
+            self.assertIn(f"- `{name} {{", part, name)
+
+
 if __name__ == "__main__":
     unittest.main()

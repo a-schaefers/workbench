@@ -82,6 +82,10 @@ def write_beat(doc) -> Path:
         # the effort a set model runs on from it, whatever name OpenCode gives the model
         if _num(st := row.get("set_ts")) and "model" in out:
             out["set_ts"] = st
+            # the set model OpenCode refused (the driver's second review, 2026-12-05): chat reports
+            # what the session runs instead, never the refused one
+            if isinstance(r := row.get("refused"), str) and r and len(r) <= 2 * MODEL_MAX and r.isprintable():
+                out["refused"] = r
         # a TUI on this server shows it now (#1696's window): its thread can take a message (#1702)
         if row.get("shown") is True:
             out["shown"] = True

@@ -393,6 +393,38 @@ class Interrupt(Served):
         self.assertEqual(self.post({"thread": tid}), (200, {"stopped": True, "answered": True, "thread": tid}))
         self.assertEqual([r["thread"] for r in seen], [tid])
 
+    def test_a_stop_by_project_takes_the_live_conversation_over_a_newer_one_no_tui_shows(self):
+        # its sixteenth review: the background session's newer row won, and the turn the user
+        # watched ran on while an idle session was asked to stop
+        live = self.live("s-app", self.app)
+        bg = chat.thread_register("opencode", "ses_bg", self.proc(), cwd=self.app)[0]
+        idx = chat._offsets()
+        by = {t["thread"]: t for t in chat.threads()}
+        self.assertGreater(chat._active_at(by[bg], idx), chat._active_at(by[live], idx))
+        self.assertEqual(chat.interrupt_target(repo=self.app)["thread"], live)
+
+    def test_a_message_waiting_for_a_session_no_tui_shows_never_draws_the_stop_from_the_live_turn(self):
+        # its seventeenth review: the user's message to the background session waited for a TUI
+        # (no receipt), counted as held, and the Stop went there while the live turn ran on;
+        # once that session's running turn took one, it is the one
+        live = self.live("s-app", self.app)
+        bg = chat.thread_register("opencode", "ses_bg", self.proc(), cwd=self.app)[0]
+        chat.send("and the tests?", "user", thread=bg)
+        self.assertEqual(chat.interrupt_target(repo=self.app)["thread"], live)
+        self.taken(bg, frm="user")
+        self.assertEqual(chat.interrupt_target(repo=self.app)["thread"], bg)
+
+    def test_an_agents_stop_by_project_never_reaches_a_session_its_sends_cant(self):
+        # its sixteenth review: `_stoppable` let an agent's {repo} stop the user's background
+        # OpenCode session, which route() never sends it to
+        bg = chat.thread_register("opencode", "ses_bg", self.proc(), cwd=self.app)[0]
+        chat.agent_add("hermes")
+        rec = chat.agent_tokens()["hermes"]
+        self.assertEqual(chat.interrupt_target(repo=self.app)["thread"], bg)        # the user's
+        with self.assertRaises(chat.RouteRefused) as got:
+            chat.interrupt_target(self.app, name="hermes", rec=rec)
+        self.assertEqual(got.exception.code, "no_thread")
+
     def test_a_headless_conversation_wb_runs_is_ended_by_wb_with_the_interrupted_reply(self):
         tid = self.live("s-app", self.app)
         with mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid), \

@@ -902,10 +902,10 @@ paths:
               properties:
                 repo:
                   type: string
-                  description: the project, an absolute path; its live conversation, the one holding the caller's message first, else the most recently active
+                  description: the project, an absolute path; its live conversation, the one holding the caller's message first, else the most recently active (for the user's token, then an OpenCode session no TUI shows, first when its running turn took the caller's message)
                 thread:
                   type: string
-                  description: a live conversation's id (claude:… or opencode:…)
+                  description: a conversation's id (claude:… or opencode:…), live or an OpenCode session whose server still runs
       responses:
         "200":
           description: >-
@@ -1012,7 +1012,8 @@ paths:
         <m> · effort: <e>, from the next turn (by <token name or you>)". A Workbench before this route
         answers 404 not_found to a user's token and 403 agent_forbidden to an agent's. 400 bad_effort ("<level> is no effort level here: …"),
         no_effort ("<model> has no effort levels"), bad_model (empty, not a string, over 200
-        characters, control characters; on OpenCode not provider/id).
+        characters, control characters; on OpenCode not provider/id); 400 "name the conversation by
+        repo or by thread, not both" for both (GET's too).
       requestBody:
         required: true
         content:
@@ -1727,7 +1728,7 @@ components:
             $ref: "#/components/schemas/Error"
     NoThread:
       description: >-
-        no such conversation, no live one in that project, or nothing listens (no_thread); a
+        no such conversation, none whose host can stop it in that project, or nothing listens (no_thread); a
         Workbench without the route answers not_found (an agent's token: 403 agent_forbidden)
       content:
         application/json:
@@ -1946,7 +1947,13 @@ components:
           description: seconds since the epoch the state began; null unknown
     DriverNow:
       type: object
-      description: what a conversation's next turn runs on; null fields are its host's own defaults, unknown here
+      description: >-
+        what a conversation's next turn runs on; null fields are its host's own defaults, unknown here.
+        A setting its host refused reads as the model and effort the host runs instead, once the host
+        says so. Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
+        its service) reads as its own default, null, until its host reports a turn (an effort set
+        meanwhile too). On OpenCode a model
+        picked in its /models since the setting stands and reads as refused likewise
       required: [tool, model, effort]
       properties:
         tool:
@@ -2063,6 +2070,10 @@ components:
             type: string
         driver:
           $ref: "#/components/schemas/Driver"
+        note:
+          type: string
+          enum: [driver]
+          description: with auto, a change of the driver's model or effort (POST /driver); it answers nobody, no push, never in a wait's replies
         opencode_session:
           type: string
           description: on a row an OpenCode session wrote, that session's id (never session or claude_*)
@@ -2071,7 +2082,7 @@ components:
           description: the orchestrator conversation a driver's row or notice came from (claude:<session id> or opencode:<root session id>), served only while two or more can take a message (2.6.3, #1702); on a message to the driver, the conversation it was sent to, always served (#1704)
         auto:
           type: boolean
-          description: a host's own post (a turn's answer it posted, a mirror, an error row), never a reply the driver wrote
+          description: a host's own post (a turn's answer it posted, a mirror, a driver note, an error row), never a reply the driver wrote
         kind:
           type: string
           enum: [error, permission, plan, question, elicitation]
