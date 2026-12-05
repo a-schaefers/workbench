@@ -9504,3 +9504,34 @@ test('controls: a compaction asked while idle is answered nothing with no contex
   await line()                                                        // a poll after the turn: the compaction it waited for
   expect(compactions).toEqual(['keep the plan', undefined])
 })
+
+// A turn that failed tells its senders (2026-12-05): the 5-hour limit left an agent's messages owed
+// for good, the turn's answer empty
+test('failed turns: one ended at the usage limit posts an error row to the agent whose message it held, its window and reset in the line; one refused with no turn running tells its debts at once', async ($, on) => {
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 1, window: 200_000, percent: 0 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 100, resetsAt: '2027-01-01T15:10:00Z' }] } }))
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, asked } = await interruptSession($, on)
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'hermes', role: 'agent', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await $.classic.StopFailure({ error: 'rate_limit', error_details: "You've hit your 5-hour limit" } as any)
+  await $.turn.complete({ ...endTurn('t1'), answer: '', reason: 'error' } as any)
+  await clock.advance(3000)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  expect(errors()).toEqual([['chat', 'reply', '--error', 'usage_limit',
+    "--text=You've hit your 5-hour limit (the five_hour limit, resets 2027-01-01T15:10:00Z)", '--retry', 'manual',
+    '--resets-at', String(Date.parse('2027-01-01T15:10:00Z') / 1000), '--to=m1', ...THREAD]])
+  expect(calls.filter(a => a.includes('--turn-answer'))).toEqual([])  // no answer posted besides
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Done.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a.includes('--turn-answer'))).toEqual([])  // settled: the next turn owes it nothing
+  // refused before any turn began: every debt told at once, in Claude Code's word
+  files['/wb/chat/messages.jsonl'] += JSON.stringify({ id: 'm2', ts: 1_800_000_080, from: 'hermes', role: 'agent', text: 'Again' }) + '\n'
+  await clock.advance(31_000)
+  await $.classic.StopFailure({ error: 'overloaded' } as any)
+  await clock.advance(10)
+  expect(errors().at(-1)).toEqual(['chat', 'reply', '--error', 'overloaded', "--text=Claude Code couldn't finish the turn (overloaded).",
+    '--retry', 'manual', '--to=m2', ...THREAD])
+})

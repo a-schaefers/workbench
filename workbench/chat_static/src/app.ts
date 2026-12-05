@@ -1357,6 +1357,14 @@
     const row = document.createElement('div')
     const b = document.createElement('div'); b.className = 'bubble'
     if (m.about) row.append(span('about-tag', aboutTag(m.about)))
+    // a turn that failed on its host (2026-12-05): said as an error, with when its limit resets
+    if (m.kind === 'error') {
+      row.classList.add('host-error')
+      const resets = m.resets_at ? clock(m.resets_at) : ''
+      row.append(span('error-tag', resets ? t('The turn failed ({code}); the limit resets at {time}.', { code: m.code || 'unknown', time: resets })
+        : m.retry === 'auto' ? t('The turn failed ({code}); it will run again by itself.', { code: m.code || 'unknown' })
+        : t('The turn failed ({code}): send it again.', { code: m.code || 'unknown' })))
+    }
     if (m.files && m.files.length) row.append(makeFiles(m.files))
     if (m.from === 'user' || m.role === 'agent') b.textContent = m.text
     else if (m.mirror) {  // a turn's answer from the terminal (#1706): quiet, never counted, read out or paced

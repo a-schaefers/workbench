@@ -72,6 +72,14 @@ FAKE_CLAUDE = textwrap.dedent(f"""\
     if os.environ.get("FAKE_CLAUDE_IN_USE") and "--session-id" in a:  # the session exists (E15)
         print(f"Error: Session ID {{sid}} is already in use.", file=sys.stderr)
         sys.exit(1)
+    if os.environ.get("FAKE_CLAUDE_LIMIT"):  # the 5-hour limit (2026-12-05): refused, its window's reset said
+        print(json.dumps({{"type": "rate_limit_event", "rate_limit_info": {{"status": "rejected",
+                          "resetsAt": int(os.environ["FAKE_CLAUDE_LIMIT"]), "rateLimitType": "five_hour"}}}}))
+        print(json.dumps({{"type": "assistant", "error": "rate_limit", "message": {{"id": "msg-limit", "content": [
+            {{"type": "text", "text": "You've hit your 5-hour limit"}}]}}}}))
+        print(json.dumps({{"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "session_id": sid,
+                          "result": "You've hit your 5-hour limit · resets 3:10pm", "usage": {{}}}}))
+        sys.exit(1)
     print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "num_turns": 3,
                       "session_id": sid, "total_cost_usd": 0.05, "result": "Done: added --json.",
                       "permission_denials": [{{"tool_name": "Edit", "tool_use_id": "t1", "tool_input": {{}}}}],
@@ -370,6 +378,22 @@ class Headless(FakeDrivers):
         self.assertEqual(said["done"], True)
         self.assertIn("Workbench couldn't run the turn: claude (Claude Code) isn't on this PATH", said["replies"][-1]["text"])
         self.assertFalse(headless.doctor_lines()[0][0])
+
+    def test_a_turn_refused_at_the_usage_limit_answers_the_agent_with_an_error_row_its_wait_ends_on(self):
+        # 2026-12-05: Claude Code's 5-hour limit left four of an agent's messages owed for good
+        tok = chat.agent_add("hermes", dispatch="claude")
+        os.environ["FAKE_CLAUDE_LIMIT"] = "1800003000"
+        self.addCleanup(os.environ.pop, "FAKE_CLAUDE_LIMIT", None)
+        code, got = self.send({"text": "go", "repo": self.app}, tok)
+        tid, mid = got["thread"], got["message"]["id"]
+        turn = self.settled(tid)[0]
+        self.assertEqual((turn["outcome"], turn["error"], turn["resets_at"]), ("error", "usage_limit", 1800003000.0))
+        said = chat.wait_state(mid, "hermes")
+        row = said["replies"][-1]
+        self.assertEqual((said["done"], row["kind"], row["code"], row["retry"], row["resets_at"], row["re"]),
+                         (True, "error", "usage_limit", "manual", 1800003000.0, [mid]))
+        self.assertEqual(row["text"], "Workbench couldn't run the turn: You've hit your 5-hour limit · resets 3:10pm.")
+        self.assertEqual(chat.owed_list(tid), [])                                  # settled: the agent sends it again
 
 
 def said(*argv) -> tuple[str, str, int]:

@@ -498,10 +498,35 @@ def _claude_outcome(code: int, out: str, err: str) -> dict:
     if code == 0 and not result.get("is_error"):
         row["outcome"] = "ran"
     else:
-        row["why"] = str(result.get("subtype") or f"exit {code}")
+        # an API error's own line (the 5-hour limit's) over the result's `subtype`, which says
+        # `success` for it (2026-12-05: "couldn't run the turn: success")
+        said = result.get("result") if result.get("is_error") and isinstance(result.get("result"), str) else ""
+        row["why"] = " ".join(said.split())[:200] or str(result.get("subtype") or f"exit {code}")
+        row.update(_claude_error(_events(out)))
     if isinstance(result.get("result"), str):
         row["text"] = result["result"]
     return row
+
+
+def _claude_error(evs) -> dict:
+    """A failed claude -p turn's error, as its error row says it (chat.failed_reply, 2026-12-05):
+    `error`, the word Claude Code classified it with (an assistant event's `error`, StopFailure's
+    words), `usage_limit` with `resets_at` when a rate-limit event says the window refused it."""
+    evs = evs if isinstance(evs, list) else [evs]
+    out: dict = {}
+    for e in evs:
+        if not isinstance(e, dict):
+            continue
+        if e.get("type") == "assistant" and isinstance(e.get("error"), str) and chat.ERROR_CODE_RE.fullmatch(e["error"]):
+            out.setdefault("error", e["error"])
+        info = e.get("rate_limit_info") if e.get("type") == "rate_limit_event" else None
+        if isinstance(info, dict) and info.get("status") == "rejected":
+            out["error"] = "usage_limit"
+            if isinstance(info.get("resetsAt"), (int, float)) and not isinstance(info.get("resetsAt"), bool):
+                out["resets_at"] = float(info["resetsAt"])
+    if out.get("error") == "rate_limit" and "resets_at" in out:
+        out["error"] = "usage_limit"
+    return out
 
 
 def _events(out: str):
@@ -589,7 +614,46 @@ def _opencode_outcome(code: int, out: str, err: str) -> dict:
             said.append(ev["text"])
     if said:
         row["text"] = "\n".join(said)
+    if row.get("outcome") != "ran":
+        for line in out.splitlines():
+            try:
+                raw = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(raw, dict) and raw.get("type") == "error":
+                row["error"] = opencode_error(raw.get("error"))
     return row
+
+
+QUOTA_WORDS = ("quota", "insufficient", "exceeded your", "usage limit", "credits")
+
+
+def opencode_error(err) -> str:
+    """OpenCode's error (`{name, data: {message, statusCode?}}`, or the message alone) in the
+    words of Claude Code's StopFailure, as its error row says it (2026-12-05; the OpenCode
+    plugin's `errorCode` the same): a 429 `rate_limit`, `usage_limit` when it says a quota ran out;
+    529 or overloaded `overloaded`; another 5xx `server_error`; 401, 403 or ProviderAuthError
+    `authentication_failed`; 402 `billing_error`; MessageOutputLengthError `max_output_tokens`;
+    else `unknown`."""
+    e = err if isinstance(err, dict) else {"message": str(err or "")}
+    data = e.get("data") if isinstance(e.get("data"), dict) else {}
+    name = str(e.get("name") or "")
+    status = next((v for v in (data.get("statusCode"), e.get("statusCode"), e.get("status"))
+                   if isinstance(v, int) and not isinstance(v, bool)), 0)
+    text = f"{data.get('message') or ''} {e.get('message') or ''}".lower()
+    if name == "ProviderAuthError" or status in (401, 403):
+        return "authentication_failed"
+    if name == "MessageOutputLengthError":
+        return "max_output_tokens"
+    if status == 402:
+        return "billing_error"
+    if status == 429:
+        return "usage_limit" if any(w in text for w in QUOTA_WORDS) else "rate_limit"
+    if status == 529 or "overloaded" in text:
+        return "overloaded"
+    if 500 <= status < 600:
+        return "server_error"
+    return "usage_limit" if any(w in text for w in QUOTA_WORDS) else "unknown"
 
 
 # OpenCode's background service (#1748's PR 4, 2026-12-03). `opencode run --standalone` ran each
@@ -1238,7 +1302,7 @@ def _owed(tid: str, msgs: list[dict], since: float) -> list[str]:
     # a turn's mirrored answer (#1706), an ask's row (#1710), a host's note (a driver change's, posted
     # mid-turn, 2026-12-05: it read as the turn's answer, and the turn's own was dropped): nothing
     rows = [r for r in chat.thread_rows(tid, 1000) if r.get("from") == "claude" and not r.get("mirror")
-            and not r.get("ask") and not r.get("note") and r.get("ts", 0) >= since]
+            and not r.get("ask") and not r.get("note") and not chat.retried(r) and r.get("ts", 0) >= since]
     out = []
     for m in msgs:
         user = m.get("from") == "user"
@@ -1335,8 +1399,12 @@ def _end(t: dict, end: dict) -> None:
         store.append_jsonl(d / "turns.jsonl", row)
     msgs = [m for m in (chat.inbound_at(i) for i in end.get("answers") or []) if isinstance(m, dict)]
     if end.get("said") and (owed := _owed(tid, msgs, row["ts"])):
-        chat.reply(chat.turn_answer(end["said"]), to=owed, auto=True, thread=tid, turn_by=t["session"],
-                   driver={"tool": t["driver"]})
+        if row.get("outcome") == "ran":
+            chat.reply(chat.turn_answer(end["said"]), to=owed, auto=True, thread=tid, turn_by=t["session"],
+                       driver={"tool": t["driver"]})
+        else:  # a turn that failed is an error row (2026-12-05): its sender's client stops waiting
+            chat.failed_reply(end["said"], owed, row.get("error") or "unknown", "manual", row.get("resets_at"),
+                              thread=tid, turn_by=t["session"], driver={"tool": t["driver"]})
     ids = end.get("ended") or []
     if ids and not any(r.get("by") == t["session"] and set(ids) <= set(r.get("ids") or [])
                        and float(r.get("ended") or 0) >= row["end"] for r in chat._turns()):

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS,
   SOURCE, WEB_NOTE,
-  WorkbenchChat, chat, chatPrompt, chatTui, compactAsks, inboxId, replyTool, type Run,
+  WorkbenchChat, chat, chatPrompt, chatTui, compactAsks, errorCode, inboxId, replyTool, type Run,
 } from '../chat.ts'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -1647,4 +1647,40 @@ test('a mode asked of the session switches its agent, and a server that can\'t i
   await flush()
   expect(switched).toEqual([{ sessionID: 'ses_root', agent: 'plan' }])
   expect(controls().at(-1)).toBe('dddddddddddddd02 switched')
+})
+
+// A turn that failed tells its senders (2026-12-05): the usage limit left an agent's messages owed
+// for good, the turn's answer empty
+test('a failed execution posts an error row in Claude Code\'s words to each sender it held, and no turn answer after', async () => {
+  const u = '1800000000000-aaaaaa', a = '1800000000001-bbbbbb'
+  const w = world({ 'open.json': waiting(message(u, 'hi'), { id: a, ts: 1_800_000_001, from: 'hermes', role: 'agent', text: 'sum' }) })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  await w.lane.event({ id: 's', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
+  await w.lane.poll()
+  for (const id of [u, a]) await w.lane.event({ id: `d${id}`, type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(id) } })
+  await w.lane.event({ id: 'x', type: 'session.execution.failed', data: { sessionID: 'ses_root',
+    error: { name: 'APIError', data: { message: 'You exceeded your current quota,\n  check your plan', statusCode: 429 } } } })
+  const posts = w.said().filter(s => s.startsWith('chat reply'))
+  expect(posts).toEqual([
+    `chat reply --error usage_limit --text=You exceeded your current quota, check your plan --retry manual --to=${u}`,
+    `chat reply --error usage_limit --text=You exceeded your current quota, check your plan --retry manual --to=${a}`])
+  expect(w.lane.owed.size).toBe(0)
+  await w.lane.event({ id: 's2', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
+  await w.lane.event({ id: 't', type: 'session.text.ended', data: { sessionID: 'ses_root', assistantMessageID: 'm', text: 'Done.' } })
+  await w.lane.event({ id: 'x2', type: 'session.execution.succeeded', data: { sessionID: 'ses_root' } })
+  expect(w.said().filter(s => s.startsWith('chat reply')).length).toBe(2)   // settled: nothing more
+})
+
+test('OpenCode\'s errors read in Claude Code\'s words', () => {
+  expect([
+    errorCode({ name: 'APIError', data: { message: 'slow down', statusCode: 429 } }).code,
+    errorCode({ name: 'APIError', data: { message: 'Overloaded', statusCode: 529 } }).code,
+    errorCode({ name: 'APIError', data: { message: 'bad gateway', statusCode: 502 } }).code,
+    errorCode({ name: 'ProviderAuthError', data: { providerID: 'p', message: 'no key' } }).code,
+    errorCode({ name: 'APIError', data: { statusCode: 402 } }).code,
+    errorCode({ name: 'MessageOutputLengthError', data: {} }).code,
+    errorCode('who knows').code,
+  ]).toEqual(['rate_limit', 'overloaded', 'server_error', 'authentication_failed', 'billing_error', 'max_output_tokens', 'unknown'])
+  expect(errorCode({ name: 'APIError', data: { statusCode: 500 } }).text).toBe("OpenCode couldn't finish the turn (server_error).")
 })

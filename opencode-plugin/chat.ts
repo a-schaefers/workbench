@@ -1023,7 +1023,8 @@ export class ChatLane {
   // is answered idle by stopCall (`{interrupted: false}`); a stop INTERRUPT_END_MS old ended unheard,
   // and goes at the next end with no answer: its requests are long gone at wb.
   // ``at``: when OpenCode published the interrupted end (its event's `created`)
-  async ended(sid: string, done = false, interrupted = false, at?: number) {
+  // ``failure``: the error a failed execution ended on (session.execution.failed), its debts told
+  async ended(sid: string, done = false, interrupted = false, at?: number, failure?: unknown) {
     if (sid && at !== undefined) when(this.endedAt, sid, at) // before any await (review round 9)
     if (sid) this.executing.delete(sid)
     const wasBusy = sid === this.listening && this.busy
@@ -1052,6 +1053,7 @@ export class ChatLane {
       await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
       await this.wakeParked(sid)
     }
+    if (failure !== undefined && !stop) await this.failed(sid, failure, debts, t)
     if (t) await this.answered(sid, t, done, debts)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
@@ -1074,6 +1076,27 @@ export class ChatLane {
     when(this.endedAt, sid, this.deps.now())
     await this.sessions.prompt({ sessionID: sid, id: inbox, text: f.text, metadata: { source: SOURCE, chat: f.id }, delivery: 'steer' })
       .catch(() => undefined) // delivered meanwhile, or gone: nothing parked to wake
+  }
+
+  // A turn that failed tells its senders (2026-12-05; the mod's failedAtTurnEnd): the debts it held
+  // that its text doesn't answer get an error row each sender, `wb chat reply --error CODE --text
+  // LINE --retry manual --to ID…` (OpenCode has given up its own retries by then), CODE OpenCode's
+  // error in Claude Code's words (errorCode). Told, they leave ``debts``: no turn answer follows
+  async failed(sid: string, failure: unknown, debts: Set<string>, t?: Turn) {
+    if (t && t.parts.join('').trim()) return // it said something: that is its answer
+    const due = new Map<string, string[]>()
+    for (const id of debts) {
+      const o = this.owed.get(id)
+      if (!o || o.answer) continue
+      due.set(o.sender, [...due.get(o.sender) ?? [], id])
+    }
+    if (!due.size) return
+    const { code, text } = errorCode(failure)
+    for (const ids of due.values()) {
+      const { ok } = await this.deps.run(['chat', 'reply', '--error', code, `--text=${text}`, '--retry', 'manual',
+        ...ids.map(id => `--to=${id}`)], { session: sid })
+      if (ok) for (const id of ids) { this.owed.delete(id); debts.delete(id) }
+    }
   }
 
   // ``only``: the debts the turn's end found (ended's), never one delivered since
@@ -1171,7 +1194,7 @@ export class ChatLane {
       case 'session.execution.succeeded': this.driverTried.delete(sid); return this.ended(sid, true, false, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.execution.failed':
         this.driverRefused(sid, String((d.error as Row | undefined)?.message ?? ''))
-        return this.ended(sid, false, false, typeof ev.created === 'number' ? ev.created : undefined)
+        return this.ended(sid, false, false, typeof ev.created === 'number' ? ev.created : undefined, d.error ?? {})
       case 'session.execution.interrupted': return this.ended(sid, false, true, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
@@ -1286,6 +1309,30 @@ export function whenShownHere(sid: string, ms?: number): Promise<boolean> {
 export function shownHere(sid: string): boolean {
   const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
   return s ? s.lane.shownAt.has(sid) : true
+}
+
+// OpenCode's error (`{name, data: {message, statusCode?}}`, a message, or a string) in the words of
+// Claude Code's StopFailure, as an error row says it (2026-12-05; wb's headless.opencode_error the
+// same): 429 rate_limit, usage_limit when it says a quota ran out; 529 or overloaded; other 5xx
+// server_error; 401, 403, ProviderAuthError authentication_failed; 402 billing_error;
+// MessageOutputLengthError max_output_tokens; else unknown. `text`: its message, one line, 500 at most
+const QUOTA_WORDS = ['quota', 'insufficient', 'exceeded your', 'usage limit', 'credits']
+export function errorCode(err: unknown): { code: string; text: string } {
+  const e = (err && typeof err === 'object' ? err : { message: String(err ?? '') }) as Row
+  const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Row
+  const name = String(e.name ?? '')
+  const status = [data.statusCode, e.statusCode, e.status].find(v => Number.isInteger(v)) as number | undefined ?? 0
+  const message = String(data.message ?? e.message ?? '').replace(/\s+/g, ' ').trim()
+  const low = message.toLowerCase()
+  const quota = QUOTA_WORDS.some(w => low.includes(w))
+  const code = name === 'ProviderAuthError' || status === 401 || status === 403 ? 'authentication_failed'
+    : name === 'MessageOutputLengthError' ? 'max_output_tokens'
+    : status === 402 ? 'billing_error'
+    : status === 429 ? (quota ? 'usage_limit' : 'rate_limit')
+    : status === 529 || low.includes('overloaded') ? 'overloaded'
+    : status >= 500 && status < 600 ? 'server_error'
+    : quota ? 'usage_limit' : 'unknown'
+  return { code, text: (message || `OpenCode couldn't finish the turn (${code}).`).slice(0, 500) }
 }
 
 // Instructions a client gave a compaction (POST /api/compact), by session, for upkeep.ts's

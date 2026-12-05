@@ -129,6 +129,9 @@ export type ChatMsg = {
   /** a turn's final answer the host mirrored from the terminal (`wb chat mirror`, #1706): drawn
    * folded, never pushed, never what a wait gets; `turn` that turn's id, `auto` set too */
   mirror?: boolean; turn?: string; auto?: boolean
+  /** a turn that failed on its host (`wb chat reply --error`, 2026-12-05): `kind: "error"`, `code` the
+   * host's word for it, `retry` manual (settled) or auto (the host runs it again), `resets_at` epoch s */
+  kind?: string; code?: string; retry?: 'manual' | 'auto'; resets_at?: number
 }
 /** chat/listener.json: the session listening (the mod's `listen`, or an OpenCode server's claim,
  * chat.hold: `tool: "opencode"`, `driver: "opencode"`); `{}` for none */

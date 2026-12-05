@@ -1537,6 +1537,46 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
     return send(text, "claude", re=ids, to=whose, **extra)
 
 
+# A turn that failed tells its senders (2026-12-05). Claude Code hit its 5-hour limit with four of an
+# agent's messages in hand: the terminal said "You've hit your 5-hour limit", no reply was posted,
+# and every client (the web app, the Emacs commander, ask-workbench, an agent's wait) waited for
+# good, the mod leaving a debt owed while the turn's answer was empty. Now the host posts an error
+# row to each sender, as a turn's answer is addressed (`re`, `to`, the thread): `kind: "error"`,
+# `code` the host's own word for it (Claude Code's StopFailure `error`, `usage_limit` for a
+# `rate_limit` with a window full; OpenCode's error mapped to the same words), `text` its own line,
+# `resets_at` when known, `retry`: `manual` settles the message (answered: send it again), `auto`
+# (the host runs it again by itself) ends the sender's wait and keeps it owed, its real answer a
+# second reply. An `auto` post of the host's, it answers by `re` alone, never as a turn's answer.
+ERROR_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+ERROR_TEXT_MAX = 500           # characters of the host's line
+ERROR_RETRIES = ("manual", "auto")
+
+
+def failed_reply(text: str, to: list[str], code: str, retry: str = "manual", resets_at=None, **extra) -> dict:
+    """A host's error row (`wb chat reply --error CODE --text LINE --to ID…`) for the messages
+    ``to`` its failed turn held: one line of ``text`` (ERROR_TEXT_MAX, never a stack's lines),
+    ``code`` as the host gave it, ``retry`` (ERROR_RETRIES), ``resets_at`` epoch seconds. ValueError
+    for no message named or a field of another shape."""
+    ids = [i for i in to or [] if i != "user"]
+    if not ids:
+        raise ValueError("an error row answers the messages it names: --to <id>…")
+    if not (isinstance(code, str) and ERROR_CODE_RE.fullmatch(code)):
+        raise ValueError("an error's code is a word of lowercase letters, digits and _ (the host's own)")
+    if retry not in ERROR_RETRIES:
+        raise ValueError(f"--retry is {' or '.join(ERROR_RETRIES)}")
+    if resets_at is not None and not (isinstance(resets_at, (int, float)) and not isinstance(resets_at, bool)
+                                      and 0 < resets_at < 1e11):
+        raise ValueError("--resets-at is epoch seconds")
+    line = " ".join(str(text or "").split())[:ERROR_TEXT_MAX] or f"the turn failed: {code}"
+    return reply(line, ids, auto=True, kind="error", code=code, retry=retry,
+                 **({"resets_at": float(resets_at)} if resets_at is not None else {}), **extra)
+
+
+def retried(r: dict) -> bool:
+    """Whether Claude's row ``r`` is an error row whose host runs the message again by itself
+    (`retry: auto`): it ends a wait but settles nothing."""
+    return r.get("kind") == "error" and r.get("retry") == "auto"
+
 
 def waiting_on_user() -> bool:
     """Whether Claude is paused on the user: a dialog the terminal shows that the phone was told
@@ -1579,6 +1619,10 @@ def wait_state(after: str, caller: str) -> dict | None:
     # reply that says this message waits for a terminal (`handed`: wb attach --stop's, #1771)
     # answers it nothing: its wait goes on to that terminal's turn, never done by the stop's end
     mine = [r for r in replies if after not in (r.get("handed") or ())]
+    if any(r.get("kind") == "error" and after in (r.get("re") or ()) for r in mine):
+        # its turn failed on the host (2026-12-05): nothing more comes of that turn, so the wait ends
+        # on the error row, retried by the host itself or not
+        return {"replies": replies, "done": True}
     turns = _turns()
     done = turn_done((mine or rows[at:at + 1])[-1], turns)
     if done and mine and _inbound(rows[at]) and dispatched(thread_record(rows[at].get("thread"))):
@@ -3249,7 +3293,7 @@ def owed(ids, session: str) -> list[str]:
             continue
         sender = "user" if m.get("from") == "user" else str(m.get("from"))
         since = given.get(i, m.get("ts", 0))
-        if not any(r.get("from") == "claude" and r.get("ts", 0) >= since and (
+        if not any(r.get("from") == "claude" and r.get("ts", 0) >= since and not retried(r) and (
                 i in (r.get("re") or [])
                 or (not r.get("auto") and r.get("opencode_session") == session
                     and sender in (r.get("to") or ["user"])))
@@ -3298,7 +3342,7 @@ def answers(r: dict, m: dict, since: float, threads=()) -> bool:
     at or after it, naming it (`re`), or, not a host's own post (`auto`), written in one of
     ``threads`` (the conversations that had it) to its sender (`to`; none: the user's). As
     `owed` and the mod's `owedAtTurnEnd` judge it, by conversation instead of process."""
-    if r.get("from") != "claude" or r.get("ts", 0) < since:
+    if r.get("from") != "claude" or r.get("ts", 0) < since or retried(r):
         return False
     if m.get("id") in (r.get("re") or []):
         return True

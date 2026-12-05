@@ -616,6 +616,8 @@ A long poll for the driver's replies after the message `after` (a message's or a
     or, for the user's token, `to` names `"user"` or is absent.
   - `done`: a turn has ended since the newest reply returned (one of the session that wrote it:
     its `turn_by`), or, with none, since `after` (for a message to the driver: the turn that took it).
+    An error row answering `after` (`kind: "error"`: its turn failed on the host) makes it `done` at
+    once: stop waiting, and send it again unless its `retry` is `auto`.
     A reply whose `handed` names `after` (`wb attach --stop`'s: that message now waits for a
     terminal, or for the driver's next turn) is returned but never counted: the wait goes on to
     that turn's answer.
@@ -1261,6 +1263,16 @@ A **message** (`messages`, `replies`, `message`):
   (that session's id, for the plugin's check that a turn still owes the user an answer), never
   `session` or `claude_*`. A notice from OpenCode says `OpenCode is waiting for you in the
   terminal.` and carries `driver: {tool: "opencode"}`.
+- `kind?: "error"` (2026-12-05): the turn that held the message failed on its host (a usage or rate
+  limit, an outage, a refused key), and nothing more comes of it. Addressed as the turn's answer
+  would be (`re`, `to`, `thread`), `auto: true`, with `code` (the host's own word: Claude Code's
+  `rate_limit`, `usage_limit` (a rate-limit window full), `overloaded`, `server_error`,
+  `authentication_failed`, `billing_error`, `invalid_request`, `model_not_found`,
+  `max_output_tokens`, `unknown`, …; OpenCode's errors are read into the same words), `text` (the
+  host's one line, at most 500 characters), `resets_at?` (epoch seconds when the limit resets) and
+  `retry`: `manual` (the message is settled: send it again, after `resets_at` if given) or `auto`
+  (the host runs it again by itself: its real answer follows as a second reply). Show it as an
+  error and stop waiting; `GET /api/usage`'s `limits` warn before one comes.
 - `thread?` (workbench 2.6.3): the orchestrator conversation a driver's row, a notice or a receipt
   (`received.thread`) came from: `claude:<session id>` (a Claude Code process's conversation, its
   first session's id) or `opencode:<root session id>`. Served only while two or more conversations
@@ -1329,4 +1341,6 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   and `POST /api/driver`, the stream's `event: driver` and `effort` on a `driver` (2026-12-05);
   `POST /api/compact`, `GET /api/usage`, `GET /api/activity`, `GET` and `POST /api/mode`, the
   stream's `event: usage` and `event: activity`, and `POST /api/active {away}` (2026-12-05: an older
-  Workbench answers `404 not_found`, or an agent's token `403 agent_forbidden`).
+  Workbench answers `404 not_found`, or an agent's token `403 agent_forbidden`); error rows, `kind:
+  "error"` with `code`, `retry` and `resets_at` (2026-12-05: an older Workbench posts nothing for a
+  failed turn, and its waits run to their timeout).

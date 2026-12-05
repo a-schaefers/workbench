@@ -2066,6 +2066,24 @@ components:
         thread:
           type: string
           description: the orchestrator conversation a driver's row or notice came from (claude:<session id> or opencode:<root session id>), served only while two or more can take a message (2.6.3, #1702); on a message to the driver, the conversation it was sent to, always served (#1704)
+        auto:
+          type: boolean
+          description: a host's own post (a turn's answer it posted, a mirror, an error row), never a reply the driver wrote
+        kind:
+          type: string
+          enum: [error]
+          description: "error: the turn that held the message failed on its host, nothing more comes of it (2026-12-05); a wait on it is done"
+        code:
+          type: string
+          description: on an error row, the host's own word for the failure (Claude Code's StopFailure words; usage_limit for a full rate-limit window; OpenCode's errors read into the same words)
+          examples: [usage_limit, rate_limit, overloaded, server_error, authentication_failed, billing_error, unknown]
+        retry:
+          type: string
+          enum: [manual, auto]
+          description: "on an error row: manual, the message is settled (send it again); auto, the host runs it again by itself and its real answer follows"
+        resets_at:
+          type: number
+          description: on an error row, epoch seconds when the limit resets, when known
       additionalProperties: true
     SettingRow:
       type: object

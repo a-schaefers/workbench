@@ -2078,6 +2078,7 @@ const mem = {
   controlSeen: new Set<string>(), // chat/control.json requests this load acted on: each once
   compactDue: null as { instructions: string } | null, // a compaction asked for mid-turn: run once the turn is over
   compacting: false, // that compaction under way
+  turnFailure: null as { error: string; details: string } | null, // the main loop's turn failed on the host (StopFailure): its error rows at its end
   turnModel: { turn: '', model: '' }, // the model the engine named on that turn's first step: a later one naming another is its fallback (driverStep)
   stepAt: 0, // when that turn's latest main-loop step began, else its start (ms; 0 unknown: a reload, none unseen): a message given after it never reached the model (owedStopped)
   interruptSeen: new Set<string>(), // wb chat interrupt requests this load acted on: each once
@@ -3700,7 +3701,9 @@ async function claudeReplies($: any): Promise<Row[]> {
 function settledBy(replied: Row[], id: string, o: Owed): boolean {
   const mine = (m: any) => !m.auto && (!mem.claudePid || !Number(m.claude_pid ?? 0) || Number(m.claude_pid) === mem.claudePid)
   const toWhom = (m: any) => (Array.isArray(m.to) && m.to.length ? m.to : ['user']).includes(o.agent || 'user')
-  return replied.some(m => Number(m.ts ?? 0) * 1000 >= o.at && ((mine(m) && toWhom(m)) || (Array.isArray(m.re) && m.re.includes(id))))
+  // an error row its host runs again by itself (`retry: auto`, 2026-12-05) ends a wait, settles nothing
+  const retried = (m: any) => m.kind === 'error' && m.retry === 'auto'
+  return replied.some(m => Number(m.ts ?? 0) * 1000 >= o.at && !retried(m) && ((mine(m) && toWhom(m)) || (Array.isArray(m.re) && m.re.includes(id))))
 }
 // `owedIds`: the debts as the turn ended, taken before any await (turn.complete): a message the
 // listener gave meanwhile, the turn already over (not busy), is the next turn's, and read live
@@ -3727,6 +3730,49 @@ async function owedAtTurnEnd($: any, answer: string, owedIds: string[]) {
     const { ok, out, aborted } = await runWb($, ['chat', 'reply', '--turn-answer', `--text=${text}`, ...ids.map(id => `--to=${id}`), ...threadArgs()], 15_000)
     if (ok) for (const id of ids) mem.chatOwed.delete(id)
     else if (!aborted) warnOnce($, 'chat-owed', `the turn's answer didn't reach the web chat (${brief(out)}); trying again when the next turn ends`)
+  }
+}
+
+// A turn that failed tells its senders (2026-12-05). The 5-hour limit ended four turns that held an
+// agent's messages: the terminal said "You've hit your 5-hour limit", owedAtTurnEnd found no answer
+// and left each debt owed, and every client waited for good. Now a failed turn (StopFailure's
+// `error` and `error_details`, or a turn.complete with `reason: "error"`) posts an error row to each
+// sender of the debts it held with no answer: `wb chat reply --error CODE --text LINE --to ID…`,
+// `retry: manual` (Claude Code doesn't run the message again by itself), settling them. The code is
+// Claude Code's own word, `usage_limit` for a `rate_limit` while a window of $.session.usage() is
+// full (its kind and reset in the line, `--resets-at`). A failure with no turn running (one refused
+// before it began) tells every debt at once.
+async function failedCode($: any, f: { error: string; details: string }): Promise<{ code: string; text: string; resetsAt: number | null }> {
+  const code = /^[a-z][a-z0-9_]{0,39}$/.test(f.error) ? f.error : 'unknown'
+  const text = f.details.replace(/\s+/g, ' ').trim().slice(0, 500) || `Claude Code couldn't finish the turn (${code}).`
+  if (code !== 'rate_limit') return { code, text, resetsAt: null }
+  const limits = (await $.session.usage().catch(() => undefined))?.rateLimits
+  const full = (Array.isArray(limits) ? limits : []).find((r: any) => r && Number(r.percentUsed) >= 100)
+  if (!full) return { code, text, resetsAt: null }
+  const at = full.resetsAt ? Date.parse(full.resetsAt) : NaN
+  const said = text.includes(full.kind) ? text : `${text} (the ${full.kind} limit${Number.isFinite(at) ? `, resets ${full.resetsAt}` : ''})`
+  return { code: 'usage_limit', text: said.slice(0, 500), resetsAt: Number.isFinite(at) ? Math.round(at / 1000) : null }
+}
+// the failed turn's debts (`ids`) that no reply settled and no answer covers, by sender: an error row each
+async function failedAtTurnEnd($: any, f: { error: string; details: string }, ids: string[], all = false) {
+  if (!ids.length) return
+  const replied = await claudeReplies($)
+  const due = new Map<string, string[]>()
+  for (const id of ids) {
+    const o = mem.chatOwed.get(id)
+    if (!o) continue
+    if (settledBy(replied, id, o)) { mem.chatOwed.delete(id); continue }
+    if (o.answer) continue // an earlier turn's answer whose post failed: owedAtTurnEnd posts it
+    if (o.grace > 0 && !all) { o.grace--; continue } // queued behind: its own turn tells it
+    due.set(o.agent, [...due.get(o.agent) ?? [], id])
+  }
+  if (!due.size) return
+  const { code, text, resetsAt } = await failedCode($, f)
+  for (const ids of due.values()) {
+    const { ok, out, aborted } = await runWb($, ['chat', 'reply', '--error', code, `--text=${text}`, '--retry', 'manual',
+      ...(resetsAt ? ['--resets-at', String(resetsAt)] : []), ...ids.map(id => `--to=${id}`), ...threadArgs()], 15_000)
+    if (ok) for (const id of ids) mem.chatOwed.delete(id)
+    else if (!aborted) warnOnce($, 'chat-failed', `the failed turn's error didn't reach the web chat (${brief(out)})`)
   }
 }
 
@@ -4911,6 +4957,17 @@ export const register: Register = (on, options) => {
     void reportHost($)
     return next(e)
   })
+  // a turn that failed on the host (2026-12-05): kept for its end's error rows; with no turn
+  // running (refused before it began), every debt is told now
+  on('classic.StopFailure', async ($, e, next) => {
+    const f = e as any
+    if (!f.agent_id) {
+      const failure = { error: String(f.error ?? 'unknown'), details: String(f.error_details ?? '') }
+      if (mem.busy) mem.turnFailure = failure
+      else void failedAtTurnEnd($, failure, [...mem.chatOwed.keys()], true).catch(() => {})
+    }
+    return next(e)
+  })
   on('classic.UserPromptSubmit', async ($, e, next) => { noteMode($, e as any); return next(e) })
   on('classic.Stop', async ($, e, next) => { noteMode($, e as any); return next(e) })
 
@@ -5071,7 +5128,13 @@ export const register: Register = (on, options) => {
       // record takes its start size at once, before a next turn's start replaces it, and the end
       // waits on the post alone, as it did, not on the record's stat
       const unseen = stopped ? unseenAtStop(owedIds) : new Set<string>() // before the record below takes its ids
-      const owed = stopped ? turnEndStopped($, stop!, owedIds, unseen).catch(() => {}) : owedAtTurnEnd($, String(e.answer ?? ''), owedIds).catch(() => {})
+      // failed on the host (StopFailure, or an end by error): its senders get an error row, not silence
+      const failure = mem.turnFailure ?? ((e as any).reason === 'error' ? { error: 'unknown', details: '' } : null)
+      mem.turnFailure = null
+      const answer = String(e.answer ?? '')
+      const owed = stopped ? turnEndStopped($, stop!, owedIds, unseen).catch(() => {})
+        : failure && !answer.trim() ? failedAtTurnEnd($, failure, owedIds).catch(() => {})
+        : owedAtTurnEnd($, answer, owedIds).catch(() => {})
       if (stop && !stopped) void owed.then(async () => { for (const rid of stop.rids) await answerInterrupt($, rid, 'idle') })
       void chatTurnEnd($, owed, e)
       await owed

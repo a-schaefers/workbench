@@ -10389,6 +10389,16 @@ def cmd_chat(a):
                 Path(a.message).read_text() if a.message and a.message != "-" else sys.stdin.read()).strip()
         if not text:
             die("the reply is empty")
+        if a.error is not None:  # the hosts': a turn that failed (2026-12-05)
+            try:
+                chat.failed_reply(text, a.to or [], a.error, a.retry or "manual", a.resets_at, **_chat_writer(),
+                                  **({"thread": a.thread} if a.thread else {}))
+            except ValueError as e:
+                die(f"wb chat reply --error: {e}")
+            print(f"error sent to the web chat: {' '.join(a.to or [])}")
+            return
+        if a.retry or a.resets_at is not None:
+            die("wb chat reply: --retry and --resets-at go with --error")
         # the mod's: a turn's own answer for a web message it didn't reply to, cut (#1352)
         auto = {"auto": True} if a.turn_answer else {}
         if auto:
@@ -14102,6 +14112,12 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--mode", help=argparse.SUPPRESS)
     s.add_argument("--modes", help=argparse.SUPPRESS)
     s.add_argument("--why", help=argparse.SUPPRESS)  # control: the host's reason for a refusal
+    # reply: a turn that failed on the host (2026-12-05): an error row to each sender
+    s.add_argument("--error", metavar="CODE", help="reply: the hosts': the turn failed, CODE the host's own word for "
+                   "it (rate_limit, usage_limit, overloaded, …): an error row to each --to")
+    s.add_argument("--resets-at", type=float, metavar="EPOCH_S", help="reply --error: when the limit resets")
+    s.add_argument("--retry", choices=chat.ERROR_RETRIES, help="reply --error: manual (default: the message is "
+                   "settled) or auto (the host runs it again: still owed)")
     # thread: no person at it; ask: the mod's hook in a Claude Code live in tmux (#1710)
     s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--standby", action="store_true", help=argparse.SUPPRESS)  # thread: workbench mode off
