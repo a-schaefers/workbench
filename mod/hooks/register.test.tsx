@@ -8733,6 +8733,25 @@ test('a message given while a turn\'s end reads the chat stays owed to the next 
   await debtDuringTurnEnd($, on, false)
 })
 
+test('wb chat interrupt: a Stop pressed before the running turn began is answered idle, unless that turn\'s stop is already under way', async ($, on) => {
+  // the seventh review, 2026-12-05: t1 ended on its own as Stop was pressed, a wake started t2
+  // before the request was read, and the still-fresh request aborted t2
+  const { clock, aborted, requests, answers, aborts } = await interruptSession($, on, 'hold')
+  await $.turn.start({ text: '', turnId: 't1' })
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Done.' })
+  await clock.advance(5000)
+  await $.turn.start({ text: '[workbench] fix-it is ready for review', turnId: 't2' })
+  await requests({ id: 'i1', thread: T1, age: 2 })                    // pressed 2 s before t2 began
+  expect(aborted).toEqual([])
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'idle', ...THREAD]])
+  await clock.advance(1000)
+  await requests({ id: 'i2', thread: T1 }, { id: 'i3', thread: T1, age: 4 })  // one for t2, then an older one: it joins
+  expect(aborted).toEqual(['t2'])
+  await aborts('t2')
+  await clock.advance(3000)
+  expect(answers().slice(1).map(a => a.slice(2, 4))).toEqual([['i2', 'stopped'], ['i3', 'stopped']])
+})
+
 test('wb chat interrupt: a module reloaded mid-turn takes the turn\'s id from its next main-loop step', async ($, on) => {
   const { clock, aborted, request, answers, aborts } = await interruptSession($, on)
   const step = async (turnId: string, agentId?: string) => {

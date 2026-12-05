@@ -1240,3 +1240,30 @@ test('the user\'s own Escape on the turn before, its end still queued, never tak
   expect(w.said().some(s => s.includes('B half'))).toBe(false)
   expect(w.lane.stops.size).toBe(0)
 })
+
+test('a Stop pressed as the turn ended on its own never stops the next turn, begun after it: it answers idle, or joins a stop on its way (review round 7)', async () => {
+  // the still-fresh request was read after the next execution (a parked inbox item) began, and
+  // session.interrupt stopped a turn begun after Stop was pressed (2026-12-05)
+  const id = '1800000000000-abc123'
+  const w = await busyTurn(id, 'All done.')
+  const host = hostStop(w)
+  const pressed = rq(w, 'rrrrrrrrrrrrrrr1', { session: 'ses_root' })       // Stop pressed as A ends on its own
+  await ev(w, 'xa', 'execution.succeeded')
+  w.tick(1_000)
+  await w.lane.event({ id: 'sb', type: 'session.execution.started', created: w.now(), data: { sessionID: 'ses_root' } }) // B begins
+  stopReqs(w, pressed)
+  await w.lane.poll()
+  await flush()
+  expect(host.calls).toEqual([])
+  expect(answersOf(w)).toEqual(['chat interrupt rrrrrrrrrrrrrrr1 idle --thread opencode:ses_root @ses_root'])
+  // a Stop pressed after B began stops it; one made before B, read while B's stop is on its way, joins it
+  stopReqs(w, rq(w, 'rrrrrrrrrrrrrrr2', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  expect(host.calls.length).toBe(1)
+  stopReqs(w, rq(w, 'rrrrrrrrrrrrrrr3', { session: 'ses_root' }, 2_000))
+  await w.lane.poll()
+  await flush()
+  expect(host.calls.length).toBe(1)
+  expect(w.lane.stops.get('ses_root')?.map(s => s.rids)).toEqual([['rrrrrrrrrrrrrrr2', 'rrrrrrrrrrrrrrr3']])
+})

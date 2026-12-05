@@ -9111,7 +9111,7 @@ client; the server needs no browser.
   kept by send and ack, rebuilt once when missing (`_open_rebuild`). Everything that asks what is
   open reads it, never the files' tails (#329). An older wb's `asks` and `answered` there are
   dropped at the next write; its ask and settings files are left unread (#1350).
-- `interrupt.json`: `{requests: [{id, ts, thread, session, by}]}`, the live interrupt requests under
+- `interrupt.json`: `{requests: [{id, ts, thread, session, pid, by}], asked: [{id, ts, thread, session, pid}]}`, the live interrupt requests under
   `interrupt.lock` (at most 20, none past 30 s; each moved to `asked: [{id, ts, thread, session, pid}]`
   once answered or its wait ends, where a late answer still lands until 120 s; `chat.interrupt`,
   *Interrupting a turn*); `pid` the target's host process; `interrupts.jsonl`: the hosts' answers, `{id, verdict:
@@ -10828,7 +10828,10 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
     fixed at request time answered one of those, and missed messages delivered after the request
     (its review).
   - A turn that finished on its own as Stop came posts its real answer as usual, and the request is
-    answered `idle`.
+    answered `idle`. A request made before the running turn began (its `ts` before the turn's start:
+    the mod's `turn.start`, the plugin's started event's `created`) is answered `idle` too, unless a
+    stop of that turn is under way, which it joins: one read late stopped the next turn, a wake or
+    a queued message (the seventh review).
 - **Headless.** A headless conversation wb runs (`chat.dispatched`) has no host to ask: its turn is
   ended by `headless.kill(tid, why="interrupted", said=chat.INTERRUPTED)`, the stop `wb attach
   --stop` uses, with that reply in place of `STOP_REPLY`.
@@ -12373,7 +12376,7 @@ posting the partial answer; idle answers at once; every request read, a stale, r
 thread's or another process's (`pid`) skipped, and a stood-by thread's; a second request joins the
 stop; a refused abort, or a turn that finished as Stop came, answers `idle`; `turn.step` keeps the
 turn after a reload; a debt holding an earlier turn's answer kept owed, one a reply to its sender settled left out of `--to`, one given to the next turn while the end reads the chat left for that turn (both ends take the debts before any await); a dialog the stop closed
-settled without marking the user back; `SURFACES`, the four the kit mounts on: the empty pane, the Tasks tab's
+settled without marking the user back; a request older than the turn's start answered `idle`; `SURFACES`, the four the kit mounts on: the empty pane, the Tasks tab's
 review, stuck and failed rows, Stats, Settings, both consent dialogs on each, a wake after
 `session.attach` on desktop and vscode, the unanswered-dialog toast for a desktop surface that
 attaches after a surfaceless start, and `findWb`, #1200; the web app's key, #1707: each file tool and command
@@ -13491,7 +13494,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   interrupted end, `idle` only once `session.interrupt` finds nothing (a late end of the turn before
   never takes the next one's stop); a turn with no started event seen is stopped; another process's
   `pid` or a stood-by thread does nothing; a refused answer warns once; a debt holding an earlier
-  answer is posted, not in `--to`; a stop past a minute replaced; a delivery while the stop's answer is awaited waits for its own turn; a request after a stop was accepted asks `session.interrupt` again, a newer turn's stop queued behind the first; an interrupted end published before the stop was made (the user's own Escape, still queued) takes no stop; with no `session.interrupt` nothing
+  answer is posted, not in `--to`; a stop past a minute replaced; a delivery while the stop's answer is awaited waits for its own turn; a request after a stop was accepted asks `session.interrupt` again, a newer turn's stop queued behind the first; an interrupted end published before the stop was made (the user's own Escape, still queued) takes no stop; a request older than the newest execution's start answers `idle`, or joins a stop waiting for its end; with no `session.interrupt` nothing
   is answered; wb's side in `tests/test_chat_opencode.py`),
   `opencode-plugin/test/answers.test.ts` (#1708, *OpenCode's prompts answered from the web*: a card after
   2 s as its conversation, never an autoaccept's or an unregistered session's; the web's Allow once through

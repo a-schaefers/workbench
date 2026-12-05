@@ -277,6 +277,9 @@ export class ChatLane {
   // still on its way queues behind it, and each interrupted end takes the oldest
   readonly stops = new Map<string, Stop[]>()
   readonly warned = new Set<string>()
+  // each session's newest execution start (its started event's `created`): a request made before
+  // it was for an execution already over
+  readonly startedAt = new Map<string, number>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -624,6 +627,16 @@ export class ChatLane {
       const queue = this.stopQueue(root)
       const last = queue.at(-1)
       if (last && !last.accepted) { last.rids.push(id); continue } // joins it: never a second interrupt
+      // made before the session's newest execution began: Stop was pressed as the turn it meant
+      // ended on its own, and the next (a parked inbox item) was stopped, a turn begun after the
+      // Stop (review round 7, 2026-12-05). It joins a stop still on its way to its end, else it is
+      // idle; with no start seen (begun before the feed), the session is asked as ever
+      const began = this.startedAt.get(root)
+      if (began !== undefined && req.ts * 1000 < began) {
+        if (last) last.rids.push(id)
+        else await this.stopAnswer(root, [id], 'idle', thread)
+        continue
+      }
       // kept before the call: the end event may come before it resolves
       const stop: Stop = { rids: [id], thread, at: this.deps.now(), accepted: false }
       queue.push(stop)
@@ -739,7 +752,12 @@ export class ChatLane {
     return this.mirror && !!sid && ((sid === this.listening && this.mode) || this.threads.get(sid) === 'on')
   }
 
-  async started(sid: string) {
+  async started(sid: string, at?: number) {
+    if (sid && at !== undefined) {
+      this.startedAt.delete(sid)
+      this.startedAt.set(sid, at)
+      if (this.startedAt.size > 500) this.startedAt.delete(this.startedAt.keys().next().value!)
+    }
     if (!this.ours(sid) && !this.mirrored(sid)) return
     const t = this.turn(sid) // its ids stay: a message delivered to an idle session comes first
     t.size = this.deps.size(this.path('messages.jsonl'))
@@ -893,7 +911,7 @@ export class ChatLane {
     const d = ev.data ?? {}
     const sid = String(d.sessionID ?? '')
     switch (ev.type) {
-      case 'session.execution.started': return this.started(sid)
+      case 'session.execution.started': return this.started(sid, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.execution.succeeded': return this.ended(sid, true)
       case 'session.execution.failed': return this.ended(sid)
       case 'session.execution.interrupted': return this.ended(sid, false, true, typeof ev.created === 'number' ? ev.created : undefined)

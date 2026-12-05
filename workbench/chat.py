@@ -4333,7 +4333,7 @@ def named_repo_or_none(path) -> str | None:
 # turn end), so those messages get INTERRUPTED and none stays owed; `idle` when nothing stopped.
 # Its review (2026-12-05): one request file lost a request a second one overwrote, and an id set wb
 # fixed at request time answered messages the hosts kept for the next turn and missed ones they dropped.
-INTERRUPT_FILE = "interrupt.json"     # {requests: [{id, ts, thread, session, pid, by}], asked: [{id, ts, thread}]}
+INTERRUPT_FILE = "interrupt.json"     # {requests: [{id, ts, thread, session, pid, by}], asked: [{id, ts, thread, session, pid}]}
 INTERRUPTS = "interrupts.jsonl"       # the hosts' answers: {id, verdict, ts, thread?, to?}
 INTERRUPT_FOR = 30                    # seconds: a request older than this, no host acts on
 # seconds a host's answer to a request still lands: past the OpenCode plugin's stop window (60 s), as

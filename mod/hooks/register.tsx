@@ -2064,6 +2064,7 @@ const mem = {
   started: false, // the ears and timers run
   busy: false, // Claude's main loop is mid-turn: a wake would queue and arrive stale
   turnId: '', // that turn's id (turn.start, or turn.step for a module reloaded mid-turn): `wb chat interrupt` stops it
+  turnStartedAt: 0, // and when it started (ms; 0 unknown, after a reload): an older Stop never stops it (stopForInterrupt)
   interruptSeen: new Set<string>(), // wb chat interrupt requests this load acted on: each once
   stop: null as Stop | null, // the stop of that turn in progress, and the requests waiting on it (readInterrupt)
   queued: [] as string[], // turns for Claude that a command asked for
@@ -3688,7 +3689,7 @@ async function owedAtTurnEnd($: any, answer: string, owedIds: string[]) {
 }
 
 // wb chat interrupt (2026-12-05): the web chat's Stop. wb owns the requests, chat/interrupt.json
-// (`{requests: [{id, ts, thread, session, by}, …]}`, oldest first, several live at once: every
+// (`{requests: [{id, ts, thread, session, pid, by}, …]}`, oldest first, several live at once: every
 // entry is read), and each host carries them out natively: here `$.turn.abort` on the main loop's
 // running turn, never keys pressed into a terminal. The file is under chat/, which `wb events`
 // watches, so its line wakes the poll that reads it at once. Each id acted on once, only while
@@ -3723,7 +3724,7 @@ async function readInterrupt($: any) {
       : typeof req.session === 'string' && !!req.session && req.session === key
     if (!target) continue
     mem.interruptSeen.add(id) // no await since the check: another poll's read can't take it too
-    void stopForInterrupt($, id)
+    void stopForInterrupt($, id, Number(req.ts))
   }
 }
 async function answerInterrupt($: any, id: string, verdict: 'stopped' | 'idle', to: string[] = []) {
@@ -3734,10 +3735,15 @@ async function answerInterrupt($: any, id: string, verdict: 'stopped' | 'idle', 
 // abort could never clear the first's (wb chat interrupt's review, 2026-12-05). The stop is set
 // before the abort, with no await between the check and it: the turn's end can come before the
 // abort resolves, and two requests read at once must find one stop.
-async function stopForInterrupt($: any, id: string) {
+// A Stop pressed before this turn began is for the turn before it, which ended on its own: read
+// after a wake or a queued message had started the next, it aborted that turn, its notice lost or
+// its message told "Interrupted" (wb chat interrupt's seventh review, 2026-12-05). `ts`, wb's
+// seconds; it joins a stop already under way all the same.
+async function stopForInterrupt($: any, id: string, ts: number) {
   const turnId = mem.turnId
   if (!turnId) return answerInterrupt($, id, 'idle')
   if (mem.stop?.turn === turnId) { mem.stop.rids.push(id); return }
+  if (ts * 1000 < mem.turnStartedAt) return answerInterrupt($, id, 'idle')
   const old = mem.stop // a stop of a turn that ended unheard: its requests get their answer
   const stop: Stop = { turn: turnId, rids: [id] }
   mem.stop = stop
@@ -4709,16 +4715,22 @@ export const register: Register = (on, options) => {
     if (!e.agentId) {
       mem.busy = true
       mem.turnId = e.turnId // what `wb chat interrupt` aborts (readInterrupt)
+      mem.turnStartedAt = Infinity // until the clock answers: a Stop read meanwhile came before it
       mem.submitted = false
       chatTurnStart($)
       void poll($) // the chat page shows "working" now
+      const at = await $.clock.now()
+      if (mem.turnId === e.turnId) mem.turnStartedAt = at
     }
     return next(e)
   })
   // A module reloaded mid-turn heard no turn.start: the turn's next step names it, so a
   // `wb chat interrupt` can still stop it (2026-12-05). The step itself passes untouched.
   on('turn.step', async function* ($, e, next) {
-    if (!e.agentId && !mem.turnId) mem.turnId = e.turnId
+    if (!e.agentId && !mem.turnId) {
+      mem.turnId = e.turnId
+      mem.turnStartedAt = 0 // its start unheard: any fresh Stop may stop it
+    }
     return yield* next(e)
   })
   on('turn.complete', async ($, e, next) => {
