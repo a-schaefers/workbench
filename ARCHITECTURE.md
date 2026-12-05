@@ -10787,8 +10787,9 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
   caller's message (taken, or still waiting for its turn: `_waits_from`) comes first, then the most recently active: a later row in the user's own
   conversation there had the commander's Stop abort the user's turn (its second review). A conversation counts when its host can stop it (`_stoppable`: live, or its host running here,
   an OpenCode session whose turn runs on with no TUI showing it, the fifteenth review), for the user's
-  token only and after every live one (an agent's gets what its sends reach; an idle background
-  session's newer row won the Stop: the sixteenth review). Nothing there is 404 `no_thread`, never the bare
+  token only and after every live one unless its running turn took the caller's message (an agent's
+  gets what its sends reach; an idle background session's newer row, or a message still waiting for
+  a TUI there, won the Stop: the sixteenth and seventeenth reviews). Nothing there is 404 `no_thread`, never the bare
   `not_found`, which a client reads as a Workbench with no interrupt (as it reads an older one's `403
   agent_forbidden` to an agent's token: the route outside its allow-list there).
 - **Kept.** `chat.interrupt` adds `{id, ts, thread, session, pid, by}` to `chat/interrupt.json`'s
@@ -10807,7 +10808,8 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
   nothing. With no thread named, `session` must be its listener key.
   - The mod stops the running main-loop turn with its host's `$.turn.abort({turnId})`, the id kept
     from `turn.start` (and `turn.step` after a reload mid-turn).
-  - The OpenCode plugin calls `session.interrupt({sessionID, resume: false})` for a matched request
+  - The OpenCode plugin reads the requests whatever the chat's state, as the mod does (with the chat
+    off one sat unread: the seventeenth review), and calls `session.interrupt({sessionID, resume: false})` for a matched request
     unless a stop of that session still waits to be accepted (then it joins that stop), so a parked
     web message is not run in the stopped turn; once the stop's answers are written, or after a Stop
     OpenCode refused or rejected (its settlement window drops the pending wake: the thirteenth

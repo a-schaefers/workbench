@@ -4441,9 +4441,12 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
         # handed into a turn already running counts too (`into`: its third review)
         # and one still waiting for its turn (no receipt yet: a headless driver's batch, a tmux host
         # booting, a host's next poll): the user's newer row picked theirs (its ninth review)
+        # A background session (no TUI shows it) holds one only when its running turn took it: a
+        # message waiting for it waits for a TUI, and it won over the live conversation running a
+        # turn (the seventeenth review)
         holds = [t for t in live if any((inbound_at(i) or {}).get("from") == who
                                         for i, _ in taken_in(t["thread"], ("now", "into")))
-                 or _waits_from(t["thread"], who)]
+                 or t.get("live") and _waits_from(t["thread"], who)]
         idx = _offsets()
         pool = holds or [t for t in live if t.get("live")] or live
         return {"thread": max(pool, key=lambda x: _active_at(x, idx))["thread"], "session": None}
