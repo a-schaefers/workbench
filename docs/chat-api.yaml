@@ -880,7 +880,7 @@ paths:
               properties:
                 repo:
                   type: string
-                  description: the project, an absolute path; its live conversation, the one holding the caller's message first, else the most recently active (for the user's token, then an OpenCode session no TUI shows)
+                  description: the project, an absolute path; its live conversation, the one holding the caller's message first, else the most recently active (for the user's token, then an OpenCode session no TUI shows, first when its running turn took the caller's message)
                 thread:
                   type: string
                   description: a conversation's id (claude:… or opencode:…), live or an OpenCode session whose server still runs

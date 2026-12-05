@@ -839,7 +839,15 @@ export class ChatLane {
     // feed while the next turn began and the Stop stopped that one, and took its stop: wb was told
     // `stopped` with the earlier turn's debts, and the stopped turn's end posted its partial answer
     // (review round 6, 2026-12-05). An event without `created` (none OpenCode sends) takes it as ever
-    const stop = interrupted && queue[0] && (at === undefined || at >= queue[0].at) ? queue.shift() : undefined
+    let stop = interrupted && queue[0] && (at === undefined || at >= queue[0].at) ? queue.shift() : undefined
+    // an accepted stop for a newer execution is made only after the older one ended, so every
+    // accepted stop at or before this end is this execution's or one whose end was lost (a feed
+    // reconnect): they end here together, else the lost one took this Stop's end and this Stop
+    // went unanswered, to take a later turn's (review round 19, 2026-12-05)
+    while (stop && at !== undefined && queue[0]?.accepted && queue[0].at <= at) {
+      const more = queue.shift()!
+      stop = { ...stop, rids: [...stop.rids, ...more.rids] }
+    }
     if (!queue.length) this.stops.delete(sid)
     // the receipts begun before this end land first on every end, a stopped one's or not: a reply
     // posted before its message's receipt read as still owed for hours (review round 18, 2026-12-05)
