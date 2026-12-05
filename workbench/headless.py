@@ -817,18 +817,33 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
     since = _service_hold(sid) if exists else int(time.time() * 1000)
     if since is None:
         return {"why": f"the user's own turn in OpenCode still ran after {TURN_HOURS} h"}
+    setting = chat.driver_setting({"thread": tid})
+    # the model the session runs on now: the last turn's on the service, as a session keeps its own
+    ran = next((r.get("model") for r in reversed(turns(tid)) if r.get("host") == "service" and r.get("model")), "")
+    applied: dict = {}
     if exists:
         _svc("session.update", {"permissions": rules}, sessionID=sid)
+        if model and (setting.get("model") or setting.get("effort")) and model != ran:
+            # the conversation's setting (chat.driver_set, 2026-12-05) on a session made before it:
+            # session.create's model went to its first turn alone, and every later one ran on that
+            # while its row said the setting (its review); switched as the plugin switches one
+            with contextlib.suppress(ServiceError):
+                _svc("session.switchModel", {"model": _model_ref(model)}, sessionID=sid)
+                ran = model
+        if ran:
+            applied = {"model": ran, **({"set_ts": setting["ts"]} if ran == model and setting else {})}
     else:
         _svc("session.create", {"id": sid, "agent": schedule.FIRE_AGENT,
                                 **({"model": _model_ref(model)} if model else {}),
                                 "location": {"directory": repo}, "title": t.get("title") or "",
                                 "metadata": {"wb_thread": tid}, "permissions": rules})
+        if model:
+            applied = {"model": model, **({"set_ts": setting["ts"]} if setting else {})}
     _mark(tid, since_ms=since)
     _svc("session.prompt", {"text": text, "metadata": {"wb": True}}, sessionID=sid)
     asks = _ServiceAsks(t, sid)
     try:
-        return _service_wait(tid, sid, since, asks)
+        return {**_service_wait(tid, sid, since, asks), **applied}
     except BaseException:
         with contextlib.suppress(ServiceError, ValueError, OSError):
             _svc("session.interrupt", sessionID=sid)
@@ -1171,7 +1186,7 @@ def service_outcome(sid: str, since: int, final: bool = False) -> dict | None:
 def _service_row(t: dict, text: str, resumed: bool, model: str) -> dict:
     """turn()'s fields for a turn on the service: `host`, the model, and _service_turn's, or the
     service's refusal as `why`."""
-    row: dict = {"host": "service", **({"model": model} if model else {})}
+    row: dict = {"host": "service"}  # its model only once on the session (_service_turn's)
     try:
         row.update(_service_turn(t, text, resumed, model))
     except ServiceError as e:
@@ -1220,8 +1235,10 @@ def _service_settle(t: dict, cur: dict) -> dict | None:
 def _owed(tid: str, msgs: list[dict], since: float) -> list[str]:
     """Which of ``msgs`` no row of the driver's in thread ``tid`` since ``since`` answered: by
     `re`, or (the user's) one to the user that answers none in particular."""
+    # a turn's mirrored answer (#1706), an ask's row (#1710), a host's note (a driver change's, posted
+    # mid-turn, 2026-12-05: it read as the turn's answer, and the turn's own was dropped): nothing
     rows = [r for r in chat.thread_rows(tid, 1000) if r.get("from") == "claude" and not r.get("mirror")
-            and not r.get("ask") and r.get("ts", 0) >= since]  # a turn's mirrored answer (#1706), an ask's row (#1710): nothing
+            and not r.get("ask") and not r.get("note") and r.get("ts", 0) >= since]
     out = []
     for m in msgs:
         user = m.get("from") == "user"
@@ -1241,6 +1258,8 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     row: dict = {"ts": began, "ids": ids, "driver": driver, "outcome": "error"}
     resumed = any(r.get("session") == session for r in turns(tid))
     flags, set_env, model = driver_args(t, opencode_model() if driver == "opencode" else "")
+    if (st := chat.driver_setting({"thread": tid}).get("ts")) and not (driver == "opencode" and on_service(t)):
+        row["set_ts"] = st  # the setting this turn runs with (chat._ran_since); a service turn's once applied
     if driver == "claude":
         if "--model" in flags:
             row["model"] = flags[flags.index("--model") + 1]

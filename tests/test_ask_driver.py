@@ -23,9 +23,11 @@ EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 class Stub:
     """GET and POST /api/driver (and /api/v1/driver) on a free port. ``mode`` "old" answers as a
-    Workbench without the route (404 not_found), "old-agent" as its agent allow-list does (403);
-    the thread "gone" is 404 no_thread, an effort not in EFFORTS 400 bad_effort. ``seen``: each
-    request as (method, path, query, body)."""
+    Workbench without the route does, word for word: an agent's token (wba-) 403 agent_forbidden
+    naming the path as /api/ (chat.Handler._versioned rewrites /api/v1/ first, then _gate refuses:
+    a stub that named /api/v1/driver hid the MCP server saying "the token was refused", the review,
+    2026-12-05), any other token 404 not_found; the thread "gone" is 404 no_thread, an effort not
+    in EFFORTS 400 bad_effort. ``seen``: each request as (method, path, query, body)."""
 
     def __init__(self, test: unittest.TestCase, mode: str = ""):
         self.mode, self.seen = mode, []
@@ -49,10 +51,11 @@ class Stub:
                 stub.seen.append((method, url.path, query, body))
                 if url.path not in ("/api/driver", "/api/v1/driver"):
                     return self._answer(404, {"error": "not found", "code": "not_found"})
+                if stub.mode == "old" and (self.headers.get("Authorization") or "").startswith("Bearer wba-"):
+                    path = "/api/" + url.path[len("/api/v1/"):] if url.path.startswith("/api/v1/") else url.path
+                    return self._answer(403, {"error": f"agent tokens can't use {path}", "code": "agent_forbidden"})
                 if stub.mode == "old":
                     return self._answer(404, {"error": "not found", "code": "not_found"})
-                if stub.mode == "old-agent":
-                    return self._answer(403, {"error": f"agent tokens can't use {url.path}", "code": "agent_forbidden"})
                 where = (body or query).get("thread")
                 if where == "gone":
                     return self._answer(404, {"error": "no conversation gone of this token's", "code": "no_thread"})
@@ -84,15 +87,15 @@ class Stub:
         test.addCleanup(lambda: (self.srv.shutdown(), self.srv.server_close(), t.join(10)))
         self.url = f"http://localhost:{self.srv.server_address[1]}"
 
-    def env(self) -> dict:
-        return {"PATH": os.environ.get("PATH", ""), "WORKBENCH_URL": self.url, "WORKBENCH_TOKEN": "wba-x"}
+    def env(self, token: str = "wba-x") -> dict:
+        return {"PATH": os.environ.get("PATH", ""), "WORKBENCH_URL": self.url, "WORKBENCH_TOKEN": token}
 
 
 class AskDriver(Base):
     """ask_workbench.py --driver, --model, --effort."""
 
-    def ask(self, stub: Stub, *argv) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-I", str(ASK / "ask_workbench.py"), *argv], env=stub.env(),
+    def ask(self, stub: Stub, *argv, token="wba-x") -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(ASK / "ask_workbench.py"), *argv], env=stub.env(token),
                               capture_output=True, text=True, timeout=60)
 
     def test_ask_workbench_driver_shows_the_model_the_effort_and_the_choices_of_the_project_named(self):
@@ -130,11 +133,11 @@ class AskDriver(Base):
         p = self.ask(stub, "--driver", "--thread", "gone")
         self.assertEqual(p.returncode, 2)
         self.assertIn("no conversation gone", p.stderr)
-        for mode in ("old", "old-agent"):  # a 404, or an older allow-list's 403: an update, never a refused token
-            p = self.ask(Stub(self, mode), "--model", "MODEL-B")
-            self.assertEqual(p.returncode, 1, (mode, p.stderr))
-            self.assertIn("can't set the orchestrator's model and effort", p.stderr, mode)
-            self.assertIn("wb update", p.stderr, mode)
+        for token in ("wba-x", "wbu-x"):  # an older allow-list's 403, or a 404: an update, never a refused token
+            p = self.ask(Stub(self, "old"), "--model", "MODEL-B", token=token)
+            self.assertEqual(p.returncode, 1, (token, p.stderr))
+            self.assertIn("can't set the orchestrator's model and effort", p.stderr, token)
+            self.assertIn("wb update", p.stderr, token)
         for argv in (("--driver", "--model", "M"), ("fix it", "--effort", "low"), ("--model", "M", "--after", "m1"),
                      ("--driver", "--repo", "/a", "--thread", "t1")):
             p = self.ask(stub, *argv)
@@ -145,8 +148,8 @@ class AskDriver(Base):
 class McpSetDriver(Base):
     """The MCP server's set_driver."""
 
-    def server(self, stub: Stub):
-        proc = subprocess.Popen([sys.executable, "-I", str(ASK / "mcp_server.py")], env=stub.env(), text=True,
+    def server(self, stub: Stub, token="wba-x"):
+        proc = subprocess.Popen([sys.executable, "-I", str(ASK / "mcp_server.py")], env=stub.env(token), text=True,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (proc.kill(), proc.wait(), proc.stdout.close(), proc.stdin.close()))
         ids = iter(range(1, 1000))
@@ -185,10 +188,12 @@ class McpSetDriver(Base):
         r = rpc("tools/call", {"name": "set_driver", "arguments": {"model": 5}})
         self.assertIn("model is a string", r["content"][0]["text"])
         self.assertEqual(len(stub.seen), 1)                        # neither of those two sent anything
-        for mode in ("old", "old-agent"):
-            r = self.server(Stub(self, mode))("tools/call", {"name": "set_driver", "arguments": {"effort": "low"}})
-            self.assertTrue(r["isError"], mode)
-            self.assertIn("wb update", r["content"][0]["text"], mode)
+        for token in ("wba-x", "wbu-x"):  # its /api/v1/ call refused as /api/driver, or a 404: never "the token was refused"
+            r = self.server(Stub(self, "old"), token)("tools/call", {"name": "set_driver", "arguments": {"effort": "low"}})
+            self.assertTrue(r["isError"], token)
+            self.assertIn("can't set the orchestrator's model and effort", r["content"][0]["text"], token)
+            self.assertIn("wb update", r["content"][0]["text"], token)
+            self.assertNotIn("refused", r["content"][0]["text"], token)
 
 
 if __name__ == "__main__":

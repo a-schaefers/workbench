@@ -1548,7 +1548,10 @@ def addressed(row: dict, caller: str) -> bool:
     """Whether Claude's ``row`` is for ``caller`` ("user", or an agent's name). A turn's mirrored
     answer (`mirror`, #1706) is for no one: a record of the terminal, never a reply a wait gets,
     nor in an agent's view."""
-    return row.get("from") == "claude" and not row.get("mirror") and caller in (row.get("to") or ["user"])
+    # a host's note (`note`: a driver change's, 2026-12-05) answers nobody either: a wait that got it
+    # read it as the turn's reply
+    return row.get("from") == "claude" and not row.get("mirror") and not row.get("note") \
+        and caller in (row.get("to") or ["user"])
 
 
 def wait_state(after: str, caller: str) -> dict | None:
@@ -4612,38 +4615,86 @@ def driver_setting(target: dict, doc: dict | None = None) -> dict:
     row = doc["threads"].get(tid) if tid else doc["sessions"].get(key) if key else None
     if not row:
         return {}
+    was = row.get("was")
     return {"model": _text(row.get("model")), "effort": _text(row.get("effort")),
-            "ts": row.get("ts") if isinstance(row.get("ts"), (int, float)) else 0, "by": str(row.get("by") or "")}
+            "ts": row.get("ts") if isinstance(row.get("ts"), (int, float)) else 0, "by": str(row.get("by") or ""),
+            **({"was": _ran(was)} if isinstance(was, dict) else {})}
 
 
-def _ran(d: dict) -> dict:
-    return {k: d[k] for k in ("model", "effort") if _text(d.get(k))}
+def _ran(d: dict, set_ts=None) -> dict:
+    """``d``'s `{model?, effort?}`, and `set_ts` (the setting's `ts` the host ran it with) when one is a time."""
+    return {**{k: d[k] for k in ("model", "effort") if _text(d.get(k))},
+            **({"set_ts": set_ts} if isinstance(set_ts, (int, float)) and not isinstance(set_ts, bool) else {})}
+
+
+DRIVER_RAN = "driver-ran.json"  # {<thread>: {model, effort, set_ts?, ts}}: `wb chat thread --model/--effort`
+
+
+def driver_report(tid: str, model: str | None, effort: str | None, set_ts=None) -> dict:
+    """A host's report of what conversation ``tid`` ran on (`wb chat thread --model M --effort E
+    [--set-ts TS]`, 2026-12-05): kept in DRIVER_RAN under driver.lock, for a conversation that isn't
+    the listener (whose claim says it) on a host with no heartbeat. "" or None: none."""
+    row = {**_ran({"model": model, "effort": effort}, set_ts), "ts": store.now()}
+    with store.locked(chat_dir() / "driver.lock"):
+        doc = store.read_json(chat_dir() / DRIVER_RAN, None)
+        doc = doc if isinstance(doc, dict) else {}
+        if {k: v for k, v in (doc.get(tid) or {}).items() if k != "ts"} != {k: v for k, v in row.items() if k != "ts"}:
+            doc[tid] = row  # written only on a change: every write wakes the streams
+            store.write_json(chat_dir() / DRIVER_RAN, doc)
+    return row
 
 
 def driver_ran(target: dict, lst: dict | None = None) -> dict:
     """What ``target``'s host last reported running, `{model?, effort?}`: the listener claim's
     `driver` for the listening conversation (the mod writes the step's resolved model and effort
     there; OpenCode's comes from its server's beat), an OpenCode conversation's beat row (its
-    `variant` is the effort), a headless one's last turn wb ran; {} when nothing says."""
+    `variant` is the effort), then the host's own report (`wb chat thread --model`, DRIVER_RAN:
+    a conversation that doesn't listen, or a claim without `driver`), then a headless one's last
+    turn wb ran; {} when nothing says."""
     lst = listener() if lst is None else lst
     tid = target.get("thread")
+    def claim() -> dict:  # its `driver.set_ts`: the setting the mod's step ran with
+        d = lst.get("driver") if isinstance(lst.get("driver"), dict) else {}
+        return _ran(listener_driver(lst), d.get("set_ts"))
+    def beat(pid, sid) -> dict:
+        row = ((store.beat_of(pid) or {}).get("sessions") or {}).get(sid)
+        return _ran(_driver_row({"tool": "opencode", **row}), row.get("set_ts")) \
+            if isinstance(row, dict) and _text(row.get("model")) else {}
     if not tid:
-        return _ran(listener_driver(lst)) if lst else {}
+        if not lst:
+            return {}
+        return (beat(lst.get("pid"), lst.get("session")) or claim()) if lst.get("tool") == "opencode" else claim()
     t = thread_record(tid)
     if t is None:
         return {}
-    if lst and _listens_in(t, lst):
-        return _ran(listener_driver(lst))
-    if t["driver"] == "opencode":
-        row = ((store.beat_of(t.get("pid")) or {}).get("sessions") or {}).get(t.get("session"))
-        if isinstance(row, dict) and _text(row.get("model")):
-            return _ran(_driver_row({"tool": "opencode", **row}))
+    if lst and _listens_in(t, lst) and (got := (beat(t.get("pid"), t.get("session")) or claim())
+                                        if t["driver"] == "opencode" else claim()):
+        return got
+    if t["driver"] == "opencode" and (got := beat(t.get("pid"), t.get("session"))):
+        return got
+    rep_ = (store.read_json(chat_dir() / DRIVER_RAN, None) or {}).get(tid)  # a host's own report (driver_report)
+    if isinstance(rep_, dict) and (got := _ran(rep_, rep_.get("set_ts"))):
+        return got
     from . import headless
-    last = next((r for r in reversed(headless.turns(tid)) if _text(r.get("model")) or _text(r.get("effort"))), None)
+    # the newest turn wb ran, with whatever it carried: a model cleared since ran on the engine's own,
+    # and an older turn's read as still running (its review)
+    last = next((r for r in reversed(headless.turns(tid)) if r.get("outcome") in ("ran", "stopped", "interrupted")), None)
     if last:
         model, _, variant = (last.get("model") or "").partition("#")
-        return _ran({"model": model, "effort": last.get("effort") or variant})
+        return _ran({"model": model, "effort": last.get("effort") or variant}, last.get("set_ts"))
     return {}
+
+
+def _ran_since(s: dict, ran: dict) -> bool:
+    """Whether the host's report ``ran`` is of a turn run on setting ``s``: it names the setting's
+    `ts` (`set_ts`), or it changed since the setting was made (`was`, the report then), or it names
+    the set model. Names alone can't say: the mod reports the API's resolved id for an alias, and the
+    effort stayed null for good after a model set as `opus` (its review)."""
+    if isinstance(ran.get("set_ts"), (int, float)):
+        return ran["set_ts"] >= s.get("ts", 0)
+    if "was" in s and {k: ran.get(k) for k in ("model", "effort")} != {k: s["was"].get(k) for k in ("model", "effort")}:
+        return True
+    return s.get("model") == ran.get("model")
 
 
 def driver_tool(target: dict, lst: dict | None = None) -> str:
@@ -4662,7 +4713,7 @@ def driver_view(target: dict, lst: dict | None = None, doc: dict | None = None) 
     lst = listener() if lst is None else lst
     s, ran = driver_setting(target, doc), driver_ran(target, lst)
     model = s.get("model") or ran.get("model")
-    moved = bool(s.get("model")) and s["model"] != ran.get("model")
+    moved = bool(s.get("model")) and not _ran_since(s, ran)
     return {"tool": driver_tool(target, lst), "model": model,
             "effort": s.get("effort") or (None if moved else ran.get("effort"))}
 
@@ -4796,9 +4847,14 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
     with store.locked(chat_dir() / "driver.lock"):
         doc = driver_doc()
         bucket, k = ("threads", tid) if tid else ("sessions", key)
-        cur = {f: _text(doc[bucket].get(k, {}).get(f)) for f in ("model", "effort")}
+        had = doc[bucket].get(k, {})
+        cur = {**{f: _text(had.get(f)) for f in ("model", "effort")},
+               **({"was": had["was"]} if isinstance(had.get("was"), dict) else {})}
         if model is not None:
-            cur = {"model": model or None, "effort": None}
+            # what the host reported as the model changed (`was`): a report that differs is of a turn
+            # run on this setting, whatever name the host gives the model (_ran_since)
+            cur = {"model": model or None, "effort": None,
+                   "was": {f: v for f, v in driver_ran(target, lst).items() if f in ("model", "effort")}}
         if effort is not None:
             cur["effort"] = effort or None
         if cur["model"] is None and cur["effort"] is None:
@@ -4818,7 +4874,7 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
     with contextlib.suppress(ValueError, OSError):
         # a note of the host's kind (`auto`: never an answer to anyone's message), from no process
         # of Claude's (a `wb driver` in its Bash stamped its pid, and the mod's owed count read it)
-        row = send(text, "claude", auto=True, to=["user"], claude_pid=None, driver=None,
+        row = send(text, "claude", auto=True, note="driver", to=["user"], claude_pid=None, driver=None,
                    **({"thread": tid} if tid else {}))
         mark_seen([row["id"]], "driver")
     return view

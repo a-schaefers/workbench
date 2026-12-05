@@ -231,6 +231,8 @@ const conflict = (e: unknown) => {
 }
 
 type Owed = { session: string; sender: string; answer: string }
+// a driver setting applied to a session: its driver.json `ts`, and the `provider/id` and variant it named
+export type DriverSet = { ts: number; model: string; variant?: string }
 type Stop = { rids: string[]; thread: string; at: number; accepted: boolean }
 // a session's turn as its events tell it: the messages it took, messages.jsonl's size at its
 // start, and the last assistant message's text (its answer)
@@ -308,7 +310,13 @@ export class ChatLane {
   readonly executing = new Set<string>()
   readonly driverDone = new Map<string, string>()
   readonly driverTried = new Map<string, { ref: string; prev?: ModelRef }>()
+  // the setting each session was switched to (or already ran): its driver.json `ts` and the model it
+  // named, which the heartbeat says as `set_ts` while the session still runs that model (driver.ts beatOf)
+  readonly driverSet = new Map<string, DriverSet>()
   driving = false
+  // chat/threads.jsonl's fold for the driver, read again only when the file's size moves: each
+  // thread's host pid and state (chat.threads)
+  threadHosts: { size: number; hosts: Map<string, { pid?: number; state: string }> } | undefined
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -527,9 +535,11 @@ export class ChatLane {
     if (this.polledAt !== undefined && at - this.polledAt > SHOWN_FOR_MS) this.wokeAt = at
     this.polledAt = at
     await this.check()
+    // with the web chat off too: `wb driver --model` from a terminal needs no server, and its setting
+    // waited for some turn's end (the driver review, 2026-12-05)
+    await this.driver()
     if (!this.on) return
     await this.interrupt()
-    await this.driver()
     await this.renew()
     await this.addressed()
     // the prompts' cards (#1708): every registered conversation's, whoever holds the claim
@@ -756,26 +766,33 @@ export class ChatLane {
       const threads: Row = file?.threads && typeof file.threads === 'object' ? file.threads : {}
       const keyed: Row = file?.sessions && typeof file.sessions === 'object' ? file.sessions : {}
       const targets = new Map<string, Row>()
+      const byThread = new Set<string>()
       for (const [root, state] of this.threads) {
         const set = threads[`opencode:${root}`]
-        if (state === 'on' && set && typeof set === 'object') targets.set(root, set)
+        if (state === 'on' && set && typeof set === 'object') { targets.set(root, set); byThread.add(root) }
       }
       const claim = this.claim()
       const set = keyed[this.listening]
       if (this.listening && !targets.has(this.listening) && this.threads.get(this.listening) !== 'on' &&
         set && typeof set === 'object' && claim.pid === this.deps.pid && claim.session === this.listening) targets.set(this.listening, set)
-      for (const [root, s] of targets) await this.driverApply(root, s)
+      for (const [root, s] of targets) await this.driverApply(root, s, byThread.has(root))
     } finally {
       this.driving = false
     }
   }
 
-  async driverApply(root: string, s: Row) {
+  // ``byThread``: set for the root's thread, applied only while wb's record of it names this server:
+  // a root registered here once and opened since in another OpenCode server (the same store) was
+  // switched during that server's turns, which this one never sees (the driver review, 2026-12-05).
+  // Looked at again each time, so a thread hosted here again takes its setting then.
+  async driverApply(root: string, s: Row, byThread = false) {
     const model = typeof s.model === 'string' && s.model ? s.model : ''
     const effort = typeof s.effort === 'string' && s.effort ? s.effort : ''
     const key = JSON.stringify([model, effort, s.ts ?? null])
     if (this.driverDone.get(root) === key || this.executing.has(root) || (root === this.listening && this.busy)) return
+    if (byThread && !this.hostsThread(`opencode:${root}`)) return
     this.driverDone.set(root, key)
+    this.driverSet.delete(root)
     if (!model && !effort) return // unset: the session's own choice
     const info = await this.sessions!.get({ sessionID: root }).catch(() => undefined)
     const prev = info?.model?.providerID && info.model.id ? info.model : undefined
@@ -789,14 +806,41 @@ export class ChatLane {
       ref = effort ? { ...parsed, variant: effort } : parsed // a model alone: its own default effort, unless its ref names one
     } else if (prev) ref = { providerID: prev.providerID, id: prev.id, variant: effort }
     if (!ref) return // an effort with no model known to set it on
-    if (prev && refText(prev) === refText(ref) && (prev.variant ?? 'default') === (ref.variant ?? 'default')) return
+    const set: DriverSet = { ts: typeof s.ts === 'number' ? s.ts : 0, model: refText(ref), ...(variantOf(ref) ? { variant: variantOf(ref) } : {}) }
+    if (prev && refText(prev) === refText(ref) && (prev.variant ?? 'default') === (ref.variant ?? 'default')) {
+      if (set.ts) this.driverSet.set(root, set) // it runs the setting already
+      return
+    }
     try {
       await this.sessions!.switchModel!({ sessionID: root, model: ref })
     } catch (e) {
       this.warnOnce(`driver:${key}`, `OpenCode refused ${driverText(ref)}: ${String((e as Error)?.message ?? e)}`)
       return
     }
+    if (set.ts) this.driverSet.set(root, set)
     this.driverTried.set(root, { ref: driverText(ref), ...(prev ? { prev } : {}) })
+  }
+
+  // Whether wb's record of thread ``tid`` (chat/threads.jsonl, folded as chat.threads does: a row's
+  // pid is the host's, a `dispatch` drops it; `standby` and `close` end it) is on, hosted by this server
+  hostsThread(tid: string): boolean {
+    const size = this.deps.size(this.path('threads.jsonl'))
+    if (this.threadHosts?.size !== size) {
+      const hosts = new Map<string, { pid?: number; state: string }>()
+      for (const line of (this.deps.read(this.path('threads.jsonl')) ?? '').split('\n')) {
+        let r: Row
+        try { r = JSON.parse(line) } catch { continue }
+        if (!r || typeof r !== 'object' || typeof r.thread !== 'string' || typeof r.kind !== 'string') continue
+        const t = hosts.get(r.thread) ?? { state: 'on' }
+        if (r.kind === 'dispatch') delete t.pid
+        if (typeof r.pid === 'number') t.pid = r.pid
+        t.state = r.kind === 'standby' ? 'standby' : r.kind === 'close' ? 'closed' : 'on'
+        hosts.set(r.thread, t)
+      }
+      this.threadHosts = { size, hosts }
+    }
+    const t = this.threadHosts.hosts.get(tid)
+    return t?.state === 'on' && t.pid === this.deps.pid
   }
 
   // The turn after a setting failed on its model (OpenCode resolves the selection only then: an
@@ -807,6 +851,7 @@ export class ChatLane {
     const tried = this.driverTried.get(sid)
     if (!tried || !/Model unavailable|Variant unavailable|No model is available/.test(message)) return
     this.driverTried.delete(sid)
+    this.driverSet.delete(sid)
     this.warnOnce(`driver-refused:${tried.ref}`, `OpenCode can't run ${tried.ref} (${message.slice(0, 200)}): ` +
       `the conversation is back on ${tried.prev ? driverText(tried.prev) : 'its own model'}`)
     if (tried.prev) void this.sessions?.switchModel?.({ sessionID: sid, model: tried.prev })?.catch(() => undefined)
@@ -1174,6 +1219,13 @@ export function shownHere(sid: string): boolean {
 // (driver.ts beatOnce: a session's `shown`, and a beat at once when they change): wb reads an
 // OpenCode thread as able to take a message by it (chat._thread_live, #1702); none with no chat
 // lane here
+// The driver settings applied to sessions here (ChatLane.driverSet), for the beat's `set_ts`
+// (driver.ts beatOf); none with no chat lane here
+export function appliedHere(): ReadonlyMap<string, DriverSet> {
+  const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
+  return s ? s.lane.driverSet : new Map()
+}
+
 export function showingHere(): string[] {
   const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
   return s ? [...s.lane.shownAt.keys()].filter(sid => s.lane.onScreen(sid)).sort() : []

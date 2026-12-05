@@ -761,11 +761,12 @@ no_thread`. The answer is `200`:
 - `thread`: the conversation's id, `null` for a listening session with none on the roster yet.
 - `driver`: what its next turn runs on. `model` and `effort` are the setting where one is set,
   else what its host last reported running, else `null` (a model set but not run yet has no
-  effort of the model before it: its own default, `null`, unless one is set).
+  effort of the model before it: its own default, `null`, unless one is set; once the host reports
+  a turn run on the setting, whatever it calls the model, its effort is reported).
 - `models`: each once, in this order: the current one (`source: "current"`), those set before in
   this project, newest first, at most 20 (`history`), the user's own list
-  (`~/.config/workbench/driver-models.json`, `{"claude": [...], "opencode": ["provider/id", ...]}`:
-  `list`), and for OpenCode the models its config and catalog list (`catalog`, with `label`).
+  (`driver-models.json` beside the chat config: `$WB_CHAT_CONFIG`'s directory, else
+  `~/.config/workbench/`; `{"claude": [...], "opencode": ["provider/id", ...]}`: `list`), and for OpenCode the models its config and catalog list (`catalog`, with `label`).
   Workbench names no model itself: `free_text: true` says any other name or id is taken.
 - `efforts`: Claude Code's levels (`low`, `medium`, `high`, `xhigh`, `max`: the engine lowers one
   silently where a model takes less), or the OpenCode model's variants, or `null` when it has none.
@@ -776,7 +777,8 @@ neither (as `GET /api/driver`), with `model`, `effort` or both (a client may sen
 as the Emacs commander does). Accepted while a turn runs: the running turn keeps its model, the
 next runs on the setting. The answer is `200 {thread, driver: {tool, model, effort}, applies:
 "next_turn"}`, and the conversation gets a row saying so: `Model: <m> · effort: <e>, from the next
-turn (by <the token's name, or "you">)` (`auto`, pushed to no phone).
+turn (by <the token's name, or "you">)` (`auto` and `note: "driver"`: a note, never an answer to
+anyone's message, never a reply a wait gets, pushed to no phone).
 
 - A model change resets the effort to that model's own default unless the same request names one.
   On OpenCode a model is `provider/id`; `provider/id#variant` sets the variant as the effort.
@@ -788,11 +790,16 @@ turn (by <the token's name, or "you">)` (`auto`, pushed to no phone).
   body with neither field or another key.
 - The conversation's host applies it natively: the Claude Code mod on its main loop's steps, the
   OpenCode plugin as the session's model selection (the effort its variant). A conversation
-  Workbench runs headless takes it in its next turn's command (`claude --model`, `--effort`;
-  `opencode run -m provider/id#variant`).
-- `wb driver --model M --effort E [--thread T]` sets the same from a terminal (`""` clears one).
+  Workbench runs headless takes it in its next turn: `claude --model`, `--effort`; `opencode run -m
+  provider/id#variant`, or on OpenCode's background service the session's model switched before
+  the prompt.
+- `wb driver --thread T --model M --effort E` sets the same from a terminal (`""` clears one;
+  `wb chat thread list` names the ids). Inside an orchestrator's own shell `--thread` defaults to
+  its own conversation.
 
-A Workbench from before these routes answers `404 not_found`, as for any path it doesn't serve.
+A Workbench from before these routes answers `404 not_found` to a user's token, and `403
+agent_forbidden` (`agent tokens can't use /api/driver`) to an agent's, whose allow-list it checks
+before any route. Read both as a Workbench older than this route (`wb update`), never as a bad token.
 
 ### `PUT /api/upload/<id>`
 Store a file under an id of yours (`[A-Za-z0-9-]{8,64}`), once: the same id again stores nothing

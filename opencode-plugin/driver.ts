@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import type { Registration, RpcDefinition, RpcHandlers } from './host.d.ts'
 import { findWb, wbEnv, type Options } from './wb.ts'
-import { showingHere } from './chat.ts'
+import { appliedHere, showingHere, type DriverSet } from './chat.ts'
 
 export const BEAT_MS = 30_000       // store.HEARTBEAT_FRESH (120 s) is four beats
 export const FIRST_BEAT_MS = 1_000  // the first soon after setup: a session's wb start can record it
@@ -67,8 +67,12 @@ export interface DriverHost {
   }
 }
 
-// ``effort``: the variant again, the word wb's driver setting and health use (`wb driver --effort`)
-export interface Row { model?: string; variant?: string; effort?: string; dir?: string; used?: number; parent?: string; shown?: true; title?: string }
+// ``effort``: the variant again, the word wb's driver setting and health use (`wb driver --effort`);
+// ``set_ts``: the driver.json setting's `ts` the session runs on, while its model and variant are
+// still the ones that setting named (none on the session's own choice: a /models pick since, or no
+// setting), so wb reads the report as the setting applied, an alias named the same as an earlier
+// model too (driver.write_beat keeps it)
+export interface Row { model?: string; variant?: string; effort?: string; set_ts?: number; dir?: string; used?: number; parent?: string; shown?: true; title?: string }
 export interface Beat { readonly pid: number; readonly store?: string; readonly ts: number; readonly sessions: Record<string, Row> }
 export interface Used { model: string; variant?: string; used: number }
 
@@ -153,7 +157,8 @@ export async function listAll(list: NonNullable<DriverHost['session']>['list'],
 // server shows now (``shown``, chat.ts showingHere: its thread can take a message, #1702), and its
 // title
 export function beatOf(pid: number, store: string | undefined, ts: number, rows: readonly SessionInfo[],
-                       used: ReadonlyMap<string, Used>, shown: readonly string[] = []): Beat {
+                       used: ReadonlyMap<string, Used>, shown: readonly string[] = [],
+                       applied: ReadonlyMap<string, DriverSet> = new Map()): Beat {
   const sessions: Record<string, Row> = {}
   for (const info of rows) {
     if (!info || typeof info.id !== 'string') continue
@@ -178,6 +183,8 @@ export function beatOf(pid: number, store: string | undefined, ts: number, rows:
       else { delete row.variant; delete row.effort }
       row.used = u.used
     }
+    const set = applied.get(info.id)
+    if (set && row.model === set.model && (row.variant ?? '') === (set.variant ?? '')) row.set_ts = set.ts
     sessions[info.id] = row
   }
   return { pid, ...(store ? { store } : {}), ts, sessions }
@@ -391,5 +398,5 @@ export async function beatOnce(host: DriverHost, run: Run, used: ReadonlyMap<str
   const { rows, whole } = await listAll(host.session?.list, began)
   if (!whole && rows.length === 0) return undefined
   const store = whole ? storePath(process.env, host.app?.channel) : undefined
-  return run(['driver', 'beat'], JSON.stringify(beatOf(pid, store, ts, rows, used, shown)))
+  return run(['driver', 'beat'], JSON.stringify(beatOf(pid, store, ts, rows, used, shown, appliedHere())))
 }

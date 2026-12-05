@@ -1286,6 +1286,26 @@ class OpenCodeService(FakeDrivers):
         self.assertTrue(all(x.startswith("answered: [message ") for x in said), said)   # each turn's answer
         self.assertEqual(self.standalone_runs(), [])                            # never --standalone
 
+    def test_a_model_set_after_the_sessions_first_turn_is_switched_to_before_the_next_prompt(self):
+        # its review (2026-12-05): session.create's model went to the first turn alone, and every
+        # later one ran on it while its row said the setting
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid, _ = self.opened(tok)
+        sid = tid.partition(":")[2]
+        first = self.settled(tid)[0]
+        self.assertEqual((first["model"], "set_ts" in first), ("deepx/coder", False))
+        chat.driver_set({"thread": tid}, model="deepx/other")
+        ts = chat.driver_setting({"thread": tid})["ts"]
+        self.send({"text": "more", "thread": tid}, tok)
+        second = self.settled(tid, 2)[1]
+        switches = [json.loads(x) for x in (self.svc / "switches.jsonl").read_text().splitlines()]
+        self.assertEqual(switches, [{"session": sid, "model": {"providerID": "deepx", "id": "other"}}])
+        self.assertEqual(self.session(sid)["model"], {"providerID": "deepx", "id": "other"})
+        self.assertEqual((second["model"], second["set_ts"]), ("deepx/other", ts))
+        self.send({"text": "again", "thread": tid}, tok)
+        self.settled(tid, 3)
+        self.assertEqual(len((self.svc / "switches.jsonl").read_text().splitlines()), 1)  # on it now: once
+
     def test_an_ask_reads_waiting_and_an_aborted_turn_reads_interrupted(self):
         tok = chat.agent_add("hermes", dispatch="opencode")
         chat.set_answers(True)  # an ask under rules that ask waits (with answers off wb refuses it at once: #1710)

@@ -10608,6 +10608,8 @@ def chat_thread(a) -> None:
     driver = "opencode" if oc and not a.session else "claude"
     session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     pid = a.pid or (int(os.environ["CLAUDE_PID"]) if os.environ.get("CLAUDE_PID", "").isdigit() else 0)
+    if a.model is not None or a.effort is not None or a.set_ts is not None:
+        return chat_thread_ran(a, session, pid)
     if a.standby or a.close:
         tid = chat.thread_mark("close" if a.close else "standby", driver, session, pid or None)
         print(f"{tid} {'close' if a.close else 'standby'}" if tid else "none")
@@ -10625,6 +10627,23 @@ def chat_thread(a) -> None:
     if what in ("open", "attach", "alias") and not (driver == "opencode" and _service_took(tid, pid)):
         _say(_fork_line(tid))
     print(f"{tid} {what}")
+
+
+def chat_thread_ran(a, session: str, pid: int) -> None:
+    """`wb chat thread --model M --effort E [--set-ts TS] [--thread T]` (2026-12-05): a host's report
+    of what its conversation ran on (``T``, else the one ``session`` names on the roster), for GET
+    /api/driver and health where no listener claim or heartbeat says it (chat.driver_report); "" for
+    none. `--pid` a process this wb runs under, as a registration's; prints `<thread> reported`."""
+    if not pid or pid not in store._lineage():
+        die(f"wb chat thread: --pid {pid or '?'} isn't a process this wb runs under")
+    tid = a.thread or store.thread_of(session)
+    if not (tid and store.THREAD_RE.fullmatch(tid) and chat.thread_record(tid)):
+        die("wb chat thread --model/--effort: no conversation of this session's on the roster (register it first)")
+    for v in (a.model, a.effort):
+        if v is not None and (len(v) > chat.DRIVER_MODEL_MAX or not v.isprintable()):
+            die(f"wb chat thread: a model or effort is a name of up to {chat.DRIVER_MODEL_MAX} printable characters")
+    chat.driver_report(tid, a.model or None, a.effort or None, a.set_ts)
+    print(f"{tid} reported")
 
 
 def _service_took(tid: str, pid: int) -> bool:
@@ -14033,6 +14052,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory
     s.add_argument("--follows", help=argparse.SUPPRESS)  # thread: the session an OpenCode /new left
     s.add_argument("--title", help=argparse.SUPPRESS)  # thread: its title
+    # thread: what the conversation ran on, a host's report where no claim or beat says it (2026-12-05)
+    s.add_argument("--model", help=argparse.SUPPRESS)
+    s.add_argument("--effort", help=argparse.SUPPRESS)
+    s.add_argument("--set-ts", type=float, help=argparse.SUPPRESS)  # thread: the setting's ts it ran with
     # thread: no person at it; ask: the mod's hook in a Claude Code live in tmux (#1710)
     s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--standby", action="store_true", help=argparse.SUPPRESS)  # thread: workbench mode off

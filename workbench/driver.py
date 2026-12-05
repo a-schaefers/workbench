@@ -46,7 +46,7 @@ def _num(v) -> bool:
 
 def write_beat(doc) -> Path:
     """`wb driver beat`: the plugin's heartbeat (stdin's JSON: {pid, store?, ts, sessions: {<id>:
-    {model?, variant?, dir?, used?, parent?, shown?, title?}}}) as `drivers/opencode-<machine_tag>-<pid>.json`, this
+    {model?, variant?, set_ts?, dir?, used?, parent?, shown?, title?}}}) as `drivers/opencode-<machine_tag>-<pid>.json`, this
     machine's `machine` added and every row checked, an odd one dropped. ValueError when the
     beat can't be one: `pid` must be this call's own OpenCode server, a process it runs under
     (store._lineage), so no other process's beat is ever written, nor one for a pid that isn't
@@ -78,6 +78,10 @@ def write_beat(doc) -> Path:
         # a subagent's lead (#1477): store.opencode_root maps its calls to that driver
         if isinstance(p := row.get("parent"), str) and p != sid and store.SESSION_RE.fullmatch(p):
             out["parent"] = p
+        # the driver.json setting's `ts` this session ran with (2026-12-05): chat._ran_since reads
+        # the effort a set model runs on from it, whatever name OpenCode gives the model
+        if _num(st := row.get("set_ts")) and "model" in out:
+            out["set_ts"] = st
         # a TUI on this server shows it now (#1696's window): its thread can take a message (#1702)
         if row.get("shown") is True:
             out["shown"] = True

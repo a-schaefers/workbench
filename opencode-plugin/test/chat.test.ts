@@ -1369,6 +1369,8 @@ type Ref = { providerID: string; id: string; variant?: string }
 function driverWorld(opts: { thread?: boolean } = {}) {
   const w = world()
   if (opts.thread === false) w.answers['chat thread'] = { ok: false, out: 'an older wb' }
+  // wb's record of the thread names this server (`wb chat thread --pid 4242`)
+  else w.files['threads.jsonl'] = JSON.stringify({ kind: 'open', thread: 'opencode:ses_root', session: 'ses_root', pid: 4242, ts: 1 }) + '\n'
   const switched: { sessionID: string; model: Ref }[] = []
   const warned: string[] = []
   w.lane.sessions!.switchModel = async input => { switched.push(input); modelOf(w, input.sessionID, input.model) }
@@ -1510,4 +1512,61 @@ test('a Stop OpenCode refuses in the settlement window answers idle and still st
   const m = b.prompts.length
   await hb.settle(new Error('gone'))
   expect(b.prompts.length).toBe(m)
+})
+
+test('a driver setting is applied with the web chat off too: wb driver --model from a terminal needs no server (the driver review)', async () => {
+  const { w, switched, set } = driverWorld()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  w.answers['chat url --json'] = { ok: true, out: '{"state": "off"}' }
+  await w.lane.check(true)
+  expect(w.lane.on).toBe(false)
+  set('threads', 'opencode:ses_root', { model: 'p/big' })
+  await w.lane.poll()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+})
+
+test('a thread\'s driver setting is applied only while wb\'s record names this server: never during another OpenCode server\'s turns (the driver review)', async () => {
+  // a root registered here once and opened since in another server on the same store was switched
+  // during that server's turns, which this one never sees (2026-12-05)
+  const { w, switched, set } = driverWorld()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  const row = (r: Record<string, unknown>) => { w.files['threads.jsonl'] += JSON.stringify({ thread: 'opencode:ses_root', session: 'ses_root', ts: 2, ...r }) + '\n'; w.grow() }
+  row({ kind: 'dispatch' })                                               // wb runs it: no host, not this server
+  set('threads', 'opencode:ses_root', { model: 'p/big' })
+  await w.lane.driver()
+  expect(switched).toEqual([])
+  row({ kind: 'attach', pid: 5151 })                                      // another server hosts it now
+  await w.lane.driver()
+  expect(switched).toEqual([])
+  row({ kind: 'attach', pid: 4242 })                                      // back here
+  row({ kind: 'standby', pid: 4242 })                                     // ... and stood by
+  await w.lane.driver()
+  expect(switched).toEqual([])
+  row({ kind: 'open', pid: 4242 })                                        // on here again: it takes the setting then
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+})
+
+test('the setting a session was switched to, or already ran, is kept for the beat\'s set_ts; cleared or refused, it goes', async () => {
+  const { w, set } = driverWorld()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/big', effort: 'high', ts: 1_800_000_001.5 })
+  await w.lane.driver()
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_001.5, model: 'p/big', variant: 'high' })
+  set('threads', 'opencode:ses_root', { model: 'p/big#high', effort: null, ts: 1_800_000_002 }) // already so: still the setting's
+  await w.lane.driver()
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_002, model: 'p/big', variant: 'high' })
+  set('threads', 'opencode:ses_root', { model: null, effort: null, ts: 1_800_000_003 })        // unset: its own choice
+  await w.lane.driver()
+  expect(w.lane.driverSet.has('ses_root')).toBe(false)
+  set('threads', 'opencode:ses_root', { model: 'p/gone', effort: null, ts: 1_800_000_004 })
+  await w.lane.driver()
+  expect(w.lane.driverSet.get('ses_root')?.ts).toBe(1_800_000_004)
+  await ev(w, 's', 'execution.started')
+  await w.lane.event({ id: 'f', type: 'session.execution.failed', data: { sessionID: 'ses_root', error: { type: 'unknown', message: 'Model unavailable: p/gone' } } })
+  expect(w.lane.driverSet.has('ses_root')).toBe(false)                 // back on what it ran on
 })

@@ -299,7 +299,11 @@ def went(sent: dict) -> str:
 # choices, POST sets either from that next turn. A model's `source` in the choices, in words
 DRIVER_SOURCES = {"current": "now", "history": "set before", "list": "your list", "catalog": "OpenCode's"}
 # what an older Workbench answers a route it doesn't serve: 404 not_found, or to an agent's token
-# 403 "agent tokens can't use /api/driver" (its allow-list is older than the route)
+# 403 "agent tokens can't use /api/driver" (its allow-list is older than the route). It names the
+# path after rewriting /api/v1/ to /api/ (chat.Handler._versioned), so the MCP server's /api/v1/
+# call is refused as /api/driver; a 2.0 chat, with no /api/v1/ at all, says /api/v1/driver. Both
+# mean "update": the MCP server said "the token was refused" (the review, 2026-12-05)
+OLD_REFUSALS = ("agent tokens can't use /api/driver", "agent tokens can't use /api/v1/driver")
 NO_DRIVER = ("this Workbench can't set the orchestrator's model and effort (it is older than this "
              "client): the user updates it with `wb update`. Nothing was changed")
 
@@ -338,7 +342,7 @@ def driver_call(place: dict, model=None, effort=None, api: str = "/api") -> tupl
                 **({"effort": effort} if effort is not None else {})}
         return call("POST", path, body)
     except Refused as e:
-        if str(e).startswith(f"agent tokens can't use {path}"):
+        if str(e).startswith(OLD_REFUSALS):
             return 404, {"error": NO_DRIVER, "code": "not_found"}
         raise
 

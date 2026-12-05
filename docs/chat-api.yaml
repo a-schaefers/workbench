@@ -921,7 +921,9 @@ paths:
         The conversation is chosen as POST /interrupt chooses it: by repo, by thread, or neither (the
         listening one; a token scoped to one repository, that one). Workbench names no model: the
         models are the current one, those set before in the project (newest first, 20), the user's
-        driver-models.json and, for OpenCode, its catalog's; any other name is taken (free_text).
+        driver-models.json and, for OpenCode, its catalog's; any other name is taken (free_text). A
+        Workbench before this route answers 404 not_found to a user's token and 403 agent_forbidden to
+        an agent's: both mean it is older.
       parameters:
         - name: repo
           in: query
@@ -982,8 +984,9 @@ paths:
       description: >-
         Accepted while a turn runs: it applies from the next. A model change resets the effort to
         that model's own unless the same request names one; on OpenCode provider/id#variant sets the
-        variant as the effort. The conversation gets an auto row "Model: <m> · effort: <e>, from the
-        next turn (by <token name or you>)". 400 bad_effort ("<level> is no effort level here: …"),
+        variant as the effort. The conversation gets an auto row (note "driver", never a reply) "Model:
+        <m> · effort: <e>, from the next turn (by <token name or you>)". A Workbench before this route
+        answers 404 not_found to a user's token and 403 agent_forbidden to an agent's. 400 bad_effort ("<level> is no effort level here: …"),
         no_effort ("<model> has no effort levels"), bad_model (empty, not a string, over 200
         characters, control characters; on OpenCode not provider/id).
       requestBody:
@@ -1617,11 +1620,12 @@ components:
         model:
           type: string
           description: >-
-            the model its next turn runs on: a setting (POST /driver) over what its host reports
-            (OpenCode's <provider>/<id>)
+            On /health and the listener, the model the listening conversation's next turn runs on, a
+            setting (POST /driver) over what its host reports. On a reply, what its writer ran on when
+            it wrote (OpenCode's <provider>/<id>; a Claude Code reply carries only tool).
         effort:
           type: string
-          description: its reasoning effort, likewise (OpenCode's model variant)
+          description: its reasoning effort, likewise (OpenCode's model variant; never on a Claude Code reply)
     DriverNow:
       type: object
       description: what a conversation's next turn runs on; null fields are its host's own defaults, unknown here

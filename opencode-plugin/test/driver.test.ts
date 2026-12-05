@@ -319,3 +319,39 @@ test('a beat names the effort, the variant again, from the request that ran over
     { id: 's2', model: { providerID: 'p', id: 'm', variant: 'high' } }], used)
   expect(beat.sessions).toEqual({ s1: { model: 'p/n', variant: 'low', effort: 'low', used: 5 }, s2: { model: 'p/n', used: 6 } })
 })
+
+test('a beat says set_ts, the driver setting\'s ts, while the session still runs the model and variant it named; none on its own choice', () => {
+  const applied = new Map([
+    ['s1', { ts: 1800000001.5, model: 'p/big', variant: 'high' }],
+    ['s2', { ts: 1800000002, model: 'p/big', variant: 'high' }],   // a /models pick since: p/other
+    ['s3', { ts: 1800000003, model: 'p/m' }],                      // its effort changed since
+  ])
+  const used = new Map<string, Used>([['s2', { model: 'p/other', used: 9 }]])
+  const beat = beatOf(1, undefined, 0, [
+    { id: 's1', model: { providerID: 'p', id: 'big', variant: 'high' } },
+    { id: 's2', model: { providerID: 'p', id: 'big', variant: 'high' } },
+    { id: 's3', model: { providerID: 'p', id: 'm', variant: 'low' } },
+    { id: 's4', model: { providerID: 'p', id: 'm' } },              // no setting
+  ], used, [], applied)
+  expect(beat.sessions.s1?.set_ts).toBe(1800000001.5)
+  expect(beat.sessions.s2?.set_ts).toBeUndefined()
+  expect(beat.sessions.s3?.set_ts).toBeUndefined()
+  expect(beat.sessions.s4?.set_ts).toBeUndefined()
+})
+
+test('the beat wb gets carries the chat lane\'s applied driver settings as set_ts', async () => {
+  const g = globalThis as Record<string, unknown>
+  const lane = { shownAt: new Map(), onScreen: () => false, driverSet: new Map([['s1', { ts: 1800000007, model: 'p/big' }]]) }
+  g.__workbenchChatLane = { lane, users: 1, apis: [], feeds: [] }
+  try {
+    const wb = fakeWb()
+    const host: DriverHost = {
+      options: {}, rpc: { register: async () => ({ dispose: async () => {} }) },
+      session: { list: async () => ({ data: [{ id: 's1', model: { providerID: 'p', id: 'big' }, time: { updated: 0 } }] }) as never },
+    }
+    await beatOnce(host, wb.run, new Map(), 4242)
+    expect(JSON.parse(wb.calls[0]!.input!).sessions.s1).toEqual({ model: 'p/big', set_ts: 1800000007 })
+  } finally {
+    delete g.__workbenchChatLane
+  }
+})

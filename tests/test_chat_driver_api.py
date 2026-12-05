@@ -48,6 +48,11 @@ class DriverApi(Served):
             **({"driver": {"tool": "claude", **driver}} if driver else {})})
         return tid
 
+    def claim(self, **driver) -> None:
+        """The listening mod's claim rewritten with a later step's ``driver``."""
+        f = chat.chat_dir() / "listener.json"
+        store.write_json(f, {**json.loads(f.read_text()), "driver": {"tool": "claude", **driver}})
+
     def said(self, tid) -> list[str]:
         return [r["text"] for r in chat.thread_rows(tid, 100) if r.get("from") == "claude" and r.get("auto")]
 
@@ -171,6 +176,57 @@ class DriverApi(Served):
                 mock.patch("sys.stderr"):
             run_wb("driver", "--thread", tid, "--model", "fixture-b")
         self.assertEqual(chat.driver_doc()["threads"], {})
+
+    def test_the_note_of_a_change_mid_turn_answers_no_message_the_turn_still_owes(self):
+        # its review (2026-12-05): the note, a row to the user with no `re`, read as the turn's
+        # answer, and the turn's own answer was dropped
+        tid = self.listening()
+        m = chat.send("status?", "user", thread=tid)
+        self.call("POST", "/api/v1/driver", {"thread": tid, "effort": "high"})
+        note = next(r for r in chat.thread_rows(tid, 100) if r.get("from") == "claude")
+        self.assertEqual((note.get("auto"), note.get("note")), (True, "driver"))
+        self.assertEqual(headless._owed(tid, [m], m["ts"]), [m["id"]])
+        self.assertFalse(chat.addressed(note, "user"))
+        self.assertFalse(chat.answers(note, m, m["ts"], (tid,)))
+
+    def test_the_effort_a_host_reports_after_a_model_set_by_alias_is_read_once_it_ran_on_the_setting(self):
+        # the mod reports the API's resolved id, never the alias typed: names alone left the
+        # effort null for good (its review, 2026-12-05)
+        tid = self.listening(model="fixture-full-1", effort="medium")
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "alias"})
+        self.assertEqual(chat.driver_view({"thread": tid})["effort"], None)       # not run yet: its own default
+        self.claim(model="fixture-full-2", effort="high")                        # the report moved: it ran
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "alias", "effort": "high"})
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "alias-2"})
+        ts = chat.driver_setting({"thread": tid})["ts"]
+        self.claim(model="fixture-full-2", effort="high", set_ts=ts - 1)          # a step on the setting before
+        self.assertEqual(chat.driver_view({"thread": tid})["effort"], None)
+        self.claim(model="fixture-full-2", effort="high", set_ts=ts)              # the same names, on this setting
+        self.assertEqual(chat.driver_view({"thread": tid})["effort"], "high")
+
+    def test_a_cleared_model_reads_the_newest_headless_turn_that_ran_and_not_an_older_ones(self):
+        tid = self.live("s-hl", self.app)
+        log = headless.thread_dir(tid) / "turns.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        rows = [{"outcome": "ran", "model": "fixture-b", "effort": "high"}, {"outcome": "ran"}, {"outcome": "error"}]
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": None, "effort": None})
+
+    def test_a_hosts_report_of_a_conversation_that_doesnt_listen_is_read_after_its_claim(self):
+        tid = self.live("s-rep", self.app)
+        self.assertEqual(run_wb("chat", "thread", "--session", "s-rep", "--pid", str(ME),
+                                "--model", "fixture-r", "--effort", "high").strip(), f"{tid} reported")
+        code, got = self.call("GET", f"/api/v1/driver?thread={tid}")
+        self.assertEqual((code, got["driver"]), (200, {"tool": "claude", "model": "fixture-r", "effort": "high"}))
+        mine = self.listening("s-mine", model="fixture-a", effort="low")         # a listener's claim comes first
+        run_wb("chat", "thread", "--session", "s-mine", "--pid", str(ME), "--model", "fixture-r")
+        self.assertEqual(chat.driver_view({"thread": mine})["model"], "fixture-a")
+        for argv in (("--session", "s-none", "--model", "m"), ("--session", "s-rep", "--model", "a\nb"),
+                     ("--session", "s-rep", "--pid", "1", "--model", "m")):
+            argv = argv if "--pid" in argv else (*argv, "--pid", str(ME))
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                run_wb("chat", "thread", *argv)
+        self.assertEqual(json.loads((chat.chat_dir() / chat.DRIVER_RAN).read_text())[tid]["model"], "fixture-r")
 
     def test_a_headless_turn_carries_the_setting_in_its_argv(self):
         t = {"thread": "claude:s-h", "driver": "claude", "session": "s-h"}
