@@ -26,9 +26,8 @@ PLAYWRIGHT=…/node_modules/playwright node tests/e2e_chat.mts   # the web chat
 python3 scripts/web.py build                          # the web app's scripts, from chat_static/src/*.ts
 wb doctor
 ```
-**The tests run in CI, not here** (owner, 2026-11-23: two local runs of the whole suite cost an
-hour a batch, the same suite CI's six shards run in about 6 minutes, with Landlock and real
-OpenCode, so its lane and OpenCode tests don't skip). Locally run only the tests the change adds
+**The tests run in CI, not here** (owner, 2026-11-23: a local run of the suite cost half an hour;
+CI's shards take about 6 minutes, with Landlock and real OpenCode). Locally run only the tests the change adds
 or edits, by name (`-k`, or `Class.test_…`), and a mutation check of each new one; never the whole
 suite, another class, the mod's tests or the browser test unless the change edits one of them.
 Then ship: `scripts/ship.sh` in the background waits on CI and the merge while other work goes
@@ -41,11 +40,11 @@ PR and arms auto-merge as you, so run it only when the user has said to ship, in
 (it waits for the merge: ARCHITECTURE.md, *Shipping to main*). Never push, open a PR or an issue,
 or comment without the user's yes for it.
 - The docs match the change; the tests the change adds or edits, alone; CI runs the rest.
-- Educated guesses are fine (the owner, 2026-11-24). Workbench adapts and improves itself
-  across its users (tuning, the router, skill records), and any user can patch locally and PR
-  upstream (`wb patch`), so a sound default ships without exhaustive local testing or long local
-  GPU benches. Measure when the answer is unclear and cheap to get; otherwise decide, ship and let
-  real use correct it.
+- **No flaky tests** (the owner, 2026-12-05): one that flakes twice (a `Flaky test` warning, or red
+  then green on a commit) is made deterministic (wait on the event) or deleted that day, unasked.
+- Educated guesses are fine (the owner, 2026-11-24): Workbench tunes itself across its users and
+  any user can `wb patch`, so a sound default ships without exhaustive local tests or GPU benches.
+  Measure when unclear and cheap; otherwise decide, ship and let real use correct it.
 - Versions are cut by hand. A theme of work gets one version, and each release within it adds
   `-N`: 2.6.3-1, 2.6.3-2, … as high as needed (the owner, 2026-12-03: patch and minor numbers
   were jumping too fast). The next patch (2.6.4) starts only with the next theme; a minor for a

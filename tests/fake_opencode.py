@@ -17,9 +17,10 @@
   fix    first round writes "41" (wrong); a continued session (--session) writes "42"
   loop   run the same failing command over and over (the stuck detector should stop it)
   flip   reads answer.txt, edits it 41 -> 43, runs the test, reads, edits it 43 -> 41, runs the
-         test, 200 times, then an hour's wait: a line flipped back and forth, each edit a real
+         test, 200 times, then ends its turn: a line flipped back and forth, each edit a real
          change and no block CYCLE sees (#1584); each flip waits for the runner to count its
-         calls (status.json's tools), as a model turn would, and never goes on without that
+         calls (status.json's tools), as a model turn would, and never goes on without that (no
+         count to read: exit 1, by name)
   hang   print one event, then go silent (the silence timeout should stop it)
   crash  exit 1 with no events; with FAKE_DOWN (a file) it takes the model server down with it
          (creates the file) the first time, and behaves like ok after
@@ -1293,20 +1294,25 @@ elif scenario == "flip":
     # the round's wall (opencode.yml run 46097724868, 2026-11-28) or a second nudge (nightly run
     # 46496435375, 2026-11-30). A wait that gave up after 2 s left that race to a runner more than
     # 2 s behind (2026-12-04: 692 calls and no stop with the runner 2.5 s behind every 4th edit),
-    # so a flip never goes on unsynced. No status to read: 0.2 s a flip, a quick turn.
+    # so a flip never goes on unsynced. No status to read is no flip at all: its 0.2 s sleep in
+    # place of the wait was the same race, left silent (2026-12-05, the no-flaky-tests rule; CI
+    # runs 46097721995, 46097724868, 46496435375, 46978055231).
     for i in range(400):
         a, b = ("41", "43") if i % 2 == 0 else ("43", "41")
         before = counted()  # every call before this flip is counted (the wait below): it holds still
+        if before is None:
+            sys.stderr.write("fake_opencode: flip has no status.json `tools` to wait on\n")
+            sys.exit(1)
         tool("read", {"filePath": path})
         with open(path, "w") as fh:
             fh.write(b + "\n")
         tool("edit", {"filePath": path, "oldString": a, "newString": b})
         tool("bash", {"command": "grep -qx 42 answer.txt"})
-        if before is None:
-            time.sleep(0.2)
-        else:
-            await_count(before + 3, f"flip {i}'s calls")
-    time.sleep(3600)
+        await_count(before + 3, f"flip {i}'s calls")
+    # No stop in 1,200 calls: the turn ends, so a guard that never fires is a finished round
+    # (review) at once, never a wait on a clock (the round's wall, silence) to say so
+    emit("text", text="Flipped answer.txt 400 times.")
+    finish()
 elif scenario == "hang":
     time.sleep(3600)
 elif scenario == "spend":  # an API task spending: a priced step every FAKE_STEP_EVERY s, then quiet
