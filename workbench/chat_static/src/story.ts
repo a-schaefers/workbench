@@ -50,7 +50,7 @@ const STORY_TEXTS: Record<string, string> = {
   "tour.chat": "Message {orchestrator} here while you're away from the terminal. Its replies and finished work arrive here, and on your phone.",
   "tour.stats": "The tasks running now, and what this week's work has spent.",
   "tour.studio": "Pictures, sound, video and 3D: the tools and online services {orchestrator} makes them with, and its notes on how you like your work done. It keeps this page up to date as it finds your tools and learns what you want.",
-  "tour.settings": "Models, spending, when to ask you first: a lot to take in. You don't need to: {orchestrator} sets these as it learns what you want and tells you each change. Change anything yourself whenever you like; you work on it together. It spends money only when you say so.",
+  "tour.settings": "Models, spending, when to ask you first: a lot to take in. You don't need to: {orchestrator} sets these as it learns what you want and tells you each change. Change anything yourself whenever you like; you work on it together.",
   "tour.done": "You can show this tour again from Settings, under This device."
 }
 const STORY_PROSE: string[] = ["listen", "prompts", "orchestrator", "orchestrator_intro"]

@@ -167,8 +167,7 @@ TEXTS: dict[str, str] = {
                    "finds your tools and learns what you want.",
     "tour.settings": "Models, spending, when to ask you first: a lot to take in. You don't need to: "
                      "{orchestrator} sets these as it learns what you want and tells you each change. Change "
-                     "anything yourself whenever you like; you work on it together. It spends money only "
-                     "when you say so.",
+                     "anything yourself whenever you like; you work on it together.",
     "tour.done": "You can show this tour again from Settings, under This device.",
     "skill.prompts": "Your prompts ({prompts}) are answered {answered}: the terminal "
                      "is where work gets done, the chat is for a message in a pinch. While one waits, the chat "
