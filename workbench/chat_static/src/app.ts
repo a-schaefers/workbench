@@ -433,11 +433,14 @@
         d.onclick = () => { forgetFiles(outbox.find(x => x.cid === m.cid)); drop(m.cid!); render() }
         const ed = document.createElement('button'); ed.textContent = t('Edit')
         ed.onclick = () => {
+          // taken back already (another tab's Edit, a row this one drew before): stale, so nothing.
+          // Run again, it put the file in a second conversation's tray too (the thirteenth review)
+          if (!load(OUT + m.cid, null)) { outbox = outItems(); render(); return }
           drop(m.cid!)
           if (m.about) setAbout(m.about)  // what it was about comes back with it (#843)
           const back = (m.files || []).map(f => f.id)
           unmark(back); addMarks(back.map(id => ({ id, at: Date.now(), owner: picked.tab() }))); syncDraft()  // sent ids, in this tab's tray again
-          for (const f of m.files || []) if (!draft.some(d => d.id === f.id)) { draft.push({ ...f, mod: 0, state: 'up' }); picked.add(f.id) }
+          for (const f of m.files || []) if (!draft.some(d => d.id === f.id)) { draft.push({ mod: 0, ...f, state: 'up' }); picked.add(f.id) }
           keepDraft(); drawTray(); pump()
           // what the box holds now is kept after the old words, never replaced: typed after the
           // refusal, it was lost, the undo history with it (2026-11-21, the audit of #958)
@@ -2164,11 +2167,11 @@
     syncDraft()
     const lim = limits()
     for (const file of list) {
-      // the same file again; one Edit put back has no mod (the outbox keeps none). A refused one is
-      // replaced: kept, its 'pick it again' did nothing (the twelfth review)
-      const same = draft.find(d => d.name === file.name && d.size === file.size && (d.mod === file.lastModified || !d.mod))
-      if (same && same.state !== 'refused') continue
-      if (same) unpick(same.id)
+      // the same file again (the outbox keeps mod, so one Edit put back matches too). A refused copy
+      // is replaced when no live one is there: kept, its 'pick it again' did nothing (the twelfth review)
+      const same = draft.filter(d => d.name === file.name && d.size === file.size && d.mod === file.lastModified)
+      if (same.some(d => d.state !== 'refused')) continue
+      for (const d of same) unpick(d.id)
       const d: DraftFile = { id: newId(), name: file.name || 'pasted', size: file.size, type: file.type || '', mod: file.lastModified || 0, state: 'up', at: Date.now() }
       const ok = sendable(), room = lim.message - ok.reduce((n, x) => n + x.size, 0)
       const why = ok.length >= lim.files ? t('one message takes {n} files: send these first', { n: lim.files })
@@ -2553,7 +2556,9 @@
   function send(to?: string) {
     syncDraft(); drawTray()  // a tab that missed a storage event (back from the bfcache) never sends what another sent or removed
     const text = input.value.trim()
-    const files = sendable().map(({ id, name, size, type, at }) => ({ id, name, size, type, ...(at ? { at } : {}) }))  // at: flush waits for another tab's bytes too
+    // mod: Edit's copy matches the same file picked again. at: flush waits for another tab's bytes
+    // too; never on this tab's own picks, refused after one check as in the tray (the thirteenth review)
+    const files = sendable().map(({ id, name, size, type, mod, at }) => ({ id, name, size, type, ...(mod ? { mod } : {}), ...(at && !picked.has(id) ? { at } : {}) }))
     if ((!text && !files.length) || !keyed() || held) return
     const dest = to ?? sendTo(aboutThread(about))
     if (dest === null) { askTo(t => send(t)); return }  // from All, with two or more: which one (#1704)
