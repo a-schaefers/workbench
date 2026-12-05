@@ -1909,7 +1909,29 @@
       drop: (ids: Iterable<string>) => { let n = 0; for (const id of ids) if (set.delete(id)) n++; if (n) keep() },
     }
   })()
-  const keepDraft = (): boolean => !draftKey || saveFiles(draftKey, draft)
+  let strays = false
+  const keepDraft = (): boolean => {
+    if (!draftKey) return true
+    const ok = saveFiles(draftKey, draft)
+    if (ok && strays) {  // this tab's picks, wherever a refused move or a rehome left them: here alone now
+      const mine = new Set(draft.filter(d => picked.has(d.id)).map(d => d.id)), lists: string[] = []
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i)
+          if (k && k !== draftKey && (k === FILES || k.startsWith(FILES + ':'))) lists.push(k)
+        }
+      } catch { return ok }
+      let all = true
+      for (const k of lists) {
+        const l = loadFiles(k), ids = l.filter(d => mine.has(d.id)).map(d => d.id)
+        if (!ids.length) continue
+        markLeft(k, ids)
+        all = saveFiles(k, l.filter(d => !mine.has(d.id))) && all
+      }
+      strays = !all
+    }
+    return ok
+  }
   // Marks, for every tab: GONE, {id, at, key?}, a day's worth, at most 500. Without a key: a file
   // removed (✕) or sent, gone from every list. With one: a file a tab took along to another
   // conversation (trayTo, rehome), gone from that list alone. Without them a file missing from
@@ -1951,9 +1973,6 @@
   // list over a file just picked in another, and that file left the tray (the #1793 browser
   // check's flake, seen three times, 2026-12-04). True when it kept one of this tab's the stored
   // list lacks, or dropped one marked gone: it is written back then.
-  // this tab's picks a refused move left in the list it came from: never kept into this one (its
-  // view alone: nothing is written for them), until it moves again
-  let stay = new Set<string>()
   const syncDraft = (): boolean => {
     if (!draftKey) return false
     const stored = loadFiles(draftKey), gone = goneFrom(draftKey)
@@ -1966,7 +1985,7 @@
       if (x.state === 'refused' && picked.has(x.id) && bytes.has(x.id)) return mine  // up or retry here, the bytes in hand
       return x
     })
-    const kept = draft.filter(d => picked.has(d.id) && !gone.has(d.id) && !stay.has(d.id) && !next.some(x => x.id === d.id))
+    const kept = draft.filter(d => picked.has(d.id) && !gone.has(d.id) && !next.some(x => x.id === d.id))
     draft = [...next, ...kept]
     return kept.length > 0 || stored.some(x => gone.has(x.id))
   }
@@ -2005,17 +2024,18 @@
     if (k === was) return
     syncDraft()  // the files it takes along: as they are now, none another tab sent, removed or moved
     const mine = draft.filter(d => picked.has(d.id))
-    draftKey = k; draft = []; stay = new Set(); syncDraft()
+    draftKey = k; draft = []; syncDraft()
     if (was && mine.length) {  // moved here: this tab's own files come along, after what this conversation's list held
       const ids = mine.map(d => d.id), set = new Set(ids)
       unmarkLeft(k, ids)
       for (const d of mine) if (!draft.some(x => x.id === d.id)) draft.push(d)
-      // the new list saved before the old one loses them, as rehome. Refused (a full storage), they
-      // don't move: they stay in the old list, not shown here. Emptying first left them in no
-      // stored list (the fifth review); a move finished later lost track of where they were (the
-      // seventh)
+      // the new list saved before the old one loses them, as rehome: emptying first left them in no
+      // stored list (the fifth review). Refused (a full storage), they stay shown here from this
+      // tab's picks and in the old list, and the next save of this tab's list that fits takes them
+      // out of every other one (strays). Remembering the move instead lost track of where they were
+      // (the seventh review); hiding them here lost the ones no list held (the eighth)
       if (keepDraft()) { markLeft(was, ids); saveFiles(was, loadFiles(was).filter(d => !set.has(d.id))) }
-      else { draft = draft.filter(d => !set.has(d.id)); stay = set }
+      else strays = true
     }
     drawTray(); armSend(); if (draft.length) pump()
   }
