@@ -4040,6 +4040,14 @@ def dispatched(t: dict | None) -> bool:
         and (bool(t.get("dispatch")) or (bool(t.get("headless")) and not t.get("pid"))) and not live_host(t)
 
 
+def _wbs(t: dict | None) -> bool:
+    """Whether wb runs thread ``t``'s turns: dispatched, or live in its own tmux (`wb server live`),
+    where the Claude Code it started is the host but nobody sits at it. Another token's is never an
+    agent's to join or stop (the interrupt's eighth review: one in tmux counted as a terminal's)."""
+    from . import headless
+    return dispatched(t) or (isinstance(t, dict) and bool(headless.tmux_hosted(t)))
+
+
 def _said_headless(t: dict | None) -> bool:
     """Whether a send to thread ``t`` is said `headless` (#1709): nobody at a terminal there, a
     host's headless session or one wb runs (#1710); one wb ran that a terminal hosts now (#1711)
@@ -4261,7 +4269,7 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
     # a headless conversation another token's request opened is never an agent's to join: each
     # turn is the user's spend, and that conversation holds the other agent's words (#1710)
     live = [t for t in threads() if t.get("live") and _where(t) == want
-            and not (agent and dispatched(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
+            and not (agent and _wbs(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
     if live:
         idx = _offsets()
         t = _rehost(max(live, key=lambda x: _active_at(x, idx)))
@@ -4391,7 +4399,7 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
     if scopes and not _within(want, scopes):
         raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
     live = [t for t in threads() if t.get("live") and _where(t) == want
-            and not (agent and dispatched(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
+            and not (agent and _wbs(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
     if live:
         # the one whose turn has the caller's message, before the most recently active: a later row
         # in the user's own conversation there made that one the newest, and the commander's Stop

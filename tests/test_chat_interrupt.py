@@ -243,6 +243,17 @@ class Interrupt(Served):
         code, got = self.post({"repo": self.app}, chat.agent_add("scoped", repos=[self.lib]))
         self.assertEqual((code, got["code"]), (403, "out_of_scope"))
 
+    def test_an_agent_never_stops_another_tokens_conversation_wb_runs_live_in_tmux(self):
+        # its eighth review: hosted by the Claude Code wb started in tmux, it counted as a terminal's
+        tid = self.live("s-app", self.app)
+        rec = chat.agent_tokens().get("hermes") or (chat.agent_add("hermes") and chat.agent_tokens()["hermes"])
+        self.assertEqual(chat.interrupt_target(self.app, name="hermes", rec=rec)["thread"], tid)  # a terminal's
+        with mock.patch.object(headless, "tmux_hosted", lambda t: "wb-1" if t and t.get("thread") == tid else ""):
+            with self.assertRaises(chat.RouteRefused) as got:
+                chat.interrupt_target(self.app, name="hermes", rec=rec)
+            self.assertEqual(got.exception.code, "no_thread")
+            self.assertEqual(chat.interrupt_target(self.app)["thread"], tid)    # the user's still
+
     def test_a_headless_conversation_wb_runs_is_ended_by_wb_with_the_interrupted_reply(self):
         tid = self.live("s-app", self.app)
         with mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid), \
