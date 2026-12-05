@@ -207,27 +207,32 @@ class Methods(Door):
         # end): one look per step, so what the stream sends never depends on the clock.
         tok = chat.agent_add("hermes")
         self.listening()
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
-        c.request("POST", "/api/v1/a2a", json.dumps({"jsonrpc": "2.0", "id": 7, "method": "SendStreamingMessage",
-                                                     "params": self.msg("go", "s-1")}),
-                  {"Host": f"localhost:{self.port}", "Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
-        r = c.getresponse()
-        self.assertEqual((r.status, r.getheader("Content-Type")), (200, "text/event-stream"))
-        events: queue.Queue = queue.Queue()
-
-        def read():
-            for line in r:
-                if line.startswith(b"data: "):
-                    events.put(json.loads(line[6:])["result"])
-        t = threading.Thread(target=read, daemon=True)
-        t.start()
-        rid = events.get(timeout=30)["task"]["id"]      # the task, before any look
         step, real = threading.Semaphore(0), chat.a2a_task
 
-        def look(*a, **kw):  # the stream's next look waits for the test's next step (60 s bounds a hang)
+        def look(*a, **kw):  # each look waits for the test's next step (60 s bounds a hang)
             step.acquire(timeout=60)
             return real(*a, **kw)
+        # in place before the request, its one free look the send's own (the task it answers):
+        # patched after the first event, a look already under way in the real one still fell
+        # between the ack and the reply (its verifier, 2026-12-05)
+        step.release()
         with mock.patch.object(chat, "a2a_task", look):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+            c.request("POST", "/api/v1/a2a", json.dumps({"jsonrpc": "2.0", "id": 7, "method": "SendStreamingMessage",
+                                                         "params": self.msg("go", "s-1")}),
+                      {"Host": f"localhost:{self.port}", "Content-Type": "application/json",
+                       "Authorization": f"Bearer {tok}"})
+            r = c.getresponse()
+            self.assertEqual((r.status, r.getheader("Content-Type")), (200, "text/event-stream"))
+            events: queue.Queue = queue.Queue()
+
+            def read():
+                for line in r:
+                    if line.startswith(b"data: "):
+                        events.put(json.loads(line[6:])["result"])
+            t = threading.Thread(target=read, daemon=True)
+            t.start()
+            rid = events.get(timeout=30)["task"]["id"]      # the task, before any look
             self.reply(rid, "On it", ["hermes"], end=False)
             step.release()
             said = [events.get(timeout=30)]
