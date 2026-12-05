@@ -4485,7 +4485,8 @@ def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict
     # wb's own turn, even while a terminal shows the conversation (a TUI watching, an attach's
     # window): no host runs it, so none would act (its third review)
     if t is not None and (dispatched(t) or headless.running(tid)):
-        return {"stopped": headless.kill(tid, why="interrupted", said=INTERRUPTED, before=store.now()),
+        # "answered": it had answered as the Stop came, nothing cut (the thirteenth review)
+        return {"stopped": headless.kill(tid, why="interrupted", said=INTERRUPTED, before=store.now()) is True,
                 "answered": True, "thread": tid}
     rid = secrets.token_hex(8)
     # the process that hosts it: an older one that once registered the thread, or stood it by,

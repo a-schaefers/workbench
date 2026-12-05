@@ -2068,6 +2068,7 @@ const mem = {
   driverSet: null as DriverSetting | null, // chat/driver.json's model and effort for this conversation, as last read (readDriver)
   driverRan: null as DriverRan | null, // what the main loop's last step ran on: the listener claim's `driver` (driverStep)
   driverRefused: new Set<string>(), // set models the engine refused (`ts:model`): not tried again, said once
+  stepAt: 0, // when that turn's latest main-loop step began (ms; 0 none heard): a message given after it never reached the model (owedStopped)
   interruptSeen: new Set<string>(), // wb chat interrupt requests this load acted on: each once
   stop: null as Stop | null, // the stop of that turn in progress, and the requests waiting on it (readInterrupt)
   queued: [] as string[], // turns for Claude that a command asked for
@@ -3557,8 +3558,14 @@ async function listen($: any, now: number) {
     }
     const text = chatPrompt(m, elsewhereNote + about + deep)
     // Mid-turn, into the running turn, as a message typed mid-turn would be; else, or if that is
-    // refused, as a prompt of its own (which waits for the turn to end).
-    if (mem.busy) {
+    // refused, as a prompt of its own (which waits for the turn to end). A turn a web Stop is
+    // ending takes nothing: sent into it, the message rode its abort, wb answered it
+    // "Interrupted" though Claude never read it, and the turn Claude Code then ran for it owed
+    // nothing (wb chat interrupt's thirteenth review, 2026-12-05): queued, it is its own turn's.
+    if (stopping()) {
+      void sendWeb($, id, text, 'queued', st.key, agentOf(m) ? 'into' : 'now')
+      mem.chatOwed.set(id, { at: now, grace: 1, answer: '', agent: agentOf(m) })
+    } else if (mem.busy) {
       const r = await $.session.send({ to: { sessionId: await $.session.id() }, text: `${text}\n\n${agentOf(m) ? AGENT_NOTE : WEB_NOTE}` })
         .catch(() => ({ isDelivered: false }))
       // an agent's is `into`, not `now`: it didn't open this turn, so the turn's plain `wb chat
@@ -3786,6 +3793,9 @@ async function turnEndStopped($: any, stop: Stop, owedIds: string[]) {
 // interrupt's fourth review, 2026-12-05; wb filters such ids too). Only the debts as the turn
 // ended (`owedIds`, owedAtTurnEnd's): one given during the tail's read, for the next turn, was
 // answered "Interrupted" and that turn's real answer never posted (the sixth review).
+// A message given after the turn's last step began never reached the model either (a step's
+// request carries what came before it): it stays owed, the turn Claude Code runs for it answers
+// it (the thirteenth review). With no step heard, the turn's own prompt is all it had.
 async function owedStopped($: any, owedIds: string[]): Promise<string[]> {
   const dropped: string[] = []
   const replied = owedIds.length ? await claudeReplies($) : []
@@ -3794,6 +3804,7 @@ async function owedStopped($: any, owedIds: string[]): Promise<string[]> {
     if (!o) continue
     if (settledBy(replied, id, o)) mem.chatOwed.delete(id)
     else if (o.grace > 0) o.grace--
+    else if (mem.stepAt && o.at > mem.stepAt) continue // never seen: still owed
     else if (!o.answer) {
       mem.chatOwed.delete(id)
       dropped.push(id)
@@ -4768,6 +4779,7 @@ export const register: Register = (on, options) => {
       mem.busy = true
       mem.turnId = e.turnId // what `wb chat interrupt` aborts (readInterrupt)
       mem.turnStartedAt = Infinity // until the clock answers: a Stop read meanwhile came before it
+      mem.stepAt = 0 // no step of this turn yet
       mem.submitted = false
       chatTurnStart($)
       void poll($) // the chat page shows "working" now
@@ -4787,6 +4799,7 @@ export const register: Register = (on, options) => {
       mem.turnId = e.turnId
       mem.turnStartedAt = 0 // its start unheard: any fresh Stop may stop it
     }
+    mem.stepAt = await $.clock.now() // what a stopped turn's model had read (owedStopped)
     if (e.index === 0) await readDriver($).catch(() => {})
     const set = driverStep(e)
     const sent = { ...e, ...set } as typeof e

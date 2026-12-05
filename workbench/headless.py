@@ -1413,7 +1413,7 @@ STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SI
 
 
 def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False,
-         holder: int | None = None, said: str = STOP_REPLY, before: float | None = None) -> bool:
+         holder: int | None = None, said: str = STOP_REPLY, before: float | None = None) -> bool | str:
     """`wb attach --stop` (#1748): end the turn running in thread ``tid`` now. Its driver and the
     driver's turn (turn.json `pgid`, `child`) get SIGTERM, then SIGKILL past STOP_GRACE; then, as
     recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
@@ -1427,7 +1427,7 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     interrupt`'s own, chat.INTERRUPTED). ``before`` (an interrupt's time): a turn that took nothing
     yet (a tmux host booting, a driver before its batch) stops what waited for it until then, as
     taken, never run after (the interrupt's ninth review: stopped, then run anyway). Its tasks run
-    on. False when no turn ran."""
+    on. False when no turn ran; "answered" when it had answered as it was stopped, nothing cut."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
         cur = store.read_json(d / "turn.json", None)
@@ -1488,7 +1488,9 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         for m in batch:  # after _end_owed, which ends what a `now` receipt since the start took
             chat.ack(m["id"], t.get("session") or "wb", "now", tid)
         ids += [m["id"] for m in batch]
-        if not (raced if batch else any(float(r.get("ts") or 0) >= began for r in turns(tid))):
+        row = not (raced if batch else any(float(r.get("ts") or 0) >= began for r in turns(tid)))
+        cut = bool(starting) or row
+        if row:
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})
             msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
@@ -1504,7 +1506,10 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     if later and not handed:
         with contextlib.suppress(OSError, ValueError):
             start(tid)  # outside the lock, which start takes
-    return True
+    # a turn that had answered as it was stopped (its journaled `end`, or its own row first) was
+    # never cut: "answered", still true for `wb attach --stop`, which asks only whether one ran;
+    # POST /api/interrupt read it as stopped (the interrupt's thirteenth review, 2026-12-05)
+    return True if cut else "answered"
 
 
 def tmux_starting(tid: str) -> bool:

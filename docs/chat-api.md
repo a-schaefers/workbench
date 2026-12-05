@@ -1193,5 +1193,6 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   `repos` and lent conversations (#1709); the delegate's token, `GET /api/connect`, `POST
   /api/tokens` and *A2A* (#1724); the page's session in place of a kept token, and `GET
   /api/install` (#1707); `GET /api/thread/state` and a send's `attach`, `say` and `thread_state`
-  (#1748); `POST /api/interrupt`; `GET` and `POST /api/driver`, the stream's `event: driver` and
-  `effort` on a `driver` (2026-12-05).
+  (#1748); `POST /api/interrupt` and `wb chat interrupt` (2026-12-05: stop a conversation's running
+  turn; an older Workbench answers `404 not_found`); `GET` and `POST /api/driver`, the stream's
+  `event: driver` and `effort` on a `driver` (2026-12-05).

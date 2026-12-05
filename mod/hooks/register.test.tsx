@@ -8528,6 +8528,9 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
   on('classic.Elicitation', () => ({}))                               // an MCP server's form: a dialog at the terminal
+  // a message sent into a running turn: refused unless `into.delivers` (a running turn takes it)
+  const into = { delivers: false, sent: [] as string[] }
+  on('session.send', (_: any, e: any) => { into.sent.push(e.text); return { isDelivered: into.delivers } })
   on('classic.ElicitationResult', () => ({}))
   on('classic.PermissionRequest', () => ({}))                         // no settings hook decides: the dialog
   const aborted: string[] = []
@@ -8569,7 +8572,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   const aborts = (turnId: string, answer = '') => $.turn.complete({ ...endTurn(turnId), answer, isAborted: true, reason: 'aborted' })
   const key = JSON.parse(files['/wb/chat/listener.json']).session as string
   const line = async () => { wake(); await clock.advance(10) }       // a watcher's line: a poll
-  return { clock, files, calls, aborted, asked, request, requests, answers, aborts, key, failing, line, steps, toasts }
+  return { clock, files, calls, aborted, asked, request, requests, answers, aborts, key, failing, line, steps, toasts, into }
 }
 const T1 = 'claude:sess-1'
 const THREAD = ['--thread', T1]
@@ -8788,6 +8791,53 @@ test('wb chat interrupt: a permission prompt or a form the web Stop closes settl
   expect(at()).toBe(0)
   await $.turn.complete(endTurn('t2'))
   await clock.advance(3000)
+})
+
+// The thirteenth review, 2026-12-05: a message read while a Stop's abort was under way went into
+// the dying turn, the stopped end named it for "Interrupted" and ended it, though the model never
+// read it, and the turn Claude Code then ran for it had no debt left to post its answer
+async function messageTo(files: Record<string, string>, line: () => Promise<void>, ...ids: string[]) {
+  files['/wb/chat/open.json'] = JSON.stringify({ messages: Object.fromEntries(ids.map((id, i) =>
+    [id, { id, ts: 1_800_000_040 + i, from: 'user', text: `Status ${id}`, thread: T1 }])) })
+  await line()
+}
+
+test('wb chat interrupt: a message that comes while a Stop\'s abort is under way waits for its own turn, never named for Interrupted', async ($, on) => {
+  const { clock, files, calls, request, asked, answers, aborts, line, into } = await interruptSession($, on, 'hold')
+  into.delivers = true                                                // a running turn would take it
+  await $.turn.start({ text: '', turnId: 't1' })
+  await request('i1', { thread: T1 })                                 // the abort under way
+  await messageTo(files, line, 'm2')
+  expect(into.sent).toEqual([])                                       // not into the dying turn
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)  // a prompt of its own, after it
+  expect(calls.find(a => a[1] === 'ack' && a[2] === 'm2')).toContain('queued')
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', ...THREAD]])
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+})
+
+test('wb chat interrupt: a message given into the turn after its last step began stays owed through the Stop, and the next turn answers it', async ($, on) => {
+  const { clock, files, calls, request, asked, answers, aborts, line, into } = await interruptSession($, on, 'hold')
+  into.delivers = true
+  await messageTo(files, line, 'm1')
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'm', messageCount: 1 })) { /* the model reads m1 */ }
+  await clock.advance(1000)
+  await messageTo(files, line, 'm1', 'm2')                            // into the running turn, after its step
+  expect(into.sent.filter(t => t.includes('Status m2'))).toHaveLength(1)
+  await request('i1', { thread: T1 })
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD]])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
 })
 
 test('wb chat interrupt: a module reloaded mid-turn takes the turn\'s id from its next main-loop step', async ($, on) => {
