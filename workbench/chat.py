@@ -1,13 +1,13 @@
 """The web chat: a side door to the driver for the user when they are away from the terminal.
 
-`wb chat serve` serves a small page and a JSON API. Messages the user sends are appended to
+`wb server serve` serves a small page and a JSON API. Messages the user sends are appended to
 chat/messages.jsonl; the host of a session in /workbench mode (Claude Code's mod, the OpenCode
 plugin) picks them up, records a receipt (chat/receipts.jsonl) and submits each to the driver as
 a prompt. The driver answers with `wb chat reply`, which the page shows. chat/listener.json is the session currently listening
 (the mod rewrites it every poll), so the page can say whether anyone will read a message now.
 
 What a message can do is what typing in the terminal can do, so the API wants a secret token
-(~/.config/workbench/chat-token, made on first use; `wb chat url` prints a link carrying it in
+(~/.config/workbench/chat-token, made on first use; `wb server url` prints a link carrying it in
 the fragment, which never leaves the browser; the page then holds a session cookie made from it,
 #1707) and answers only to the host names it serves,
 which stops other web pages and DNS rebinding. It listens on 127.0.0.1 only (#1616): another
@@ -46,7 +46,7 @@ from . import live, savings, store, story, webpush
 from .watch import Watcher
 
 PORT = 8090  # the default (#1616, 2026-11-27: 1337 looked unprofessional, and 8080 is llama.cpp's,
-             # llama-swap's, LocalAI's and MLX's own); `wb chat on <port>` keeps another (chosen_port)
+             # llama-swap's, LocalAI's and MLX's own); `wb server on <port>` keeps another (chosen_port)
 BIND = "127.0.0.1"      # the one address it listens on (#1616, 2026-11-27)
 LOCAL_NAMES = ("localhost", "127.0.0.1", "::1")  # Host names always answered
 # Headers a proxy adds to what it forwards: behind one (a tunnel, Caddy, nginx) every peer is
@@ -130,7 +130,7 @@ def config_path() -> Path:
 
 
 class ConfigError(RuntimeError):
-    """chat.json says something the server can't follow: no retry fixes it (`wb chat serve` exits 78)."""
+    """chat.json says something the server can't follow: no retry fixes it (`wb server serve` exits 78)."""
 
 
 def settings() -> dict:
@@ -177,7 +177,7 @@ AGENT_NAME = re.compile(r"[a-z0-9-]{1,32}")
 # token's request opens a conversation `by` its name, which may then address it)
 AGENT_RESERVED = ("user", "claude", "notice", "agent", "wb", "schedule")
 AGENT_PREFIX = "wba-"  # how an agent token looks, so a leaked one is recognised
-# A delegate's token (#1724, 2026-12-03): one the user made to speak as them (`wb chat token add
+# A delegate's token (#1724, 2026-12-03): one the user made to speak as them (`wb server token add
 # <name> --as-user`, or the web app's Connect page), for a client of their own (a script, Hermes,
 # another Claude Code or OpenCode used as a client). It reaches what the user's own token does,
 # but makes no token and lists or revokes none (OWNER_ONLY); its messages are the user's, stamped
@@ -322,7 +322,7 @@ def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispa
     with store.locked(agents_path().with_name("chat-agents.lock")):
         agents = agent_tokens()
         if name in agents:
-            raise ValueError(f"{name} has a token already: wb chat token revoke {name} first")
+            raise ValueError(f"{name} has a token already: wb server token revoke {name} first")
         secret = (USER_PREFIX if as_user else AGENT_PREFIX) + secrets.token_urlsafe(32)
         agents[name] = {"sha256": hashlib.sha256(secret.encode()).hexdigest(), "ts": store.now(),
                         **({"authority": "user"} if as_user else {}), **({"repos": scopes} if scopes else {}),
@@ -337,7 +337,7 @@ UNATTENDED = ("refuse", "fail")  # permit.MODES, a token's `unattended` (#1710)
 
 
 def token_unattended(name: str, mode: str) -> bool:
-    """Set what an ask nobody answers does in token ``name``'s conversations (`wb chat token set
+    """Set what an ask nobody answers does in token ``name``'s conversations (`wb server token set
     <name> --unattended refuse|fail`, #1710). False: no such token. ValueError for a token that
     doesn't dispatch, or another mode."""
     if mode not in UNATTENDED:
@@ -354,7 +354,7 @@ def token_unattended(name: str, mode: str) -> bool:
 
 
 # A new project from a dispatch (#1748, 2026-12-03): a token the user lets dispatch may name a
-# project that doesn't exist yet, directly under a directory the user named for it (`wb chat token
+# project that doesn't exist yet, directly under a directory the user named for it (`wb server token
 # add|set <name> --new-under DIR`, chat-agents.json `new_under`, real paths); the chat server makes
 # it (cli.init_repo, unsigned) and the conversation's first turn writes its CLAUDE.md.
 CREATE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # a new project's directory name
@@ -382,7 +382,7 @@ def _new_under_roots(dirs) -> list[str]:
 
 
 def token_new_under(name: str, dirs: list | None) -> bool:
-    """Set where token ``name`` may make projects (`wb chat token set <name> --new-under DIR...`;
+    """Set where token ``name`` may make projects (`wb server token set <name> --new-under DIR...`;
     None or [] clears it, --no-new-under). False: no such token. ValueError for a token that
     doesn't dispatch, or a directory new_under refuses."""
     roots = _new_under_roots(dirs or [])
@@ -392,7 +392,7 @@ def token_new_under(name: str, dirs: list | None) -> bool:
             return False
         if roots and agents[name].get("dispatch") is not True:
             raise ValueError(f"{name} doesn't dispatch: only a conversation wb runs makes a project "
-                             f"(revoke it, then wb chat token add {name} --dispatch --new-under DIR)")
+                             f"(revoke it, then wb server token add {name} --dispatch --new-under DIR)")
         if roots:
             agents[name]["new_under"] = roots
         else:
@@ -452,7 +452,7 @@ _used_at: dict = {}  # name → time.monotonic() of the last `used` written (not
 
 
 def note_used(name: str) -> None:
-    """Stamp token ``name``'s `used` (the Connect page's and `wb chat token list`'s last use), at
+    """Stamp token ``name``'s `used` (the Connect page's and `wb server token list`'s last use), at
     most once in USED_EVERY: a stream's reconnects and a wait's polls would rewrite the file each."""
     now = time.monotonic()
     if now - _used_at.get(name, -USED_EVERY) < USED_EVERY:
@@ -1409,7 +1409,7 @@ def turn_answer(text: str) -> str:
 # The mirror (#1706, 2026-12-03; the threads plan's "the chat stops being a side venue"). The chat
 # showed only what the orchestrator remembered to send with `wb chat reply`, and in a large context
 # it often forgot: the chat sat silent, a side venue. With the user's switch on (chat.json `mirror`,
-# `wb chat mirror on`, Settings' Web app row; off by default, so the GPU-only chat stays as it was,
+# `wb server mirror on`, Settings' Web app row; off by default, so the GPU-only chat stays as it was,
 # byte for byte), the hosts post each main-loop turn's final text into its conversation at the turn's
 # end: Claude Code's mod from `turn.complete`'s `answer`, the OpenCode plugin from the execution's
 # last assistant message. Only that text, never a tool's output or thinking, cut as a turn's answer
@@ -2298,7 +2298,7 @@ def notice_done(msg_id: str, thread: str | None = None) -> bool:
 # ---- OpenCode's prompts answered from the web (#1708, 2026-12-03; the threads plan's Authority) ----
 # On OpenCode 2.4 any client of its service may answer a permission ask or a form: the first answer
 # wins and every TUI sees it settle (`permission.replied`; probe E5, #1701). So with Settings' Web app
-# row on (chat.json `answers`, off by default: `wb chat answers on`), the OpenCode plugin posts each
+# row on (chat.json `answers`, off by default: `wb server answers on`), the OpenCode plugin posts each
 # permission ask and question form of a conversation it registered as a card here (`wb chat ask`),
 # the page answers it (POST /api/ask: Allow once or Reject, a question's options), and the plugin
 # hands that answer to OpenCode through its own reply path (`ctx.permission.reply`, a form's through
@@ -2649,13 +2649,13 @@ def asks_open() -> list[dict]:
 
 
 # The web chat's switch: on by default (the owner, 2026-11-24: "just turn on by default", #1281),
-# reversing 2026-11-19's off until `wb chat on`. Only `wb chat off` writes {"on": false}, and that
+# reversing 2026-11-19's off until `wb server on`. Only `wb server off` writes {"on": false}, and that
 # stays as the user left it. Off, the pane shows no link and no session listens or sends it their
 # prompts; a server already running (systemd's) is left alone, its messages waiting.
 # 2.0 marks what it writes ("v": 2). A bare {"on": false} is older: 1.91.x and 2.0 before #1281
-# wrote it on a failed `wb chat on` too (a port taken), so with no chat/port.json (no server of
+# wrote it on a failed `wb server on` too (a port taken), so with no chat/port.json (no server of
 # this account ever ran) it is read as never set, and removed once, or the server that then runs
-# would write port.json and make it the user's off again (#1405, 2026-11-25). A 1.x `wb chat off`
+# would write port.json and make it the user's off again (#1405, 2026-11-25). A 1.x `wb server off`
 # before any server ran is turned on with it, as the on-by-default owner wants.
 SWITCH_V = 2
 
@@ -2679,13 +2679,13 @@ def set_on(on: bool) -> None:
         (chat_dir() / "listener.json").unlink(missing_ok=True)
 
 
-MARK = "X-Workbench-Chat"  # on every response: how wb chat on knows its own server
+MARK = "X-Workbench-Chat"  # on every response: how wb server on knows its own server
 
 
 def identity(secret: str) -> str:
     """MARK's value: an HMAC of a fixed string keyed by the server's token, so it names whose chat
     this is and gives away nothing of the token. A bare "1" said only "a wb chat": on a shared
-    machine another account's `wb chat on` took the first's server for its own and showed a link
+    machine another account's `wb server on` took the first's server for its own and showed a link
     its token got 401 on (#554)."""
     return hmac.new(secret.encode(), b"workbench web chat", "sha256").hexdigest()[:32]
 
@@ -2694,7 +2694,7 @@ def who_answers(port: int) -> str | None:
     """Who answers on the port at 127.0.0.1, where the chat listens: "workbench" (this account's
     chat: its responses carry MARK keyed by this token), "other" (another program, another
     account's chat, or one holding a token since replaced), or None. A bare connect counted any
-    program there as the chat, and `wb chat on` showed a link to it (#200, the 2026-11-19 audit)."""
+    program there as the chat, and `wb server on` showed a link to it (#200, the 2026-11-19 audit)."""
     conn = http.client.HTTPConnection(BIND, port, timeout=2)
     try:
         conn.request("GET", "/manifest.webmanifest", headers={"Host": "localhost"})
@@ -2719,7 +2719,7 @@ def running(port: int) -> bool:
     return who_answers(port) == "workbench"
 
 
-START_WAIT = 10  # seconds wb chat on waits for the server it started to answer
+START_WAIT = 10  # seconds wb server on waits for the server it started to answer
 
 
 def wait_up(port: int, pid: int | None, limit: float = START_WAIT) -> bool:
@@ -2744,7 +2744,7 @@ def wait_up(port: int, pid: int | None, limit: float = START_WAIT) -> bool:
 
 
 # Claude Code's variables, which make a wb command Claude's (the mod's dialogs gate it). The server
-# runs commands for the user's clicks, so one started from a Claude session (`wb chat url`, the
+# runs commands for the user's clicks, so one started from a Claude session (`wb server url`, the
 # mod's ensure) must never carry them: it would run wb as Claude (#1281). An OpenCode driver's
 # session id the same: from its tool or shell, the user's clicks were the driver's, gated (#1309).
 # And the generic agent marks (store.AGENT_MARKS, 2026-12-02): a server started from any model's
@@ -2755,7 +2755,9 @@ CLAUDE_VARS = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_S
 def start(port: int) -> int:
     """`wb chat serve` detached, its output in chat/serve.log, its pid in chat/serve.pid: for a
     machine without the systemd unit, so turning the chat on is enough to reach it. Its
-    environment has none of CLAUDE_VARS."""
+    environment has none of CLAUDE_VARS. Still `chat serve` after the rename to `wb server`
+    (2026-12-04): stop_started and ensure know wb's own server by those words (models.runs), and a
+    server an older wb started is stopped and restarted as before."""
     from . import cli  # only here: the server never starts one
     root = Path(__file__).resolve().parent.parent
     env = {k: v for k, v in os.environ.items() if k not in CLAUDE_VARS}
@@ -2767,7 +2769,7 @@ def start(port: int) -> int:
 
 
 # What keeps the chat up: systemd's wb-chat.service on Linux, launchd's workbench.chat agent on
-# macOS (launchd/workbench.chat.plist). Only systemd was known: on a Mac `wb chat off` and the
+# macOS (launchd/workbench.chat.plist). Only systemd was known: on a Mac `wb server off` and the
 # port-taken error gave systemctl advice, and the restart ignored the agent (#756).
 LAUNCHD_LABEL = "workbench.chat"
 
@@ -2857,15 +2859,16 @@ def _fd_links(proc: Path):
 def blocked_why(port: int) -> str:
     """Why the chat can't come up on ``port``: something not this account's chat answers there,
     named when it is this account's. "another account's chat (or another program, ...)" sent the
-    owner looking elsewhere for a test's `wb chat serve` of their own, with another state directory
+    owner looking elsewhere for a test's `wb server serve` of their own, with another state directory
     (2026-11-28)."""
-    end = "stop it, or wb chat on <free port> moves the web app there"
+    end = "stop it, or wb server on <free port> moves the web app there"
     held = port_holder(port)
     if held is None:
         return (f"another account's program (or a chat on a replaced token) answers on port {port}: {end}")
     pid, argv = held[0], " ".join(held[1].split())
-    what = ("a workbench web app with another state directory or token" if "chat serve" in argv
-            else "another program")
+    # `wb server serve` the units wb writes from 2026-12-04, `wb chat serve` older ones and wb's own
+    what = ("a workbench web app with another state directory or token"
+            if "chat serve" in argv or "server serve" in argv else "another program")
     return f"{what} holds port {port} (pid {pid}: {argv[:120]}): {end}"
 
 
@@ -2897,7 +2900,7 @@ def ensure(port: int) -> dict:
     still starting, and waits START_WAIT: "started", or "failed" (why: serve.log's last line). The
     unit only for chosen_port, the one it serves; a unit that doesn't answer then is followed by a
     detached server once (#1343): "started" with why naming the unit, or "failed".
-    `wb chat url` runs it, which the mod does at session start and every minute: a reboot, a
+    `wb server url` runs it, which the mod does at session start and every minute: a reboot, a
     crash, WSL without systemd, an install where setup never ran. One at a time (chat/ensure.lock):
     two sessions' at once started two servers, the second failing on the port."""
     from . import models  # as in stop_started
@@ -2940,7 +2943,7 @@ def ensure(port: int) -> dict:
 
 
 def move(port: int) -> None:
-    """`wb chat on <port>`: keep ``port`` as the user's and take the running chat there. The
+    """`wb server on <port>`: keep ``port`` as the user's and take the running chat there. The
     server wb started stops (ensure starts one on the new port); the unit that keeps the chat
     restarts, as it serves chosen_port (#1616, 2026-11-27)."""
     set_port(port)
@@ -2964,10 +2967,11 @@ def unit_active() -> bool:
 
 RESTARTED = "restarted the web app on {bind}:{port}"
 RESTART_STARTED = "the web app wasn't running: started it on {bind}:{port}"
-RESTART_OFF = "the web app is off: wb chat on turns it on"
+RESTART_OFF = "the web app is off: wb server on turns it on"
+HAND_RUN = "the web app on port {port} was started by hand (wb server serve): restart it where it runs"
 
 
-# `wb chat restart` (2026-12-04, the owner, after `wb update`: "how do i reload or restart the
+# `wb server restart` (2026-12-04, the owner, after `wb update`: "how do i reload or restart the
 # server so that the web app is up to date too?", then "make a wb chat restart command"). Every
 # server restarts itself onto new code once it has settled (watch_code, RELOAD_EVERY), but nothing
 # said so, the page stayed on the old files (its once-a-minute reload limit dropped the new build's
@@ -2993,7 +2997,7 @@ def restart() -> tuple[bool, str]:
         if got["state"] in ("up", "started"):
             return True, RESTARTED.format(bind=BIND, port=p)
         return False, f"stopped the web app's server, but it didn't start again: {got.get('why') or got['state']}"
-    # the unit only while it runs: an enabled one stopped after `wb chat off` was started by its
+    # the unit only while it runs: an enabled one stopped after `wb server off` was started by its
     # restart, and the off switch said nothing was (the review of 2026-12-04); a stopped one with
     # the switch on is ensure's, below
     if unit_active():
@@ -3003,8 +3007,8 @@ def restart() -> tuple[bool, str]:
             return True, RESTARTED.format(bind=BIND, port=p)
         return False, (f"restarted {service_name()}, but the web app didn't answer on port {p} within "
                        f"{START_WAIT} s ({service_hint('status')})")
-    if running(p := port()):  # a `wb chat serve` run by hand: only where it runs can it restart
-        return False, f"the web app on port {p} was started by hand (wb chat serve): restart it where it runs"
+    if running(p := port()):  # a `wb server serve` run by hand: only where it runs can it restart
+        return False, HAND_RUN.format(port=p)
     if is_on():  # on but down: "off" was untrue, and nothing came up (the review of 2026-12-04)
         got = ensure(p)
         if got["state"] in ("up", "started"):
@@ -3013,12 +3017,28 @@ def restart() -> tuple[bool, str]:
     return False, RESTART_OFF
 
 
+def restart_refused() -> str | None:
+    """What restart() would refuse with, read without touching anything: None when it restarts or
+    starts the web app. Settings' Restart the web app detaches its restart (cli.cmd_chat) and hears
+    nothing back, so a server run by hand, or the switch off, is said at the click (2026-12-04)."""
+    from . import models
+    rec = store.read_json(chat_dir() / "serve.pid", None) or {}
+    pid = rec.get("pid") if isinstance(rec, dict) else None
+    if pid and _valid_port(rec.get("port")) and _alive(pid, rec.get("start")) and models.runs(int(pid), "chat", "serve"):
+        return None
+    if unit_active():
+        return None
+    if running(p := port()):
+        return HAND_RUN.format(port=p)
+    return None if is_on() else RESTART_OFF
+
+
 def stop_started() -> bool:
     """Stop the server `start` made, if it still runs; never one wb didn't start (systemd's)."""
     from . import models  # only here: chat is imported by the server, which needs none of it
     pid = (st := store.read_json(chat_dir() / "serve.pid", None) or {}).get("pid")
     # the port stays, the pid goes: with serve.pid gone, port() fell back to PORT once the server
-    # had exited, so `wb chat url` and the next `wb chat on` named the default, not the user's port
+    # had exited, so `wb server url` and the next `wb server on` named the default, not the user's port
     # (macOS nightly, 2026-11-25; Linux passed only while the killed server was a zombie)
     if isinstance(st, dict) and isinstance(st.get("port"), int):
         store.write_json(chat_dir() / "serve.pid", {"port": st["port"]})
@@ -3056,7 +3076,7 @@ def listener() -> dict | None:
     this process table, and the page said "Waiting for a Claude session" while that machine's
     session got every message (the review of #922). The mod writes the file only on a change, so
     its age can't say either. None while the chat is switched off, whichever host wrote the claim:
-    the Claude Code mod's poll wrote its claim back after `wb chat off` (its link cached up), and
+    the Claude Code mod's poll wrote its claim back after `wb server off` (its link cached up), and
     /api/health said Claude listened while /api/wait's messages waited their hour (#1537,
     2026-11-26; #1480 had guarded only OpenCode's `hold`)."""
     st = store.read_json(chat_dir() / "listener.json", None)
@@ -3120,7 +3140,7 @@ def hold(session: str, pid: int, busy: bool = False, cwd: str | None = None,
         raise ValueError("waiting is {kind, tool, since, what?}")
     with store.locked(chat_dir() / "listener.lock"):
         # Off, nothing delivers: the plugin's on is cached a minute, and its poll took the claim
-        # `wb chat off` had emptied again, so /api/health said OpenCode listened and ask_workbench
+        # `wb server off` had emptied again, so /api/health said OpenCode listened and ask_workbench
         # waited its whole hour for nothing (#1480, 2026-11-26). Turned on, its check takes it.
         if not is_on():
             return False, None
@@ -3840,7 +3860,7 @@ def _within(path: str, scopes) -> bool:
 
 
 def token_scopes(rec: dict | None) -> list[str]:
-    """The repositories a token reaches (`repos` in its chat-agents.json entry, `wb chat token add
+    """The repositories a token reaches (`repos` in its chat-agents.json entry, `wb server token add
     --repo`); [] for every one."""
     got = rec.get("repos") if isinstance(rec, dict) else None
     return [s for s in got if isinstance(s, str) and s.startswith("/")] if isinstance(got, list) else []
@@ -4047,7 +4067,7 @@ def _make_project(want: str, rec: dict) -> bool:
         raise RouteRefused(403, f"{want} doesn't exist, and this token may create projects only under "
                                 f"{', '.join(roots)}" if roots else
                                 f"{want} doesn't exist, and this token may create no project: the user "
-                                "allows it with wb chat token set <name> --new-under DIR", "not_allowed_here")
+                                "allows it with wb server token set <name> --new-under DIR", "not_allowed_here")
     if why:
         return False
     if (driver := rec.get("driver") if rec.get("driver") in headless.DRIVERS else "claude") and headless.unavailable(driver):
@@ -4081,7 +4101,7 @@ def _rehost(t: dict) -> dict:
 # (#1710). The page's New chat picks a project Workbench knows and a driver installed here, and
 # opens a headless conversation there (headless.open_thread: #1710's machinery, `by: "user"`) with
 # the first message, which the user can later open in a terminal (its `resume`). Opt-in, chat.json
-# `new_chat` (Settings' New chat row, `wb chat newchat on|off`), off by default: the plan's GPU-only
+# `new_chat` (Settings' New chat row, `wb server newchat on|off`), off by default: the plan's GPU-only
 # guarantee says no web action starts a turn in a session no TUI shows without an explicit click,
 # and each conversation is then the user's own click (POST /api/thread/new: USER_ONLY, never an
 # agent's). Never a path typed in: only one known_projects names. Never a second orchestrator on
@@ -4193,7 +4213,7 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
     token's name and its chat-agents.json entry; None for the user's own token (the page's).
 
     - ``thread``: that conversation, any the roster knows for the user or a delegate; an agent's
-      only one its request opened (`by`) or the user lent it (`threads`, `wb chat token lend`).
+      only one its request opened (`by`) or the user lent it (`threads`, `wb server token lend`).
     - ``repo``: the one live conversation in that project; of several, the most recently active;
       none, the token's own there however old (`dispatch`, #1748: wb runs it again once its
       terminal has gone), else a headless one when the token may dispatch (#1710), else the queue as before
@@ -4216,7 +4236,7 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
             raise RouteRefused(404, f"no conversation {thread[:80]}")
         if agent and not (_created(t, name) or thread in (rec.get("threads") or [])):
             raise RouteRefused(403, f"conversation {thread[:80]} isn't this token's: the user lends one with "
-                                    f"wb chat token lend {name} --thread <id>", "not_yours")
+                                    f"wb server token lend {name} --thread <id>", "not_yours")
         if scopes and not _within(_where(t), scopes):
             raise RouteRefused(403, f"conversation {thread[:80]} is outside this token's repositories", "out_of_scope")
         t = _rehost(t)
@@ -4361,7 +4381,7 @@ def listener_view(lst: dict | None) -> dict | None:
 # notice row: the mod posts one from every delegating session, and another session's dialog (or a
 # dead one's, for ASK_STALE) read as the listener waiting, with its driver's grant (#1481,
 # 2026-11-26); both hosts write their own wait in the claim. Waiting beats working beats idle;
-# no live listener is `none`, or `off` while the chat is switched off: only `wb chat on` makes a
+# no live listener is `none`, or `off` while the chat is switched off: only `wb server on` makes a
 # driver listen then, and the page told the user to start one and run /workbench (#1526). The words are the story's (`state.*`, `next.*`, `wait.*`), and only
 # a permission names the grant (`next.grant`, the driver's own way to run with permissions
 # granted): a question or a plan waits however the driver runs.
@@ -4407,7 +4427,7 @@ def driver_state(lst: dict | None = _LIVE, rows: list[dict] | None = None) -> di
                        and r["driver"].get("tool") in DRIVER_TOOLS), "any")
     who = story.DRIVERS[driver]["who"]
     if not lst:
-        state = "none" if is_on() else "off"  # #1526: off, no driver can listen until `wb chat on`
+        state = "none" if is_on() else "off"  # #1526: off, no driver can listen until `wb server on`
         return {"state": state, "driver": driver, "who": who,
                 "line": story.text(f"state.{state}", driver), "next": story.text(f"next.{state}", driver)}
     where = _tilde(str(lst.get("cwd") or "")) or "its directory"
@@ -4660,7 +4680,7 @@ def upload_limits() -> dict:
 
 
 # The web app's theme (#1719, the owner, 2026-12-03): OpenCode dark by default, Claude light and
-# Claude dark in Settings (settings.py's `theme` row, `wb chat theme`), one choice for every device in
+# Claude dark in Settings (settings.py's `theme` row, `wb server theme`), one choice for every device in
 # chat.json `theme`. Each theme's page background and color-scheme, as app.css's
 # `:root[data-theme=…]` blocks have them (Couplings): the served page's theme-color meta and the
 # manifest's colours are these, so the first paint is the theme's and no flash of another
@@ -4729,7 +4749,7 @@ def themed(page: bytes, name: str | None = None) -> bytes:
 # English, the source, and each language a catalog is written for (chat_static/i18n/<code>.json,
 # docs/translations.md), each named in itself on Settings' Language row. chat.json `lang`: `auto`
 # (the default: the browser's languages, its first with a catalog, else English) or a code; one
-# choice for every device, set as the theme is (`wb chat lang`). The page is served in it (`<html
+# choice for every device, set as the theme is (`wb server lang`). The page is served in it (`<html
 # lang dir>`, the catalog inline as JSON), so its first paint is in that language; `auto` reads
 # the request's Accept-Language, which the browser sends from the list navigator.languages gives.
 # A catalog of the user's own beside chat.json (i18n/<code>.json) adds to or fixes the shipped one
@@ -4739,7 +4759,7 @@ LANGS = {"en": "English", "ar": "العربية", "de": "Deutsch", "el": "Ελλ
          "fr": "Français", "hi": "हिन्दी", "it": "Italiano", "ja": "日本語", "ko": "한국어",
          "pt": "Português", "sw": "Kiswahili", "tr": "Türkçe", "uk": "Українська", "zh-CN": "简体中文"}
 LANG_DEFAULT = "auto"
-LANG_HOWTO = "docs/translations.md says how to add one"  # `wb chat lang`'s, with no catalog or not this one
+LANG_HOWTO = "docs/translations.md says how to add one"  # `wb server lang`'s, with no catalog or not this one
 LANG_RTL = ("ar",)  # laid out right to left (app.css's logical properties)
 I18N = STATIC / "i18n"
 
@@ -5396,7 +5416,7 @@ def connect_blocks(url: str, mcp: str, skill: str) -> dict:
         "skill_claude": f"mkdir -p ~/.claude/skills && ln -s {q(skill)} ~/.claude/skills/ask-workbench",
         "skill_client": (f"export WORKBENCH_URL={url} WORKBENCH_TOKEN_FILE={tf}\n"
                          f"python3 {q(str(Path(skill) / 'scripts' / 'ask_workbench.py'))} \"status?\""),
-        "wb": "wb status\nwb chat token list\nwb chat token add {name} --as-user   # in your own terminal",
+        "wb": "wb status\nwb server token list\nwb server token add {name} --as-user   # in your own terminal",
         "mod": "claude plugin marketplace add a-schaefers/workbench\nclaude plugin install workbench@workbench",
         "opencode_plugin": "wb setup --opencode",
         # A2A (#1724): the card needs no token; a call is JSON-RPC with the bearer, as the API's
@@ -5547,7 +5567,7 @@ def a2a_card(base: str) -> dict:
         "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
         "securitySchemes": {"bearer": {"httpAuthSecurityScheme": {"scheme": "Bearer"},
                                        "type": "http", "scheme": "bearer",  # 0.3's
-                                       "description": "a token from `wb chat token add <name>` or the web app's Connect page"}},
+                                       "description": "a token from `wb server token add <name>` or the web app's Connect page"}},
         "securityRequirements": [{"schemes": {"bearer": {"list": []}}}],
         "security": [{"bearer": []}],  # 0.3's
         "skills": [{"id": "ask-workbench", "name": "Ask Workbench",
@@ -5738,7 +5758,7 @@ def routed(method: str, path: str) -> bool:
     return any(_covers(r, path) for r in ROUTES.get(method, ()))
 
 
-REVOKED = {"error": "this token was revoked: ask the user for a new one (wb chat token add)",
+REVOKED = {"error": "this token was revoked: ask the user for a new one (wb server token add)",
            "code": "token_revoked"}
 
 # ---- the web app's admin (#1280): Settings, Stats, the live view; the user's token alone ----
@@ -6199,7 +6219,7 @@ class Handler(BaseHTTPRequestHandler):
                 # another device, through a tunnel or proxy to localhost (#1616), is refused; the
                 # user's own token is unaffected
                 self._json(403, {"error": "agent tokens work only from this machine, at the address"
-                                          " `wb chat url` prints", "code": "not_local"})
+                                          " `wb server url` prints", "code": "not_local"})
                 return None
             self.agent, self.agent_token = name, got
             note_used(name)
@@ -6207,12 +6227,12 @@ class Handler(BaseHTTPRequestHandler):
         if got and token_revoked(got):
             self._json(401, REVOKED)
             return None
-        self._json(401, {"error": "bad or missing token: open the link from `wb chat url`"})
+        self._json(401, {"error": "bad or missing token: open the link from `wb server url`"})
         return None
 
     def _revoked(self) -> bool:
         """Whether the agent's token was revoked (or replaced) since this request began: a stream
-        open and a wait held went on reading Claude's replies to it after `wb chat token revoke`,
+        open and a wait held went on reading Claude's replies to it after `wb server token revoke`,
         which no request wakes (the #1042 review). Checked at every wake, before anything is sent."""
         return (self.agent is not None and agent_for(self.agent_token) != self.agent
                 or self.delegate is not None and delegate_for(self.agent_token) != self.delegate)
@@ -6249,7 +6269,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if (self.agent or self.delegate) and owner_only(method, path):  # the tokens: the user's own (#1724)
             self._json(403, {"error": "only the user makes, lists or revokes tokens: the web app's Connect page, "
-                                      "or `wb chat token` in their own terminal", "code": "agent_forbidden"})
+                                      "or `wb server token` in their own terminal", "code": "agent_forbidden"})
             return False
         if self.agent and user_only(method, path):  # apart from AGENT_MAY: never an agent's (#1707)
             self._json(403, {"error": "agent tokens can't answer for the user: " + (
@@ -7083,7 +7103,7 @@ def plan() -> dict:
 class _Server(ThreadingHTTPServer):
     def server_bind(self):
         # HTTPServer's own also looks the address's host name up (socket.getfqdn), which nothing
-        # here reads: on macOS that lookup stalled the start past wb chat on's wait (#236)
+        # here reads: on macOS that lookup stalled the start past wb server on's wait (#236)
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
@@ -7103,8 +7123,8 @@ def make_servers(port: int) -> tuple[list[ThreadingHTTPServer], dict]:
         except OSError as e:  # one line, not a traceback (the 2026-11-16 audit)
             for s in servers:
                 s.server_close()
-            why = (f"the port is taken: another wb chat serve ({service_hint('status')}) or another "
-                   "program; wb chat on <port> picks another" if e.errno == errno.EADDRINUSE else e.strerror or str(e))
+            why = (f"the port is taken: another wb server serve ({service_hint('status')}) or another "
+                   "program; wb server on <port> picks another" if e.errno == errno.EADDRINUSE else e.strerror or str(e))
             raise RuntimeError(f"can't listen on {addr}:{port}: {why}") from None
         srv.daemon_threads = True
         servers.append(srv)
@@ -7113,7 +7133,7 @@ def make_servers(port: int) -> tuple[list[ThreadingHTTPServer], dict]:
 
 def serve(port: int, say=print) -> None:
     servers, p = make_servers(port)
-    # the port it runs on, for `wb chat url` and the pane's link: they asked without one and got
+    # the port it runs on, for `wb server url` and the pane's link: they asked without one and got
     # the default, wrong for a server on the free port the CLI advises (#349, the audit of 1.4)
     store.write_json(chat_dir() / "port.json", {"port": servers[0].server_address[1] if servers
                                                 else port, "pid": os.getpid(),
@@ -7124,7 +7144,7 @@ def serve(port: int, say=print) -> None:
     if p["hosts"] is None:
         say("answering to any host name (hosts: *): the token is the only lock")
     def restart(why: str):  # the same command again, in this process: systemd and launchd see
-        say(why)            # no exit, and a server wb chat on started has no supervisor to rerun it
+        say(why)            # no exit, and a server wb server on started has no supervisor to rerun it
         os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
     def move(new: Path):  # OpenCode installed a newer generation beside this one's (#1525)
         say(f"a newer workbench is installed at {new}: restarting from it")
@@ -7210,8 +7230,8 @@ def _valid_port(v) -> bool:
 
 
 def chosen_port() -> int:
-    """The user's port: the one `wb chat on <port>` kept in chat/switch.json `port`, else PORT. The
-    server (`wb chat serve` with no --port, as the service runs it) and the link take it (#1616)."""
+    """The user's port: the one `wb server on <port>` kept in chat/switch.json `port`, else PORT. The
+    server (`wb server serve` with no --port, as the service runs it) and the link take it (#1616)."""
     doc = store.read_json(chat_dir() / "switch.json", None)
     v = doc.get("port") if isinstance(doc, dict) else None
     return v if _valid_port(v) else PORT
@@ -7226,7 +7246,7 @@ def set_port(port: int) -> None:
 
 def port() -> int:
     """The port the running server recorded (chat/port.json), else the user's (chosen_port) once
-    they chose one, else the one `wb chat on` last started a server on (chat/serve.pid: gone after
+    they chose one, else the one `wb server on` last started a server on (chat/serve.pid: gone after
     a reboot or a crash, it comes back there, #449), else PORT: so a command or the pane that names
     no port finds a server started on another (#349, the audit of 1.4)."""
     st = store.read_json(chat_dir() / "port.json", None) or {}

@@ -5591,6 +5591,8 @@ test('the web app\'s key is the user\'s: no file tool on it, and no command that
   for (const command of ['cat ~/.config/workbench/chat-token', 'cat "$HOME/.config/workbench/chat-token"', `cat ${key}`,
     'cd ~/.config/workbench && cat chat-token', 'cat "$WB_CHAT_TOKEN"', 'wb chat url', '/home/u/bin/wb chat url --json',
     'env X=1 wb chat url', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state',
+    // `wb server url`, the same command since the rename (2026-12-04): gated alike
+    'wb server url', '/home/u/bin/wb server url --json', 'env X=1 wb server url',
     'curl --oauth2-bearer "$T" "$WORKBENCH_URL/api/send"',
     `python3 -c "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:9123/api/settings', headers={'Authorization': 'Bearer ' + t}))"`])
     expect([command, await call({ tool: 'Bash', command })]).toEqual([command, CHAT_KEY_OWN])
@@ -5599,7 +5601,7 @@ test('the web app\'s key is the user\'s: no file tool on it, and no command that
   // which prints a model's shell its link without the token (cli._chat_link_shown): refused, an
   // orchestrator couldn't turn the chat on when `wb chat listen` said it was off (fence-1707's review)
   for (const command of ['grep -n chat-token workbench/chat.py', 'wb chat log', 'git commit -m "wb chat url: the link"',
-    'wb chat on', 'env X=1 wb chat on 9000',
+    'wb chat on', 'env X=1 wb chat on 9000', 'wb server on', 'env X=1 wb server on 9000', 'wb server token list',
     'curl -H "Authorization: Bearer wba-abc" http://localhost:9123/api/state', 'curl http://localhost:9123/api/health',
     'curl -H "Authorization: Bearer $T" https://api.example.com:443/v1', 'cat ~/.config/workbench/routes.json'])
     expect([command, await call({ tool: 'Bash', command })]).toEqual([command, undefined])
@@ -7565,7 +7567,7 @@ test('#1628: with deepmode on the modeline wears [deepcode] after the name, howe
   await again.unmount()
   // narrow, the badge goes with the name: the link alone, as without it
   expect(modeline({ state: 'up', url: LINK }, 90, undefined, true)).toEqual({ bar: `[•_•] ${LINK}`, rows: [] })
-  expect(modeline({ state: 'off' }, 140, undefined, true).bar).toBe("[•_•] Claude's Workbench [deepcode] - web app off (wb chat on)")
+  expect(modeline({ state: 'off' }, 140, undefined, true).bar).toBe("[•_•] Claude's Workbench [deepcode] - web app off (wb server on)")
 })
 
 test('#1283: the modeline reads the web app\'s state, at 140, 90 and 60 columns', () => {
@@ -7580,7 +7582,7 @@ test('#1283: the modeline reads the web app\'s state, at 140, 90 and 60 columns'
   }
   for (const cols of [140, 90, 60]) {
     expect(modeline({ state: 'checking' }, cols).bar).toBe(`${name} - starting the web app…`)
-    expect(modeline({ state: 'off' }, cols).bar).toBe(`${name} - web app off (wb chat on)`)
+    expect(modeline({ state: 'off' }, cols).bar).toBe(`${name} - web app off (wb server on)`)
     expect(modeline({ state: 'off' }, cols).rows).toEqual([])
   }
   for (const state of ['blocked', 'failed'] as const) {
@@ -7630,7 +7632,7 @@ test('#1283: the modeline follows wb chat url --json: a start, a recheck 3 s on,
   files['/wb/chat/switch.json'] = JSON.stringify({ on: false })
   await clock.advance(31_000)                                   // 152 s
   ui = await pane()
-  expect(await modelineOf(ui)).toEqual(["[•_•] Claude's Workbench - web app off (wb chat on)"])
+  expect(await modelineOf(ui)).toEqual(["[•_•] Claude's Workbench - web app off (wb server on)"])
   await ui.unmount()
   // a failure is said, and asked again 3 s on, once: one that stays down waits the minute
   link = { state: 'failed', why: 'the server exited\nTraceback: port in use' }

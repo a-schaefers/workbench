@@ -27884,7 +27884,7 @@ class Setup(Base):
         out = self.setup("--no-service")[1]
         where = story.text("link.where", "claude-code")
         self.assertTrue(out.endswith(f"--  {where}\nnext: wb doctor\n"), out[-500:])
-        self.assertIn("`wb chat url` prints it", where)
+        self.assertIn("`wb server url` prints it", where)
         chat.set_on(False)  # the user's off: no link to point at
         self.assertNotIn(where, self.setup("--no-service")[1])
 
@@ -28061,14 +28061,14 @@ class Update(Base):
         self.assertIn("example.invalid", marker.read_text())
 
     def restarter(self, code=0, said="restarted the web app on 127.0.0.1:8090"):
-        """A new commit on origin whose bin/wb logs its arguments and answers `chat restart` with
+        """A new commit on origin whose bin/wb logs its arguments and answers `server restart` with
         ``said`` and ``code`` (on stderr when it fails, as die does); this copy is a clone the user
         owns, so a plain pull moves HEAD. The log."""
         log = Path(self.tmp.name) / "wb-calls"
         (self.origin / "bin").mkdir(exist_ok=True)
         (self.origin / "bin/wb").write_text(
             f"import sys\nopen({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-            f"if sys.argv[1:] == ['chat', 'restart']:\n"
+            f"if sys.argv[1:] == ['server', 'restart']:\n"
             f"    print({said!r}, file=sys.stderr if {code} else sys.stdout)\n    sys.exit({code})\n")
         git = lambda *a: subprocess.run(["git", "-C", str(self.origin), "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa
                                         check=True, capture_output=True)
@@ -28084,21 +28084,21 @@ class Update(Base):
             out = self.update()
             self.assertIn("updated clone ", out)
             self.assertIn("\nrestarted the web app on 127.0.0.1:8090\n", out)
-            self.assertEqual(log.read_text().splitlines(), ["completion --refresh", "chat restart"])
+            self.assertEqual(log.read_text().splitlines(), ["completion --refresh", "server restart"])
             self.assertIn("already up to date", self.update())                  # nothing moved: no restart
             self.update("--check")                                               # nor a check
-        self.assertEqual(log.read_text().splitlines(), ["completion --refresh", "chat restart"])
+        self.assertEqual(log.read_text().splitlines(), ["completion --refresh", "server restart"])
 
     def test_an_update_leaves_a_stopped_web_app_alone_and_a_failed_restart_is_a_line_not_a_failed_update(self):
         log = self.restarter()
         self.assertIn("updated clone ", self.update())                           # Base: the unit stopped
-        self.assertNotIn("chat restart", log.read_text())
-        self.restarter(1, "wb: wb chat restart: restarted systemd's wb-chat, but the web app didn't answer")
+        self.assertNotIn("server restart", log.read_text())
+        self.restarter(1, "wb: wb server restart: restarted systemd's wb-chat, but the web app didn't answer")
         buf = io.StringIO()
         with mock.patch.object(cli.chat, "unit_active", return_value=True), redirect_stdout(buf), \
                 redirect_stderr(buf):
             cli.main(["update"])                                                 # no SystemExit: exit 0
-        self.assertIn("\ncouldn't restart the web app (wb chat restart): restarted systemd's wb-chat, but the "
+        self.assertIn("\ncouldn't restart the web app (wb server restart): restarted systemd's wb-chat, but the "
                       "web app didn't answer\n", buf.getvalue())
 
     def test_an_update_inside_the_web_apps_unit_leaves_its_restart_to_it_and_one_in_another_service_restarts_it(self):
@@ -28112,14 +28112,14 @@ class Update(Base):
             out = self.update()
             self.assertIn("updated clone ", out)
             self.assertNotIn("web app", out)
-            self.assertNotIn("chat restart", log.read_text())
+            self.assertNotIn("server restart", log.read_text())
             (self.origin / "more.txt").write_text("y")                       # another commit to pull
             subprocess.run(["git", "-C", str(self.origin), "add", "more.txt"], check=True)
             subprocess.run(["git", "-C", str(self.origin), "-c", "user.name=t", "-c", "user.email=t@t", "commit",
                             "-qm", "more"], check=True)
             cgroup.write_text("0::/user.slice/user-1000.slice/user@1000.service/app.slice/wb-schedule-nightly.service\n")
             self.assertIn("\nrestarted the web app on 127.0.0.1:8090\n", self.update())
-        self.assertIn("chat restart", log.read_text())
+        self.assertIn("server restart", log.read_text())
 
     def test_without_claude_on_path_an_update_changes_nothing(self):
         # the audit: a clone pulled, then died with a traceback at the claude step
@@ -32762,7 +32762,7 @@ class LogoutStops(Base):
             self.assertIn(" ".join(what), " ".join(argv))
         with self.fake_loginctl("yes", "yes", scope="fails"):
             said = cli.logout_stops()
-        self.assertIn("wb bench and wb optimize runs and a chat wb chat on started", said[0])
+        self.assertIn("wb bench and wb optimize runs and a chat wb server on started", said[0])
 
     def test_doctor_names_the_chats_linger_only_with_the_chat_on(self):
         # most desktops linger off: no warning for that while the user has turned the chat off
@@ -34187,7 +34187,7 @@ class WebChat(Base):
             off = run_wb("chat", "off", "--port", str(self.port))              # a server it didn't start
             self.assertIn("launchd's workbench.chat: launchctl bootout gui/$(id -u)/workbench.chat stops it", off)
             self.assertNotIn("systemctl", off)
-            with self.assertRaisesRegex(RuntimeError, r"another wb chat serve \(launchctl print "
+            with self.assertRaisesRegex(RuntimeError, r"another wb server serve \(launchctl print "
                                         r"gui/\$\(id -u\)/workbench.chat\)"):
                 chat.make_servers(self.port)
         with mock.patch.object(chat, "_macos", return_value=False):
@@ -34206,10 +34206,10 @@ class WebChat(Base):
         dead = subprocess.Popen([sys.executable, "-c", "pass"])
         dead.wait()
         store.write_json(chat.chat_dir() / "serve.pid", {"pid": dead.pid, "port": free})  # it died
-        self.assertEqual(cli.chat_line(), (False, f"web app down: no server answers on port {free} (wb chat on)"))
+        self.assertEqual(cli.chat_line(), (False, f"web app down: no server answers on port {free} (wb server on)"))
         chat.set_on(False)
         self.assertEqual(chat.ensure(free)["state"], "off")                    # off: left off
-        self.assertEqual(cli.chat_line(), (None, "web app off (wb chat on)"))
+        self.assertEqual(cli.chat_line(), (None, "web app off (wb server on)"))
         self.assertEqual(store.read_json(chat.chat_dir() / "serve.pid")["pid"], dead.pid)
         chat.set_on(True)
         with mock.patch.object(chat, "_unit_keeps_it", return_value=False):
@@ -34569,7 +34569,7 @@ class WebChat(Base):
         # too: a request carrying a proxy's forwarding header is not this machine's for an agent
         tok, mine = self._agent(), self.chat.token()
         self.assertEqual(self.call("/api/state", token=tok)[0], 200)            # this machine's own
-        refused = (403, "agent tokens work only from this machine, at the address `wb chat url` prints")
+        refused = (403, "agent tokens work only from this machine, at the address `wb server url` prints")
         for name, value in (("X-Forwarded-For", "100.64.0.7"), ("Forwarded", "for=100.64.0.7"),
                             ("X-Real-IP", "100.64.0.7"), ("Tailscale-User-Login", "someone@example.org"),
                             ("Cf-Connecting-Ip", "203.0.113.9"), ("x-forwarded-host", "chat.example.org"),
@@ -58043,7 +58043,7 @@ class ChatBoot(Base):
         self.assertTrue(cli.chat.is_on())
         self.assertEqual(cli.boot_lines(), [(True, "starts at boot (linger on, wb-chat enabled)")])
         self.linger.write_text("no")
-        self.assertEqual(cli.boot_lines(), [(False, "doesn't start at boot (linger off): wb chat on --boot")])
+        self.assertEqual(cli.boot_lines(), [(False, "doesn't start at boot (linger off): wb server on --boot")])
 
     def test_a_refused_linger_prints_the_sudo_line_and_runs_no_sudo(self):
         os.environ["FAKE_LINGER_REFUSE"] = "1"

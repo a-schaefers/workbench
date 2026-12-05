@@ -12,8 +12,11 @@ Only `models` and `command` are needed. The models command prints a JSON list of
 audio's {text} {out} {seed} {seconds} {voice} {lyrics}, video's {prompt} {out} {seconds} {width}
 {height} {seed}; {prompt} and {text} are one brief, and a placeholder the kind lacks is ""). Both
 are the service's own glue, an adapter the orchestrator writes from the service's how-to or docs:
-Workbench knows no service, names none, and never reads or prints a key (the adapter reads it from
-`key`'s variable; wb only says whether this shell has it set).
+Workbench knows no service, names none, and never prints or stores a key (the adapter reads it from
+`key`'s variable; wb only says whether it is set). The web app runs under systemd or launchd, which
+never read the user's shell startup files, so a key exported there is missing in the server and in
+the conversations it starts: a key not in the environment is asked of the user's login shell once
+(`key_value`), kept in memory only and handed to the adapter's environment (`env_for`).
 
 The models are cached in $WB_HOME/service-models.json, refreshed when older than a day, when the
 models command changes, or by `wb services refresh`; a read never waits on a service: a stale list
@@ -56,6 +59,18 @@ BRIEF = {"image": "prompt", "audio": "text", "video": "prompt"}
 SLOTS = ("model", "kind", "prompt", "text", "out", "width", "height", "seed", "seconds", "voice", "lyrics")
 
 _spawned = False  # refresh_later's one detached refresh a process
+
+# A key the environment lacks, asked of the user's login shell (2026-12-04, the owner: the web app
+# runs under systemd or launchd, which never read ~/.bashrc, so Studio said the key wasn't set and a
+# generation from there failed): {name: (value or None, when asked)}, in this process's memory only,
+# never written to a file, a log, the page or an error. A miss is asked again after LOGIN_MISS_S (the
+# user exported it since); a hit is kept for the process's life
+_login: dict[str, tuple[str | None, float]] = {}
+LOGIN_TIMEOUT = 5      # s for the login shell to print it: a startup file that waits on a terminal is cut
+LOGIN_MISS_S = 300     # s before a name the login shell lacked is asked again
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")  # a variable name, nothing a shell would read more into
+# the value framed, so a startup file that prints (a greeting, `fortune`) is never taken for it
+LOGIN_BEGIN, LOGIN_END = "wb-key-begin-7d1f", "wb-key-end-7d1f"
 
 
 def config_path() -> Path:
@@ -183,14 +198,79 @@ def scrub(e: dict, log: Path) -> str:
 
 
 def _redact(text: str, e: dict) -> str:
-    """``text`` without any key's value: the service's own variable's, and every *_API_KEY,
-    *_TOKEN or *_SECRET of this environment (an adapter that echoes its request on an error)."""
+    """``text`` without any key's value: the service's own variable's, every *_API_KEY, *_TOKEN or
+    *_SECRET of this environment (an adapter that echoes its request on an error), and every key the
+    login shell gave (key_value)."""
     names = {e.get("key") or ""} | {k for k in os.environ if re.search(r"_(API_KEY|TOKEN|SECRET)$", k)}
-    for k in names:
-        v = os.environ.get(k) if k else None
-        if v and len(v) >= 4:
-            text = text.replace(v, "[key]")
+    values = {os.environ.get(k) for k in names if k} | {v for v, _ in _login.values()}
+    for v in sorted((v for v in values if v and len(v) >= 4), key=len, reverse=True):
+        text = text.replace(v, "[key]")
     return text
+
+
+def _from_login(name: str) -> str | None:
+    """``name``'s value as the user's login shell exports it ($SHELL, else /bin/sh; an interactive
+    login shell, so ~/.bashrc's exports count): None when it has none, can't be asked (a name that
+    isn't a plain variable name, no such shell, LOGIN_TIMEOUT up) or prints nothing framed. The name
+    goes in as data, never as code: checked against ENV_NAME, then read by the shell through a
+    variable of wb's own (an indirect lookup each shell spells its own way would need the name in
+    the code). stdin closed, stderr dropped, stdout read for the framed value alone."""
+    if not ENV_NAME.fullmatch(name or ""):
+        return None
+    from . import media
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    if not os.path.isabs(shell):
+        return None
+    # printf, not echo (a value starting with -n); the name, already checked, in the code as `$NAME`
+    code = f"printf '%s%s%s' {LOGIN_BEGIN} \"${name}\" {LOGIN_END}"
+    try:
+        r = media.run_group([shell, "-lic", code], LOGIN_TIMEOUT, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (r.stdout or b"").decode(errors="replace")
+    head = out.rfind(LOGIN_BEGIN)
+    tail = out.find(LOGIN_END, head + len(LOGIN_BEGIN)) if head >= 0 else -1
+    value = out[head + len(LOGIN_BEGIN):tail].strip() if tail >= 0 else ""
+    return value or None
+
+
+def _login_off() -> bool:
+    """The tests' fake world never runs the user's login shell (their real HOME's startup files):
+    a test that asks one turns this off with a shell of its own."""
+    from . import models
+    return models._fake()
+
+
+def key_value(name: str) -> str | None:
+    """The value of key variable ``name``: this environment's, else the login shell's (_from_login),
+    asked once a process (a miss again after LOGIN_MISS_S). Memory only: never written, logged or said."""
+    if not name:
+        return None
+    if v := os.environ.get(name, "").strip():
+        return v
+    if _login_off():
+        return None
+    hit = _login.get(name)
+    if hit and (hit[0] is not None or store.now() - hit[1] < LOGIN_MISS_S):
+        return hit[0]
+    v = _from_login(name)
+    _login[name] = (v, store.now())
+    return v
+
+
+def env_for(e: dict) -> dict[str, str] | None:
+    """The environment a service's adapter runs in: this one, with its key from the login shell when
+    this one lacks it (key_value), else None (this one as it is). ``e`` a services.json entry (its
+    `key`) or an engine entry of a service's model (its `service_key`)."""
+    from . import media
+    # a service's model (its engine entry), or a services.json entry (its models command): never a
+    # user's own engine, whose fields are its own
+    name = e.get("service_key") if media.is_service(e) else e.get("key") if "models" in e else ""
+    if not name or os.environ.get(name, "").strip():
+        return None
+    v = key_value(name)
+    return {**os.environ, name: v} if v else None
 
 
 def _fetch(name: str, e: dict) -> list[dict]:
@@ -200,7 +280,7 @@ def _fetch(name: str, e: dict) -> list[dict]:
     timeout = min(MODELS_TIMEOUT, float(e.get("timeout") or MODELS_TIMEOUT))
     try:
         r = media.run_group(_split(e["models"]), timeout, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_for(e))
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"the models command took over {timeout:.0f} s") from None
     except OSError as err:
@@ -261,7 +341,7 @@ def due(e: dict, row: dict | None, now: float | None = None) -> bool:
 
 def _stale(have: dict[str, dict], rows: dict) -> list[str]:
     """The services a background refresh takes: due, and whose key (when one is named) this
-    environment has: the web app's server holds no keys, and its refresh would only record a
+    environment or the login shell has (key_value): without it a refresh would only record a
     failure over a list the driver's shell can read (2026-12-04)."""
     return [n for n, e in have.items() if due(e, rows.get(n)) and key_set(e) is not False]
 
@@ -359,8 +439,15 @@ def engines(kind: str) -> dict[str, dict]:
 
 
 def key_set(e: dict) -> bool | None:
-    """Whether this shell has the service's key variable set (never its value); None: it names none."""
-    return bool(os.environ.get(e["key"], "").strip()) if e.get("key") else None
+    """Whether the service's key variable is set here or in the user's login shell (key_value; never
+    its value); None: it names none."""
+    return bool(key_value(e["key"])) if e.get("key") else None
+
+
+def needs_key(name: str) -> str:
+    """What a key set nowhere needs, said alike to a terminal and to the web app's server (whose
+    "this shell" was systemd's, 2026-12-04)."""
+    return f"needs {name}: export it in your shell's startup file"
 
 
 def ready(e: dict) -> str:
@@ -393,7 +480,7 @@ def summary(name: str, e: dict, row: dict | None) -> str:
     """One service's line for `wb services`."""
     row = row or {}
     by = counts(row.get("models") or [])
-    bits = [f"key {e['key']} {'set' if key_set(e) else 'not set in this shell'}" if e.get("key") else "no key named"]
+    bits = [(f"key {e['key']} set" if key_set(e) else needs_key(e["key"])) if e.get("key") else "no key named"]
     bits.append(", ".join(f"{n} {k}" for k, n in by.items()) + " models" if by else "no models listed")
     bits.append(f"listed {ago(row.get('ok_ts'))}" if row.get("ok_ts") else "never listed")
     if why := ready(e):
@@ -419,7 +506,7 @@ def lines(kind: str, marked: set[str] = frozenset()) -> list[str]:
         nokey = svc.get("key") and not key_set(svc)
         # never "ready" beside a missing key in one line (the review, 2026-12-04); a variable, not a
         # nested f-string reusing its quotes, which Python 3.11 (CI's floor) can't parse
-        state = why or ("needs " + svc["key"] + ", not set in this shell" if nokey else "ready")
+        state = why or (needs_key(svc["key"]) if nokey else "ready")
         out.append(f"  {name} ({(e['kind'] + ', ') if kind == 'audio' else ''}online, paid"
                    f"{', default' if name in marked else ''}): {e['label'][:60]}"
                    + (f" · {e['price']}" if e.get("price") else "")
@@ -428,7 +515,7 @@ def lines(kind: str, marked: set[str] = frozenset()) -> list[str]:
 
 
 def report() -> list[str]:
-    """`wb services`: each service, its key (set or not, never the value), its models by kind, the
+    """`wb services`: each service, its key (set here or in the login shell, or not; never the value), its models by kind, the
     list's age and last error, and the entries skipped with why."""
     have, bad = load()
     rows = read_cache()["services"]

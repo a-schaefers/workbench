@@ -176,8 +176,8 @@ class Services(tw.Base):
         code, out, _ = self.wb("image", "--list")
         self.assertEqual(code, 0)
         # never "ready" beside a missing key (the review, 2026-12-04)
-        self.assertIn("pixelforge/flux-x (online, paid): Flux X · PixelForge · $0.04 · needs PIXELFORGE_API_KEY, "
-                      "not set in this shell\n", out)
+        self.assertIn("pixelforge/flux-x (online, paid): Flux X · PixelForge · $0.04 · needs PIXELFORGE_API_KEY: "
+                      "export it in your shell's startup file\n", out)
         self.assertNotIn("ready", out)
         with mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
             self.assertIn("Flux X · PixelForge · $0.04 · ready\n", self.wb("image", "--list")[1])
@@ -236,7 +236,7 @@ class Services(tw.Base):
     def test_wb_services_says_each_service_its_key_its_models_and_refresh_says_what_it_found(self):
         code, out, _ = self.wb("services")
         self.assertEqual(code, 0)
-        self.assertIn("pixelforge (PixelForge): key PIXELFORGE_API_KEY not set in this shell · no models listed · "
+        self.assertIn("pixelforge (PixelForge): needs PIXELFORGE_API_KEY: export it in your shell's startup file · no models listed · "
                       "never listed", out)
         self.assertIn("stale lists: wb services refresh", out)
         code, out, _ = self.wb("services", "refresh")
@@ -251,3 +251,81 @@ class Services(tw.Base):
         self.assertEqual(code, 1)
         self.assertIn("pixelforge: refresh failed: the models command exited 1", out)
         self.assertIn("kept the last list (1 image, 1 audio, 1 video)", out)
+
+    # --- keys from the login shell (2026-12-04, the owner: the web app runs under systemd or launchd,
+    # which never read ~/.bashrc, so Studio said the key wasn't set and a generation from there failed)
+
+    def login_shell(self, exports: str = "") -> Path:
+        """A made-up login shell for the lookup: it greets on stdout as a startup file might, sets
+        ``exports``, logs each run, then runs the code as sh would. services._login_off lifted for it."""
+        tmp = Path(self.tmp.name)
+        shell, runs = tmp / "loginsh", tmp / "loginsh.runs"
+        shell.write_text(f"#!/bin/sh\necho run >> {runs}\necho 'welcome back from a startup file'\n{exports}\n"
+                         'shift\nexec /bin/sh -c "$1"\n')
+        shell.chmod(0o755)
+        for p in (mock.patch.dict(os.environ, SHELL=str(shell)), mock.patch.object(services, "_login_off", return_value=False)):
+            p.start()
+            self.addCleanup(p.stop)
+        services._login.clear()
+        self.addCleanup(services._login.clear)
+        os.environ.pop("PIXELFORGE_API_KEY", None)
+        return runs
+
+    def test_a_key_only_the_login_shell_exports_reads_as_set_and_reaches_a_generation(self):
+        runs = self.login_shell("PIXELFORGE_API_KEY=pf-made-up-31c9e; export PIXELFORGE_API_KEY")
+        services.refresh()
+        e = services.load()[0]["pixelforge"]
+        self.assertTrue(services.key_set(e))
+        self.assertEqual(services.key_value("PIXELFORGE_API_KEY"), "pf-made-up-31c9e")  # the greeting never taken for it
+        self.assertIn("pixelforge (PixelForge): key PIXELFORGE_API_KEY set · ", self.wb("services")[1])
+        self.assertIn("· ready", self.wb("image", "--list")[1])
+        self.assertEqual(len(runs.read_text().splitlines()), 1)                 # asked once a process
+        self.assertEqual(services.env_for(images.pickable()["pixelforge/flux-x"])["PIXELFORGE_API_KEY"], "pf-made-up-31c9e")
+        self.assertIsNone(services.env_for({"command": "mine {out}", "key": "PIXELFORGE_API_KEY"}))  # a user's own engine: never
+        outdir = Path(self.tmp.name) / "made"
+        with mock.patch.dict(os.environ, PF_GEN_FAIL="1"):                      # the adapter echoes the key it got
+            code, _, err = self.wb("image", "a red fox", "--engine", "pixelforge/flux-x", "--out", str(outdir))
+        self.assertNotEqual(code, 0)
+        self.assertIn("Authorization: Bearer [key]", err)                        # it had the key, redacted
+        code, _, err = self.wb("image", "a red fox", "--engine", "pixelforge/flux-x", "--out", str(outdir))
+        self.assertEqual(code, 0, err)
+
+    def test_a_login_shells_key_never_shows_in_output_logs_the_cache_or_studio(self):
+        secret = "pf-made-up-a8d04f"
+        self.login_shell(f"PIXELFORGE_API_KEY={secret}; export PIXELFORGE_API_KEY")
+        services.refresh()
+        said = [self.wb("services")[1], self.wb("image", "--list")[1]]
+        outdir = Path(self.tmp.name) / "made"
+        with mock.patch.dict(os.environ, PF_GEN_FAIL="1"):
+            said += self.wb("image", "a red fox", "--engine", "pixelforge/flux-x", "--out", str(outdir))[1:]
+        with mock.patch.dict(os.environ, PF_FAIL="1"):                          # the models command echoes it
+            said.append(services.refresh(["pixelforge"])["pixelforge"]["error"])
+        said.append(json.dumps(studio.look()))
+        files = [p for p in (*Path(os.environ["WB_HOME"]).rglob("*"), *outdir.rglob("*")) if p.is_file()]
+        self.assertTrue(any(p.name == "engine.log" for p in files))
+        for text in (*said, *(p.read_text(errors="replace") for p in files)):
+            self.assertNotIn(secret, text)
+        self.assertIn("denied for key [key]", said[-2])
+
+    def test_a_key_the_login_shell_lacks_says_what_to_export_and_is_asked_again_later_not_every_read(self):
+        runs = self.login_shell()
+        e = services.load()[0]["pixelforge"]
+        self.assertFalse(services.key_set(e))
+        self.assertFalse(services.key_set(e))
+        self.assertEqual(len(runs.read_text().splitlines()), 1)
+        self.assertIn("pixelforge (PixelForge): needs PIXELFORGE_API_KEY: export it in your shell's startup file · ",
+                      self.wb("services")[1])
+        self.assertNotIn("in this shell", self.wb("services")[1])
+        with mock.patch.object(services.store, "now", return_value=services.store.now() + services.LOGIN_MISS_S + 1):
+            services.key_set(e)
+        self.assertEqual(len(runs.read_text().splitlines()), 2)
+
+    def test_a_name_that_isnt_a_plain_variable_name_never_reaches_the_shell(self):
+        runs = self.login_shell("PIXELFORGE_API_KEY=x; export PIXELFORGE_API_KEY")
+        pwned = Path(self.tmp.name) / "pwned"
+        for name in (f"X; touch {pwned}", f"$(touch {pwned})", f"`touch {pwned}`", "A B", "A-B", "1ABC", "", "A\nB", "ABC\n"):
+            with self.subTest(name=name):
+                self.assertIsNone(services.key_value(name))
+                self.assertIsNone(services._from_login(name))
+        self.assertFalse(pwned.exists())
+        self.assertFalse(runs.exists())                                          # no shell ran at all

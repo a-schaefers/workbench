@@ -82,7 +82,7 @@ class Cards(Home):
         self.assertEqual({k: card[k] for k in ("id", "ask", "tool", "text", "state", "title")},
                          {"id": cid, "ask": "permission", "tool": "shell", "text": "rm -rf build", "state": "open",
                           "title": "OpenCode"})
-        self.assertIn("wb chat answers [on|off]", fails("chat", "answers", "maybe"))
+        self.assertIn("wb server answers [on|off]", fails("chat", "answers", "maybe"))
         run_wb("chat", "answers", "off")
         self.assertNotIn("asks", chat.snapshot())
 
@@ -372,7 +372,7 @@ class Row(Home):
 
     def test_the_web_answers_row_reads_back_from_its_command_line_and_shows_on_either_drivers_path_1708_1712(self):
         # #1712: Claude Code's permission prompts are cards too, so the row shows without the OpenCode plugin
-        self.assertEqual(settings.key_for(["chat", "answers", "on"]), ("web-answers", "on"))
+        self.assertEqual(settings.key_for(["server", "answers", "on"]), ("web-answers", "on"))
         with mock.patch.object(settings, "_opencode_path", lambda: False):
             settings.drop()
             row = {r["key"]: r for r in settings.rows(fresh=True)}["web-answers"]
@@ -382,7 +382,7 @@ class Row(Home):
             settings.drop()
             row = {r["key"]: r for r in settings.rows(fresh=True)}["web-answers"]
             self.assertEqual((row["value"], row.get("hidden"), [c["value"] for c in row["choices"]]), ("off", None, ["off", "on"]))
-            self.assertEqual(settings._argv(row, "on"), ["chat", "answers", "on"])
+            self.assertEqual(settings._argv(row, "on"), ["server", "answers", "on"])
         settings.drop()
 
 

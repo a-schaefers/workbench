@@ -268,12 +268,12 @@ class Studio(tw.Base):
             items = {it["name"]: it for it in self.look()["items"]}
         self.assertEqual(items["pixelforge"]["how"], ["howto", "generator"])   # its exact name: one tool
 
-    def test_a_service_whose_key_this_shell_lacks_is_tagged_no_key_in_this_shell(self):
+    def test_a_service_whose_key_is_set_nowhere_is_tagged_with_the_variable_to_export(self):
         self.skill("pixelforge", self.PIXELFORGE.replace("images and video", "sound effects"))
         with mock.patch.dict(os.environ, {"PIXELFORGE_API_KEY": ""}):
             svc = {it["name"]: it for it in self.look()["items"]}["pixelforge"]
         self.assertEqual((svc["group"], svc["makes"], svc["key_set"]), ("services", ["sound"], False))
-        self.assertEqual(studio._tags(svc), "service, no key in this shell, not set up as an engine yet: ask Claude to add it")
+        self.assertEqual(studio._tags(svc), "service, needs PIXELFORGE_API_KEY: export it in your shell's startup file, not set up as an engine yet: ask Claude to add it")
 
     def test_a_howto_naming_no_api_key_stays_a_plain_howto_and_one_pairing_a_tool_joins_it(self):
         self.skill("pixelforge", "---\nname: pixelforge\ndescription: images\n---\nUse $PIXELFORGE_TOKEN.\n")
@@ -338,7 +338,7 @@ class Studio(tw.Base):
         self.assertEqual(doc["items"][-1]["group"], "services")   # after the local tools
         self.assertNotIn("pixelforge/flux-x", [it["name"] for it in doc["items"]])  # never "missing"
         self.assertEqual(doc["counts"]["services"], 1)
-        self.assertEqual(studio._tags(svc), "how-to, service, no key in this shell, 1 image + 2 video models, "
+        self.assertEqual(studio._tags(svc), "how-to, service, needs PIXELFORGE_API_KEY: export it in your shell's startup file, 1 image + 2 video models, "
                                             "role art uses flux-x, online, paid")
 
     # The review, 2026-12-04: a how-to named otherwise than its services.json entry ("pixelforge-api")
@@ -357,7 +357,7 @@ class Studio(tw.Base):
         svc = svcs[0]
         self.assertEqual((svc["how"], svc["engine"], svc["listed"]), (["howto", "service"], True, False))
         self.assertNotIn("pixelforge-api", [it["name"] for it in doc["items"]])  # nor "not found here"
-        self.assertEqual(studio._tags(svc), "how-to, service, no key in this shell, "
+        self.assertEqual(studio._tags(svc), "how-to, service, needs PIXELFORGE_API_KEY: export it in your shell's startup file, "
                                             "no models listed yet: wb services refresh, online, paid")
         self.assertEqual(doc["howtos_other"], 0)
 

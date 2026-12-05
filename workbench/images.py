@@ -140,10 +140,10 @@ def _argv(e: dict, values: dict, refs: list[Path]) -> list[str]:
 
 
 def _command(e: dict, values: dict, refs: list[Path], log: Path) -> None:
-    with open(log, "a") as f:
-        r = media.run_group(_argv(e, values, refs), float(e.get("timeout", 1800)),
-                            stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
     from . import services
+    with open(log, "a") as f:  # a service's key from the login shell too (services.env_for, 2026-12-04)
+        r = media.run_group(_argv(e, values, refs), float(e.get("timeout", 1800)),
+                            stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, env=services.env_for(e))
     text = services.scrub(e, log)  # a service's key never in the log or the error (2026-12-04)
     if r.returncode or not Path(values["out"]).is_file():
         tail = "\n".join(text.strip().splitlines()[-8:])  # one bad byte: #743

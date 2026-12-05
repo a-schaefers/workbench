@@ -2,7 +2,7 @@
 // On OpenCode 2.4 any client of the service may answer a permission ask or a form: the first answer
 // wins, and every TUI sees it settle (`permission.replied`; probe E5, #1701: a reply over the API
 // closes the TUI's dialog, and a reject rejects the session's other pending asks). So, with
-// Settings' Web app row on (`wb chat answers on`, off by default), each permission ask and question
+// Settings' Web app row on (`wb server answers on`, off by default), each permission ask and question
 // form in a conversation this server registered as a chat thread (the listening session's, or one
 // `wb chat thread` took: ChatLane.threads) becomes a card in the web app too (`wb chat ask`), once it
 // has been up CARD_AFTER_MS (an autoaccept answers sooner). The page's answer lands in

@@ -53,7 +53,7 @@ export function modeline(link: Link, cols: number, name: string = MODELINE, deep
     return { bar: cut(head, room), rows }
   }
   const said = link.state === 'checking' ? 'starting the web app…'
-    : link.state === 'off' ? 'web app off (wb chat on)'
+    : link.state === 'off' ? 'web app off (wb server on)'
     : link.state === 'blocked' || link.state === 'failed' ? `web app down: ${link.why || link.state}`
     : '' // up with no link wb would give: the name alone
   return { bar: cut(said ? `${head} - ${said}` : head, room), rows: [] }

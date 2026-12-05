@@ -28,7 +28,7 @@ at the page. Now, while the web app answers prompts (Settings' Web app row, chat
   turn began with has each ask rejected at once, DENY `off`). A late answer, past the card's
   `closes`, is refused even before the card settles (chat.ask_answer); at the close the card
   settles only if no answer came first (chat.ask_expire).
-- **Claude Code live in tmux** (#1748's `wb chat live on`): an interactive Claude Code has no prompt
+- **Claude Code live in tmux** (#1748's `wb server live on`): an interactive Claude Code has no prompt
   tool (`--permission-prompt-tool` is -p's), so its asks are the mod's PermissionRequest hook's
   (WB_HEADLESS in its environment, headless.tmux_argv): the same card, rows and deadline through
   `wb chat ask --headless` (hook_open, then hook_step until it decides), a deny with no card while
@@ -96,7 +96,7 @@ def valid(mode) -> bool:
 
 
 def thread_mode(t: dict | None) -> str:
-    """What an unanswered ask does in headless thread ``t``: its token's `unattended` (`wb chat token
+    """What an unanswered ask does in headless thread ``t``: its token's `unattended` (`wb server token
     add|set --unattended`), else `refuse`; the stricter of that and every open run it started
     (run.json `unattended`, `headless_thread`)."""
     from . import runs
@@ -349,7 +349,7 @@ def verdict(ask: Ask, got: str) -> dict | None:
     return {"behavior": "deny", "message": DENY["unsigned" if how == "unsigned" else "off"]}
 
 
-# The mod's PermissionRequest hook in a Claude Code live in tmux (#1710, #1748's `wb chat live on`):
+# The mod's PermissionRequest hook in a Claude Code live in tmux (#1710, #1748's `wb server live on`):
 # --permission-prompt-tool is -p's alone, so the pane's dialog had no end under `unattended:
 # refuse`. The hook (WB_HEADLESS in its environment) cards each ask as the prompt tool does and
 # waits on it in steps (`wb chat ask --headless`): the same card, rows, ASK_WAIT and refusal, the

@@ -137,17 +137,17 @@ const LIVE_EVERY_MS = 5000 // a running task's transcript is re-read this often,
 // drawn is its newest lines within this budget, leaving the rest of the pane room.
 const HISTORY_CHARS = 60000
 
-// The web chat (`wb chat serve`): the user's side door while away from the terminal, and since 2.0
+// The web chat (`wb server serve`): the user's side door while away from the terminal, and since 2.0
 // the web app with its Stats and Settings (#1283): the terminal stays the primary way to work with
 // Claude, the web chat a second lane, and the web app's Settings are where the settings live. A
 // session listens while workbench mode is on in it (`delegating`), from /workbench until a quit
 // command; with several, the first to claim chat/listener.json does, and the others stand by. A
 // message is submitted as a prompt (so the terminal shows it too) with a receipt the page shows at
 // once. `link` is the web app as `wb chat url --json` says it (chatLink): on by default, and after
-// `wb chat off` (state `off`) no session listens or sends it prompts.
+// `wb server off` (state `off`) no session listens or sends it prompts.
 const chat = atom({ plugin: 'workbench', key: 'chat' } as const,
   { key: '', delegating: false, link: { state: 'checking' } } as WbChat, { shape: 'chat-5' })
-// Whether the web chat is on (the user's switch): wb says `off` only after `wb chat off`
+// Whether the web chat is on (the user's switch): wb says `off` only after `wb server off`
 const webOn = (c: WbChat) => c.link.state !== 'off'
 // The pane is Tasks only (#1283: its Stats and Settings tabs went to the web app, the owner,
 // 2026-11-24). Closed by the user (its mark, Esc), the pane is minimized, as backseat-driver's is
@@ -236,7 +236,7 @@ const WEB_NOTE =
   '(The user wrote this in the web chat; the workbench mod delivered it into your running turn. ' +
   'Answer as /workbench\'s "The web chat" says: `wb chat reply --text "…"`.)'
 
-// Another agent's message (#1042): sent with its own token (`wb chat token add`), stored with
+// Another agent's message (#1042): sent with its own token (`wb server token add`), stored with
 // `role: "agent"` and its name as `from`, and submitted as `[agent <name>] …`, never `[web chat]`:
 // it doesn't carry the user's authority, and it doesn't make the user away. The id goes with it,
 // for `wb chat reply --to <id>`; how to treat it is the skill's (Agents on the web chat).
@@ -248,7 +248,7 @@ export function agentOf(m: Row): string {
   return m.role === 'agent' && /^[a-z0-9-]{1,32}$/.test(String(m.from ?? '')) ? String(m.from) : ''
 }
 // A delegate's message (#1724): the user's own words, sent with a token the user made to speak as
-// them (`wb chat token add <name> --as-user`), stored `from: "user", via: <name>` and submitted as
+// them (`wb server token add <name> --as-user`), stored `from: "user", via: <name>` and submitted as
 // `[web chat] (via <name>) …`, so every reader of `[web chat]` treats it as the user's and the
 // terminal shows which client spoke. It never makes the user away: they may be at the terminal.
 export function viaOf(m: Row): string {
@@ -906,15 +906,16 @@ const realPath = async ($: any, p: string): Promise<string> =>
 // --- the web app's key (#1707, 2026-12-03)
 // The user's web chat token (~/.config/workbench/chat-token, $WB_CHAT_TOKEN) speaks for them in
 // the web app: Settings without the dialogs, and soon the answers to asks. No orchestrator reads
-// it (a file tool on it, a command naming it or $WB_CHAT_TOKEN), prints it (`wb chat url`: the
-// mod's own call isn't a tool call; `wb chat on` prints a model's shell no token, cli.py) or sends
+// it (a file tool on it, a command naming it or $WB_CHAT_TOKEN), prints it (`wb server url`, or
+// the old `wb chat url`: the mod's own call isn't a tool call; `wb server on` prints a model's shell
+// no token, cli.py) or sends
 // a bearer to the web app's port with it. This stops a mistake and casual misuse, never a determined process: the file is the user's,
 // and their own shell, or a command spelled to slip past these words, still reads it. The OpenCode
 // plugin's gates.ts (chatKeyUse) holds the same rule.
 export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) is the user's alone: no " +
-  'orchestrator reads it, prints it (wb chat url) or sends it as a bearer to the web app. Tell ' +
+  'orchestrator reads it, prints it (wb server url) or sends it as a bearer to the web app. Tell ' +
   'the user what you wanted done there; they do it in the web app or their own terminal. Another agent ' +
-  'gets a token of its own, which the user makes (wb chat token add).'
+  'gets a token of its own, which the user makes (wb server token add).'
 export interface ChatKey { file: string; home: string; cwd: string; port: number }
 export const AGENTS_FILE = 'chat-agents.json' // the tokens' hashes, beside the key (chat.agents_path)
 export const TOKENS_DIR = '.workbench-tokens' // in the home: where the Connect page keeps clients' tokens
@@ -937,7 +938,8 @@ export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<s
   if (line.includes(TOKENS_DIR) || /\$\{?(?:WORKBENCH|CLAUDE_WB)_TOKEN(?:_FILE)?\b/.test(line)) return true
   for (const w of commands) {
     const i = w.findIndex(x => !/^[A-Za-z_]\w*=/.test(x) && !WRAPPERS.includes(x))
-    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && w[i + 1] === 'chat' && w[i + 2] === 'url') return true
+    // `wb server url`, and the old `wb chat url` it still runs (the rename, 2026-12-04): both print the key
+    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && (w[i + 1] === 'chat' || w[i + 1] === 'server') && w[i + 2] === 'url') return true
   }
   // a bearer to the web app (its port, or $WORKBENCH_URL), but an agent's own token (wba-…)
   const bearers = line.match(/authorization["']?\s*[:=,]\s*["']?\s*bearer\b|--oauth2-bearer\b/gi)?.length ?? 0
@@ -964,7 +966,7 @@ async function chatKeyRefusal($: any, e: Row): Promise<string> {
   const tool = String(e.tool ?? '')
   if ((tool === 'Bash' || tool === 'Monitor') && typeof e.command === 'string') {
     const moved = String((await $.env.get('WB_CHAT_TOKEN').catch(() => '')) ?? '').split('/').pop() || 'chat-token'
-    if (!/chat|token|bearer|wbu-/i.test(e.command) && !e.command.includes(moved)) return '' // most calls: no parse
+    if (!/chat|server|token|bearer|wbu-/i.test(e.command) && !e.command.includes(moved)) return '' // most calls: no parse
     return chatKeyUse(e.command, runs(e.command).map(r => r.words.slice(r.gate.at)), await chatKey($)) ? CHAT_KEY_OWN : ''
   }
   const paths = ['file_path', 'path', 'notebook_path'].map(f => e[f]).filter((p): p is string => typeof p === 'string')
@@ -2092,7 +2094,7 @@ const mem = {
   chatChecking: false, // a `wb chat url --json` under way (chatLink)
   mirror: false, // the user's mirror is on (its `mirror`): each turn's answer goes into the chat (#1706)
   chatAgain: false, // asked for again meanwhile: once more after it
-  switchKey: '', // chat/switch.json as last read: changed (`wb chat on|off`), the link is looked up now
+  switchKey: '', // chat/switch.json as last read: changed (`wb server on|off`), the link is looked up now
   deepmode: false, // workflows.json's deepmode on, as last read (readDeep): the modeline's badge (#1628)
   settingsKey: '', // settings-changes.jsonl's size@mtime when last read (settingsTurns)
   settingsSeen: new Set<string>(), // its rows this load delivered (ts:key)
@@ -2933,7 +2935,7 @@ const upHere = () => mem.termDialogs.filter(d => !d.web)
 // the terminal's goes through at once and the hook's later one is ignored; the hook's allow while
 // the dialog is up closes it and runs the call. The relay #1350 removed raced the same way (#1042:
 // "whichever answers first settles it"). So while the user's Settings let the web answer
-// (chat.json `answers`, off by default, `wb chat answers`), a permission's hook, once its dialog
+// (chat.json `answers`, off by default, `wb server answers`), a permission's hook, once its dialog
 // has been up CARD_AFTER_MS (an auto-accept never makes a card), posts a card on the page (`wb
 // chat ask`, the cards OpenCode's prompts have, #1708: Allow once or Reject, never always) and
 // waits for its answer in `wb chat ask --wait` calls of ASK_WAIT_S each (a `$` call stops the
@@ -3001,7 +3003,7 @@ async function webAnswer($: any, d: TermDialog, signal?: AbortSignal): Promise<P
   return undefined
 }
 
-// A headless conversation's Claude Code live in tmux (#1748's `wb chat live on`, WB_HEADLESS on its
+// A headless conversation's Claude Code live in tmux (#1748's `wb server live on`, WB_HEADLESS on its
 // session, headless.tmux_argv) has nobody at its terminal and no prompt tool (`--permission-prompt-
 // tool` is `-p`'s), so under `unattended: refuse` its dialog waited with no end (#1710). Every ask
 // there, a permission, a question or a plan, the web's answers on or off, is wb's (permit.hook_open,
@@ -3215,7 +3217,7 @@ async function deepmodeCommand($: any, e: any) {
   return { text: ok ? out : `workbench: wb deepmode failed: ${out}` } // a change reaches Claude as sayRules' row
 }
 
-// The web chat's switch (chat/switch.json, `wb chat on|off`): changed, the link is looked up now,
+// The web chat's switch (chat/switch.json, `wb server on|off`): changed, the link is looked up now,
 // not up to CHAT_CHECK_MS later: what it means is wb's to say (chat.is_on: on unless it says off)
 async function readSwitch($: any) {
   const key = await $.fs.read(`${mem.root}/chat/switch.json`).catch(() => '-')
@@ -3228,7 +3230,7 @@ async function readSwitch($: any) {
 // session start, every CHAT_CHECK_MS, and CHAT_RECHECK_MS after it says started, failed or blocked
 // (only when that is new: an app that stays down is asked again each minute, not every 3 s). A wb
 // older than --json (a nonzero exit, or output that isn't JSON): plain `wb chat url`, read as up.
-// A url is taken only whole, `#token=` and all. Off after `wb chat off`: away ends with it, so no
+// A url is taken only whole, `#token=` and all. Off after `wb server off`: away ends with it, so no
 // prompt is sent where nobody reads. An abort says nothing (#1142): the next look asks again.
 const LINK_STATES = new Set(['up', 'started', 'off', 'blocked', 'failed', 'checking'])
 const LINK_URL = /^https?:\/\/\S+#token=\S+$/
@@ -3256,6 +3258,8 @@ async function chatLink($: any): Promise<void> {
   mem.chatAgain = false
   try {
     const was = (await read($, chat)).link
+    // the old `wb chat url` form (wb server url since 2026-12-04): every wb takes it, a wb older than
+    // the rename too, which the mod tracking main may meet
     const json = await runWb($, ['chat', 'url', '--json'], 30_000)
     if (json.aborted) return
     let link = linkOf(json)

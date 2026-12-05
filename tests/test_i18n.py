@@ -314,7 +314,7 @@ class Command(Base):
         err = io.StringIO()
         with redirect_stderr(err), self.assertRaises(SystemExit):
             run_wb("chat", "lang", "de")
-        self.assertIn(f"wb chat lang de: {none}", err.getvalue())
+        self.assertIn(f"wb server lang de: {none}", err.getvalue())
         self.assertFalse(self.conf().exists())                         # nothing written
 
     def test_wb_chat_lang_says_auto_by_default_and_sets_only_a_language_with_a_catalog(self):

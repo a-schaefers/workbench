@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  The web chat on macOS (wb chat serve), kept up the way systemd/wb-chat.service keeps it on Linux:
+  The web chat on macOS (wb server serve), kept up the way systemd/wb-chat.service keeps it on Linux:
   started at login, started again whenever it exits (#449). `wb setup` installs it as a copy in
   ~/Library/LaunchAgents/ (launchd reads LaunchAgents at login), with EnvironmentVariables set to
   the PATH (its python3's directory first) and WB_* variables setup ran with (#1342, #1343), then
@@ -24,7 +24,7 @@
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>exec "$HOME/.local/bin/wb" chat serve</string>
+    <string>exec "$HOME/.local/bin/wb" server serve</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

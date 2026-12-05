@@ -42,7 +42,7 @@ class DriverState(Base):
         got = chat.driver_state(None, [])
         self.assertEqual(got["state"], "off")
         self.assertEqual(got["line"], "The web chat is off: no session listens here.")
-        self.assertEqual(got["next"], "Turn it on in a terminal: `wb chat on`.")
+        self.assertEqual(got["next"], "Turn it on in a terminal: `wb server on`.")
         self.assertNotIn("/workbench", got["next"])
         self.assertEqual(chat.snapshot()["driver"]["state"], "off")
         chat.set_on(True)

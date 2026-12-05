@@ -12,18 +12,18 @@ the API is the same whichever driver listens. The full API reference is `docs/ch
 the workbench repository, and `docs/chat-api.yaml` beside it is the same as OpenAPI 3.1.
 
 ## Setup (the user does this once)
-- The chat is on by default (`wb chat on` again after a `wb chat off`); the user makes you a
-  token: `wb chat token add <your name>`, which prints it once.
+- The chat is on by default (`wb server on` again after a `wb server off`); the user makes you a
+  token: `wb server token add <your name>`, which prints it once.
 - You get two environment variables:
-  - `WORKBENCH_URL`: the chat's address, the one `wb chat url` prints, for instance
+  - `WORKBENCH_URL`: the chat's address, the one `wb server url` prints, for instance
     `http://localhost:8090`.
   - `WORKBENCH_TOKEN_FILE`: a file holding your token (`~` works), or `WORKBENCH_TOKEN`: the token
-    itself (it starts `wba-`). Keep it secret; it is revoked with `wb chat token revoke <your name>`.
+    itself (it starts `wba-`). Keep it secret; it is revoked with `wb server token revoke <your name>`.
 
   Their names before workbench 2.2, `CLAUDE_WB_URL` and `CLAUDE_WB_TOKEN`, still work. The web
   app's Connect page makes the token and fills all of this in for that machine.
 
-- **A token that speaks as the user** (`wbu-…`, made only by the user: `wb chat token add <name>
+- **A token that speaks as the user** (`wbu-…`, made only by the user: `wb server token add <name>
   --as-user`, or the Connect page). With it you act for the user, not as a teammate: your messages
   are the user's (the driver reads them as the user's own, marked with your name), you see the
   user's whole chat and Settings, and your yes is theirs. You can answer the prompts the driver
@@ -61,7 +61,7 @@ Do small, local edits yourself: a round trip costs more than they do.
    recently active of several, a driver listening or not), else to whichever driver listens;
    stderr says where: `[to <conversation>; open it with: <command>]` or `[to whichever driver
    listens]`. `--thread <id>` names one conversation instead: one the user lent your token (`wb
-   chat token lend`). A token the user scoped to projects (`wb chat token add <name> --repo
+   chat token lend`). A token the user scoped to projects (`wb server token add <name> --repo
    <path>`) reaches only those: with no `--repo` it goes to its one, and outside them, or with
    nothing open there, it is refused (`out_of_scope`, `no_thread`: try later). A token the user
    lets make projects (`--new-under <dir>`) may name a new one directly under that directory

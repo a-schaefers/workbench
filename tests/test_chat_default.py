@@ -72,7 +72,7 @@ class ChatDefault(Base):
         port = free_port()
         self.assertEqual(chat.ensure(port), {"url": chat.url(port), "state": "off"})
         self.assertFalse((chat.chat_dir() / "serve.pid").exists())        # nothing started
-        self.assertEqual(cli.chat_line(), (None, "web app off (wb chat on)"))
+        self.assertEqual(cli.chat_line(), (None, "web app off (wb server on)"))
 
     def test_doctor_only_looks_and_makes_no_chat_token_where_none_is(self):
         # #1281's review (2026-11-24): on by default, doctor's line went through who_answers to
@@ -82,7 +82,7 @@ class ChatDefault(Base):
         self.assertFalse(token.exists())
         port = chat.port()
         with mock.patch.object(chat, "who_answers") as probed:
-            self.assertEqual(cli.chat_line(), (False, f"web app down: no server answers on port {port} (wb chat on)"))
+            self.assertEqual(cli.chat_line(), (False, f"web app down: no server answers on port {port} (wb server on)"))
         probed.assert_not_called()
         self.assertFalse(token.exists())
 
@@ -168,10 +168,10 @@ class ChatDefault(Base):
         self.assertEqual((got["state"], got["why"]), ("blocked", chat.blocked_why(port)))
         # named, when this account's (2026-11-28): here the test itself holds it
         self.assertIn(f"another program holds port {port} (pid {os.getpid()}: ", got["why"])
-        self.assertTrue(got["why"].endswith(": stop it, or wb chat on <free port> moves the web app there"))
+        self.assertTrue(got["why"].endswith(": stop it, or wb server on <free port> moves the web app there"))
         self.assertFalse((chat.chat_dir() / "serve.pid").exists())        # nothing started
         store.write_json(chat.chat_dir() / "serve.pid", {"pid": 1, "port": port})  # chat.port()'s
-        self.assertEqual(cli.chat_line(), (False, f"web app down: {chat.blocked_why(port)} (wb chat on)"))
+        self.assertEqual(cli.chat_line(), (False, f"web app down: {chat.blocked_why(port)} (wb server on)"))
         err = io.StringIO()
         with redirect_stderr(err), self.assertRaises(SystemExit):
             run_wb("chat", "on", "--port", str(port))
@@ -364,12 +364,12 @@ class SetupService(Base):
         self.manager.write_text(str(self.home))
         chat.set_on(False)
         code, out = self.setup()
-        self.assertIn("--  web app off: no service installed (wb chat on, then wb setup)", out)
+        self.assertIn("--  web app off: no service installed (wb server on, then wb setup)", out)
         self.assertFalse((self.home / ".config/systemd").exists())
 
 
 class ChatRestart(Base):
-    """`wb chat restart` (2026-12-04, the owner after wb update: "make a wb chat restart command"):
+    """`wb server restart` (2026-12-04, the owner after wb update: "make a wb chat restart command"):
     the unit that keeps the web app restarted, over a systemctl that logs each call and answers
     is-enabled and is-active from the test's file; never the user's manager."""
     def setUp(self):
@@ -429,7 +429,7 @@ class ChatRestart(Base):
             self.unit.write_text(state)
             with mock.patch.object(chat, "ensure") as ensured:
                 code, out = self.restart()
-            self.assertEqual((code, out), (1, "wb: wb chat restart: the web app is off: wb chat on turns it on\n"))
+            self.assertEqual((code, out), (1, "wb: wb server restart: the web app is off: wb server on turns it on\n"))
             ensured.assert_not_called()
             self.assertFalse([c for c in self.ran() if "is-" not in c], state)  # only the questions
 
@@ -444,13 +444,13 @@ class ChatRestart(Base):
         self.assertNotIn("--user restart wb-chat", self.ran())
         with mock.patch.object(chat, "ensure", return_value={"state": "failed", "url": "u", "why": "no python"}):
             code, out = self.restart()
-        self.assertEqual((code, out), (1, "wb: wb chat restart: the web app wasn't running and didn't start: no python\n"))
+        self.assertEqual((code, out), (1, "wb: wb server restart: the web app wasn't running and didn't start: no python\n"))
 
     def test_restart_of_a_web_app_served_by_hand_says_where_to_restart_it_and_touches_nothing(self):
         with mock.patch.object(chat, "running", return_value=True), mock.patch.object(chat, "ensure") as ensured:
             code, out = self.restart()
-        self.assertEqual((code, out), (1, f"wb: wb chat restart: the web app on port {self.port} was started by hand "
-                                          "(wb chat serve): restart it where it runs\n"))
+        self.assertEqual((code, out), (1, f"wb: wb server restart: the web app on port {self.port} was started by hand "
+                                          "(wb server serve): restart it where it runs\n"))
         ensured.assert_not_called()
         self.assertFalse([c for c in self.ran() if "is-" not in c])
 
@@ -467,7 +467,7 @@ class ChatRestart(Base):
         os.environ["WB_TASK"] = "some-task"
         self.addCleanup(os.environ.pop, "WB_TASK", None)
         code, out = self.restart()
-        self.assertEqual((code, out), (1, "wb: wb chat restart: an agent's shell never restarts the user's web app\n"))
+        self.assertEqual((code, out), (1, "wb: wb server restart: an agent's shell never restarts the user's web app\n"))
         self.assertEqual(self.ran(), [])
 
     def test_restart_stops_the_server_wb_started_and_starts_it_again_on_its_port_even_beside_a_running_unit(self):
@@ -485,6 +485,129 @@ class ChatRestart(Base):
         self.assertEqual(fake.wait(timeout=10), -signal.SIGTERM)
         ensured.assert_called_once_with(self.port)
         self.assertNotIn("--user restart wb-chat", self.ran())
+
+    def wb(self, *argv) -> tuple[int, str]:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            try:
+                cli.main(list(argv))
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue()
+
+    # Settings' Restart the web app (2026-12-04, the owner): its child dies with the server it answers
+    # for, so it detaches the restart and answers the click at once; what the restart would refuse is
+    # said at the click, where someone hears it
+    def test_the_web_apps_own_restart_is_detached_and_answered_at_once_and_a_hand_run_server_refused_there(self):
+        self.unit.write_text("enabled\nactive\n")
+        os.environ["WB_ACTOR"] = "web"
+        self.addCleanup(os.environ.pop, "WB_ACTOR", None)
+        with mock.patch.object(cli, "detach") as detached:
+            code, out = self.wb("server", "restart")
+        self.assertEqual((code, out), (0, cli.RESTART_SOON + "\n"))
+        argv = detached.call_args.args[0]
+        self.assertEqual(argv[-4:], ["server", "restart", "--delay", str(cli.RESTART_DELAY)])
+        self.assertEqual([c for c in self.ran() if "is-" not in c], [])          # nothing restarted here
+        # the detached call itself restarts, never detaching again (its --delay)
+        with mock.patch.object(cli, "detach") as again, mock.patch.object(chat, "wait_up", return_value=True), \
+                mock.patch.object(cli.time, "sleep") as slept:
+            code, out = self.wb("server", "restart", "--delay", "3")
+        self.assertEqual((code, out), (0, f"restarted the web app on 127.0.0.1:{self.port}\n"))
+        again.assert_not_called()
+        slept.assert_called_once_with(3.0)
+        self.assertIn("--user restart wb-chat", self.ran())
+        # one served by hand: said at the click, nothing detached
+        self.unit.write_text("")
+        with mock.patch.object(chat, "running", return_value=True), mock.patch.object(cli, "detach") as detached:
+            code, out = self.wb("server", "restart")
+        self.assertEqual((code, out), (1, f"wb: wb server restart: the web app on port {self.port} was started by hand "
+                                          "(wb server serve): restart it where it runs\n"))
+        detached.assert_not_called()
+        self.assertEqual(self.wb("server", "theme", "--delay", "1")[0], 1)    # --delay is restart's alone
+
+    def test_wb_server_restart_and_the_old_wb_chat_restart_are_one_command_gated_alike(self):
+        self.unit.write_text("enabled\nactive\n")
+        with mock.patch.dict(os.environ, WB_TASK="some-task"):
+            self.assertEqual(self.wb("server", "restart"), self.wb("chat", "restart"))
+            self.assertEqual(self.wb("server", "restart"),
+                             (1, "wb: wb server restart: an agent's shell never restarts the user's web app\n"))
+        self.assertEqual(self.ran(), [])
+        with mock.patch.dict(os.environ, CLAUDECODE="1"), mock.patch.object(chat, "wait_up", return_value=True):
+            self.assertEqual(self.wb("server", "restart"), (0, f"restarted the web app on 127.0.0.1:{self.port}\n"))
+
+
+class ServerVerbs(Base):
+    """`wb server <verb>` runs and configures the web app's server, `wb chat <verb>` moves its messages
+    (2026-12-04, the owner: "wb chat is maybe not the best acronym, i think it should change to wb
+    server"); the old `wb chat <server verb>` forms keep working, gated exactly alike."""
+
+    def wb(self, *argv) -> tuple[int, str]:
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            try:
+                cli.main(list(argv))
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue()
+
+    def test_every_server_verb_says_the_same_under_wb_server_and_the_old_wb_chat_form(self):
+        with mock.patch.object(cli, "boot_lines", return_value=[]):
+            for argv in (["theme"], ["lang"], ["newchat"], ["answers"], ["mirror"], ["carry-on"], ["live"],
+                         ["token", "list"], ["boot"], ["theme", "claude-dark"], ["newchat", "off"], ["live", "off"]):
+                with self.subTest(argv=argv):
+                    got = self.wb("server", *argv)
+                    self.assertEqual(got[0], 0, got)
+                    self.assertEqual(got, self.wb("chat", *argv))
+        self.assertEqual(chat.theme(), "claude-dark")
+        self.assertEqual(self.wb("server", "lang", "xx")[1], self.wb("chat", "lang", "xx")[1])
+        self.assertIn("wb server lang", self.wb("server", "lang", "xx")[1])     # the refusal names the new form
+        self.assertEqual(self.wb("server", "reply", "--text", "x")[0], 2)      # a message is chat's
+        code, out = self.wb("server")                                           # bare: doctor's line, a look
+        self.assertEqual((code, out), (0, cli.chat_line()[1] + "\n"))
+
+    def test_a_models_or_agents_shell_is_refused_wb_server_exactly_as_the_old_wb_chat_form(self):
+        tmp = str(Path(self.tmp.name))
+        chat.agent_add("hermes", dispatch="claude")
+        gated = (["boot", "on"], ["boot", "off"], ["on", "--boot"], ["token", "add", "x", "--as-user"],
+                 ["token", "add", "x", "--dispatch"], ["token", "add", "x", "--dispatch", "--new-under", tmp],
+                 ["token", "set", "hermes", "--unattended", "fail"], ["token", "set", "hermes", "--new-under", tmp],
+                 ["token", "lend", "hermes", "--thread", "t1"], ["mirror", "on"], ["mirror", "off"], ["newchat", "on"])
+        for marks in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_x"}, {"AI_AGENT": "some-harness"},
+                      {"WB_TASK": "some-task"}):
+            with mock.patch.dict(os.environ, marks):
+                for argv in gated:
+                    with self.subTest(marks=marks, argv=argv):
+                        new, old = self.wb("server", *argv), self.wb("chat", *argv)
+                        self.assertEqual(new, old)
+                        self.assertNotEqual(new[0], 0, new)
+        self.assertNotIn("x", chat.agent_tokens())                                # nothing was made
+        self.assertFalse(chat.mirror_on())
+        self.assertFalse(chat.new_chat_on())
+
+    def test_wb_chats_help_and_completion_offer_the_messages_and_wb_servers_the_server(self):
+        from workbench import completion
+        nodes = {n["path"]: n for n in completion.tree()}
+        chat_words = nodes[("chat",)]["pos"][0][1].removeprefix("w:").split(",")
+        server_words = nodes[("server",)]["pos"][0][1].removeprefix("w:").split(",")
+        self.assertEqual(chat_words, list(cli.CHAT_VERBS))
+        self.assertEqual(server_words, list(cli.SERVER_VERBS))
+        for verb in ("serve", "on", "off", "restart", "url", "token", "boot", "theme"):
+            self.assertNotIn(verb, chat_words)
+            self.assertIn(verb, cli.ServerVerbs(cli.CHAT_VERBS, cli.SERVER_VERBS))  # still parsed
+        help_ = self.wb("chat", "--help")[1]
+        self.assertNotIn("--as-user", help_)
+        self.assertNotIn("token", help_.split("positional arguments")[0])
+        self.assertIn("--as-user", self.wb("server", "--help")[1])
+        # the units wb writes run wb server serve; an installed one's wb chat serve still parses
+        self.assertIn("ExecStart=%h/.local/bin/wb server serve", (ROOT / "systemd/wb-chat.service").read_text())
+        self.assertIn('exec "$HOME/.local/bin/wb" server serve', (ROOT / "launchd/workbench.chat.plist").read_text())
+        self.assertEqual(cli.parser().parse_args(["chat", "serve", "--port", "0"]).action, "serve")
+        # a hand-made copy of the plist as 2.0 to 2.6.4 shipped it is still wb's to rewrite
+        import hashlib
+        was = (ROOT / "launchd/workbench.chat.plist").read_bytes().replace(b"server serve", b"chat serve")
+        self.assertIn(hashlib.sha256(was).hexdigest(), cli.SHIPPED_PLISTS)
 
 
 class SetupLaunchd(Base):

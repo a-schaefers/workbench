@@ -30,14 +30,15 @@ def expected(key: str, value) -> list[str]:
              "studio.limit": ["studio", "limit", value],  # Studio's paid limit
              "studio.level": ["studio", "level", value],  # Asking first (#1720)
              "tool-updates": ["studio", "updates", value],  # Keep tools up to date (studio.json)
-             "theme": ["chat", "theme", value],  # the web app's theme (#1719)
+             "theme": ["server", "theme", value],  # the web app's theme (#1719)
              "decide": ["decide", value], "decide-via": ["decide", "via", value],  # the decision model (#1722)
-             "web-answers": ["chat", "answers", value],  # OpenCode's prompts answered from the web (#1708)
-             "newchat": ["chat", "newchat", value],  # New chat from the web app (#1713)
-             "web-mirror": ["chat", "mirror", value],  # each turn's answer in the chat (#1706)
-             "web-boot": ["chat", "boot", value], "web-carry-on": ["chat", "carry-on", value],  # always on (#1748)
-             "web-live": ["chat", "live", value],  # Claude live in tmux (#1748's PR 5)
-             "lang": ["chat", "lang", value]}  # its language (docs/translations.md)
+             "web-answers": ["server", "answers", value],  # OpenCode's prompts answered from the web (#1708)
+             "newchat": ["server", "newchat", value],  # New chat from the web app (#1713)
+             "web-mirror": ["server", "mirror", value],  # each turn's answer in the chat (#1706)
+             "web-boot": ["server", "boot", value], "web-carry-on": ["server", "carry-on", value],  # always on (#1748)
+             "web-live": ["server", "live", value],  # Claude live in tmux (#1748's PR 5)
+             "lang": ["server", "lang", value],  # its language (docs/translations.md)
+             "web-restart": ["server", "restart"]}  # Restart the web app (2026-12-04)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if head == "undo":  # a learned change's undo (#1733)
@@ -1588,7 +1589,8 @@ class OneWriter(Rows):
         for argv in (["route"], ["route", "--json"], ["route", "--dry-run", "cap", "5"], ["route", "trivial"],
                      ["route", "significant", "api", "--api", "x", "--thinking", "on"], ["route", "trivial", "fallback"],
                      ["coding"], ["settings", "set", "coding", "ask"], ["optimize", "start", "--if-due"],
-                     ["chat", "log"], ["chat", "url"], ["experiment"], ["model", "sizes", "m", "--x"],
+                     ["chat", "log"], ["chat", "url"], ["server", "url"], ["server", "restart", "--delay", "3"],
+                     ["experiment"], ["model", "sizes", "m", "--x"],
                      ["experiment", "probe", "--json"], ["image", "--default", "--list"]):
             with self.subTest(argv=argv):
                 self.assertIsNone(settings.key_for(argv))
@@ -2174,7 +2176,8 @@ class AlwaysOnRows(Rows):
         from workbench import chat
         settings.drop()
         rows = {r["key"]: r for r in settings.rows(fresh=True)}
-        self.assertEqual((rows["web-boot"].get("hidden"), rows["web-carry-on"].get("hidden")), (True, True))
+        # Start at boot always drawn (2026-12-04, the owner); Carry on once a token dispatches
+        self.assertEqual((rows["web-boot"].get("hidden"), rows["web-carry-on"].get("hidden")), (None, True))
         chat.agent_add("hermes", dispatch="claude")
         settings.drop()
         rows = {r["key"]: r for r in settings.rows(fresh=True)}
@@ -2182,9 +2185,10 @@ class AlwaysOnRows(Rows):
             row = rows[key]
             self.assertEqual((row["group"], row["value"], row.get("hidden"), [c["value"] for c in row["choices"]]),
                              ("web", "off", None, ["off", "on"]), key)
-            self.assertEqual(settings._argv(row, "on"), ["chat", cmd, "on"])
-            self.assertEqual(settings.key_for(["chat", cmd, "on"]), (key, "on"))
-        tw.run_wb("chat", "carry-on", "on")
+            self.assertEqual(settings._argv(row, "on"), ["server", cmd, "on"])
+            self.assertEqual(settings.key_for(["server", cmd, "on"]), (key, "on"))
+            self.assertEqual(settings.key_for(["chat", cmd, "on"]), (key, "on"))     # the old form an older driver types
+        tw.run_wb("server", "carry-on", "on")
         settings.drop()
         self.assertEqual({r["key"]: r.get("value") for r in settings.rows(fresh=True)}["web-carry-on"], "on")
         settings.drop()
@@ -2204,9 +2208,82 @@ class AlwaysOnRows(Rows):
             row = {r["key"]: r for r in settings.rows(fresh=True)}["web-live"]
             self.assertEqual((row["group"], row["value"], row.get("hidden"), [c["value"] for c in row["choices"]]),
                              ("web", "off", None, ["off", "on"]))
-        self.assertEqual(settings._argv(row, "on"), ["chat", "live", "on"])
-        self.assertEqual(settings.key_for(["chat", "live", "on"]), ("web-live", "on"))
-        self.assertTrue(tw.run_wb("chat", "live", "on").startswith("Claude's headless conversations: live in tmux"))
+        self.assertEqual(settings._argv(row, "on"), ["server", "live", "on"])
+        self.assertEqual(settings.key_for(["server", "live", "on"]), ("web-live", "on"))
+        self.assertTrue(tw.run_wb("server", "live", "on").startswith("Claude's headless conversations: live in tmux"))
         settings.drop()
         self.assertEqual({r["key"]: r for r in settings.rows(fresh=True)}["web-live"]["value"], "on")
         settings.drop()
+
+
+class RestartRow(Rows):
+    """Settings' Restart the web app (2026-12-04, the owner): an action row that runs `wb server restart`
+    as the web's child, which detaches the restart and answers the click before the server goes; with
+    it a note that `wb server off` turns the web app off, and no Off row."""
+
+    def setUp(self):
+        super().setUp()
+        from workbench import chat
+        bin_ = Path(self.tmp.name) / "fakebin"   # never the user's manager: nothing is active, nothing restarts
+        bin_.mkdir()
+        (bin_ / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+        (bin_ / "systemctl").chmod(0o755)
+        for p in (mock.patch.dict(os.environ, PATH=os.pathsep.join([str(bin_), os.environ["PATH"]])),
+                  mock.patch.object(chat, "_macos", return_value=False)):
+            p.start()
+            self.addCleanup(p.stop)
+        import socket
+        with socket.socket() as sock:                       # never 8090, where the user's own may answer
+            sock.bind(("127.0.0.1", 0))
+            chat.set_port(sock.getsockname()[1])
+
+    def click(self, argv, timeout, by="web", via=None):
+        """settings._call in this process, as the web's child would run it (WB_ACTOR web)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {settings.ACTOR: "web"}), \
+                redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(list(argv))
+                code = 0
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else 1
+        return code, out.getvalue(), err.getvalue()
+
+    def test_restart_the_web_app_is_an_action_beside_a_note_on_wb_server_off_and_start_at_boot_always_shows(self):
+        settings.drop()
+        rows = {r["key"]: r for r in settings.rows(fresh=True)}
+        row = rows["web-restart"]
+        self.assertEqual((row["group"], row["kind"], row["label"], [c["value"] for c in row["choices"]]),
+                         ("web", "action", "Restart the web app", ["restart"]))
+        self.assertEqual(settings._argv(row, "restart"), ["server", "restart"])
+        self.assertEqual(rows["web-off"]["kind"], "note")
+        self.assertIn("wb server off in a terminal turns the web app off.", json.dumps(rows["web-off"]))
+        self.assertNotIn("off", [c["value"] for c in row["choices"]])                    # no Off switch
+        boot = rows["web-boot"]
+        self.assertIsNone(boot.get("hidden"))
+        words = json.dumps(boot)
+        self.assertIn("starts when you log in", words)
+        self.assertIn("starts with the computer, before anyone logs in", words)
+        keys = list(rows)
+        self.assertLess(keys.index("web-restart"), keys.index("web-off"))
+
+    def test_a_click_detaches_the_restart_answers_at_once_and_is_logged_once_by_the_web(self):
+        with mock.patch.object(settings, "_call", self.click), mock.patch.object(cli, "detach") as detached:
+            got = settings.apply("web-restart", "restart")
+        self.assertTrue(got["ok"], got)
+        self.assertIn("the page reconnects by itself", got["said"])
+        self.assertEqual(detached.call_args.args[0][-4:], ["server", "restart", "--delay", str(cli.RESTART_DELAY)])
+        from workbench import chat
+        logged = [json.loads(ln) for ln in chat.changes_path().read_text().splitlines()]
+        self.assertEqual([(r["key"], r["to"], r["by"], r["from"]) for r in logged], [("web-restart", "restart", "web", None)])
+        self.assertEqual(settings.key_for(["server", "restart"]), ("web-restart", "restart"))
+        self.assertEqual(settings.key_for(["chat", "restart"]), ("web-restart", "restart"))
+        self.assertIsNone(settings.key_for(["server", "restart", "--delay", "3"]))       # the detached call: no row
+        # switched off: refused at the click, in the page's words, nothing detached and nothing logged
+        chat.set_on(False)
+        with mock.patch.object(settings, "_call", self.click), mock.patch.object(cli, "detach") as detached:
+            got = settings.apply("web-restart", "restart")
+        self.assertFalse(got["ok"])
+        self.assertIn("the web app is off", got["said"])
+        detached.assert_not_called()
+        self.assertEqual(len(chat.changes_path().read_text().splitlines()), 1)
