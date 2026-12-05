@@ -7,10 +7,10 @@ standard library only, against a server on this test's own WB_HOME."""
 import http.client
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -200,6 +200,11 @@ class Methods(Door):
         self.assertEqual(got["status"]["message"]["parts"], [{"kind": "text", "text": "all green"}])
 
     def test_the_stream_sends_the_task_each_reply_once_and_its_end(self):
+        # The stream looks again when the hub's inotify wakes it, so on a busy machine a look fell
+        # between the ack and the reply (a WORKING update with no message: KeyError, CI runs
+        # 47389177813 and 47452183858, 2026-12-05) or could fall between a reply and the turn's
+        # end. Each look now waits for a step's whole change (a reply, or a reply and its turn's
+        # end): one look per step, so what the stream sends never depends on the clock.
         tok = chat.agent_add("hermes")
         self.listening()
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
@@ -208,27 +213,34 @@ class Methods(Door):
                   {"Host": f"localhost:{self.port}", "Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
         r = c.getresponse()
         self.assertEqual((r.status, r.getheader("Content-Type")), (200, "text/event-stream"))
-        events = []
+        events: queue.Queue = queue.Queue()
 
         def read():
             for line in r:
                 if line.startswith(b"data: "):
-                    events.append(json.loads(line[6:])["result"])
+                    events.put(json.loads(line[6:])["result"])
         t = threading.Thread(target=read, daemon=True)
         t.start()
-        for _ in range(100):
-            if events:
-                break
-            time.sleep(0.05)
-        rid = events[0]["task"]["id"]
-        self.reply(rid, "On it", ["hermes"], end=False)
-        time.sleep(0.5)
-        chat.send("Done", "claude", None, re=[rid], to=["hermes"])
-        chat.turn_ended([rid])
-        t.join(20)
+        rid = events.get(timeout=30)["task"]["id"]      # the task, before any look
+        step, real = threading.Semaphore(0), chat.a2a_task
+
+        def look(*a, **kw):  # the stream's next look waits for the test's next step (60 s bounds a hang)
+            step.acquire(timeout=60)
+            return real(*a, **kw)
+        with mock.patch.object(chat, "a2a_task", look):
+            self.reply(rid, "On it", ["hermes"], end=False)
+            step.release()
+            said = [events.get(timeout=30)]
+            chat.send("Done", "claude", None, re=[rid], to=["hermes"])
+            chat.turn_ended([rid])
+            step.release()
+            said.append(events.get(timeout=30))
+            t.join(30)
         c.close()
+        self.assertFalse(t.is_alive())                   # the stream closed at its end
+        self.assertTrue(events.empty())                  # and sent nothing more
         said = [(e["statusUpdate"]["status"]["state"], e["statusUpdate"]["status"]["message"]["parts"][0]["text"])
-                for e in events[1:]]
+                for e in said]
         self.assertEqual(said, [("TASK_STATE_WORKING", "On it"), ("TASK_STATE_COMPLETED", "Done")])
 
 
