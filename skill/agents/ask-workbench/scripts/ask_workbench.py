@@ -4,12 +4,20 @@ on the web chat) through the chat's API, and print the driver's replies.
 
     ask_workbench.py "<request>" [--repo PATH | --thread ID] [--file F]... [--timeout S] [--key K]
     ask_workbench.py --after <message or reply id> [--timeout S]     # wait for a later report
+    ask_workbench.py --driver [--repo PATH | --thread ID]            # the model and effort, the choices
+    ask_workbench.py --model M --effort E [--repo PATH | --thread ID]  # set either, from the next turn
 
 --repo names the project (an absolute path): the request goes to the driver's conversation in it
 (the most recently active of several), else to whichever session listens; --thread names one
 conversation, one this token opened or the user lent it (`wb server token lend`). On stderr,
 "[to <conversation>]" or "[to whichever driver listens]" says where it went, and with a
 conversation the command that opens it in a terminal.
+
+--driver prints the model and reasoning effort the conversation's next turn runs on (Claude Code
+or OpenCode), then the models offered and the effort levels; --model and --effort (one or both)
+set them from its next turn, a turn running now going on as it began. Any model id the driver
+takes is accepted, listed or not; a new model goes back to its own default effort unless --effort
+names one. With --repo or --thread, that conversation's; else the one listening.
 
 Environment: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090) and WORKBENCH_TOKEN
 (this agent's token, from `wb server token add <name>`), or WORKBENCH_TOKEN_FILE, a file holding it
@@ -286,6 +294,72 @@ def went(sent: dict) -> str:
     return where + (f"\n[say: {sent['say']}]" if sent.get("say") else "")
 
 
+# The orchestrator's model and effort (2026-12-05; the owner: integrations other than his own
+# must be able to set them): GET /api/driver says what a conversation's next turn runs on and the
+# choices, POST sets either from that next turn. A model's `source` in the choices, in words
+DRIVER_SOURCES = {"current": "now", "history": "set before", "list": "your list", "catalog": "OpenCode's"}
+# what an older Workbench answers a route it doesn't serve: 404 not_found, or to an agent's token
+# 403 "agent tokens can't use /api/driver" (its allow-list is older than the route)
+NO_DRIVER = ("this Workbench can't set the orchestrator's model and effort (it is older than this "
+             "client): the user updates it with `wb update`. Nothing was changed")
+
+
+def driver_line(got: dict) -> str:
+    """A driver answer ({thread, driver: {tool, model, effort}}) in words: "Claude Code in
+    <thread>: model M, effort E"; a null model or effort is the driver's own default."""
+    d = got.get("driver") if isinstance(got.get("driver"), dict) else {}
+    name = DRIVERS.get(d.get("tool"), "The orchestrator")
+    where = f" in {got['thread']}" if got.get("thread") else ""
+    model = f"model {d['model']}" if d.get("model") else "its default model"
+    effort = f"effort {d['effort']}" if d.get("effort") else "its default effort"
+    return f"{name}{where}: {model}, {effort}"
+
+
+def driver_choices(got: dict) -> list[str]:
+    """GET /api/driver's choices in words: the models offered (each with where it came from) and
+    the effort levels."""
+    ids = [f"{m['id']} ({DRIVER_SOURCES.get(m.get('source'), m.get('source') or 'listed')})"
+           for m in got.get("models") or [] if isinstance(m, dict) and m.get("id")]
+    any_id = "; any other id it takes works too" if got.get("free_text") else ""
+    efforts = got.get("efforts")
+    return [f"models: {', '.join(ids) or 'none listed'}{any_id}",
+            "efforts: " + (", ".join(map(str, efforts)) if efforts else "none for this model")]
+
+
+def driver_call(place: dict, model=None, effort=None, api: str = "/api") -> tuple[int, dict]:
+    """GET (neither ``model`` nor ``effort``) or POST ``api``/driver for the conversation ``place``
+    names ({repo} or {thread}, else the one listening); (status, JSON), NO_DRIVER's 404 for an
+    older Workbench's refusal of the route."""
+    path = f"{api}/driver"
+    try:
+        if model is None and effort is None:
+            return call("GET", path + ("?" + urlencode(place) if place else ""))
+        body = {**place, **({"model": model} if model is not None else {}),
+                **({"effort": effort} if effort is not None else {})}
+        return call("POST", path, body)
+    except Refused as e:
+        if str(e).startswith(f"agent tokens can't use {path}"):
+            return 404, {"error": NO_DRIVER, "code": "not_found"}
+        raise
+
+
+def driver(place: dict, model=None, effort=None) -> int:
+    """`--driver` (show) or `--model`/`--effort` (set from the next turn): the line on stdout,
+    the choices after it when shown. Exit 2 for no conversation there (404 `no_thread`), 1 for a
+    choice refused (400: `bad_effort`, `no_effort`, …) or an older Workbench."""
+    code, got = driver_call(place, model, effort)
+    if code == 404 and got.get("code") == "not_found":
+        return _say(NO_DRIVER, 1)
+    if code == 404:
+        return _say(str(got.get("error") or "no conversation there"), 2)
+    if code != 200:
+        return _say(str(got.get("error") or f"HTTP {code}"), 1)
+    print(driver_line(got) + (", from the next turn" if got.get("applies") == "next_turn" else ""))
+    if model is None and effort is None:
+        print("\n".join(driver_choices(got)))
+    return 0
+
+
 def state(tid: str) -> int:
     """`--state <thread>` (#1748): where a conversation wb runs for this token stands, as the chat
     says it (GET /api/thread/state): its state, then the sentence to relay as written."""
@@ -385,7 +459,25 @@ def main(argv=None) -> int:
                    "again with it lands at most once")
     p.add_argument("--state", metavar="ID", help="send nothing: where the conversation wb runs for this token "
                    "stands, and the sentence to relay to the user")
+    p.add_argument("--driver", action="store_true", help="send nothing: the model and effort the conversation's "
+                   "next turn runs on, and the choices")
+    p.add_argument("--model", metavar="M", help="send nothing: set the model the conversation's next turn runs on")
+    p.add_argument("--effort", metavar="E", help="send nothing: set its reasoning effort (the levels --driver lists)")
     a = p.parse_args(argv)
+    if a.driver or a.model is not None or a.effort is not None:
+        if a.request or a.after or a.state or a.file or a.key:
+            p.error("--driver, --model and --effort go alone, with --repo or --thread")
+        if a.driver and (a.model is not None or a.effort is not None):
+            p.error("--driver shows; --model and --effort set: one or the other")
+        if a.repo and a.thread:
+            p.error("--repo or --thread, one of them")
+        place = {"repo": os.path.abspath(os.path.expanduser(a.repo))} if a.repo else {"thread": a.thread} if a.thread else {}
+        try:
+            return driver(place, a.model, a.effort)
+        except Refused as e:
+            return _say(f"the token was refused: {e}", 3)
+        except (OSError, RuntimeError, ValueError) as e:
+            return _say(str(e), 1)
     if a.state:
         if a.request or a.after:
             p.error("--state goes alone")

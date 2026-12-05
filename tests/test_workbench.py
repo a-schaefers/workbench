@@ -36525,7 +36525,8 @@ class AgentMcp(Base):
         self.assertIn("tools", init["capabilities"])
         rpc("notifications/initialized", notify=True)                    # no reply to a notification
         tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(set(tools), {"ask_workbench", "get_reply", "list_requests"})  # thread_state: get_reply's (#1724)
+        # thread_state: get_reply's (#1724); set_driver, any token's (2026-12-05)
+        self.assertEqual(set(tools), {"ask_workbench", "get_reply", "list_requests", "set_driver"})
         self.assertEqual(tools["ask_workbench"]["inputSchema"]["required"], ["text"])
         self.assertLessEqual({"id", "thread"}, set(tools["get_reply"]["inputSchema"]["properties"]))
         self.assertNotIn("new", tools["ask_workbench"]["inputSchema"]["properties"])  # a user-tier token's alone
@@ -36540,13 +36541,14 @@ class AgentMcp(Base):
         def names(rpc):
             return {t["name"] for t in rpc("tools/list")["result"]["tools"]}
         agent = self._server()
-        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests"})
+        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests", "set_driver"})
         self.assertEqual(agent("tools/call", {"name": "workbench_settings"})["error"]["code"], -32602)
         self.assertEqual(agent("tools/call", {"name": "answer"})["error"]["code"], -32602)
         f = Path(self.tmp.name) / "hermes.token"
         f.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
         user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
-        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "workbench_settings", "answer"})
+        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "workbench_settings", "answer",
+                                       "set_driver"})
         got = user.tool("workbench_settings")
         self.assertFalse(got["isError"], got)
         self.assertIn("cap", {r["key"] for r in got["structuredContent"]["rows"]})

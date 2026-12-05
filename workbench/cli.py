@@ -6032,12 +6032,53 @@ def _driver_text(d: dict) -> list[str]:
     return out + [f"note: {n['text']}" for n in d.get("notes") or []]
 
 
+def _driver_line(v: dict) -> str:
+    """A conversation's driver as `wb driver` says it (chat.driver_view)."""
+    return (f"Model: {v['model'] or 'its own default'}" + (f" · effort: {v['effort']}" if v["effort"] else ""))
+
+
+def driver_setting(a) -> None:
+    """`wb driver --model M --effort E [--thread T]` (2026-12-05): the model and effort a
+    conversation runs on from its next turn, as POST /api/driver sets them (chat.driver_set):
+    ``T``'s, else the caller's own conversation's; "" clears one (the host's own again). `wb driver
+    --thread T` alone shows it. Never an agent's; no dialog under a model (the owner: no cost confirms)."""
+    if store.caller_kind() == "agent":
+        die("wb driver: an agent sets no conversation's model")
+    if a.thread is not None:
+        try:
+            target = chat.interrupt_target(thread=a.thread)
+        except chat.RouteRefused as e:
+            die(f"wb driver: {e}")
+    elif own := chat.writer_thread():
+        target = {"thread": own, "session": None}
+    else:
+        die("wb driver: name the conversation with --thread <id> (wb chat thread list), or run it from "
+            "a conversation Workbench has on its roster")
+    if a.model is None and a.effort is None:
+        got = chat.driver_choices(target)
+        if a.json:
+            print(json.dumps(got))
+            return
+        efforts = got["efforts"]
+        print(f"{target['thread']}: {_driver_line(got['driver'])}"
+              + (f" (efforts: {', '.join(efforts)})" if efforts else " (no effort levels)"))
+        return
+    by = "terminal" if store.caller_kind() == "terminal" else store.caller_kind()
+    try:
+        view = chat.driver_set(target, a.model, a.effort, by)
+    except chat.RouteRefused as e:
+        die(f"wb driver: {e}")
+    print(json.dumps({"thread": target["thread"], "driver": view, "applies": "next_turn"}) if a.json
+          else f"{target['thread']}: {_driver_line(view)}, from the next turn")
+
+
 def cmd_driver(a):
     """The driver, the model with the final say (#1316): which one an OpenCode session runs on,
     routes.json's standing pin, and the notes wb says of it once (--once); `beat`, the OpenCode
-    plugin's heartbeat. Under Claude Code: Claude Code, fixed."""
+    plugin's heartbeat. Under Claude Code: Claude Code, with its conversation's setting (2026-12-05).
+    --effort, --thread, or --model without --session: a conversation's setting (driver_setting)."""
     if a.action == "beat":
-        if a.session or a.once or a.json or a.model:
+        if a.session or a.once or a.json or a.model or a.effort is not None or a.thread is not None:
             die("wb driver beat takes the plugin's heartbeat on stdin, and no flag")
         try:
             doc = json.loads(sys.stdin.read() or "null")
@@ -6050,12 +6091,20 @@ def cmd_driver(a):
         return
     if a.session is not None and not store.SESSION_RE.fullmatch(a.session):
         die(f"{a.session!r} isn't an OpenCode session id")
+    if a.effort is not None or a.thread is not None or (a.model is not None and a.session is None):
+        if a.session is not None or a.once:
+            die("wb driver --session and --once go without --effort and --thread")
+        return driver_setting(a)
     sid = a.session or store.opencode_session()
-    if a.model is not None and not sid:
-        die("wb driver --model is a session's: name it with --session, or run it from its shell")
     if not sid and store.caller_kind() == "claude":
         d = driver.claude_info()
-        print(json.dumps(d) if a.json else f"driver: {d['label']}")
+        # its conversation's model and effort (2026-12-05): what was set, else what last ran
+        own = chat.writer_thread()
+        v = chat.driver_view({"thread": own, "session": None}) if own else None
+        if v:
+            d.update(model=v["model"], effort=v["effort"])
+        print(json.dumps(d) if a.json else f"driver: Claude Code · {_driver_line(v)} (wb driver --model/--effort "
+              "sets them from the next turn)" if v else f"driver: {d['label']}")
         return
     if sid:
         # the caller's own session runs wb in its directory (a tool's wb child, its shell);
@@ -13764,8 +13813,13 @@ def parser() -> argparse.ArgumentParser:
                    "caller's, OPENCODE_SESSION_ID; none: every session that drove lately)")
     s.add_argument("--once", action="store_true", help="only the notes not said before, then "
                    "recorded as said (the plugin's /workbench)")
-    s.add_argument("--model", metavar="REF", help="the model the session runs on next, "
-                   "provider/id#variant, over its beat's (the plugin's TUI: its /models selection)")
+    s.add_argument("--model", metavar="REF", help="the model a conversation runs on from its next "
+                   "turn (its own, or --thread's; \"\" clears it); with --session, the session's TUI "
+                   "selection over its beat's (the plugin's RPC)")
+    s.add_argument("--effort", metavar="LEVEL", help="the effort a conversation runs on from its next turn "
+                   "(Claude Code: low, medium, high, xhigh or max; OpenCode: the model's variants; \"\" clears it)")
+    s.add_argument("--thread", metavar="T", help="the conversation to set (default: the caller's own); "
+                   "alone, show its model, effort and choices")
     s.add_argument("--json", action="store_true", help="as JSON (the plugin's RPC)")
     s.set_defaults(f=cmd_driver)
     s = sub.add_parser("experiment", help="the experiments (changes measured before they are "

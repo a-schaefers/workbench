@@ -1,0 +1,195 @@
+"""The agents' clients show and set the orchestrator's model and effort (2026-12-05; the owner:
+integrations other than his own must find how to set them): ask_workbench.py's `--driver`,
+`--model` and `--effort`, and the MCP server's `set_driver`, against a stub of GET and POST
+/api/driver that answers in the shapes docs/chat-api.md gives and records what each client sent.
+The routes themselves, on the real server, are chat.py's tests'."""
+import json
+import os
+import subprocess
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
+
+from tests.test_workbench import Base  # noqa: E402
+
+ASK = Path(__file__).resolve().parent.parent / "skill/agents/ask-workbench/scripts"
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+
+
+class Stub:
+    """GET and POST /api/driver (and /api/v1/driver) on a free port. ``mode`` "old" answers as a
+    Workbench without the route (404 not_found), "old-agent" as its agent allow-list does (403);
+    the thread "gone" is 404 no_thread, an effort not in EFFORTS 400 bad_effort. ``seen``: each
+    request as (method, path, query, body)."""
+
+    def __init__(self, test: unittest.TestCase, mode: str = ""):
+        self.mode, self.seen = mode, []
+        self.driver = {"tool": "claude", "model": "MODEL-A", "effort": "high"}
+        stub = self
+
+        class H(BaseHTTPRequestHandler):
+            def _answer(self, code, body):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _route(self, method):
+                url = urlsplit(self.path)
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n)) if n else None
+                query = {k: v[0] for k, v in parse_qs(url.query).items()}
+                stub.seen.append((method, url.path, query, body))
+                if url.path not in ("/api/driver", "/api/v1/driver"):
+                    return self._answer(404, {"error": "not found", "code": "not_found"})
+                if stub.mode == "old":
+                    return self._answer(404, {"error": "not found", "code": "not_found"})
+                if stub.mode == "old-agent":
+                    return self._answer(403, {"error": f"agent tokens can't use {url.path}", "code": "agent_forbidden"})
+                where = (body or query).get("thread")
+                if where == "gone":
+                    return self._answer(404, {"error": "no conversation gone of this token's", "code": "no_thread"})
+                if method == "GET":
+                    return self._answer(200, {"thread": "t1", "driver": stub.driver,
+                                              "models": [{"id": "MODEL-A", "source": "current"},
+                                                         {"id": "MODEL-B", "source": "history"}],
+                                              "efforts": EFFORTS, "free_text": True})
+                if "effort" in body and body["effort"] not in EFFORTS:
+                    return self._answer(400, {"error": f"{body['effort']} is no effort level here: low, medium, "
+                                                       "high, xhigh or max", "code": "bad_effort"})
+                if "model" in body:
+                    stub.driver = {**stub.driver, "model": body["model"], "effort": None}
+                if "effort" in body:
+                    stub.driver = {**stub.driver, "effort": body["effort"]}
+                return self._answer(200, {"thread": "t1", "driver": stub.driver, "applies": "next_turn"})
+
+            def do_GET(self):
+                self._route("GET")
+
+            def do_POST(self):
+                self._route("POST")
+
+            def log_message(self, *a):
+                pass
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        t = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        t.start()
+        test.addCleanup(lambda: (self.srv.shutdown(), self.srv.server_close(), t.join(10)))
+        self.url = f"http://localhost:{self.srv.server_address[1]}"
+
+    def env(self) -> dict:
+        return {"PATH": os.environ.get("PATH", ""), "WORKBENCH_URL": self.url, "WORKBENCH_TOKEN": "wba-x"}
+
+
+class AskDriver(Base):
+    """ask_workbench.py --driver, --model, --effort."""
+
+    def ask(self, stub: Stub, *argv) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(ASK / "ask_workbench.py"), *argv], env=stub.env(),
+                              capture_output=True, text=True, timeout=60)
+
+    def test_ask_workbench_driver_shows_the_model_the_effort_and_the_choices_of_the_project_named(self):
+        stub = Stub(self)
+        app = os.path.join(self.tmp.name, "app")
+        p = self.ask(stub, "--driver", "--repo", app)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(stub.seen, [("GET", "/api/driver", {"repo": app}, None)])
+        self.assertEqual(p.stdout.splitlines(), [
+            "Claude Code in t1: model MODEL-A, effort high",
+            "models: MODEL-A (now), MODEL-B (set before); any other id it takes works too",
+            "efforts: low, medium, high, xhigh, max"])
+        p = self.ask(stub, "--driver")                                   # neither: the conversation listening
+        self.assertEqual((p.returncode, stub.seen[-1]), (0, ("GET", "/api/driver", {}, None)), p.stderr)
+
+    def test_ask_workbench_model_and_effort_post_one_or_both_and_say_it_applies_from_the_next_turn(self):
+        stub = Stub(self)
+        p = self.ask(stub, "--model", "MODEL-B", "--thread", "t1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(stub.seen[-1], ("POST", "/api/driver", {}, {"thread": "t1", "model": "MODEL-B"}))
+        # a new model goes back to its default effort: the line says so, not the old level
+        self.assertEqual(p.stdout.strip(), "Claude Code in t1: model MODEL-B, its default effort, from the next turn")
+        p = self.ask(stub, "--effort", "max")
+        self.assertEqual(stub.seen[-1][3], {"effort": "max"})
+        self.assertEqual(p.stdout.strip(), "Claude Code in t1: model MODEL-B, effort max, from the next turn")
+        p = self.ask(stub, "--model", "MODEL-A", "--effort", "low", "--repo", "/srv/app")
+        self.assertEqual(stub.seen[-1][3], {"repo": "/srv/app", "model": "MODEL-A", "effort": "low"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_ask_workbench_driver_says_a_refused_level_a_conversation_gone_and_an_older_workbench(self):
+        stub = Stub(self)
+        p = self.ask(stub, "--effort", "huge")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("huge is no effort level here: low, medium, high, xhigh or max", p.stderr)
+        p = self.ask(stub, "--driver", "--thread", "gone")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("no conversation gone", p.stderr)
+        for mode in ("old", "old-agent"):  # a 404, or an older allow-list's 403: an update, never a refused token
+            p = self.ask(Stub(self, mode), "--model", "MODEL-B")
+            self.assertEqual(p.returncode, 1, (mode, p.stderr))
+            self.assertIn("can't set the orchestrator's model and effort", p.stderr, mode)
+            self.assertIn("wb update", p.stderr, mode)
+        for argv in (("--driver", "--model", "M"), ("fix it", "--effort", "low"), ("--model", "M", "--after", "m1"),
+                     ("--driver", "--repo", "/a", "--thread", "t1")):
+            p = self.ask(stub, *argv)
+            self.assertEqual(p.returncode, 2, argv)  # argparse's: nothing sent
+        self.assertEqual(len(stub.seen), 2)
+
+
+class McpSetDriver(Base):
+    """The MCP server's set_driver."""
+
+    def server(self, stub: Stub):
+        proc = subprocess.Popen([sys.executable, "-I", str(ASK / "mcp_server.py")], env=stub.env(), text=True,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (proc.kill(), proc.wait(), proc.stdout.close(), proc.stdin.close()))
+        ids = iter(range(1, 1000))
+
+        def rpc(method, params):
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": next(ids), "method": method, "params": params}) + "\n")
+            proc.stdin.flush()
+            return json.loads(proc.stdout.readline())["result"]
+        rpc("initialize", {"protocolVersion": "2025-06-18"})
+        return rpc
+
+    def test_the_mcp_servers_set_driver_is_any_tokens_and_shows_or_sets_the_model_and_effort(self):
+        stub = Stub(self)
+        rpc = self.server(stub)
+        tool = next(t for t in rpc("tools/list", {})["tools"] if t["name"] == "set_driver")  # an agent's token sees it
+        self.assertEqual(set(tool["inputSchema"]["properties"]), {"repo", "thread", "model", "effort"})
+        r = rpc("tools/call", {"name": "set_driver", "arguments": {"repo": "/srv/app"}})
+        self.assertFalse(r["isError"], r)
+        self.assertEqual(stub.seen[-1], ("GET", "/api/v1/driver", {"repo": "/srv/app"}, None))
+        self.assertEqual(r["content"][0]["text"].splitlines()[0], "Claude Code in t1: model MODEL-A, effort high")
+        self.assertIn("efforts: low, medium, high, xhigh, max", r["content"][0]["text"])
+        self.assertEqual(r["structuredContent"]["models"][1], {"id": "MODEL-B", "source": "history"})
+        r = rpc("tools/call", {"name": "set_driver", "arguments": {"model": "MODEL-B", "effort": "low"}})
+        self.assertEqual(stub.seen[-1], ("POST", "/api/v1/driver", {}, {"model": "MODEL-B", "effort": "low"}))
+        self.assertEqual(r["content"][0]["text"], "Claude Code in t1: model MODEL-B, effort low, from its next turn.")
+        self.assertEqual(r["structuredContent"]["applies"], "next_turn")
+
+    def test_the_mcp_servers_set_driver_says_a_refused_level_a_bad_repo_and_an_older_workbench(self):
+        stub = Stub(self)
+        rpc = self.server(stub)
+        r = rpc("tools/call", {"name": "set_driver", "arguments": {"effort": "huge"}})
+        self.assertTrue(r["isError"])
+        self.assertIn("not changed: huge is no effort level here", r["content"][0]["text"])
+        r = rpc("tools/call", {"name": "set_driver", "arguments": {"repo": "src/app", "model": "M"}})
+        self.assertIn("absolute path", r["content"][0]["text"])
+        r = rpc("tools/call", {"name": "set_driver", "arguments": {"model": 5}})
+        self.assertIn("model is a string", r["content"][0]["text"])
+        self.assertEqual(len(stub.seen), 1)                        # neither of those two sent anything
+        for mode in ("old", "old-agent"):
+            r = self.server(Stub(self, mode))("tools/call", {"name": "set_driver", "arguments": {"effort": "low"}})
+            self.assertTrue(r["isError"], mode)
+            self.assertIn("wb update", r["content"][0]["text"], mode)
+
+
+if __name__ == "__main__":
+    unittest.main()

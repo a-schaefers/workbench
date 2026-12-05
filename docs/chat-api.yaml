@@ -76,7 +76,9 @@ paths:
         `event: state` with the whole state on connect (a reconnect is a resync), then `event: patch`
         with what changed (`messages` as `{put, drop}`, every other field whole), `event: changed`
         with `{topics}`, the web app's views whose data changed (`settings`, `studio`, `stats`,
-        `connect`; never to an agent's token), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
+        `connect`; never to an agent's token), `event: driver` with `{thread, driver: {tool, model,
+        effort}}` when the model or effort of the conversation the caller reaches with nothing named
+        changes (never on the first event; to agents too), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
         way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource.
       responses:
         "200":
@@ -910,6 +912,122 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NoThread"
+  /api/v1/driver:
+    get:
+      operationId: getDriver
+      tags: [agent, user]
+      summary: The model and effort a conversation's next turn runs on, and the choices.
+      description: >-
+        The conversation is chosen as POST /interrupt chooses it: by repo, by thread, or neither (the
+        listening one; a token scoped to one repository, that one). Workbench names no model: the
+        models are the current one, those set before in the project (newest first, 20), the user's
+        driver-models.json and, for OpenCode, its catalog's; any other name is taken (free_text).
+      parameters:
+        - name: repo
+          in: query
+          schema:
+            type: string
+          description: the project, an absolute path (a trailing slash is fine)
+        - name: thread
+          in: query
+          schema:
+            type: string
+          description: a live conversation's id
+      responses:
+        "200":
+          description: the conversation's driver and its choices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [thread, driver, models, efforts, free_text]
+                properties:
+                  thread:
+                    type: [string, "null"]
+                  driver:
+                    $ref: "#/components/schemas/DriverNow"
+                  models:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, source]
+                      properties:
+                        id:
+                          type: string
+                        label:
+                          type: string
+                        source:
+                          type: string
+                          enum: [current, history, list, catalog]
+                  efforts:
+                    type: [array, "null"]
+                    items:
+                      type: string
+                    description: Claude Code's low, medium, high, xhigh, max; an OpenCode model's variants; null for none
+                  free_text:
+                    type: boolean
+                    const: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
+    post:
+      operationId: setDriver
+      tags: [agent, user]
+      summary: Set the model or effort a conversation's next turn runs on.
+      description: >-
+        Accepted while a turn runs: it applies from the next. A model change resets the effort to
+        that model's own unless the same request names one; on OpenCode provider/id#variant sets the
+        variant as the effort. The conversation gets an auto row "Model: <m> · effort: <e>, from the
+        next turn (by <token name or you>)". 400 bad_effort ("<level> is no effort level here: …"),
+        no_effort ("<model> has no effort levels"), bad_model (empty, not a string, over 200
+        characters, control characters; on OpenCode not provider/id).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: repo or thread or neither, with model, effort or both
+              properties:
+                repo:
+                  type: string
+                thread:
+                  type: string
+                model:
+                  type: string
+                  maxLength: 200
+                effort:
+                  type: string
+      responses:
+        "200":
+          description: set, from the next turn
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [thread, driver, applies]
+                properties:
+                  thread:
+                    type: [string, "null"]
+                  driver:
+                    $ref: "#/components/schemas/DriverNow"
+                  applies:
+                    type: string
+                    const: next_turn
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
   /api/v1/ask:
     post:
       operationId: ask
@@ -1449,7 +1567,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, bad_model, bad_effort, no_effort, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
@@ -1498,7 +1616,24 @@ components:
           description: claude is Claude Code, opencode is OpenCode
         model:
           type: string
-          description: "OpenCode's model for that session, <provider>/<id>, when its server says"
+          description: >-
+            the model its next turn runs on: a setting (POST /driver) over what its host reports
+            (OpenCode's <provider>/<id>)
+        effort:
+          type: string
+          description: its reasoning effort, likewise (OpenCode's model variant)
+    DriverNow:
+      type: object
+      description: what a conversation's next turn runs on; null fields are its host's own defaults, unknown here
+      required: [tool, model, effort]
+      properties:
+        tool:
+          type: string
+          enum: [claude, opencode]
+        model:
+          type: [string, "null"]
+        effort:
+          type: [string, "null"]
     Listener:
       type: [object, "null"]
       description: >-

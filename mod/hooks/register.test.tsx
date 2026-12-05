@@ -8498,7 +8498,8 @@ test('#1706: wb chat url --json\'s mirror is read only when it says true, and a 
 // main loop's turn with $.turn.abort and answers `wb chat interrupt <id> stopped|idle`. A session in
 // workbench mode with its thread registered (claude:sess-1). `abort`: how the host's abort answers
 // (refuse: it rejects; hold: it never settles, the turn left to end as it will).
-async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold' = 'ok') {
+// `threaded`: false, an older wb that names no thread (the listener key keys a driver setting).
+async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold' = 'ok', threaded = true) {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}
   fakeTasks(on, files, [], true, [], false)
@@ -8511,7 +8512,8 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     }
   })
   chatOn(files)
-  on('ui.toast', () => ({ value: undefined }))
+  const toasts: string[] = []
+  on('ui.toast', (_: any, e: any) => { toasts.push(String(e.text ?? '')); return { value: undefined } })
   on('session.id', () => ({ value: 'sess-1' }))
   const calls: string[][] = []
   const failing = { reply: false }                                    // `wb chat reply` failing (a post to retry)
@@ -8519,6 +8521,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     const a = e.argv.slice(1)
     calls.push(a)
     if (a[0] === 'chat' && a[1] === 'thread') {
+      if (!threaded) return { value: { exitCode: 2, stdout: '', stderr: "wb chat: argument action: invalid choice: 'thread'" } }
       return { value: { exitCode: 0, stdout: a.includes('--standby') ? 'claude:sess-1 standby\n' : 'claude:sess-1 open\n', stderr: '' } }
     }
     if (failing.reply && a[0] === 'chat' && a[1] === 'reply') return { value: { exitCode: 1, stdout: '', stderr: 'wb chat: the server is down' } }
@@ -8534,8 +8537,15 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     if (abort === 'hold') return new Promise(() => {})
     return { value: undefined }
   })
+  // the engine's steps: what each was sent (model, effort); a model named `refused-*` fails before it
+  // streams, as a model the engine rejects. The API answers an alias with its full id (usage.model)
+  const steps: { model: string; effort?: unknown; agentId?: string }[] = []
   on('turn.step', async function* (_: any, e: any) {
-    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
+    steps.push({ model: e.model, effort: e.effort, ...(e.agentId ? { agentId: e.agentId } : {}) })
+    if (String(e.model).startsWith('refused-')) throw new Error(`model ${e.model} not found`)
+    yield { kind: 'text', index: 0, text: 'ok' }
+    const usage = { model: e.model === 'opus' ? 'claude-opus-test-1' : e.model }
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage }
   })
   const asked: string[] = []
   on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
@@ -8559,7 +8569,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   const aborts = (turnId: string, answer = '') => $.turn.complete({ ...endTurn(turnId), answer, isAborted: true, reason: 'aborted' })
   const key = JSON.parse(files['/wb/chat/listener.json']).session as string
   const line = async () => { wake(); await clock.advance(10) }       // a watcher's line: a poll
-  return { clock, files, calls, aborted, asked, request, requests, answers, aborts, key, failing, line }
+  return { clock, files, calls, aborted, asked, request, requests, answers, aborts, key, failing, line, steps, toasts }
 }
 const T1 = 'claude:sess-1'
 const THREAD = ['--thread', T1]
@@ -8860,6 +8870,96 @@ test('wb chat interrupt: a dialog the stopped turn left at the terminal is settl
   await $.turn.complete({ ...endTurn('t2'), isAborted: true, reason: 'aborted' })  // the terminal's own Esc
   await clock.advance(3000)
   expect(JSON.parse(files['/wb/chat/away.json']).at).toBe(0)
+})
+
+// The driver's model and effort (2026-12-05): chat/driver.json, as wb writes it, holds this
+// conversation's setting; the main loop's steps carry it from the turn after it was set, and the
+// listener claim says what ran
+const MAIN = { model: 'default-model', effort: 'medium' as const }
+async function driverStep($: any, turnId: string, index = 0, agentId?: string) {
+  const s = $.turn.step({ turnId, index, messageCount: 3, ...MAIN, ...(agentId ? { agentId } : {}) })
+  for await (const _ of s) { /* drained */ }
+}
+function driverSet(files: Record<string, string>, where: 'threads' | 'sessions', id: string, row: Record<string, unknown>) {
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: {}, sessions: {}, [where]: { [id]: { by: 'you', ...row } } })
+}
+const claimed = (files: Record<string, string>) => JSON.parse(files['/wb/chat/listener.json']).driver
+
+test('driver: a model and effort set before a turn ride its main-loop steps, never a subagent\'s, and the claim says what ran', async ($, on) => {
+  const { clock, files, steps, key } = await interruptSession($, on)
+  expect(claimed(files)).toBeUndefined()                               // nothing ran yet: nothing said
+  // the thread's own: another conversation's, and the listener key's (only where no thread is known), never
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'opus', effort: 'high', ts: clock.now() / 1000 - 5, by: 'you' },
+    'claude:sess-other': { model: 'haiku', effort: 'low', ts: 1, by: 'you' } }, sessions: { [key]: { model: 'sonnet', effort: 'low', ts: 1 } } })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await driverStep($, 't1', 1)                                         // a rewrite lasts one step: every step carries it
+  await driverStep($, 't1', 2, 'agent-1')
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }, { ...MAIN, agentId: 'agent-1' }])
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high' })  // the model the API says answered
+})
+
+test('driver: a setting made while a turn runs waits for the next turn', async ($, on) => {
+  const { clock, files, steps } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await clock.advance(2000)
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'max', ts: clock.now() / 1000 })
+  await driverStep($, 't1', 0)
+  await driverStep($, 't1', 1)
+  expect(steps).toEqual([MAIN, MAIN])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)
+  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'max' })
+  await clock.advance(3000)                                           // the claim's poll settles
+})
+
+test('driver: a null field is the engine\'s own, an effort that is no level is ignored, and a cleared setting stops applying', async ($, on) => {
+  const { clock, files, steps } = await interruptSession($, on)
+  driverSet(files, 'threads', T1, { model: null, effort: 'low', ts: clock.now() / 1000 - 5 })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  expect(steps.at(-1)).toEqual({ model: 'default-model', effort: 'low' })
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'ludicrous', ts: clock.now() / 1000 - 5 })
+  await driverStep($, 't1', 0)
+  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'medium' })
+  driverSet(files, 'threads', T1, { model: null, effort: null, ts: clock.now() / 1000 - 5 })
+  await driverStep($, 't1', 0)
+  expect(steps.at(-1)).toEqual(MAIN)
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
+test('driver: with no thread named, the setting is the listener key\'s', async ($, on) => {
+  const { clock, files, steps, key } = await interruptSession($, on, 'ok', false)
+  expect(key).toBeTruthy()
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'haiku', effort: 'low', ts: 1 } },
+    sessions: { [key]: { model: 'opus', effort: 'xhigh', ts: clock.now() / 1000 - 5 } } })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'xhigh' })
+  await clock.advance(3000)                                           // the claim's poll settles
+})
+
+test('driver: a model the engine refuses is said once, the step runs on the session\'s own, and the claim says that one', async ($, on) => {
+  const { clock, files, steps, toasts } = await interruptSession($, on)
+  driverSet(files, 'threads', T1, { model: 'refused-model', effort: 'high', ts: clock.now() / 1000 - 5 })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  expect(steps).toEqual([{ model: 'refused-model', effort: 'high' }, { model: 'default-model', effort: 'high' }])
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'high' })
+  await driverStep($, 't1', 1)                                         // not tried again
+  expect(steps.slice(2)).toEqual([{ model: 'default-model', effort: 'high' }])
+  expect(toasts.filter(t => t.includes('refused the model refused-model'))).toHaveLength(1)
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
 })
 
 // --- Asking first (#1720, the owner, 2026-12-03: Workbench is never more annoying than a default

@@ -67,7 +67,8 @@ export interface DriverHost {
   }
 }
 
-export interface Row { model?: string; variant?: string; dir?: string; used?: number; parent?: string; shown?: true; title?: string }
+// ``effort``: the variant again, the word wb's driver setting and health use (`wb driver --effort`)
+export interface Row { model?: string; variant?: string; effort?: string; dir?: string; used?: number; parent?: string; shown?: true; title?: string }
 export interface Beat { readonly pid: number; readonly store?: string; readonly ts: number; readonly sessions: Record<string, Row> }
 export interface Used { model: string; variant?: string; used: number }
 
@@ -160,7 +161,7 @@ export function beatOf(pid: number, store: string | undefined, ts: number, rows:
     if (info.model?.providerID && info.model.id) {
       row.model = refText(info.model)
       const v = variantOf(info.model)
-      if (v) row.variant = v
+      if (v) row.variant = row.effort = v
     }
     if (info.location?.directory) row.dir = info.location.directory
     // a subagent's session names its lead: wb takes its calls for the lead's (store.opencode_root,
@@ -173,8 +174,8 @@ export function beatOf(pid: number, store: string | undefined, ts: number, rows:
     const u = used.get(info.id)
     if (u) {
       row.model = u.model
-      if (u.variant) row.variant = u.variant
-      else delete row.variant
+      if (u.variant) row.variant = row.effort = u.variant
+      else { delete row.variant; delete row.effort }
       row.used = u.used
     }
     sessions[info.id] = row

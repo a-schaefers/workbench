@@ -41,7 +41,8 @@ runs the new scripts.
 - **Which driver listens:** `GET /api/health` says `driver` while one does, and the `listener`
   (in `/api/state`, `/api/wait` and `/api/send`) carries the same `driver`: `{"tool": "claude"}`
   for Claude Code, `{"tool": "opencode", "model": "<provider>/<id>"}` for OpenCode (the model of
-  that session, when its server says).
+  that session, when its server says); `model` and `effort` are what its next turn runs on, a
+  setting (`POST /api/driver`) over what its host reports, `effort` OpenCode's variant.
 - **Which driver answered:** each reply carries `driver`, its writer, in the same shape. Show it
   as the answer's author; the client script prints `[answered by …]`, and the web page names the
   driver the same way: a reply by its `driver`, a receipt by its `by` (OpenCode's session ids
@@ -113,7 +114,7 @@ runs the new scripts.
     (*An agent's view*): never the user's messages or the user's settings.
     - It works on an allow-list: `GET /api/health`, `/api/wait`, `/api/state`, `/api/stream`,
       `/api/thread/state`, `/api/upload/<id>` and `/api/file/<id>`; `PUT /api/upload/<id>`; `POST /api/send`,
-      `POST /api/interrupt` and `POST /api/a2a` (*A2A*: its methods as these routes; each at `/api/v1/` too). Every other path and method is `403 {"error": "agent tokens can't …",
+      `POST /api/interrupt`, `GET` and `POST /api/driver` and `POST /api/a2a` (*A2A*: its methods as these routes; each at `/api/v1/` too). Every other path and method is `403 {"error": "agent tokens can't …",
       "code": "agent_forbidden"}`: `use <path>` for most, the older wording where there was one
       (`change notifications` for `/api/push`, `mark the user away` for `/api/active`, `mark
       what the user has seen` for `/api/seen`, `read the user's notifications` for
@@ -391,7 +392,11 @@ is said so, nothing sent). It listens on nothing but stdio. It refuses a `WORKBE
   `reply` (`once` or `reject`) or `answers` (a question's: one list per question), that prompt
   answered as the user (`POST /api/ask`): the first answer wins, the terminal's included.
 
-The tools follow the token's tier, at most five: an agent's sees three.
+- **`set_driver {repo?, thread?, model?, effort?}`**: with no `model` or `effort`, the model and
+  effort the orchestrator agent's next turn runs on, the models offered and the effort levels (`GET
+  /api/driver`); with either, that one set from the next turn (`POST /api/driver`).
+
+The tools follow the token's tier, at most six: an agent's sees four.
 
 The config, one line. For OpenCode (`opencode.json`; `codemode: false` offers the tools as
 themselves, not behind `execute`):
@@ -471,7 +476,7 @@ curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" -H "C
 Every `/api/` path below needs the bearer token. *User only* means an agent token gets 403.
 
 ### `GET /api/health`
-`{"api": 1, "listening": bool, "driver"?: {"tool": "claude"|"opencode", "model"?}}`. `listening`
+`{"api": 1, "listening": bool, "driver"?: {"tool": "claude"|"opencode", "model"?, "effort"?}}`. `listening`
 is true while a driver (a Claude Code or OpenCode session in workbench mode, with the web chat
 on; OpenCode's while a terminal shows that session) is listening, and `driver` says which, only
 then (*The driver*). `caller` says who calls: `{"tier": "user"}` for the user's token or the
@@ -739,6 +744,55 @@ terminal shows the conversation.
 `404 no_thread` when there is no such conversation, no live one in that project, or nothing
 listens. A Workbench from before this route answers `404 not_found`, the code for any path it
 doesn't serve.
+
+### `GET /api/driver`
+The model and reasoning effort a conversation's next turn runs on, and the choices (2026-12-05).
+Query: `?repo=<absolute path>` (a trailing slash is fine), `?thread=<id>`, or neither (the
+listening conversation; a token scoped to one repository means that one). The conversation is
+chosen as `POST /api/interrupt` chooses it, with its `403 not_yours`, `403 out_of_scope` and `404
+no_thread`. The answer is `200`:
+
+```json
+{"thread": "claude:…", "driver": {"tool": "claude", "model": "…", "effort": "high"},
+ "models": [{"id": "…", "label": "…", "source": "current"}], "efforts": ["low", "medium", "high", "xhigh", "max"],
+ "free_text": true}
+```
+
+- `thread`: the conversation's id, `null` for a listening session with none on the roster yet.
+- `driver`: what its next turn runs on. `model` and `effort` are the setting where one is set,
+  else what its host last reported running, else `null` (a model set but not run yet has no
+  effort of the model before it: its own default, `null`, unless one is set).
+- `models`: each once, in this order: the current one (`source: "current"`), those set before in
+  this project, newest first, at most 20 (`history`), the user's own list
+  (`~/.config/workbench/driver-models.json`, `{"claude": [...], "opencode": ["provider/id", ...]}`:
+  `list`), and for OpenCode the models its config and catalog list (`catalog`, with `label`).
+  Workbench names no model itself: `free_text: true` says any other name or id is taken.
+- `efforts`: Claude Code's levels (`low`, `medium`, `high`, `xhigh`, `max`: the engine lowers one
+  silently where a model takes less), or the OpenCode model's variants, or `null` when it has none.
+
+### `POST /api/driver`
+Sets a conversation's model or effort from its next turn. JSON body: `{repo}`, `{thread}` or
+neither (as `GET /api/driver`), with `model`, `effort` or both (a client may send one per request,
+as the Emacs commander does). Accepted while a turn runs: the running turn keeps its model, the
+next runs on the setting. The answer is `200 {thread, driver: {tool, model, effort}, applies:
+"next_turn"}`, and the conversation gets a row saying so: `Model: <m> · effort: <e>, from the next
+turn (by <the token's name, or "you">)` (`auto`, pushed to no phone).
+
+- A model change resets the effort to that model's own default unless the same request names one.
+  On OpenCode a model is `provider/id`; `provider/id#variant` sets the variant as the effort.
+- `400 bad_effort`: `<level> is no effort level here: low, medium, high, xhigh or max` (on OpenCode,
+  the model's variants). `400 no_effort`: `<model> has no effort levels`. Each `error` reads well
+  alone.
+- `400 bad_model` for an empty model, one that isn't a string, one over 200 characters, or one with
+  control characters or spaces around it (on OpenCode, one that isn't `provider/id`); `400` for a
+  body with neither field or another key.
+- The conversation's host applies it natively: the Claude Code mod on its main loop's steps, the
+  OpenCode plugin as the session's model selection (the effort its variant). A conversation
+  Workbench runs headless takes it in its next turn's command (`claude --model`, `--effort`;
+  `opencode run -m provider/id#variant`).
+- `wb driver --model M --effort E [--thread T]` sets the same from a terminal (`""` clears one).
+
+A Workbench from before these routes answers `404 not_found`, as for any path it doesn't serve.
 
 ### `PUT /api/upload/<id>`
 Store a file under an id of yours (`[A-Za-z0-9-]{8,64}`), once: the same id again stores nothing
@@ -1106,6 +1160,11 @@ A **message** (`messages`, `replies`, `message`):
   token made), after that moment's patch. Read that view's endpoint again (`/api/settings`,
   `/api/settings?group=studio`, `/api/stats`, `/api/connect`). Never on the first event, which a
   client follows by reading what it shows, and never to an agent's token. A client may ignore it.
+- `event: driver`, `data: {"thread": <id or null>, "driver": {"tool", "model", "effort"}}`: the
+  model and effort of the conversation this caller reaches with nothing named (its token's one
+  repository's, else the listening one's) changed: a setting (`POST /api/driver`), or what its host
+  reports running. Never on the first event (`GET /api/driver` and the state's `listener` say it),
+  and to an agent's token too.
 - `: ping` (a comment) after 15 s with nothing to send.
 
 A patch comes when the thread, the listener or the driver's state changes, and when an open task's
@@ -1134,4 +1193,5 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   `repos` and lent conversations (#1709); the delegate's token, `GET /api/connect`, `POST
   /api/tokens` and *A2A* (#1724); the page's session in place of a kept token, and `GET
   /api/install` (#1707); `GET /api/thread/state` and a send's `attach`, `say` and `thread_state`
-  (#1748).
+  (#1748); `POST /api/interrupt`; `GET` and `POST /api/driver`, the stream's `event: driver` and
+  `effort` on a `driver` (2026-12-05).

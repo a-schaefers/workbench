@@ -96,7 +96,7 @@ test('a beat holds every session listed, its last primary request over its selec
     { id: 's3' },
   ], used)
   expect(beat).toEqual({ pid: 42, store: '/db', ts: 7, sessions: {
-    s1: { model: 'deepinfra/ds', variant: 'high', dir: '/r1' },
+    s1: { model: 'deepinfra/ds', variant: 'high', effort: 'high', dir: '/r1' }, // effort: the variant, wb's word (driver.json, health)
     // the agent's own model, which the session's selection never shows; its variant isn't kept
     s2: { model: 'ollama/big', dir: '/r2', used: 99 },
     s3: {},
@@ -310,5 +310,12 @@ test('the driver RPC hands wb the TUI\'s selection, which no beat has before the
 test('OpenCode\'s `default` variant is the model\'s own: a beat names none', () => {
   const beat = beatOf(1, undefined, 0, [{ id: 's1', model: { providerID: 'p', id: 'm', variant: 'default' } },
     { id: 's2', model: { providerID: 'p', id: 'm', variant: 'high' } }], new Map())
-  expect(beat.sessions).toEqual({ s1: { model: 'p/m' }, s2: { model: 'p/m', variant: 'high' } })
+  expect(beat.sessions).toEqual({ s1: { model: 'p/m' }, s2: { model: 'p/m', variant: 'high', effort: 'high' } })
+})
+
+test('a beat names the effort, the variant again, from the request that ran over the selection (the driver setting, 2026-12-05)', () => {
+  const used = new Map<string, Used>([['s1', { model: 'p/n', variant: 'low', used: 5 }], ['s2', { model: 'p/n', used: 6 }]])
+  const beat = beatOf(1, undefined, 0, [{ id: 's1', model: { providerID: 'p', id: 'm', variant: 'high' } },
+    { id: 's2', model: { providerID: 'p', id: 'm', variant: 'high' } }], used)
+  expect(beat.sessions).toEqual({ s1: { model: 'p/n', variant: 'low', effort: 'low', used: 5 }, s2: { model: 'p/n', used: 6 } })
 })

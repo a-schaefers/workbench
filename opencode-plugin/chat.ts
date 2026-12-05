@@ -29,6 +29,7 @@ import { sameWait, waitingFact, type Waiting } from '../mod/hooks/waiting.ts'
 import { addressedTo, lateNote } from '../mod/hooks/deliver.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { opencodeApi, tail, WebAnswers, type PermissionReplies } from './answers.ts'
+import { parseRef, refText, variantOf, type ModelRef } from './driver.ts' // a cycle: used only at call time
 
 export const POLL_MS = 2_000          // a look at chat/open.json (a file read, no wb run)
 export const CHECK_MS = 60_000        // `wb chat url --json`: on or off, as the mod's CHAT_CHECK_MS
@@ -104,7 +105,11 @@ export type Run = (args: string[], opts?: { session?: string; cwd?: string }) =>
 // `Context`; session.ts, tool.ts, event.ts there; the client's generated types for the inputs).
 export interface ChatSessions {
   get(input: { sessionID: string }): Promise<{ id: string; parentID?: string; agent?: string; revert?: unknown; location?: { directory?: string }
-    time?: { created?: number } }>
+    time?: { created?: number }; model?: ModelRef }>
+  // the driver's model and effort set through wb (chat/driver.json): plugin/src/promise/session.ts
+  // `SessionDomain.switchModel` (core session.ts: publishes session.model.selected, which the next
+  // turn's model selection reads; it checks nothing, so a ref OpenCode can't run fails that turn)
+  switchModel?(input: { sessionID: string; model: ModelRef }): Promise<unknown>
   // client/src/promise/generated/client.ts `session.prompt`: `id` the inbox id (idempotent)
   prompt(input: { sessionID: string; id?: string; text: string; metadata?: Row; delivery?: 'steer' | 'queue' }): Promise<unknown>
   hook(name: 'prompt', cb: (e: { sessionID: string; prompt: { text: string }; metadata?: Row }) => unknown): Promise<unknown>
@@ -210,6 +215,9 @@ export const typedByUser = (e: { prompt?: { text?: string }; metadata?: Row }) =
   return !e.metadata || Object.keys(e.metadata).length === 0
 }
 
+// a model ref as wb writes it: `provider/id`, `#variant` when it has one (never OpenCode's `default`)
+const driverText = (m: ModelRef): string => `${refText(m)}${variantOf(m) ? `#${variantOf(m)}` : ''}`
+
 // a session's time in ``map``, the newest last, at most 500 sessions kept
 const when = (map: Map<string, number>, sid: string, at: number) => {
   map.delete(sid)
@@ -294,6 +302,13 @@ export class ChatLane {
   // each session's receipts (`wb chat ack`) still running: a stopped turn's end waits for those
   // begun before it, so wb holds the receipt before the Interrupted reply (review round 10)
   readonly acks = new Map<string, Set<Promise<unknown>>>()
+  // the driver's setting (chat/driver.json): the sessions in an execution now (a setting waits for
+  // its turn's end), each session's setting last handled (its JSON), and one just applied, until
+  // its next turn shows whether OpenCode runs it (``prev``: the model to go back to)
+  readonly executing = new Set<string>()
+  readonly driverDone = new Map<string, string>()
+  readonly driverTried = new Map<string, { ref: string; prev?: ModelRef }>()
+  driving = false
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -514,6 +529,7 @@ export class ChatLane {
     await this.check()
     if (!this.on) return
     await this.interrupt()
+    await this.driver()
     await this.renew()
     await this.addressed()
     // the prompts' cards (#1708): every registered conversation's, whoever holds the claim
@@ -718,6 +734,79 @@ export class ChatLane {
     try { this.deps.warn?.(key, message) } catch { /* no TUI to say it */ }
   }
 
+  // The driver's model and effort set through wb (`wb driver --model/--effort`, POST /api/driver:
+  // chat/driver.json, `threads` by thread id, `sessions` by listener key when no thread is known):
+  // each conversation here takes its setting as its session's model selection,
+  // `provider/id#variant` with the effort as the variant (session.switchModel, what `wb driver
+  // --model`'s pin does), once per setting, and only between turns: the running turn keeps its
+  // model, the next one runs on the setting. A setting with no model sets the effort on the
+  // session's own model; neither set (null) leaves the session's own choice. What did run is the
+  // heartbeat's (driver.ts: the selection, overlaid by the model each request went to).
+  async driver() {
+    if (this.driving || !this.sessions?.switchModel) return
+    this.driving = true
+    try {
+      let file: Row = {}
+      try { file = JSON.parse(this.deps.read(this.path('driver.json')) ?? '{}') } catch { return }
+      const threads: Row = file?.threads && typeof file.threads === 'object' ? file.threads : {}
+      const keyed: Row = file?.sessions && typeof file.sessions === 'object' ? file.sessions : {}
+      const targets = new Map<string, Row>()
+      for (const [root, state] of this.threads) {
+        const set = threads[`opencode:${root}`]
+        if (state === 'on' && set && typeof set === 'object') targets.set(root, set)
+      }
+      const claim = this.claim()
+      const set = keyed[this.listening]
+      if (this.listening && !targets.has(this.listening) && this.threads.get(this.listening) !== 'on' &&
+        set && typeof set === 'object' && claim.pid === this.deps.pid && claim.session === this.listening) targets.set(this.listening, set)
+      for (const [root, s] of targets) await this.driverApply(root, s)
+    } finally {
+      this.driving = false
+    }
+  }
+
+  async driverApply(root: string, s: Row) {
+    const model = typeof s.model === 'string' && s.model ? s.model : ''
+    const effort = typeof s.effort === 'string' && s.effort ? s.effort : ''
+    const key = JSON.stringify([model, effort, s.ts ?? null])
+    if (this.driverDone.get(root) === key || this.executing.has(root) || (root === this.listening && this.busy)) return
+    this.driverDone.set(root, key)
+    if (!model && !effort) return // unset: the session's own choice
+    const info = await this.sessions!.get({ sessionID: root }).catch(() => undefined)
+    const prev = info?.model?.providerID && info.model.id ? info.model : undefined
+    let ref: ModelRef | undefined
+    if (model) {
+      const parsed = parseRef(model)
+      if (!parsed) {
+        this.warnOnce(`driver:${key}`, `${model} isn't an OpenCode model (provider/id): the conversation stays on ${prev ? refText(prev) : 'its own'}`)
+        return
+      }
+      ref = effort ? { ...parsed, variant: effort } : parsed // a model alone: its own default effort, unless its ref names one
+    } else if (prev) ref = { providerID: prev.providerID, id: prev.id, variant: effort }
+    if (!ref) return // an effort with no model known to set it on
+    if (prev && refText(prev) === refText(ref) && (prev.variant ?? 'default') === (ref.variant ?? 'default')) return
+    try {
+      await this.sessions!.switchModel!({ sessionID: root, model: ref })
+    } catch (e) {
+      this.warnOnce(`driver:${key}`, `OpenCode refused ${driverText(ref)}: ${String((e as Error)?.message ?? e)}`)
+      return
+    }
+    this.driverTried.set(root, { ref: driverText(ref), ...(prev ? { prev } : {}) })
+  }
+
+  // The turn after a setting failed on its model (OpenCode resolves the selection only then: an
+  // unknown model or variant is the turn's error): said once, and the session goes back to the
+  // model it ran on, so the next turn runs; the heartbeat reports that one. Not applied again until
+  // the setting changes.
+  driverRefused(sid: string, message: string) {
+    const tried = this.driverTried.get(sid)
+    if (!tried || !/Model unavailable|Variant unavailable|No model is available/.test(message)) return
+    this.driverTried.delete(sid)
+    this.warnOnce(`driver-refused:${tried.ref}`, `OpenCode can't run ${tried.ref} (${message.slice(0, 200)}): ` +
+      `the conversation is back on ${tried.prev ? driverText(tried.prev) : 'its own model'}`)
+    if (tried.prev) void this.sessions?.switchModel?.({ sessionID: sid, model: tried.prev })?.catch(() => undefined)
+  }
+
   // wb's claim on each message OpenCode still holds, renewed every CLAIM_RENEW_MS (#1760): the same
   // session's claim again moves its time, so the page's Withdraw says it is on its way
   async renew() {
@@ -779,6 +868,7 @@ export class ChatLane {
   }
 
   async started(sid: string, at?: number) {
+    if (sid) this.executing.add(sid)
     if (sid && at !== undefined) when(this.startedAt, sid, at)
     if (!this.ours(sid) && !this.mirrored(sid)) return
     const t = this.turn(sid) // its ids stay: a message delivered to an idle session comes first
@@ -815,8 +905,10 @@ export class ChatLane {
   // ``at``: when OpenCode published the interrupted end (its event's `created`)
   async ended(sid: string, done = false, interrupted = false, at?: number) {
     if (sid && at !== undefined) when(this.endedAt, sid, at) // before any await (review round 9)
+    if (sid) this.executing.delete(sid)
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
+    void this.driver().catch(() => undefined) // a setting made during the turn, before the next begins
     // the turn and its debts taken before any await: several feeds hand events over at once, and
     // a message delivered into this session meanwhile went into this turn, given its partial text
     // and its turn-end record (review round 4, 2026-12-05); it waits for its own turn
@@ -953,8 +1045,10 @@ export class ChatLane {
     const sid = String(d.sessionID ?? '')
     switch (ev.type) {
       case 'session.execution.started': return this.started(sid, typeof ev.created === 'number' ? ev.created : undefined)
-      case 'session.execution.succeeded': return this.ended(sid, true, false, typeof ev.created === 'number' ? ev.created : undefined)
-      case 'session.execution.failed': return this.ended(sid, false, false, typeof ev.created === 'number' ? ev.created : undefined)
+      case 'session.execution.succeeded': this.driverTried.delete(sid); return this.ended(sid, true, false, typeof ev.created === 'number' ? ev.created : undefined)
+      case 'session.execution.failed':
+        this.driverRefused(sid, String((d.error as Row | undefined)?.message ?? ''))
+        return this.ended(sid, false, false, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.execution.interrupted': return this.ended(sid, false, true, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))

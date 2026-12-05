@@ -433,6 +433,50 @@ def _argv(t: dict, text: str, resumed: bool, model: str) -> tuple[list[str], dic
         schedule.opencode_fire_env(chat._where(t), schedule.TURNS, wb)
 
 
+# The conversation's model and effort set through wb (chat.driver_set, 2026-12-05): a headless turn
+# wb runs has no host to apply them, so its argv carries them. Claude Code: `--model` as given, the
+# effort as `--effort` where the installed claude's --help lists it, else CLAUDE_CODE_EFFORT_LEVEL
+# in the child's environment (an older claude reads that); OpenCode: `-m provider/id#variant`, the
+# effort its variant, on the model the turn would run on when only the effort is set.
+EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
+_HELP: dict = {}  # claude's path -> (its mtime, whether its --help lists --effort)
+
+
+def _claude_has_effort(binary: str) -> bool:
+    """Whether the claude at ``binary`` takes `--effort` (its --help, read once per its mtime)."""
+    path = shutil.which(binary) or binary
+    try:
+        at = os.stat(path).st_mtime_ns
+    except OSError:
+        return False
+    if (got := _HELP.get(path)) and got[0] == at:
+        return got[1]
+    try:
+        out = subprocess.run([path, "--help"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    _HELP[path] = (at, "--effort" in out)
+    return _HELP[path][1]
+
+
+def driver_args(t: dict, model: str) -> tuple[list[str], dict, str]:
+    """What thread ``t``'s setting adds to its turn: Claude's flags and environment, and OpenCode's
+    `-m` (``model``, the turn's own, when nothing is set)."""
+    s = chat.driver_setting({"thread": t["thread"]})
+    m, e = s.get("model"), s.get("effort")
+    if t["driver"] == "opencode":
+        if e:
+            return [], {}, f"{(m or model).split('#', 1)[0]}#{e}" if (m or model) else model
+        return [], {}, m or model
+    flags, add = [*(("--model", m) if m else ())], {}
+    if e:
+        if _claude_has_effort(shutil.which("claude") or "claude"):
+            flags += ["--effort", e]
+        else:
+            add[EFFORT_ENV] = e
+    return flags, add, ""
+
+
 def _claude_outcome(code: int, out: str, err: str) -> dict:
     """A Claude Code turn's row fields and its final text (`text`), from claude -p's result: the
     last `type: result` line of its stream-json (#1748), or `json`'s one object."""
@@ -1196,7 +1240,12 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     began = store.now()
     row: dict = {"ts": began, "ids": ids, "driver": driver, "outcome": "error"}
     resumed = any(r.get("session") == session for r in turns(tid))
-    model = opencode_model() if driver == "opencode" else ""
+    flags, set_env, model = driver_args(t, opencode_model() if driver == "opencode" else "")
+    if driver == "claude":
+        if "--model" in flags:
+            row["model"] = flags[flags.index("--model") + 1]
+        if eff := (flags[flags.index("--effort") + 1] if "--effort" in flags else set_env.get(EFFORT_ENV)):
+            row["effort"] = eff  # what this turn ran on: GET /api/driver's report for it (chat.driver_ran)
     cut_at = thread_dir(tid) / "interrupted.json"
     cut = store.read_json(cut_at, None)
     cut_at.unlink(missing_ok=True)  # quoted once, run or not
@@ -1208,6 +1257,9 @@ def turn(t: dict, msgs: list[dict]) -> dict:
                                 resumed, model))
     else:
         argv, add = _argv(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None), resumed, model)
+        if flags:  # before `--` and the prompt
+            argv[-2:-2] = flags
+        add = {**add, **set_env}
         if model:
             row["model"] = model
         try:

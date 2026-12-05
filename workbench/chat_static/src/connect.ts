@@ -21,7 +21,7 @@
     url: string; port: number; api: number; routes: Route[]; tools: Tool[]; tokens: Token[]; token_file: string
     a2a: { card: string; endpoint: string; versions: string[] }
     blocks: Record<string, string>; paths: Record<string, string>; links: Record<string, string>
-    found: { wb: boolean; listening: { tool?: string; model?: string } | null }
+    found: { wb: boolean; listening: { tool?: string; model?: string; effort?: string } | null }
   }
   // a token made on this page, this visit: the only one a handoff may carry (never stored)
   interface Fresh { name: string; tier: string; token: string }
@@ -224,8 +224,11 @@
     const ex: Record<string, string> = {
       'the HTTP API': d.blocks.curl, 'the MCP server': d.blocks.generic_json, 'A2A': d.blocks.a2a_send, 'the skill': d.blocks.skill_client,
       'the wb CLI': d.blocks.wb, 'the Claude Code mod': d.blocks.mod, 'the OpenCode plugin': d.blocks.opencode_plugin,
+      ...(d.blocks.driver_curl ? { 'the model and effort': d.blocks.driver_curl } : {}),
     }
     if (way === 'A2A') lines.push(`- **Agent Card:** ${d.a2a.card} (no token); its endpoint ${d.a2a.endpoint}: SendMessage, SendStreamingMessage, GetTask, CancelTask`)
+    // the model and effort (2026-12-05): the shapes in full, so a tool handed this alone can build on them
+    if (way === 'the model and effort') lines.push('- **Model and effort:** `GET /api/v1/driver?repo=<the project\'s absolute path>` (or `thread=<id>`, or neither: the conversation listening) answers `{thread, driver: {tool: "claude"|"opencode", model, effort}, models: [{id, source}], efforts, free_text}`; `POST /api/v1/driver` with `{repo|thread, model?, effort?}` sets either from that conversation\'s next turn (a turn running goes on as it began). Any model id the orchestrator agent takes is accepted, listed or not; a new model goes back to its default effort unless the same request names one. 400 `bad_effort` or `no_effort`: a level that model hasn\'t; 404 `not_found`: a Workbench older than this.')
     if (way === 'the MCP server') lines.push(`- **Tools:** ${d.tools.filter(t => t.tier === 'agent' || tier === 'user').map(t => `${t.name} (${t.says})`).join('; ')}`)
     lines.push('- **Example:**', '', '```', fill(ex[way] || d.blocks.curl), '```', '',
       '- **When refused:** 401 `bad_token`: ask the user for a token; 401 `token_revoked`: ask for a new one; 403 `agent_forbidden`: that call is the user\'s alone; 403 `not_local`: program tokens work only from this machine; 429: wait `retry_after` seconds.',
@@ -234,7 +237,8 @@
   }
 
   // ---- the ways in ----
-  interface Way { key: string; title: string; info?: string; label: string; for: string; can: (d: Data) => HTMLElement[]; setup: (d: Data) => HTMLElement[]; live: (d: Data, out: HTMLElement) => void }
+  // `shown`: whether the card is drawn at all (the model and effort's, only when the server sends its block)
+  interface Way { key: string; title: string; info?: string; label: string; for: string; can: (d: Data) => HTMLElement[]; setup: (d: Data) => HTMLElement[]; live: (d: Data, out: HTMLElement) => void; shown?: (d: Data) => boolean }
   const listening = (d: Data, tool: string, out: HTMLElement) => {
     const on = d.found.listening?.tool === tool
     const drv = STORY_DRIVERS[tool === 'claude' ? 'claude-code' : 'opencode'] || STORY_DRIVERS['any']!
@@ -276,6 +280,26 @@
       can: () => [para('', t('The same work as in Claude Code, as OpenCode\'s Workbench agent. Messages from this web app reach it marked `[web chat]`.'))],
       setup: d => [block(t('Install'), fill(d.blocks.opencode_plugin), t('the install line'))],
       live: (d, out) => listening(d, 'opencode', out) },
+    // The model and effort (2026-12-05; the owner: integrations other than his own must find how to
+    // set them): what the orchestrator agent's next turn runs on, read and set by any token
+    { key: 'driver', title: t('Set the model and effort'), label: 'the model and effort', shown: d => !!d.blocks.driver_curl,
+      for: t('For a program that picks the model the orchestrator agent runs on, and how hard it thinks.'),
+      can: () => [
+        para('', t('`{get}` answers with what the next turn runs on, `{shape}`, and the models and effort levels to choose from. `{post}` with a model, an effort or both sets them from the next turn: a turn already running finishes as it began.',
+          { get: 'GET /api/v1/driver', shape: '{thread, driver: {tool, model, effort}, models, efforts}', post: 'POST /api/v1/driver' })),
+        para('', t('Name the conversation with `{repo}` (its project\'s path) or `{thread}`; with neither, it is the one listening. Any model name the orchestrator agent takes is accepted, listed or not, and a new model starts at its own default effort. Claude Code\'s efforts are low, medium, high, xhigh and max; an OpenCode model\'s are its variants.',
+          { repo: 'repo', thread: 'thread' })),
+        para('', t('The same through the MCP server\'s `{tool}` tool, the skill\'s script (`{flags}`), or `{wb}` in your own shell.',
+          { tool: 'set_driver', flags: '--driver, --model, --effort', wb: 'wb driver --model … --effort …' })),
+      ],
+      setup: d => [block(t('Show the choices, set a model, set an effort'), fill(d.blocks.driver_curl || ''), t('the requests'))],
+      live: (d, out) => {
+        const l = d.found.listening
+        out.className = `cn-check ${l ? 'cn-ok' : 'cn-none'}`
+        out.textContent = !l ? t('Nothing is listening now. A conversation named by its project still takes a setting, from its next turn.')
+          : l.model && l.effort ? t('Now on {model}, effort {effort}.', { model: l.model, effort: l.effort })
+          : l.model ? t('Now on {model}.', { model: l.model }) : t('Listening.')
+      } },
   ]
 
   // ---- drawing ----
@@ -289,8 +313,8 @@
       blurb: t('Each program that talks to the orchestrator agent gets a token of its own. Make one here, see when each was last used, check that one works, or revoke one to shut that program out.') },
     { id: 'ways', title: t('Connect a program'), ways: ['http', 'mcp', 'a2a', 'skill'],
       blurb: t('Pick the way that fits the program: each card says what it can do and how to set it up on this computer.') },
-    { id: 'agent', title: t('The orchestrator agent'), ways: ['cli', 'mod', 'opencode'],
-      blurb: t('It runs in Claude Code or OpenCode on this computer, through their plugins. The wb command works from your own shell, with no token.') },
+    { id: 'agent', title: t('The orchestrator agent'), ways: ['cli', 'mod', 'opencode', 'driver'],
+      blurb: t('It runs in Claude Code or OpenCode on this computer, through their plugins. The wb command works from your own shell, with no token. Any program with a token can set the model it runs on and its effort.') },
   ]
   function drawHead(at: HTMLElement, d: Data) {
     at.append(el('h1', 'cn-title', t('Connect')))
@@ -472,7 +496,7 @@
     for (const sec of SECTIONS) {
       const cols = el('div', 'cn-cols')
       if (sec.id === 'tokens') { drawTokens(cols, data); drawCheck(cols) }
-      for (const w of WAYS) if (sec.ways.includes(w.key)) cols.append(drawWay(w, data))
+      for (const w of WAYS) if (sec.ways.includes(w.key) && (w.shown?.(data) ?? true)) cols.append(drawWay(w, data))
       at.append(S.section(sec, cols))
     }
     S.list(SECTIONS)

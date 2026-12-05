@@ -1,0 +1,219 @@
+"""The driver's model and effort (2026-12-05): GET and POST /api/driver and `wb driver --model
+--effort [--thread]` keep a conversation's setting in chat/driver.json (`threads` by thread id,
+`sessions` by listener key where no thread is known), chosen as an interrupt's
+(chat.interrupt_target: its reach, 403s and 404 `no_thread`). Its host applies it from the next
+turn (the mod, the OpenCode plugin); a headless turn wb runs takes it in its argv
+(headless.driver_args). The Emacs commander's /model and /effort send exactly these requests and
+read `event: driver` on the stream. Workbench names no model: the names here are fixtures."""
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
+
+from workbench import chat, headless, models, store  # noqa: E402
+from tests.test_chat_route import Served  # noqa: E402
+from tests.test_workbench import run_wb  # noqa: E402
+
+ME = os.getpid()
+
+
+class DriverApi(Served):
+
+    def call(self, method, path, body=None, tok=None) -> tuple[int, dict]:
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        c.request(method, path, json.dumps(body) if body is not None else None, {
+            "Host": f"localhost:{self.port}", "Content-Type": "application/json",
+            "Authorization": f"Bearer {tok or chat.token()}"})
+        r = c.getresponse()
+        out = (r.status, json.loads(r.read() or b"{}"))
+        c.close()
+        return out
+
+    def listening(self, tid_session="s-app", **driver) -> str:
+        """A live Claude Code conversation in the app whose mod listens, its claim reporting
+        ``driver`` (what its last step ran on): its thread."""
+        claude, events = self.proc(), self.proc()
+        tid = chat.thread_register("claude", tid_session, claude, events=events, cwd=self.app)[0]
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": "key-1", "pid": events, "parent": claude, "cwd": self.app, "ts": store.now(),
+            **({"driver": {"tool": "claude", **driver}} if driver else {})})
+        return tid
+
+    def said(self, tid) -> list[str]:
+        return [r["text"] for r in chat.thread_rows(tid, 100) if r.get("from") == "claude" and r.get("auto")]
+
+    def test_the_commanders_model_then_effort_are_kept_for_that_conversation_and_said_in_it(self):
+        tid = self.listening(model="fixture-a", effort="medium")
+        tok = chat.agent_add("emacs-os-commander")
+        code, got = self.call("GET", f"/api/v1/driver?repo={self.app}/", tok=tok)
+        self.assertEqual(code, 200)
+        self.assertEqual((got["thread"], got["driver"]), (tid, {"tool": "claude", "model": "fixture-a", "effort": "medium"}))
+        self.assertEqual((got["efforts"], got["free_text"]), (list(chat.CLAUDE_EFFORTS), True))
+        self.assertEqual(got["models"], [{"id": "fixture-a", "source": "current"}])
+        code, got = self.call("POST", "/api/v1/driver", {"repo": self.app, "model": "fixture-b"}, tok)
+        # a model change resets the effort to that model's own: none named here
+        self.assertEqual((code, got), (200, {"thread": tid, "driver": {"tool": "claude", "model": "fixture-b", "effort": None},
+                                             "applies": "next_turn"}))
+        code, got = self.call("POST", "/api/v1/driver", {"repo": self.app, "effort": "xhigh"}, tok)
+        self.assertEqual(got["driver"], {"tool": "claude", "model": "fixture-b", "effort": "xhigh"})
+        row = chat.driver_doc()["threads"][tid]
+        self.assertEqual((row["model"], row["effort"], row["by"]), ("fixture-b", "xhigh", "emacs-os-commander"))
+        self.assertEqual(chat.driver_doc()["sessions"], {})
+        self.assertEqual(self.said(tid), ["Model: fixture-b, from the next turn (by emacs-os-commander)",
+                                          "Model: fixture-b · effort: xhigh, from the next turn (by emacs-os-commander)"])
+        with mock.patch.object(store, "now", lambda: time.time() + chat.PUSH_DELAY + 1):
+            self.assertEqual(chat.news(), [])                                     # no phone buzzes for it
+        code, got = self.call("GET", f"/api/v1/driver?repo={self.app}", tok=tok)
+        self.assertEqual([(m["id"], m["source"]) for m in got["models"]], [("fixture-b", "current")])  # once each
+        self.call("POST", "/api/v1/driver", {"repo": self.app, "model": "fixture-c"})  # the user's own: "you"
+        self.assertEqual(self.said(tid)[-1], "Model: fixture-c, from the next turn (by you)")
+        code, got = self.call("GET", f"/api/v1/driver?repo={self.app}")
+        self.assertEqual([(m["id"], m["source"]) for m in got["models"]], [("fixture-c", "current"), ("fixture-b", "history")])
+        # health and the state's listener say what the next turn runs on
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude", "model": "fixture-c"})
+
+    def test_the_users_list_comes_after_the_history_and_any_other_name_is_taken(self):
+        self.listening()
+        chat.driver_models_path().write_text(json.dumps({"claude": ["fixture-mine", "fixture-b"], "opencode": ["p/x"]}))
+        self.call("POST", "/api/v1/driver", {"repo": self.app, "model": "fixture-b"})
+        self.call("POST", "/api/v1/driver", {"repo": self.app, "model": "anything-at-all"})
+        _, got = self.call("GET", f"/api/v1/driver?repo={self.app}")
+        self.assertEqual([(m["id"], m["source"]) for m in got["models"]],
+                         [("anything-at-all", "current"), ("fixture-b", "history"), ("fixture-mine", "list")])
+
+    def test_a_refused_level_or_a_model_without_levels_is_400_with_a_line_that_reads_alone(self):
+        self.listening()
+        code, got = self.call("POST", "/api/v1/driver", {"repo": self.app, "effort": "turbo"})
+        self.assertEqual((code, got["code"], got["error"]),
+                         (400, "bad_effort", "turbo is no effort level here: low, medium, high, xhigh or max"))
+        oc = models.Model(id="p/m1", provider="p", name="m1", base_url="http://localhost:1/v1", engine="server",
+                          label="M1", config={"variants": {"fast": {}, "deep": {}}})
+        bare = models.Model(id="p/m2", provider="p", name="m2", base_url="http://localhost:1/v1", engine="server",
+                            label="M2", config={})
+        store.write_json(store.beat_path(ME), {"tool": "opencode", "pid": ME, "ts": time.time(),
+                                               "sessions": {"ses_a": {"model": "p/m1", "variant": "fast"}}})
+        (chat.chat_dir() / "listener.json").unlink()                              # Claude Code gone: OpenCode listens
+        self.assertEqual(run_wb("chat", "listener", "ses_a", "--pid", str(ME)).strip(), "listening")
+        with mock.patch.object(models, "discover", return_value={"p/m1": oc, "p/m2": bare}):
+            code, got = self.call("GET", "/api/v1/driver")                       # neither: the listener's, by key
+            self.assertEqual((code, got["thread"], got["driver"], got["efforts"]),
+                             (200, None, {"tool": "opencode", "model": "p/m1", "effort": "fast"}, ["fast", "deep"]))
+            self.assertIn({"id": "p/m2", "label": "M2", "source": "catalog"}, got["models"])
+            code, got = self.call("POST", "/api/v1/driver", {"effort": "max"})
+            self.assertEqual((code, got["code"], got["error"]), (400, "bad_effort", "max is no effort level here: fast or deep"))
+            code, got = self.call("POST", "/api/v1/driver", {"model": "p/m2#deep"})
+            self.assertEqual((code, got["code"], got["error"]), (400, "no_effort", "p/m2 has no effort levels"))
+            code, got = self.call("POST", "/api/v1/driver", {"model": "m2"})
+            self.assertEqual((code, got["code"]), (400, "bad_model"))
+            code, got = self.call("POST", "/api/v1/driver", {"model": "p/m1#deep"})  # the variant is the effort
+            self.assertEqual((code, got["driver"]), (200, {"tool": "opencode", "model": "p/m1", "effort": "deep"}))
+        self.assertEqual(chat.driver_doc()["sessions"]["ses_a"]["effort"], "deep")
+        self.assertEqual(chat.driver_doc()["threads"], {})
+
+    def test_a_malformed_request_is_400_and_a_conversation_out_of_reach_is_as_an_interrupts(self):
+        self.listening()
+        for body in ({"repo": self.app}, {"repo": self.app, "model": 3}, {"repo": self.app, "model": ""},
+                     {"repo": self.app, "model": "x" * 201}, {"repo": self.app, "model": "a\nb"},
+                     {"repo": self.app, "effort": None}, {"repo": self.app, "model": "m", "text": "hi"}):
+            self.assertEqual(self.call("POST", "/api/v1/driver", body)[0], 400, body)
+        self.assertEqual(self.call("POST", "/api/v1/driver", {"repo": self.app, "model": "x" * 200})[0], 200)
+        code, got = self.call("GET", f"/api/v1/driver?repo={self.lib}")
+        self.assertEqual((code, got["code"]), (404, "no_thread"))
+        code, got = self.call("POST", "/api/v1/driver", {"repo": self.app, "model": "m"},
+                              chat.agent_add("scoped", repos=[self.lib]))
+        self.assertEqual((code, got["code"]), (403, "out_of_scope"))
+        self.assertEqual(self.call("GET", "/api/v1/driver?who=me")[0], 400)
+
+    def test_the_stream_says_each_change_of_the_callers_conversation_as_an_event_driver(self):
+        tid = self.listening(model="fixture-a")
+        tok = chat.agent_add("hermes", repos=[self.app])
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.addCleanup(s.close)
+        s.sendall((f"GET /api/v1/stream HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
+                   f"Authorization: Bearer {tok}\r\n\r\n").encode())
+        got = b""
+        while b"event: state" not in got:
+            got += s.recv(65536)
+        self.call("POST", "/api/v1/driver", {"repo": self.app, "effort": "low"})
+        end = time.monotonic() + 10
+        while b"event: driver" not in got and time.monotonic() < end:
+            got += s.recv(65536)
+        line = got.split(b"event: driver\ndata: ", 1)[1].split(b"\n", 1)[0]
+        self.assertEqual(json.loads(line), {"thread": tid, "driver": {"tool": "claude", "model": "fixture-a", "effort": "low"}})
+        self.assertNotIn(b"event: changed", got)                                  # an agent's stream has no views
+
+    def test_wb_driver_sets_a_named_conversation_clears_it_and_never_runs_in_an_agents_shell(self):
+        tid = self.listening(model="fixture-a", effort="high")
+        self.assertEqual(run_wb("driver", "--thread", tid, "--model", "fixture-b").strip(),
+                         f"{tid}: Model: fixture-b, from the next turn")
+        self.assertEqual(run_wb("driver", "--thread", tid, "--effort", "max").strip(),
+                         f"{tid}: Model: fixture-b · effort: max, from the next turn")
+        self.assertEqual(chat.driver_doc()["threads"][tid]["by"], "terminal")
+        # cleared, the host's own again: a model change, so the effort set with it goes too
+        self.assertEqual(run_wb("driver", "--thread", tid, "--model", "").strip(),
+                         f"{tid}: Model: fixture-a · effort: high, from the next turn")
+        self.assertEqual(chat.driver_doc()["threads"], {})                       # nothing set: nothing kept
+        run_wb("driver", "--thread", tid, "--effort", "low")
+        self.assertEqual(run_wb("driver", "--thread", tid, "--effort", "").strip(),
+                         f"{tid}: Model: fixture-a · effort: high, from the next turn")
+        self.assertEqual(chat.driver_doc()["threads"], {})
+        self.assertTrue(run_wb("driver", "--thread", tid).startswith(f"{tid}: Model: fixture-a · effort: high (efforts: low,"))
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-1"}), self.assertRaises(SystemExit), \
+                mock.patch("sys.stderr"):
+            run_wb("driver", "--thread", tid, "--model", "fixture-b")
+        self.assertEqual(chat.driver_doc()["threads"], {})
+
+    def test_a_headless_turn_carries_the_setting_in_its_argv(self):
+        t = {"thread": "claude:s-h", "driver": "claude", "session": "s-h"}
+        self.assertEqual(headless.driver_args(t, ""), ([], {}, ""))              # nothing set: as before
+        store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {
+            "claude:s-h": {"model": "fixture-b", "effort": "high", "ts": 1, "by": "user"},
+            "opencode:ses_h": {"model": None, "effort": "deep", "ts": 1, "by": "user"}}, "sessions": {}})
+        with mock.patch.object(headless, "_claude_has_effort", return_value=True):
+            self.assertEqual(headless.driver_args(t, ""), (["--model", "fixture-b", "--effort", "high"], {}, ""))
+        with mock.patch.object(headless, "_claude_has_effort", return_value=False):   # an older claude reads the variable
+            self.assertEqual(headless.driver_args(t, ""), (["--model", "fixture-b"], {headless.EFFORT_ENV: "high"}, ""))
+        oc = {"thread": "opencode:ses_h", "driver": "opencode", "session": "ses_h"}
+        self.assertEqual(headless.driver_args(oc, "p/m1#fast"), ([], {}, "p/m1#deep"))  # the effort on its own model
+
+    def test_the_claude_help_decides_between_the_effort_flag_and_its_variable(self):
+        d = Path(self.tmp.name) / "bin"
+        d.mkdir()
+        for name, says in (("new", "  --effort <level>  Effort level"), ("old", "  --model <model>")):
+            (d / name).write_text(f"#!/bin/sh\necho '{says}'\n")
+            (d / name).chmod(0o755)
+        self.assertTrue(headless._claude_has_effort(str(d / "new")))
+        self.assertFalse(headless._claude_has_effort(str(d / "old")))
+
+    def test_agents_may_read_and_set_it_and_the_connect_page_names_both_routes(self):
+        self.assertTrue(chat.agent_may("GET", "/api/driver") and chat.agent_may("POST", "/api/driver"))
+        rows = {(r["method"], r["path"]): r for r in chat.route_table()}
+        self.assertEqual(rows[("POST", "/api/v1/driver")]["says"], "set the model or effort its next turn runs on")
+        self.assertTrue(rows[("GET", "/api/v1/driver")]["agent"])
+        self.assertTrue(chat.connect_blocks("http://localhost:1", "m", "s")["driver_curl"].count("/api/v1/driver") == 3)
+
+    @unittest.skipUnless(shutil.which("curl"), "no curl here")
+    def test_the_connect_pages_three_requests_run_from_the_project_against_this_server(self):
+        tid = self.listening(model="fixture-a")
+        tf = Path(self.tmp.name) / "hermes.token"
+        tf.write_text(chat.agent_add("hermes", as_user=True) + "\n")
+        block = chat.connect_blocks(f"http://localhost:{self.port}", "m", "s")["driver_curl"].replace("MODEL", "fixture-b")
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp.name, "WORKBENCH_TOKEN_FILE": str(tf), "PWD": self.app}
+        got = [json.loads(subprocess.run(["sh", "-c", line], env=env, cwd=self.app, capture_output=True, text=True,
+                                         timeout=60, check=True).stdout) for line in block.splitlines()]
+        self.assertEqual([g["thread"] for g in got], [tid] * 3)
+        self.assertEqual(got[2]["driver"], {"tool": "claude", "model": "fixture-b", "effort": "high"})
+        self.assertEqual(self.said(tid)[-1], "Model: fixture-b · effort: high, from the next turn (by hermes)")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -191,7 +191,9 @@ AGENT_MAY = {("GET", "/api/health"), ("GET", "/api/wait"), ("GET", "/api/state")
              ("GET", "/api/thread/state"),
              ("GET", "/api/upload/"), ("PUT", "/api/upload/"), ("GET", "/api/file/"), ("POST", "/api/send"),
              ("POST", "/api/a2a"),  # A2A (#1724): each method checked again as the route it maps to
-             ("POST", "/api/interrupt")}  # a client's cancel (2026-12-05): only what it may send to
+             ("POST", "/api/interrupt"),  # a client's cancel (2026-12-05): only what it may send to
+             # the model and effort a conversation runs on (2026-12-05): the same reach as the cancel's
+             ("GET", "/api/driver"), ("POST", "/api/driver")}
 # Only the wording of a refusal, kept from the deny-lists for the paths they named ("agent tokens
 # can't <this>"); any other path is "agent tokens can't use <path>". AGENT_MAY alone decides.
 AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user away",
@@ -4567,6 +4569,279 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
     return answered()
 
 
+# ---- the driver's model and effort (2026-12-05): set from any client, applied by its host ----
+# The orchestrator's model and reasoning effort could only be picked at its own terminal (Claude
+# Code's /model, OpenCode's /models), so a client that drives it from elsewhere (the Emacs
+# commander's /model and /effort, a script, another agent) had no way to. wb keeps the setting per
+# conversation, as it keeps interrupt requests: chat/driver.json, `threads` by thread id, `sessions`
+# by listener key where no thread is known (interrupt_target's choice, the same reach and refusals),
+# and the conversation's host applies it natively from its next turn (the mod rewrites the main
+# loop's steps, the OpenCode plugin switches the session's model with the effort as its variant);
+# a headless conversation wb runs takes it in its next turn's argv (headless._driver_args). Workbench
+# names no model: the choices are what the user set before, their own list and OpenCode's catalog,
+# and any other id is passed as given (the engine refuses one it doesn't know, which its host says).
+DRIVER_FILE = "driver.json"            # {threads: {<tid>: {model, effort, ts, by}}, sessions: {<key>: …}}
+DRIVER_HISTORY = "driver-history.json"  # {<repo>: [model, …]}, newest first
+DRIVER_HISTORY_KEEP = 20               # models kept per project
+DRIVER_MODELS = "driver-models.json"   # beside chat.json: {"claude": [...], "opencode": ["provider/id", ...]}
+DRIVER_MODEL_MAX = 200                 # characters of a model id a request may name
+# Claude Code's levels, as `claude --help` lists them for --effort: the engine lowers one silently
+# where a model takes less, so wb never refuses a level for a model
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+DRIVER_SAID = "Model: {model}{effort}, from the next turn (by {by})"
+
+
+def driver_doc() -> dict:
+    """driver.json as `{threads: {…}, sessions: {…}}`, every row a dict; empty ones for none."""
+    got = store.read_json(chat_dir() / DRIVER_FILE, None)
+    got = got if isinstance(got, dict) else {}
+    return {k: {i: r for i, r in got[k].items() if isinstance(i, str) and isinstance(r, dict)}
+            if isinstance(got.get(k), dict) else {} for k in ("threads", "sessions")}
+
+
+def _text(v) -> str | None:
+    return v if isinstance(v, str) and v else None
+
+
+def driver_setting(target: dict, doc: dict | None = None) -> dict:
+    """The setting for interrupt_target's ``target``: `{model, effort, ts, by}` (`model`/`effort`
+    None: the host's own), {} for none."""
+    doc = driver_doc() if doc is None else doc
+    tid, key = target.get("thread"), target.get("session")
+    row = doc["threads"].get(tid) if tid else doc["sessions"].get(key) if key else None
+    if not row:
+        return {}
+    return {"model": _text(row.get("model")), "effort": _text(row.get("effort")),
+            "ts": row.get("ts") if isinstance(row.get("ts"), (int, float)) else 0, "by": str(row.get("by") or "")}
+
+
+def _ran(d: dict) -> dict:
+    return {k: d[k] for k in ("model", "effort") if _text(d.get(k))}
+
+
+def driver_ran(target: dict, lst: dict | None = None) -> dict:
+    """What ``target``'s host last reported running, `{model?, effort?}`: the listener claim's
+    `driver` for the listening conversation (the mod writes the step's resolved model and effort
+    there; OpenCode's comes from its server's beat), an OpenCode conversation's beat row (its
+    `variant` is the effort), a headless one's last turn wb ran; {} when nothing says."""
+    lst = listener() if lst is None else lst
+    tid = target.get("thread")
+    if not tid:
+        return _ran(listener_driver(lst)) if lst else {}
+    t = thread_record(tid)
+    if t is None:
+        return {}
+    if lst and _listens_in(t, lst):
+        return _ran(listener_driver(lst))
+    if t["driver"] == "opencode":
+        row = ((store.beat_of(t.get("pid")) or {}).get("sessions") or {}).get(t.get("session"))
+        if isinstance(row, dict) and _text(row.get("model")):
+            return _ran(_driver_row({"tool": "opencode", **row}))
+    from . import headless
+    last = next((r for r in reversed(headless.turns(tid)) if _text(r.get("model")) or _text(r.get("effort"))), None)
+    if last:
+        model, _, variant = (last.get("model") or "").partition("#")
+        return _ran({"model": model, "effort": last.get("effort") or variant})
+    return {}
+
+
+def driver_tool(target: dict, lst: dict | None = None) -> str:
+    """Which driver runs ``target``: its thread's, else the listener's."""
+    tool = (target.get("thread") or "").partition(":")[0]
+    if tool in DRIVER_TOOLS:
+        return tool
+    lst = listener() if lst is None else lst
+    return listener_driver(lst)["tool"] if lst else "claude"
+
+
+def driver_view(target: dict, lst: dict | None = None, doc: dict | None = None) -> dict:
+    """What ``target``'s next turn runs on, `{tool, model, effort}`: the setting where one is set,
+    else what its host last reported running, else None. A model set but not yet run keeps no
+    effort of the model before it: its own default (None) unless one is set."""
+    lst = listener() if lst is None else lst
+    s, ran = driver_setting(target, doc), driver_ran(target, lst)
+    model = s.get("model") or ran.get("model")
+    moved = bool(s.get("model")) and s["model"] != ran.get("model")
+    return {"tool": driver_tool(target, lst), "model": model,
+            "effort": s.get("effort") or (None if moved else ran.get("effort"))}
+
+
+def driver_repo(target: dict, lst: dict | None = None) -> str:
+    """The project ``target`` runs in (its history's key): its thread's, else the listener's
+    directory's repository; "" for none."""
+    if tid := target.get("thread"):
+        return _where(thread_record(tid) or {})
+    lst = listener() if lst is None else lst
+    return (named_repo_or_none(lst.get("cwd")) or "") if lst and isinstance(lst.get("cwd"), str) else ""
+
+
+def driver_models_path() -> Path:
+    """The user's own list of driver models, beside chat.json (never models.json: the GPU models')."""
+    return config_path().with_name(DRIVER_MODELS)
+
+
+def _catalog(tool: str) -> list[tuple[str, str]]:
+    """OpenCode's configured models, (id, label): the GPU models in its config and the API models
+    its catalog lists, as hosted.json has them now (never read again here: a request answers at
+    once); [] for Claude Code, whose models wb never names."""
+    if tool != "opencode":
+        return []
+    from . import models
+    out: list[tuple[str, str]] = []
+    with contextlib.suppress(Exception):  # a broken config or cache lists nothing, never fails the read
+        out += [(m.id, m.label) for m in models.discover().values()]
+    with contextlib.suppress(Exception):
+        out += [(m.id, m.label) for m in models._models_of(models._read_hosted()).values()]
+    return out
+
+
+def driver_variants(model: str | None) -> list[str] | None:
+    """An OpenCode model's variants, its effort levels: its catalog entry's (model.list's `[{id,
+    settings}]`) or its config entry's (`{<id>: settings}`); None for none, or a model not listed."""
+    if not model:
+        return None
+    from . import models
+    bare = model.split("#", 1)[0]
+    try:
+        m = models.discover().get(bare) or models._models_of(models._read_hosted(), only=bare).get(bare)
+    except Exception:
+        return None
+    v = (m.config or {}).get("variants") if m is not None else None
+    ids = [x["id"] for x in v if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"]] \
+        if isinstance(v, list) else [k for k in v if isinstance(k, str) and k] if isinstance(v, dict) else []
+    return list(dict.fromkeys(ids)) or None
+
+
+def driver_efforts(tool: str, model: str | None) -> list[str] | None:
+    """The effort levels ``model`` takes: Claude's every level, OpenCode's its variants (or None)."""
+    return list(CLAUDE_EFFORTS) if tool == "claude" else driver_variants(model)
+
+
+def driver_choices(target: dict) -> dict:
+    """GET /api/driver's answer for ``target``: `{thread, driver, models, efforts, free_text}`.
+    `models`: the current one, those set before in its project (newest first), the user's list
+    (driver-models.json, by tool), and for OpenCode the configured ones from its catalog, each
+    once, `{id, label?, source}`."""
+    lst = listener()
+    view = driver_view(target, lst)
+    tool, repo = view["tool"], driver_repo(target, lst)
+    seen: dict[str, dict] = {}
+    def add(mid, source, label=None):
+        if isinstance(mid, str) and mid and len(mid) <= DRIVER_MODEL_MAX and mid not in seen:
+            seen[mid] = {"id": mid, **({"label": label} if label and label != mid else {}), "source": source}
+    add(view["model"], "current")
+    hist = store.read_json(chat_dir() / DRIVER_HISTORY, None)
+    for mid in ((hist.get(repo) if isinstance(hist, dict) and repo else None) or [])[:DRIVER_HISTORY_KEEP]:
+        add(mid, "history")
+    mine = store.read_json(driver_models_path(), None)
+    for mid in (mine.get(tool) if isinstance(mine, dict) and isinstance(mine.get(tool), list) else []):
+        add(mid, "list")
+    for mid, label in _catalog(tool):
+        add(mid, "catalog", label)
+    return {"thread": target.get("thread"), "driver": view, "models": list(seen.values()),
+            "efforts": driver_efforts(tool, view["model"]), "free_text": True}
+
+
+def driver_said_by(by: str) -> str:
+    """Who a change's row names: an agent's or a delegate's token by its name, the user "you",
+    an orchestrator's own `wb driver` "the orchestrator"."""
+    if by.startswith("via:"):
+        return by[4:]
+    return "you" if by in ("user", "terminal") else "the orchestrator" if by in DRIVER_TOOLS + ("other",) else by
+
+
+def driver_set(target: dict, model: str | None = None, effort: str | None = None, by: str = "user") -> dict:
+    """Set ``target``'s model and/or effort from its next turn (None: not named; "": cleared, the
+    host's own): checked (RouteRefused 400 `bad_model`, `bad_effort`, `no_effort`), kept in
+    driver.json under driver.lock, the model in its project's history, and an `auto` row in the
+    conversation saying so (seen at once: no phone buzzes for it). A model change resets the effort
+    to that model's own unless the same call names one. Accepted while a turn runs: it applies from
+    the next. The view after it, as driver_view."""
+    if model is None and effort is None:
+        raise RouteRefused(400, "name a model or an effort")
+    lst = listener()
+    tool = driver_tool(target, lst)
+    if model is not None:
+        if not isinstance(model, str) or len(model) > DRIVER_MODEL_MAX or (model and not model.isprintable()) \
+                or model != model.strip():
+            raise RouteRefused(400, f"a model is a name of up to {DRIVER_MODEL_MAX} characters, no spaces "
+                                    "around it and no control characters", "bad_model")
+        if model and tool == "opencode":
+            from . import routes
+            parsed = routes.driver_ref(model)
+            if parsed is None:
+                raise RouteRefused(400, f"{model} isn't an OpenCode model: name it provider/id", "bad_model")
+            if parsed[2]:  # provider/id#variant: the variant is the effort, unless the call names one
+                model = f"{parsed[0]}/{parsed[1]}"
+                effort = parsed[2] if effort is None else effort
+    if effort is not None and not isinstance(effort, str):
+        raise RouteRefused(400, "an effort is a level's name", "bad_effort")
+    if effort:
+        # the model it goes with: the one named, the host's own when the call clears it, else the next turn's
+        on = model or (driver_ran(target, lst).get("model") if model == "" else driver_view(target, lst)["model"])
+        levels = driver_efforts(tool, on)
+        if not levels:
+            raise RouteRefused(400, f"{on} has no effort levels" if on else
+                               "this conversation's model isn't known yet, so it has no effort levels: set a model first",
+                               "no_effort")
+        if effort not in levels:
+            said = levels[0] if len(levels) == 1 else ", ".join(levels[:-1]) + " or " + levels[-1]
+            raise RouteRefused(400, f"{effort[:80]} is no effort level here: {said}", "bad_effort")
+    tid, key = target.get("thread"), target.get("session")
+    if not (tid or key):
+        raise RouteRefused(404, "no conversation listens now", "no_thread")
+    repo = driver_repo(target, lst)
+    path, hpath = chat_dir() / DRIVER_FILE, chat_dir() / DRIVER_HISTORY
+    with store.locked(chat_dir() / "driver.lock"):
+        doc = driver_doc()
+        bucket, k = ("threads", tid) if tid else ("sessions", key)
+        cur = {f: _text(doc[bucket].get(k, {}).get(f)) for f in ("model", "effort")}
+        if model is not None:
+            cur = {"model": model or None, "effort": None}
+        if effort is not None:
+            cur["effort"] = effort or None
+        if cur["model"] is None and cur["effort"] is None:
+            doc[bucket].pop(k, None)  # both the host's own again: nothing kept
+        else:
+            doc[bucket][k] = {**cur, "ts": store.now(), "by": str(by)[:80]}
+        store.write_json(path, doc)
+        if model and repo:
+            hist = store.read_json(hpath, None)
+            hist = hist if isinstance(hist, dict) else {}
+            was = [m for m in hist.get(repo) or [] if isinstance(m, str) and m != model]
+            hist[repo] = [model, *was][:DRIVER_HISTORY_KEEP]
+            store.write_json(hpath, hist)
+    view = driver_view(target, lst)
+    text = DRIVER_SAID.format(model=view["model"] or "its own default",
+                              effort=f" · effort: {view['effort']}" if view["effort"] else "", by=driver_said_by(str(by)))
+    with contextlib.suppress(ValueError, OSError):
+        # a note of the host's kind (`auto`: never an answer to anyone's message), from no process
+        # of Claude's (a `wb driver` in its Bash stamped its pid, and the mod's owed count read it)
+        row = send(text, "claude", auto=True, to=["user"], claude_pid=None, driver=None,
+                   **({"thread": tid} if tid else {}))
+        mark_seen([row["id"]], "driver")
+    return view
+
+
+def listening_driver(lst: dict) -> dict:
+    """listener_driver with the listening conversation's setting over it (driver_view): what its
+    next turn runs on, as the page's header, /api/health and the commander show it. Read only when
+    driver.json holds a setting: nobody else pays for the lookup."""
+    d = listener_driver(lst)
+    doc = driver_doc()
+    if not (doc["threads"] or doc["sessions"]):
+        return d
+    try:
+        target = interrupt_target()
+    except RouteRefused:
+        return d
+    s = driver_setting(target, doc)
+    if not s:
+        return d
+    v = driver_view(target, lst, doc)
+    return {"tool": d["tool"], **{k: v[k] for k in ("model", "effort") if v[k]}}
+
+
 def route_view(msg: dict) -> dict:
     """What a send's answer says of where message ``msg`` went (#1709): `{thread, routed,
     resume, created?}`, from its row (a retry's answer is its first send's): the conversation it carries,
@@ -4592,8 +4867,11 @@ DRIVER_TOOLS = ("claude", "opencode")
 
 
 def _driver_row(d: dict) -> dict:
-    """``d`` as the API names a driver: {tool, model?} (the model OpenCode's `<provider>/<id>`)."""
-    return {"tool": d["tool"], **({"model": d["model"]} if isinstance(d.get("model"), str) and d["model"] else {})}
+    """``d`` as the API names a driver: {tool, model?, effort?} (the model OpenCode's
+    `<provider>/<id>`; the effort its `effort`, else an OpenCode beat's `variant`: 2026-12-05)."""
+    effort = d.get("effort") if isinstance(d.get("effort"), str) and d["effort"] else d.get("variant")
+    return {"tool": d["tool"], **({"model": d["model"]} if isinstance(d.get("model"), str) and d["model"] else {}),
+            **({"effort": effort} if isinstance(effort, str) and effort else {})}
 
 
 def listener_driver(lst: dict) -> dict:
@@ -4620,8 +4898,9 @@ def listener_driver(lst: dict) -> dict:
 
 
 def listener_view(lst: dict | None) -> dict | None:
-    """The listener as the API serves it: the claim, with its `driver` ({tool, model?})."""
-    return {**lst, "driver": listener_driver(lst)} if lst else None
+    """The listener as the API serves it: the claim, with its `driver` ({tool, model?, effort?}:
+    what its next turn runs on, a setting over the host's report, listening_driver)."""
+    return {**lst, "driver": listening_driver(lst)} if lst else None
 
 
 # The driver's state (#1355): the one line the page keeps at the top of the chat, from the facts
@@ -5558,6 +5837,8 @@ ROUTE_SAYS = {  # the Connect page's words for each route: plain, no issue numbe
     "POST /api/thread": "mute or unmute a conversation",
     "POST /api/withdraw": "take back a message no conversation has picked up yet",
     "POST /api/interrupt": "stop the turn a conversation is running",
+    "GET /api/driver": "the model and effort a conversation's next turn runs on, and the choices",
+    "POST /api/driver": "set the model or effort its next turn runs on",
     "POST /api/ask": "answer an OpenCode prompt: allow once, reject, or answer a question",
     "GET /api/thread/new": "what New chat offers: the projects and the orchestrator agents",
     "POST /api/thread/new": "start a conversation with no terminal in a project, with its first message",
@@ -5573,6 +5854,7 @@ TOOL_SAYS = {
     "list_requests": "List this program's recent requests, with how far each got and their replies.",
     "workbench_settings": "Read Workbench's settings, or change one as a click in Settings would.",
     "answer": "List the prompts waiting on you in the orchestrator agent's terminal, or answer one.",
+    "set_driver": "Show the model and effort the orchestrator agent's next turn runs on, or set either.",
 }
 TOKEN_ACTIVITY_CLIP = 80  # characters of a token's newest message the page shows
 
@@ -5669,6 +5951,16 @@ def connect_blocks(url: str, mcp: str, skill: str) -> dict:
         "wb": "wb status\nwb server token list\nwb server token add {name} --as-user   # in your own terminal",
         "mod": "claude plugin marketplace add a-schaefers/workbench\nclaude plugin install workbench@workbench",
         "opencode_plugin": "wb setup --opencode",
+        # the model and effort a conversation in this directory's project runs on (2026-12-05): the
+        # choices, then a model, then an effort, each from the next turn; MODEL is the user's to fill
+        "driver_curl": (f'curl -sS -G -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
+                        f'--data-urlencode "repo=$PWD" {url}/api/v1/driver\n'
+                        f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
+                        f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\", \\"model\\": \\"MODEL\\"}}" '
+                        f'{url}/api/v1/driver\n'
+                        f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
+                        f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\", \\"effort\\": \\"high\\"}}" '
+                        f'{url}/api/v1/driver'),
         # A2A (#1724): the card needs no token; a call is JSON-RPC with the bearer, as the API's
         "a2a_card": f"curl -sS {url}{A2A_CARD}",
         "a2a_send": (f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
@@ -5989,7 +6281,8 @@ ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", 
                "new_chat_off", "unknown_project", "driver_unavailable",  # New chat's (#1713)
                "cid_reused",  # New chat's cid sent again with another request (#1796)
                "too_late",  # an answer to a headless turn's ask after it closed unanswered (#1710)
-               "too_long")  # Allow once from the web on a card too long to show in full (#1813)
+               "too_long",  # Allow once from the web on a card too long to show in full (#1813)
+               "bad_model", "bad_effort", "no_effort")  # POST /api/driver's (2026-12-05)
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
 # and a test checks it both ways and that each is a branch of its do_<method>; a route ending in
@@ -5997,11 +6290,12 @@ API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#11
 # it (an agent's token on any path outside AGENT_MAY is 403, as it was)
 ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api/upload/", "/api/file/",
                   "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
-                  "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new", "/api/install"),
+                  "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new", "/api/install",
+                  "/api/driver"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
                    "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask", "/api/a2a",
-                   "/api/interrupt")}
+                   "/api/interrupt", "/api/driver")}
 
 
 def routed(method: str, path: str) -> bool:
@@ -6659,7 +6953,7 @@ class Handler(BaseHTTPRequestHandler):
             # and which driver listens (#1366): only while one does, as before 2.2 it was the whole answer
             lst = listener()
             return self._json(200, {"api": API_VERSION, "listening": lst is not None,
-                                    **({"driver": listener_driver(lst)} if lst else {}),
+                                    **({"driver": listening_driver(lst)} if lst else {}),
                                     "caller": self._caller(lst)})
         if path == "/api/wait":  # send, then wait for the answer (#1042)
             return self._wait()
@@ -6671,6 +6965,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, latest())
         if path == "/api/stream":
             return self._stream()
+        if path == "/api/driver":  # the model and effort a conversation's next turn runs on (2026-12-05)
+            return self._driver_get()
         if path == "/api/settings":  # the web app's Settings view: settings.py's rows (#1280)
             from . import settings as admin
             group = (parse_qs(urlsplit(self.path).query).get("group") or [""])[0]
@@ -6745,6 +7041,10 @@ class Handler(BaseHTTPRequestHandler):
             # to read the one on screen again; never on the first event, the whole state, after
             # which the page reads them all, nor to an agent, which has no views
             seen, had, sent, nudge, revs = -1, None, time.monotonic(), False, None
+            # `event: driver` (2026-12-05): the model and effort of the conversation the caller
+            # reaches with nothing named, each time it changes (a setting, its host's report);
+            # agents get it too. Not on the first event: GET /api/driver and the state's listener say it
+            drv = None
             while True:
                 with hub.cond:
                     due = sent + (NUDGE_AFTER if nudge else PING_EVERY)
@@ -6766,9 +7066,13 @@ class Handler(BaseHTTPRequestHandler):
                         delta = patch(had, snap)
                         event = delta and f"event: patch\ndata: {json.dumps(delta)}\n\n"
                     moved = [v for v in live.VIEWS if revs is not None and now_revs[v] != revs[v]]
-                    revs = now_revs
+                    first, revs = revs is None, now_revs
                     if moved and not self.agent:
                         event = (event or "") + f"event: changed\ndata: {json.dumps({'topics': moved})}\n\n"
+                    now_drv = self._stream_driver()
+                    if not first and now_drv is not None and now_drv != drv:
+                        event = (event or "") + f"event: driver\ndata: {json.dumps(now_drv)}\n\n"
+                    drv = now_drv if now_drv is not None else drv
                     if event:
                         self.wfile.write(event.encode())
                         self.wfile.flush()
@@ -6997,6 +7301,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"thread": tid, "muted": muted})
         if self.path == "/api/interrupt":  # stop the turn a conversation runs (wb chat interrupt, 2026-12-05)
             return self._interrupt(body)
+        if self.path == "/api/driver":  # set the model or effort a conversation's next turn runs on (2026-12-05)
+            return self._driver_post(body)
         if self.path == "/api/withdraw":  # the user takes back a message no conversation has (#1704)
             mid = body.get("id")
             if set(body) != {"id"} or not (isinstance(mid, str) and 0 < len(mid) <= 64):
@@ -7050,6 +7356,52 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
         by = self.agent or (f"via:{self.delegate}" if self.delegate else "user")
         return self._json(200, interrupt(target, by))
+
+    def _driver_target(self, repo, thread) -> dict:
+        """interrupt_target for this caller: an agent's only where its sends may go."""
+        name = self.agent or self.delegate
+        return interrupt_target(repo, thread, name, agent_tokens().get(name) if name else None)
+
+    def _driver_get(self) -> None:
+        """GET /api/driver `?repo=` or `?thread=` or neither: driver_choices of that conversation,
+        chosen as an interrupt's (interrupt_target, its 403s and 404 `no_thread`)."""
+        q = parse_qs(urlsplit(self.path).query)
+        if set(q) - {"repo", "thread"} or any(len(v) > 1 for v in q.values()):
+            return self._json(400, {"error": "driver is ?repo=<abs path> or ?thread=<id> or neither"})
+        try:
+            target = self._driver_target((q.get("repo") or [None])[0], (q.get("thread") or [None])[0])
+        except RouteRefused as e:
+            return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
+        return self._json(200, driver_choices(target))
+
+    def _driver_post(self, body) -> None:
+        """POST /api/driver `{repo|thread, model?, effort?}` (one at least): driver_set on that
+        conversation, `{thread, driver, applies: "next_turn"}`; accepted while a turn runs."""
+        if not isinstance(body, dict) or not set(body) <= {"repo", "thread", "model", "effort"} \
+                or not ({"model", "effort"} & set(body)):
+            return self._json(400, {"error": "driver is {repo: <abs path>} or {thread: <id>} or neither, "
+                                             "with model, effort or both"})
+        model, effort = body.get("model"), body.get("effort")
+        if "model" in body and not (isinstance(model, str) and model):
+            return self._json(400, {"error": "model is a model's name or id", "code": "bad_model"})
+        if "effort" in body and not (isinstance(effort, str) and effort):
+            return self._json(400, {"error": "effort is a level's name", "code": "bad_effort"})
+        by = self.agent or (f"via:{self.delegate}" if self.delegate else "user")
+        try:
+            target = self._driver_target(body.get("repo"), body.get("thread"))
+            view = driver_set(target, model, effort, by)
+        except RouteRefused as e:
+            return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
+        return self._json(200, {"thread": target.get("thread"), "driver": view, "applies": "next_turn"})
+
+    def _stream_driver(self):
+        """The driver of the conversation this stream's caller reaches with nothing named (its one
+        repository's, else the listener's), `{thread, driver}`; None when there is none."""
+        try:
+            target = self._driver_target(None, None)
+        except RouteRefused:
+            return None
+        return {"thread": target.get("thread"), "driver": driver_view(target)}
 
     def _send_once(self, body: dict, text: str, cid, key: str) -> None:
         """POST /api/send with an Idempotency-Key (#1138): the first answer's message again for a
