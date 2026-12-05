@@ -8419,7 +8419,7 @@ default after 2.0 turned it on.
   quote of what the driver asks before at Asking first's normal, the default, the consult's triggers: story.py's
   `_ASKS` sentences, a fixed list the Studio view and `wb studio` said too until Asking first replaced it, #1720;
   in `HOST` so the plugin's skill.ts swaps in OpenCode's); `tour.welcome`, `tour.terminal`, `tour.chat`, `tour.stats`,
-  `tour.studio`, `tour.settings`, `tour.done` (the web app's tour, a slide each, in `PAGE`: *The tour*).
+  `tour.studio`, `tour.connect`, `tour.settings`, `tour.done` (the web app's tour, a slide each, in `PAGE`: *The tour*).
 - **`scripts/gen_story.py`** writes `chat_static/src/story.ts` (`STORY_DRIVERS`, `STORY_TEXTS` for
   `PAGE`'s keys, `storyFill`, `storyText`; a plain script, loaded before app.js, built into
   `story.js` by `scripts/web.py`), `mod/hooks/story.ts` (`CLAUDE_CODE` and `OPENCODE`, `as const`
@@ -11488,11 +11488,11 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
 The owner's ask (2026-12-02): "a popup splash click through next next next and a dont show me this
 again", the primary features only and how the work in the terminal connects with this page, brought back
 from Settings. A card (`.tour-card`, `role="dialog"`, `aria-modal`, labelled by its title) over the dimmed
-page (`#tour`, z-index 20, over the photo viewer), seven slides: Welcome (what Workbench is), Start in the
-terminal (`/workbench`, then work as usual), Chat, Stats, Studio, Settings, and You're all set (where to show
+page (`#tour`, z-index 20, over the photo viewer), eight slides: Welcome (what Workbench is), Start in the
+terminal (`/workbench`, then work as usual), Chat, Stats, Studio, Connect, Settings, and You're all set (where to show
 it again). Their words are the story's `tour.*` (*The story*), naming the orchestrator as the page's state
 does (`WB.driver()`, read again on each state); the titles are `tour.ts`'s `SLIDES`. Back, Next (Done on
-the last), Skip (gone on the last: Done says it); the dots and `N of 7` say the step; Esc skips, the arrow
+the last), Skip (gone on the last: Done says it); the dots and `N of 8` say the step; Esc skips, the arrow
 keys move, Tab goes round the card's buttons, the rest of the page is `inert` while it is up, and the focus
 goes back where it was (else nowhere) after.
 - **Not interactive, it points** ("if you look over here"): a slide with an element (`SLIDES[].at`: the

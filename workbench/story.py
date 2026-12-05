@@ -165,6 +165,9 @@ TEXTS: dict[str, str] = {
     "tour.studio": "Pictures, sound, video and 3D: the tools and online services {orchestrator} makes them "
                    "with, and its notes on how you like your work done. It keeps this page up to date as it "
                    "finds your tools and learns what you want.",
+    # the owner, 2026-12-04: "tour says nothing of the connect button"
+    "tour.connect": "Let other programs talk to {orchestrator}: scripts, bots and other AI tools. Each gets "
+                    "a token of its own, and the setup for each is filled in for this computer.",
     "tour.settings": "Models, spending, when to ask you first: a lot to take in. You don't need to: "
                      "{orchestrator} sets these as it learns what you want and tells you each change. Change "
                      "anything yourself whenever you like; you work on it together.",
@@ -213,8 +216,8 @@ HOST: tuple[str, ...] = ("refusal.question", "refusal.plan", "refusal.consent", 
 
 # What the web app's generated story.ts carries: the keys its page reads (`data-story`, app.ts; tour.ts's slides).
 PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "settings.lead", "receipt.blocked", "lane",
-                         "tour.welcome", "tour.terminal", "tour.chat", "tour.stats", "tour.studio", "tour.settings",
-                         "tour.done")
+                         "tour.welcome", "tour.terminal", "tour.chat", "tour.stats", "tour.studio", "tour.connect",
+                         "tour.settings",                          "tour.done")
 
 # What the page shows that the server says in the story's words: chat.driver_state's line, next and
 # grant, a notice's line (the service worker's title), Studio's opening line and footer (studio.py).

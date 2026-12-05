@@ -7,10 +7,10 @@
 // phone's), Done and Esc that keep it gone, a refused key's prompt never covered, and This
 // device's checkbox and button.
 
-const SLIDES = 7
+const SLIDES = 8
 // what each slide points at: none for the first and last, the header's status, then the tabs
 const TARGETS = [null, '#presence', '#tabbar .tab[data-view="chat"]', '#tabbar .tab[data-view="stats"]',
-  '#tabbar .tab[data-view="studio"]', '#tabbar .tab[data-view="settings"]', null]
+  '#tabbar .tab[data-view="studio"]', '#tabbar .tab[data-view="connect"]', '#tabbar .tab[data-view="settings"]', null]
 
 export async function check(_page: any, ctx: E2eCtx) {
   const { base, token, until, desktop, check, sleep } = ctx
