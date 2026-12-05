@@ -2543,6 +2543,7 @@ async function run(engine: string, device?: string) {
     // before it said so. This tab's picks outlive its reload now (sessionStorage): one check, refused
     const lost = (r: any) => r.request().method() === 'PUT' ? r.abort() : r.continue()
     let checks = 0, id = ''
+    const logs: string[] = [], note = (m: any) => logs.push(m.type() + ': ' + m.text())
     const count = (r: any) => { if (id && r.method() === 'GET' && r.url().includes('/api/upload/' + encodeURIComponent(id))) checks++ }
     await page.route('**/api/upload/**', lost)  // never uploaded, through the reload too
     try {
@@ -2567,15 +2568,19 @@ async function run(engine: string, device?: string) {
       })
       const back = page.url()
       await page.goto('about:blank')  // the old page gone first: every check counted is the new one's
-      page.on('request', count)
+      page.on('request', count); page.on('console', note)
       await page.goto(back)  // a reload of this tab: its sessionStorage stays
       await until(async () => (await page.locator('#tray .att.refused', { hasText: 'bytes-lost.txt' }).count()) === 1)
-        .catch(async () => { throw new Error('tray: ' + await page.locator('#tray .att').first().textContent()) })
+        .catch(async () => {
+          const chip = page.locator('#tray .att', { hasText: 'bytes-lost.txt' }).first()
+          const why = await page.evaluate((i: string) => ({ picked: sessionStorage.getItem('wb-chat-picked'), list: localStorage.getItem('wb-chat-files'), has: (sessionStorage.getItem('wb-chat-picked') || '').includes(i) }), id)
+          throw new Error(`tray: ${await chip.getAttribute('class')} "${await chip.textContent()}", ${checks} checks, ${JSON.stringify(why)}, console: ${logs.slice(-5).join(' | ')}`)
+        })
       const said = await page.locator('#tray .att.refused', { hasText: 'bytes-lost.txt' }).textContent() || ''
       if (!said.includes('no longer on this device')) throw new Error('refused as: ' + said)
       if (checks !== 1) throw new Error(`refused after ${checks} checks, not 1`)
     } finally {
-      page.off('request', count)
+      page.off('request', count); page.off('console', note)
       await page.unroute('**/api/upload/**', lost).catch(() => {})
       while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
     }
