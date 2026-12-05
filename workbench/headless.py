@@ -1557,7 +1557,7 @@ def follow(tid: str, seconds: float | None, say=print) -> bool:
 
 # Claude Code live in tmux (#1748's PR 5, 2026-12-03). A `claude -p` turn can't be joined while it
 # runs: `wb attach` waits for it or stops it. Where tmux is found and the user turned it on (`wb
-# chat live on`, chat.json `claude_host: "tmux"`; off by default, E19), a Claude conversation wb
+# server live on`, chat.json `claude_host: "tmux"`; off by default, E19), a Claude conversation wb
 # runs is an interactive `claude` in a detached tmux session of wb's own (`tmux -L wb`, never the
 # user's server; session `wb-<its first session id>`), so `wb attach` is `tmux attach` to the very
 # session, mid-turn. Never required: without tmux, or off, everything runs as before.
@@ -2156,7 +2156,7 @@ def doctor_lines() -> list[tuple[bool, str]]:
 
 
 def tmux_line() -> tuple[bool | None, str] | None:
-    """wb doctor's on tmux (#1748's PR 5), only while a token dispatches to Claude Code or `wb chat
+    """wb doctor's on tmux (#1748's PR 5), only while a token dispatches to Claude Code or `wb server
     live` is on; never BAD, as tmux is never required: `ok` found and on, else a `--` note."""
     claude = any(r.get("dispatch") is True and (r.get("driver") or "claude") == "claude"
                  for r in chat.agent_tokens().values())

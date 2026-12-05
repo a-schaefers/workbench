@@ -101,8 +101,10 @@ export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<s
   if (line.includes(TOKENS_DIR) || /\$\{?(?:WORKBENCH|CLAUDE_WB)_TOKEN(?:_FILE)?\b/.test(line)) return true
   for (const w of commands) {
     const i = w.findIndex(x => !/^[A-Za-z_]\w*=/.test(x) && !WRAPPERS.includes(x))
-    // `wb server url`, and the old `wb chat url` it still runs (the rename, 2026-12-04): both print the key
-    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && (w[i + 1] === 'chat' || w[i + 1] === 'server') && w[i + 2] === 'url') return true
+    // `wb server url`, and the old `wb chat url` it still runs (the rename, 2026-12-04): both print the key,
+    // and `url` past a flag too (`wb server --json url`, `--port 8090 url`): any bare `url` word after
+    // chat or server, as only the third word slipped those past (the review, 2026-12-04)
+    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && (w[i + 1] === 'chat' || w[i + 1] === 'server') && w.slice(i + 2).includes('url')) return true
   }
   // a bearer to the web app (its port, or $WORKBENCH_URL), but an agent's own token (wba-…)
   const bearers = line.match(/authorization["']?\s*[:=,]\s*["']?\s*bearer\b|--oauth2-bearer\b/gi)?.length ?? 0

@@ -526,6 +526,48 @@ class ChatRestart(Base):
         detached.assert_not_called()
         self.assertEqual(self.wb("server", "theme", "--delay", "1")[0], 1)    # --delay is restart's alone
 
+    # Settings' Restart under wb's own server (no unit): the new `wb chat serve` kept WB_ACTOR=web
+    # (or a delegate's web:<name>) for good, so every child it started unlabelled read as Settings'
+    # (the review, 2026-12-04)
+    def test_a_restart_from_settings_never_hands_the_web_childs_actor_to_the_server_it_starts(self):
+        self.unit.write_text("enabled\nactive\n")
+        with mock.patch.dict(os.environ, WB_ACTOR="web:x"), mock.patch.object(cli, "detach") as detached:
+            self.assertEqual(self.wb("server", "restart")[0], 0)
+            self.assertNotIn("WB_ACTOR", detached.call_args.kwargs["env"])
+            self.assertEqual(detached.call_args.kwargs["env"]["PATH"], os.environ["PATH"])  # the rest kept
+            dead = subprocess.Popen(["true"])
+            dead.wait()
+            detached.return_value = mock.Mock(pid=dead.pid)
+            chat.start(self.port)
+        self.addCleanup((chat.chat_dir() / "serve.pid").unlink, missing_ok=True)
+        env = detached.call_args.kwargs["env"]
+        self.assertNotIn("WB_ACTOR", env)
+        self.assertEqual(env["PATH"], os.environ["PATH"])
+
+    # Settings' web-restart is refused in a headless conversation or a scheduled run, and `wb server
+    # restart` wasn't: another agent's dispatched request cut off its own conversation (the review,
+    # 2026-12-04)
+    def test_restart_in_a_headless_conversation_or_a_scheduled_run_is_refused_and_asks_no_manager(self):
+        self.unit.write_text("enabled\nactive\n")
+        for var, who in (("WB_HEADLESS", "a headless conversation (t1)"), ("WB_SCHEDULE", "a scheduled run (t1)")):
+            with self.subTest(var=var), mock.patch.dict(os.environ, {var: "t1"}), \
+                    mock.patch.object(cli, "detach") as detached:
+                code, out = self.wb("server", "restart")
+                self.assertEqual(code, 1)
+                self.assertIn(f"{who}: nobody at the computer can say yes", out)
+                self.assertIn("(wb server restart)", out)
+                detached.assert_not_called()
+        self.assertEqual(self.ran(), [])
+
+    def test_a_restart_delay_that_isnt_seconds_from_0_to_60_is_a_usage_error_not_a_traceback(self):
+        for bad in ("nan", "inf", "-1", "61", "soon"):
+            with self.subTest(bad=bad), mock.patch.object(cli.time, "sleep") as slept:
+                code, out = self.wb("server", "restart", "--delay", bad)
+                self.assertEqual(code, 2)
+                self.assertNotIn("Traceback", out)
+                slept.assert_not_called()
+        self.assertEqual(self.ran(), [])
+
     def test_wb_server_restart_and_the_old_wb_chat_restart_are_one_command_gated_alike(self):
         self.unit.write_text("enabled\nactive\n")
         with mock.patch.dict(os.environ, WB_TASK="some-task"):

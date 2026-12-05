@@ -194,6 +194,11 @@ MIRROR = [("off", "Off (default)", "The chat shows the orchestrator agent's repl
 # Always shown since 2026-12-04 (the owner), in plain words: what each choice starts it with
 BOOT = [("off", "Off (default)", "The web app starts when you log in."),
         ("on", "On", "The web app starts with the computer, before anyone logs in.")]
+# macOS's: launchd starts a user's agent only at login, so On there is a start at login that comes back
+# whenever it stops (cli.boot_setup says to turn on automatic login): "before anyone logs in" was
+# untrue on a Mac (the review, 2026-12-04)
+BOOT_MACOS = [BOOT[0], ("on", "On", "The web app starts when you log in and comes back whenever it stops; "
+                        "turn on automatic login for a start with the computer.")]
 CARRY = [("off", "Off (default)", "A headless conversation cut off by a restart tells whoever started it, and "
           "continues at the next message."),
          ("on", "On", "A headless conversation cut off by a restart continues by itself once the web app is back.")]
@@ -1424,7 +1429,7 @@ def _build() -> dict:
     boot, carry = _always_on()
     shown = boot == "on" or carry == "on" or any(r.get("dispatch") is True for r in chat.agent_tokens().values())
     # Start at boot always drawn (2026-12-04, the owner): hidden until a token dispatched, nobody found it
-    out.append(_choice("web-boot", "web", LABELS["web-boot"], BOOT, boot))
+    out.append(_choice("web-boot", "web", LABELS["web-boot"], BOOT_MACOS if chat._macos() else BOOT, boot))
     out.append(_choice("web-carry-on", "web", LABELS["web-carry-on"], CARRY, carry, **({} if shown else {"hidden": True})))
     live = _live()
     seen = live == "on" or (bool(shutil.which("tmux")) and any(

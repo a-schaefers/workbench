@@ -6,6 +6,7 @@ writes a 1x1 PNG (or a WAV, an MP4 header) to {out}."""
 import io
 import json
 import os
+import subprocess
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -252,6 +253,28 @@ class Services(tw.Base):
         self.assertIn("pixelforge: refresh failed: the models command exited 1", out)
         self.assertIn("kept the last list (1 image, 1 audio, 1 video)", out)
 
+    # A timeout or a kill skipped the scrub, so a key the adapter echoed before it hung stayed in
+    # engine.log (the review, 2026-12-04)
+    def test_a_generation_that_times_out_leaves_no_key_in_its_engine_log(self):
+        sentinel = "sk-sentinel-hung-5e21"
+        e = {"command": "true {out}", "service": "pixelforge", "service_model": "flux-x",
+             "service_key": "PIXELFORGE_API_KEY", "timeout": 1}
+
+        def hangs(argv, timeout, stdout=None, **kw):
+            stdout.write(f"Authorization: Bearer {sentinel}\n")
+            stdout.flush()
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        for mod in (images, audio, videos):
+            with self.subTest(mod=mod.__name__), mock.patch.dict(os.environ, PIXELFORGE_API_KEY=sentinel), \
+                    mock.patch.object(media, "run_group", side_effect=hangs):
+                log = Path(self.tmp.name) / f"{mod.__name__}-engine.log"
+                values = {**dict.fromkeys(mod.PLACEHOLDERS, "x"), "out": str(Path(self.tmp.name) / "out")}
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    mod._command(e, values, log) if mod is videos else mod._command(e, values, [], log)
+                self.assertNotIn(sentinel, log.read_text())
+                self.assertIn("Authorization: Bearer [key]", log.read_text())
+
     # --- keys from the login shell (2026-12-04, the owner: the web app runs under systemd or launchd,
     # which never read ~/.bashrc, so Studio said the key wasn't set and a generation from there failed)
 
@@ -266,8 +289,9 @@ class Services(tw.Base):
         for p in (mock.patch.dict(os.environ, SHELL=str(shell)), mock.patch.object(services, "_login_off", return_value=False)):
             p.start()
             self.addCleanup(p.stop)
-        services._login.clear()
-        self.addCleanup(services._login.clear)
+        for cache in (services._login, services._login_env):
+            cache.clear()
+            self.addCleanup(cache.clear)
         os.environ.pop("PIXELFORGE_API_KEY", None)
         return runs
 
@@ -319,6 +343,46 @@ class Services(tw.Base):
         with mock.patch.object(services.store, "now", return_value=services.store.now() + services.LOGIN_MISS_S + 1):
             services.key_set(e)
         self.assertEqual(len(runs.read_text().splitlines()), 2)
+
+    # One shell a name, one after another inside a web request: a startup file that stalled cost
+    # LOGIN_TIMEOUT a name, and lost a value printed before the stall (the review, 2026-12-04)
+    def test_the_login_shell_runs_once_for_every_name_and_a_stall_after_its_answer_keeps_the_answer(self):
+        runs = self.login_shell("PF_ONE_API_KEY=one-made-up; PF_TWO_API_KEY=two-made-up; "
+                                "export PF_ONE_API_KEY PF_TWO_API_KEY; sleep 30 &")  # holds stdout open
+        with mock.patch.object(services, "LOGIN_TIMEOUT", 1):
+            self.assertEqual(services.key_value("PF_ONE_API_KEY"), "one-made-up")
+            self.assertEqual(services.key_value("PF_TWO_API_KEY"), "two-made-up")
+            self.assertIsNone(services.key_value("PF_NONE_API_KEY"))
+        self.assertEqual(len(runs.read_text().splitlines()), 1)
+
+    def test_a_login_shell_that_stalls_before_answering_gives_nothing_for_every_name_in_one_run(self):
+        runs = self.login_shell("sleep 30")
+        with mock.patch.object(services, "LOGIN_TIMEOUT", 1):
+            self.assertIsNone(services.key_value("PF_ONE_API_KEY"))
+            self.assertIsNone(services.key_value("PF_TWO_API_KEY"))
+        self.assertEqual(len(runs.read_text().splitlines()), 1)
+
+    def test_a_variable_the_startup_file_sets_without_export_is_no_key(self):
+        shell = self.login_shell()
+        shell = shell.with_name("loginsh")                                    # the code run in the startup file's own shell
+        shell.write_text('#!/bin/sh\nPIXELFORGE_API_KEY=pf-made-up-unexported\nPF_SEEN_API_KEY=pf-made-up-seen\n'
+                         'export PF_SEEN_API_KEY\nshift\neval "$1"\n')
+        self.assertIsNone(services.key_value("PIXELFORGE_API_KEY"))
+        self.assertEqual(services.key_value("PF_SEEN_API_KEY"), "pf-made-up-seen")  # an exported one, read
+
+    # The runner keeps every key out of an agent's environment (SECRET_ENV): the login shell
+    # handed it back, and a GPU agent's `wb image --engine <service>/<model>` spent on the
+    # user's paid service (the review, 2026-12-04)
+    def test_an_agents_shell_never_gets_a_key_from_the_login_shell(self):
+        runs = self.login_shell("PIXELFORGE_API_KEY=pf-made-up-agent; export PIXELFORGE_API_KEY")
+        with mock.patch.dict(os.environ, WB_TASK="t1"):
+            self.assertIsNone(services.key_value("PIXELFORGE_API_KEY"))
+            self.assertIsNone(services.env_for({"service": "pixelforge", "service_model": "flux-x",
+                                                "service_key": "PIXELFORGE_API_KEY"}))
+            self.assertFalse(services.key_set(services.load()[0]["pixelforge"]))
+        self.assertFalse(runs.exists())                                          # no shell ran at all
+        with mock.patch.dict(os.environ, WB_TASK="t1", PIXELFORGE_API_KEY="its-own"):
+            self.assertEqual(services.key_value("PIXELFORGE_API_KEY"), "its-own")  # its environment's still counts
 
     def test_a_name_that_isnt_a_plain_variable_name_never_reaches_the_shell(self):
         runs = self.login_shell("PIXELFORGE_API_KEY=x; export PIXELFORGE_API_KEY")

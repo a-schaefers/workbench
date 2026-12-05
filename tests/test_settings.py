@@ -2267,6 +2267,16 @@ class RestartRow(Rows):
         keys = list(rows)
         self.assertLess(keys.index("web-restart"), keys.index("web-off"))
 
+    # On macOS launchd starts the agent only at login: "before anyone logs in" was untrue there (the
+    # review, 2026-12-04)
+    def test_start_at_boots_on_says_a_start_at_login_and_automatic_login_on_macos(self):
+        from workbench import chat
+        settings.drop()
+        with mock.patch.object(chat, "_macos", return_value=True):
+            words = json.dumps({r["key"]: r for r in settings.rows(fresh=True)}["web-boot"])
+        self.assertNotIn("before anyone logs in", words)
+        self.assertIn("comes back whenever it stops; turn on automatic login", words)
+
     def test_a_click_detaches_the_restart_answers_at_once_and_is_logged_once_by_the_web(self):
         with mock.patch.object(settings, "_call", self.click), mock.patch.object(cli, "detach") as detached:
             got = settings.apply("web-restart", "restart")

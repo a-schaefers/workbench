@@ -250,10 +250,12 @@ def summary(found: dict, seconds: float, size: tuple[int, int]) -> str:
 def _command(e: dict, values: dict, log: Path) -> None:
     argv = media.fill(e["command"], {k: values[k] for k in PLACEHOLDERS})
     from . import services
-    with open(log, "a") as f:  # a service's key from the login shell too (services.env_for, 2026-12-04)
-        r = media.run_group(argv, float(e.get("timeout", 3600)), stdin=subprocess.DEVNULL, stdout=f,
-                            stderr=subprocess.STDOUT, env=services.env_for(e))
-    text = services.scrub(e, log)  # a service's key never in the log or the error (2026-12-04)
+    try:
+        with open(log, "a") as f:  # a service's key from the login shell too (services.env_for, 2026-12-04)
+            r = media.run_group(argv, float(e.get("timeout", 3600)), stdin=subprocess.DEVNULL, stdout=f,
+                                stderr=subprocess.STDOUT, env=services.env_for(e))
+    finally:  # a timeout or a kill too: the key an adapter echoed never stays in engine.log (the review, 2026-12-04)
+        text = services.scrub(e, log)  # a service's key never in the log or the error (2026-12-04)
     if r.returncode or not Path(values["out"]).is_file():
         tail = "\n".join(text.strip().splitlines()[-8:])  # one bad byte: #743
         raise RuntimeError(f"the engine exited {r.returncode} without a video:\n{tail}")

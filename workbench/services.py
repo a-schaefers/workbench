@@ -35,6 +35,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from . import store
@@ -62,15 +63,26 @@ _spawned = False  # refresh_later's one detached refresh a process
 
 # A key the environment lacks, asked of the user's login shell (2026-12-04, the owner: the web app
 # runs under systemd or launchd, which never read ~/.bashrc, so Studio said the key wasn't set and a
-# generation from there failed): {name: (value or None, when asked)}, in this process's memory only,
-# never written to a file, a log, the page or an error. A miss is asked again after LOGIN_MISS_S (the
-# user exported it since); a hit is kept for the process's life
+# generation from there failed): {name: (value or None, when asked)} for every name asked (what
+# _redact hides), in this process's memory only, never written to a file, a log, the page or an
+# error. The shell runs once for every name (its exported environment, _login_env): one shell a
+# name, one after another inside a web request, cost a slow startup file LOGIN_TIMEOUT a name (the
+# review, 2026-12-04). A miss is asked again after LOGIN_MISS_S (the user exported it since); a hit
+# is kept for the process's life
 _login: dict[str, tuple[str | None, float]] = {}
+_login_env: dict = {}                # {"env": the login shell's exported environment, "ts": when read}
+_login_lock = threading.Lock()       # the web app's requests share one shell, never one each
 LOGIN_TIMEOUT = 5      # s for the login shell to print it: a startup file that waits on a terminal is cut
 LOGIN_MISS_S = 300     # s before a name the login shell lacked is asked again
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")  # a variable name, nothing a shell would read more into
-# the value framed, so a startup file that prints (a greeting, `fortune`) is never taken for it
+# the environment framed, so a startup file that prints (a greeting, `fortune`) is never taken for it
 LOGIN_BEGIN, LOGIN_END = "wb-key-begin-7d1f", "wb-key-end-7d1f"
+# what the login shell runs: this Python (isolated: no user site, no PYTHON* variables) printing
+# its exported environment as JSON, framed. Exported only, as the driver's shell would see it: a
+# variable a startup file sets without `export` is no key (the review, 2026-12-04)
+# (double quotes only: shlex.quote then wraps it whole in single ones, which every shell reads alike)
+LOGIN_DUMP = ('import json,os,sys;sys.stdout.write("%s"+json.dumps(dict(os.environ))+"%s");sys.stdout.flush()'
+              % (LOGIN_BEGIN, LOGIN_END))
 
 
 def config_path() -> Path:
@@ -208,31 +220,49 @@ def _redact(text: str, e: dict) -> str:
     return text
 
 
-def _from_login(name: str) -> str | None:
-    """``name``'s value as the user's login shell exports it ($SHELL, else /bin/sh; an interactive
-    login shell, so ~/.bashrc's exports count): None when it has none, can't be asked (a name that
-    isn't a plain variable name, no such shell, LOGIN_TIMEOUT up) or prints nothing framed. The name
-    goes in as data, never as code: checked against ENV_NAME, then read by the shell through a
-    variable of wb's own (an indirect lookup each shell spells its own way would need the name in
-    the code). stdin closed, stderr dropped, stdout read for the framed value alone."""
-    if not ENV_NAME.fullmatch(name or ""):
-        return None
+def _login_read() -> dict[str, str]:
+    """The user's login shell's exported environment ($SHELL, else /bin/sh; an interactive login
+    shell, so ~/.bashrc's exports count), in one run: {} when it can't be asked (no such shell, no
+    Python path) or prints nothing framed. No name goes into the code: the shell runs this Python
+    (LOGIN_DUMP), which prints them all. stdin closed, stderr dropped, stdout read for the frame
+    alone. LOGIN_TIMEOUT up (a startup file that stalls, or a program it starts in the background
+    holding stdout open) keeps what was printed before the cut: the frame is often whole by then."""
     from . import media
     shell = os.environ.get("SHELL") or "/bin/sh"
-    if not os.path.isabs(shell):
-        return None
-    # printf, not echo (a value starting with -n); the name, already checked, in the code as `$NAME`
-    code = f"printf '%s%s%s' {LOGIN_BEGIN} \"${name}\" {LOGIN_END}"
+    if not os.path.isabs(shell) or not sys.executable:
+        return {}
+    code = f"{shlex.quote(sys.executable)} -I -c {shlex.quote(LOGIN_DUMP)}"
     try:
-        r = media.run_group([shell, "-lic", code], LOGIN_TIMEOUT, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        out = media.run_group([shell, "-lic", code], LOGIN_TIMEOUT, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    except subprocess.TimeoutExpired as err:
+        out = err.output
     except (OSError, subprocess.SubprocessError):
+        return {}
+    text = (out or b"").decode(errors="replace")
+    head = text.rfind(LOGIN_BEGIN)
+    tail = text.find(LOGIN_END, head + len(LOGIN_BEGIN)) if head >= 0 else -1
+    if tail < 0:
+        return {}
+    try:
+        env = json.loads(text[head + len(LOGIN_BEGIN):tail])
+    except ValueError:
+        return {}
+    return {k: v for k, v in env.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(env, dict) else {}
+
+
+def _from_login(name: str) -> str | None:
+    """``name``'s value as the user's login shell exports it (_login_read, its environment read
+    once for every name, again after LOGIN_MISS_S when it lacked ``name``): None when it has none,
+    or for a name that isn't a plain variable name (no shell runs for one)."""
+    if not ENV_NAME.fullmatch(name or ""):
         return None
-    out = (r.stdout or b"").decode(errors="replace")
-    head = out.rfind(LOGIN_BEGIN)
-    tail = out.find(LOGIN_END, head + len(LOGIN_BEGIN)) if head >= 0 else -1
-    value = out[head + len(LOGIN_BEGIN):tail].strip() if tail >= 0 else ""
-    return value or None
+    with _login_lock:
+        env, ts = _login_env.get("env"), _login_env.get("ts", 0.0)
+        if env is None or (name not in env and store.now() - ts >= LOGIN_MISS_S):
+            env = _login_read()
+            _login_env.update(env=env, ts=store.now())
+        return (env.get(name) or "").strip() or None
 
 
 def _login_off() -> bool:
@@ -243,13 +273,16 @@ def _login_off() -> bool:
 
 
 def key_value(name: str) -> str | None:
-    """The value of key variable ``name``: this environment's, else the login shell's (_from_login),
-    asked once a process (a miss again after LOGIN_MISS_S). Memory only: never written, logged or said."""
+    """The value of key variable ``name``: this environment's, else the login shell's (_from_login).
+    Memory only: never written, logged or said. Never the login shell's in an agent's shell
+    (WB_TASK): the runner keeps every key out of an agent's environment on purpose (SECRET_ENV),
+    and a GPU agent's `wb image --engine <service>/<model>` would spend on the user's paid service
+    with the key its lane can't otherwise reach (the review, 2026-12-04)."""
     if not name:
         return None
     if v := os.environ.get(name, "").strip():
         return v
-    if _login_off():
+    if _login_off() or store.caller_kind() == "agent":
         return None
     hit = _login.get(name)
     if hit and (hit[0] is not None or store.now() - hit[1] < LOGIN_MISS_S):

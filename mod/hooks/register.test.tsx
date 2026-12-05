@@ -5593,6 +5593,8 @@ test('the web app\'s key is the user\'s: no file tool on it, and no command that
     'env X=1 wb chat url', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state',
     // `wb server url`, the same command since the rename (2026-12-04): gated alike
     'wb server url', '/home/u/bin/wb server url --json', 'env X=1 wb server url',
+    // `url` past a flag (the review, 2026-12-04): only the third word was matched
+    'wb server --json url', 'wb server --port 8090 url', 'wb chat --json url',
     'curl --oauth2-bearer "$T" "$WORKBENCH_URL/api/send"',
     `python3 -c "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:9123/api/settings', headers={'Authorization': 'Bearer ' + t}))"`])
     expect([command, await call({ tool: 'Bash', command })]).toEqual([command, CHAT_KEY_OWN])

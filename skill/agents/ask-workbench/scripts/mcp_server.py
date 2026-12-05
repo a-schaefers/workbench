@@ -11,7 +11,7 @@ the driver's replies to it, which driver answered, and where it stands (done, st
 waiting on the user's yes, replied with no driver listening, queued, expired), and get_reply(thread)
 where a conversation Workbench runs for this token stands (`thread_state`, its name before, still
 answers); list_requests() lists this agent's requests. With a token that speaks as the user (`wb
-chat token add <name> --as-user`, `wbu-`): ask_workbench(new: true, repo, driver?) starts a new
+server token add <name> --as-user`, `wbu-`): ask_workbench(new: true, repo, driver?) starts a new
 conversation in a project (the web app's New chat, #1713), workbench_settings reads the Settings or
 changes one as the user's click would, and answer() lists the prompts waiting on the user's yes
 and answer(id, reply | answers) answers one as the user (#1708, #1712). The tools listed follow
@@ -60,7 +60,7 @@ WAIT_DEFAULT, WAIT_MOST = 20, 300  # get_reply's hold: many MCP clients cut a to
 # seconds of its hold, as ask_workbench.py does, for a reply that can still come (#1697)
 QUIET_PAUSE = 5.0
 # with nobody listening no turn's end is recorded, so a reply to the request is the answer
-# ("replied"), once nobody has listened for ALONE_GRACE: a listener that blinks out (`wb chat
+# ("replied"), once nobody has listened for ALONE_GRACE: a listener that blinks out (`wb server
 # off`/on, the mod's `wb events` child replaced) while its driver still works ended it at "On it"
 # (#1697's review, 2026-12-03); ask_workbench.py keeps the same grace
 ALONE_GRACE = 2 * QUIET_PAUSE

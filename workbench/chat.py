@@ -164,7 +164,7 @@ def token() -> str:
 
 
 # ---- agent tokens (#1042) ----
-# Other agents (another harness driving Claude through workbench) get tokens of their own: `wb chat
+# Other agents (another harness driving Claude through workbench) get tokens of their own: `wb server
 # token add <name>` prints one once and keeps only its sha256 in chat-agents.json, beside the
 # user's token file (0600). An agent token reaches what a teammate needs (send, upload, read the
 # state and the stream, wait for replies) and nothing else: AGENT_MAY is an allow-list, so an
@@ -2755,12 +2755,14 @@ CLAUDE_VARS = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_S
 def start(port: int) -> int:
     """`wb chat serve` detached, its output in chat/serve.log, its pid in chat/serve.pid: for a
     machine without the systemd unit, so turning the chat on is enough to reach it. Its
-    environment has none of CLAUDE_VARS. Still `chat serve` after the rename to `wb server`
+    environment has none of CLAUDE_VARS, nor WB_ACTOR. Still `chat serve` after the rename to `wb server`
     (2026-12-04): stop_started and ensure know wb's own server by those words (models.runs), and a
     server an older wb started is stopped and restarted as before."""
     from . import cli  # only here: the server never starts one
     root = Path(__file__).resolve().parent.parent
-    env = {k: v for k, v in os.environ.items() if k not in CLAUDE_VARS}
+    # nor WB_ACTOR: Settings' Restart runs this from the web's own child, and a server keeping `web`
+    # made every child it starts unlabelled read as Settings' (the review, 2026-12-04)
+    env = {k: v for k, v in os.environ.items() if k not in CLAUDE_VARS and k != "WB_ACTOR"}
     with open(chat_dir() / "serve.log", "a") as log:  # outlives wb, and a logout (#531)
         proc = cli.detach([sys.executable, "-X", "utf8", str(root / "bin" / "wb"), "chat", "serve",
                            "--port", str(port)], cwd=root, stdout=log, stderr=log, env=env)

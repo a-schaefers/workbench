@@ -393,7 +393,7 @@ def runner_scope() -> tuple[str, ...]:
 
 def detach(argv: list[str], awake: str = "", env: dict | None = None, **kw) -> subprocess.Popen:
     """Start what outlives this command: a runner, the bench driver, wb optimize, the chat `wb
-    chat on` starts. Its own session, stdin from /dev/null, and its own scope where logind kills
+    server on` starts. Its own session, stdin from /dev/null, and its own scope where logind kills
     a session's processes at logout (runner_scope): the runners alone had one, so the others
     still died there (#531). With ``awake`` (why, for the inhibitor's list), the machine is kept
     from idle-sleeping while it runs (keep_awake). ``env``: its whole environment, else this
@@ -10234,6 +10234,11 @@ def cmd_chat(a):
             die("wb server restart: no arguments")
         if store.caller_kind() == "agent":  # its restart would cut the user's page mid-use
             die("wb server restart: an agent's shell never restarts the user's web app")
+        # a headless conversation or a scheduled run, as Settings' web-restart refuses there: another
+        # agent's dispatched request restarted the user's web app, cutting off its own conversation
+        # (the review, 2026-12-04)
+        if refused := user_decides("the web app restarts", "wb server restart"):
+            die(refused)
         delay = getattr(a, "delay", None)
         if delay is None and store.web_child():
             # Settings' Restart the web app (2026-12-04, the owner): run here, the server this child
@@ -10243,12 +10248,15 @@ def cmd_chat(a):
             # refuse (a server run by hand, the switch off) is said here, as nothing hears it there
             if why := chat.restart_refused():
                 die(f"wb server restart: {why}")
+            # never WB_ACTOR: the server it starts when wb runs its own would keep `web` for good, and
+            # every child it starts unlabelled would read as Settings' (the review, 2026-12-04)
             detach([sys.executable, str(PKG_ROOT / "bin/wb"), "server", "restart", "--delay", str(RESTART_DELAY)],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   env={k: v for k, v in os.environ.items() if k != "WB_ACTOR"})
             print(RESTART_SOON)
             return
         if delay:
-            time.sleep(min(max(delay, 0.0), 60.0))
+            time.sleep(delay)
         ok, said = chat.restart()
         if not ok:
             die(f"wb server restart: {said}")
@@ -13003,6 +13011,18 @@ def _setting_write(raw: list[str]) -> _SettingWrite | None:
     return _SettingWrite(settings, *hit) if hit else None
 
 
+def _restart_delay(v: str) -> float:
+    """wb server restart's --delay: seconds, 0 to 60. `nan` reached time.sleep and crashed with a
+    traceback (the review, 2026-12-04)."""
+    try:
+        s = float(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{v!r} is not a number of seconds") from None
+    if not math.isfinite(s) or not 0 <= s <= 60:
+        raise argparse.ArgumentTypeError(f"{v}: seconds from 0 to 60")
+    return s
+
+
 def _candidates(v: str) -> int:
     """--n for wb image and wb audio: 0 or below exited 0 having made nothing, a GPU engine's
     lease taken all the same (#592)."""
@@ -13020,7 +13040,8 @@ def _candidates(v: str) -> int:
 # should change to wb server"). The rule: a verb that starts, stops, links or configures the server
 # (a switch Settings' Web app rows show, a token) is the server's; one that moves a message, a receipt,
 # a card or a conversation's registration is chat's. `mirror` is both: its switch (on|off) the
-# server's, the hosts' post of a turn's answer (--text) chat's, and either parser takes either.
+# server's, the hosts' post of a turn's answer (--text) chat's: `wb chat` takes both forms, `wb server`
+# only on|off (its parser has no --text, --after or --turn: nothing posts a turn's answer through it).
 CHAT_VERBS = ("reply", "listen", "log", "ack", "claim", "pending", "notice", "ended", "listener", "away", "back",
               "thread", "ask", "owed", "mirror")
 SERVER_VERBS = ("serve", "on", "off", "restart", "url", "token", "boot", "live", "carry-on", "theme", "lang",
@@ -13956,7 +13977,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--thread", help="token lend|unlend: the conversation (wb chat thread list)")
     # Settings' Restart the web app (2026-12-04): the web's own child detaches the restart, which
     # waits this long so the click's answer reaches the page before the server goes
-    s.add_argument("--delay", type=float, help=argparse.SUPPRESS)
+    s.add_argument("--delay", type=_restart_delay, help=argparse.SUPPRESS)
     # every other attribute cmd_chat reads, as `wb chat` leaves it
     s.set_defaults(f=cmd_server, **{k: v for k, v in chat_defaults.items()
                                     if k not in {x.dest for x in s._actions}})

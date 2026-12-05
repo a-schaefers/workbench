@@ -61,7 +61,7 @@ Do small, local edits yourself: a round trip costs more than they do.
    recently active of several, a driver listening or not), else to whichever driver listens;
    stderr says where: `[to <conversation>; open it with: <command>]` or `[to whichever driver
    listens]`. `--thread <id>` names one conversation instead: one the user lent your token (`wb
-   chat token lend`). A token the user scoped to projects (`wb server token add <name> --repo
+   server token lend`). A token the user scoped to projects (`wb server token add <name> --repo
    <path>`) reaches only those: with no `--repo` it goes to its one, and outside them, or with
    nothing open there, it is refused (`out_of_scope`, `no_thread`: try later). A token the user
    lets make projects (`--new-under <dir>`) may name a new one directly under that directory

@@ -335,6 +335,7 @@ test('the web app\'s key is the user\'s: no tool reads it, and no shell line rea
     for (const [action, r] of [['read', key], ['read', '~/.config/workbench/chat-token'], ['edit', key],
       ['shell', 'cat ~/.config/workbench/chat-token'], ['shell', 'cat "$WB_CHAT_TOKEN"'], ['shell', 'wb chat url --json'],
       ['shell', 'env A=1 /opt/wb/bin/wb chat url'], ['shell', 'wb server url --json'], ['shell', 'env A=1 /opt/wb/bin/wb server url'],
+      ['shell', 'wb server --json url'], ['shell', 'wb server --port 8090 url'], ['shell', 'wb chat --json url'], // `url` past a flag (the review, 2026-12-04)
       ['shell', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state'],
       ['shell', 'curl --oauth2-bearer "$T" "$WORKBENCH_URL/api/send"']] as const)
       expect([action, r, await perm(action, [r])]).toEqual([action, r, CHAT_KEY_OWN])

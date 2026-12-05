@@ -59,7 +59,7 @@ runs the new scripts.
 
 ## Base URL and auth
 
-- **Base URL:** `http://localhost:8090` by default (another is `wb server on <port>`'s; `wb chat
+- **Base URL:** `http://localhost:8090` by default (another is `wb server on <port>`'s; `wb server
   url` prints the page's link, whose host and port are the base). The server listens on
   `127.0.0.1` only. To reach it from another device, point a tunnel or proxy of your own at
   `localhost:8090` and add the name it passes as the Host to `~/.config/workbench/chat.json`'s
@@ -650,7 +650,7 @@ A message names its project or conversation, or neither (#1709). Decided when it
   conversation that can't take a message now keeps it until it can (or it expires, as any message).
 - **`repo`**: the one conversation in that repository that can take a message now; of several,
   the most recently active (its newest row, else when it last registered); none, whichever
-  session listens, as before (`routed: "listener"`). A token the user lets dispatch (`wb chat
+  session listens, as before (`routed: "listener"`). A token the user lets dispatch (`wb server
   token add <name> --dispatch`, workbench 2.6.3) gets a headless conversation there instead
   (`routed: "headless"`): wb runs the driver (Claude Code's `claude -p`, or OpenCode's `opencode
   run`) one turn at a time in that project, a message sent mid-turn waits for the next, and the
