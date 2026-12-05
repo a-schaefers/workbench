@@ -2548,7 +2548,9 @@ async function run(engine: string, device?: string) {
     try {
       while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
       await page.setInputFiles('#pick', { name: 'bytes-lost.txt', mimeType: 'text/plain', buffer: Buffer.from('lost') })
-      await until(async () => (await page.locator('#tray .att.retry', { hasText: 'bytes-lost.txt' }).count()) === 1)
+      // in the tray, never uploaded (the route): 'up' or 'retry', as WebKit's aborted XHR may never
+      // report an error before its stall timer
+      await until(async () => (await page.locator('#tray .att:not(.done):not(.refused)', { hasText: 'bytes-lost.txt' }).count()) === 1)
       id = await page.evaluate(async () => {  // its bytes since gone from this device
         const d = JSON.parse(localStorage.getItem('wb-chat-files') || '[]').find((x: { name: string }) => x.name === 'bytes-lost.txt')
         await new Promise<void>((ok, bad) => {
