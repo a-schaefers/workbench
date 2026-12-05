@@ -3125,6 +3125,11 @@ async function noticeDone($: any, d: TermDialog) {
 // ``denied``: how its call ended, when it did (undefined: the turn ended under it). One the page
 // answered (#1712) was the web's if the call went as the page said, and then never brings the
 // user back; a call that went the other way was the terminal's answer, given first.
+// A web Stop of the running turn under way (mem.stop is set before the abort, cleared only at
+// turn.complete): a dialog its abort closes settles then, in the tool call's end or the form's
+// result, before the stopped end runs, and settled as an answer it wrote the away user back
+// (wb chat interrupt's tenth review, 2026-12-05)
+const stopping = (): boolean => !!mem.stop && mem.stop.turn === mem.turnId
 async function termDialogDone($: any, d: TermDialog, denied?: boolean, stopped = false) {
   d.done = true
   mem.termDialogs = mem.termDialogs.filter(x => x !== d)
@@ -4497,7 +4502,8 @@ export const register: Register = (on, options) => {
       if (kept.tasks.length) await noteCall($, kept.tasks, kept.row, at, name, denied ? 'denied' : 'over').catch(() => {})
       const agent = e.agentId ?? ''
       const d = mem.termDialogs.find(d => d.tool === e.tool && d.agent === agent && sameCall(d.input, e as Row))
-      if (d) await termDialogDone($, d, denied)
+      const stop = stopping() // a web Stop cancelled it: nobody answered, nor came back (stopping)
+      if (d) await termDialogDone($, d, stop ? undefined : denied, stop)
     }
   })
 
@@ -4529,7 +4535,7 @@ export const register: Register = (on, options) => {
   })
   on('classic.ElicitationResult', async ($, e, next) => {
     const d = mem.termDialogs.find(d => d.kind === 'elicitation' && d.tool === `mcp:${e.mcp_server_name}`)
-    if (d) await termDialogDone($, d)
+    if (d) await termDialogDone($, d, undefined, stopping()) // a web Stop's abort closed it: nobody came back
     return next(e)
   })
 

@@ -1421,6 +1421,9 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         said = said + (STOP_HANDED if handed else STOP_NEXT if later else "")
         later_ids = [m["id"] for m in later]
         ids = [i for i in ids if i not in later_ids]  # journaled, never taken (#1802): still the next turn's
+        # its own end raced this one, judged before _end_owed's own row: that row made the stopped
+        # batch read as answered, and it never was (the interrupt's tenth review)
+        raced = any(float(r.get("ts") or 0) >= began for r in turns(tid))
         if starting:
             # what the starting pane's mod took (a `now` receipt) before kill ended it: no turn row
             # lists it (the live branch's turn.json has no ids) and no host.json lets recover cut
@@ -1429,7 +1432,7 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         for m in batch:  # after _end_owed, which ends what a `now` receipt since the start took
             chat.ack(m["id"], t.get("session") or "wb", "now", tid)
         ids += [m["id"] for m in batch]
-        if not any(float(r.get("ts") or 0) >= began for r in turns(tid)):  # its own end raced this one: said
+        if not (raced if batch else any(float(r.get("ts") or 0) >= began for r in turns(tid))):
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})
             msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]

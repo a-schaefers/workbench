@@ -8525,6 +8525,8 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
   on('classic.Elicitation', () => ({}))                               // an MCP server's form: a dialog at the terminal
+  on('classic.ElicitationResult', () => ({}))
+  on('classic.PermissionRequest', () => ({}))                         // no settings hook decides: the dialog
   const aborted: string[] = []
   on('turn.abort', (_: any, e: any) => {
     aborted.push(e.turnId)
@@ -8750,6 +8752,32 @@ test('wb chat interrupt: a Stop pressed before the running turn began is answere
   await aborts('t2')
   await clock.advance(3000)
   expect(answers().slice(1).map(a => a.slice(2, 4))).toEqual([['i2', 'stopped'], ['i3', 'stopped']])
+})
+
+test('wb chat interrupt: a permission prompt or a form the web Stop closes settles without bringing the away user back', async ($, on) => {
+  // the tenth review, 2026-12-05: the abort ends the tool call (and the form) before the stopped
+  // end runs, and settling the dialog there as the terminal's answer wrote away.json back to 0
+  const { clock, files, request, aborts } = await interruptSession($, on, 'hold')
+  const away = () => { files['/wb/chat/away.json'] = JSON.stringify({ at: clock.now() / 1000, by: 'page' }) }
+  const at = () => JSON.parse(files['/wb/chat/away.json']).at
+  away()
+  await $.turn.start({ text: '', turnId: 't1' })
+  await $.classic.Elicitation({ mcp_server_name: 'tracker', message: 'Sign in to the tracker' } as any)
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'make deploy' } } as any)
+  await request('i1', { thread: T1 })                                 // the stop under way
+  await $.classic.ElicitationResult({ mcp_server_name: 'tracker', action: 'cancel' } as any)
+  expect(at()).toBeGreaterThan(0)
+  await $.tool.call({ tool: 'Bash', command: 'make deploy' } as any)  // the abort cancels the call
+  expect(at()).toBeGreaterThan(0)
+  await aborts('t1')
+  await clock.advance(3000)
+  expect(at()).toBeGreaterThan(0)
+  await $.turn.start({ text: '', turnId: 't2' })                      // no Stop: the terminal's answer brings them back
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'make test' } } as any)
+  await $.tool.call({ tool: 'Bash', command: 'make test' } as any)
+  expect(at()).toBe(0)
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
 })
 
 test('wb chat interrupt: a module reloaded mid-turn takes the turn\'s id from its next main-loop step', async ($, on) => {

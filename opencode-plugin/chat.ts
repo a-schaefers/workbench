@@ -255,7 +255,8 @@ export class ChatLane {
   readonly expired = new Set<string>()
   readonly retry = new Map<string, number>()
   // inbox id → message, and wb's claim on it (its session, thread, when last renewed: CLAIM_RENEW_MS)
-  readonly inflight = new Map<string, { id: string; agent: string; via?: string; into: boolean; sid: string; thread: string; claimed: number }>()
+  // (``text``: the prompt it went in as, sent again under its inbox id to wake a stopped session)
+  readonly inflight = new Map<string, { id: string; agent: string; via?: string; into: boolean; sid: string; thread: string; claimed: number; text: string }>()
   readonly owed = new Map<string, Owed>()  // delivered messages no reply has answered yet
   // by session: the listener may move to another session (the user typed there) while a message
   // given to the first is still owed its answer, which only that session's turn gives
@@ -290,6 +291,9 @@ export class ChatLane {
   // and its newest execution end (any kind, its event's `created`), set before ended() awaits
   // anything: the next execution's started event may wait in the feed behind that slow turn end
   readonly endedAt = new Map<string, number>()
+  // each session's receipts (`wb chat ack`) still running: a stopped turn's end waits for those
+  // begun before it, so wb holds the receipt before the Interrupted reply (review round 10)
+  readonly acks = new Map<string, Set<Promise<unknown>>>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -587,9 +591,10 @@ export class ChatLane {
     if (!inbox) return // no id of wb's shape (chat.send's): never one to hand over
     this.sent.add(id)
     // an agent's into a turn it didn't open is `into`: that turn's plain reply isn't its answer (#1175)
-    this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && sid === this.listening && this.busy, sid, thread, claimed: now })
+    const text = chatPrompt(m, late)
+    this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && sid === this.listening && this.busy, sid, thread, claimed: now, text })
     try {
-      await this.sessions!.prompt({ sessionID: sid, id: inbox, text: chatPrompt(m, late),
+      await this.sessions!.prompt({ sessionID: sid, id: inbox, text,
         metadata: { source: SOURCE, chat: id }, delivery: 'steer' })
     } catch (err) {
       this.inflight.delete(inbox)
@@ -735,10 +740,19 @@ export class ChatLane {
     const f = this.inflight.get(inbox)
     if (!f) return
     this.inflight.delete(inbox)
-    await this.deps.run(['chat', 'ack', f.id, '--by', sid, '--how', f.into ? 'into' : 'now',
-      ...(f.agent || f.via ? [] : ['--away'])], { session: sid })  // a delegate's never makes the user away (#1724)
+    // owed and the turn's before the receipt's await: a stopped turn's end arriving on another feed
+    // meanwhile left it out of `--to`, owed after the Interrupted reply (review round 10, 2026-12-05)
     this.owed.set(f.id, { session: sid, sender: f.agent || 'user', answer: '' })
     this.turn(sid).ids.push(f.id)
+    const ack = this.deps.run(['chat', 'ack', f.id, '--by', sid, '--how', f.into ? 'into' : 'now',
+      ...(f.agent || f.via ? [] : ['--away'])], { session: sid })  // a delegate's never makes the user away (#1724)
+    const running = this.acks.get(sid) ?? new Set<Promise<unknown>>()
+    this.acks.set(sid, running)
+    running.add(ack)
+    try { await ack } finally {
+      running.delete(ack)
+      if (!running.size && this.acks.get(sid) === running) this.acks.delete(sid)
+    }
   }
 
   // The user cancelled it in OpenCode (only Session.cancelInbox publishes this: the TUI's or the
@@ -809,6 +823,7 @@ export class ChatLane {
     const t = this.turns.get(sid)
     this.turns.delete(sid)
     const debts = new Set([...this.owed].filter(([, o]) => o.session === sid).map(([id]) => id))
+    const acks = [...this.acks.get(sid) ?? []] // the receipts begun before this end, never one after
     const queue = this.stopQueue(sid)
     // a stop is tied to the execution it stopped by time, for OpenCode's events name no execution
     // and session.interrupt returns only whether it stopped one: an interrupted end published
@@ -821,12 +836,29 @@ export class ChatLane {
     if (stop) {
       const dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
       for (const id of dropped) { this.owed.delete(id); debts.delete(id) }
+      await Promise.all(acks.map(a => a.catch(() => undefined)))
       await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
+      await this.wakeParked(sid)
     }
     if (t) await this.answered(sid, t, done, debts)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)
+  }
+
+  // A stopped session's web messages still parked in OpenCode's inbox (the stop's `resume: false`
+  // left them there) start their own turn: one went in again under its inbox id, which OpenCode
+  // takes as the first admission and wakes the session for (core session.ts `prompt`: reconcile,
+  // then `execution.wake`), and the wake promotes every parked steer. The plugin's session domain
+  // has no resume or inbox cancel; left parked, a message never ran, its claim renewed forever and
+  // its sender's wait never ended (review round 10, 2026-12-05). Its receipt is `now`: its own turn.
+  async wakeParked(sid: string) {
+    const parked = [...this.inflight].find(([, f]) => f.sid === sid)
+    if (!parked || !this.sessions) return
+    const [inbox, f] = parked
+    for (const g of this.inflight.values()) if (g.sid === sid) g.into = false
+    await this.sessions.prompt({ sessionID: sid, id: inbox, text: f.text, metadata: { source: SOURCE, chat: f.id }, delivery: 'steer' })
+      .catch(() => undefined) // delivered meanwhile, or gone: nothing parked to wake
   }
 
   // ``only``: the debts the turn's end found (ended's), never one delivered since

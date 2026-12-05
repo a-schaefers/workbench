@@ -255,6 +255,20 @@ class Interrupt(Served):
         code, got = self.post({"repo": self.app}, chat.agent_add("scoped", repos=[self.lib]))
         self.assertEqual((code, got["code"]), (403, "out_of_scope"))
 
+    def test_a_stop_as_the_tmux_host_boots_answers_what_its_pane_took_and_what_still_waited(self):
+        # its tenth review: the row for what the pane took made the waiting batch read as answered
+        tid = self.live("s-app", self.app)
+        store.write_json(headless.thread_dir(tid) / "turn.json",
+                         {"pid": self.proc(), "host": "tmux", "ts": store.now() - 1})
+        took = self.taken(tid)
+        waits = chat.send("and the docs", "zed", thread=tid, role="agent")["id"]
+        with mock.patch.object(headless, "STOP_GRACE", 0.2), \
+                mock.patch.object(headless, "_end_starting", return_value=False), \
+                mock.patch.object(headless, "_hand_off"):
+            self.assertTrue(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now()))
+        self.assertEqual(sorted(i for r in self.said(tid) for i in r["re"]), sorted([took, waits]))
+        self.assertTrue(chat.wait_state(waits, "zed")["done"])
+
     def test_an_agent_never_stops_another_tokens_conversation_wb_runs_live_in_tmux(self):
         # its eighth review: hosted by the Claude Code wb started in tmux, it counted as a terminal's
         tid = self.live("s-app", self.app)

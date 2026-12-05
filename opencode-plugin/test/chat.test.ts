@@ -1296,3 +1296,69 @@ test('a Stop pressed as the turn ended on its own never stops the next turn whos
   await flush()
   expect(host.calls).toEqual([{ sessionID: 'ses_root', resume: false }])
 })
+
+test('a web message parked in OpenCode at a Stop starts its own turn at the stopped turn\'s end: sent again under its inbox id, after the stop\'s answer (review round 10)', async () => {
+  // `resume: false` left it parked: it never ran, its claim was renewed forever, its sender's wait never ended (2026-12-05)
+  const a = '1800000000000-abc123', p = '1800000000005-abc128'
+  const w = await busyTurn(a)
+  hostStop(w)
+  stopReqs(w, rq(w, 'ttttttttttttttt1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  w.files['open.json'] = waiting({ id: p, ts: 1_800_000_005, from: 'hermes', role: 'agent', text: 'one more thing' })
+  await w.lane.poll()                                                    // an agent's, handed over into the running turn, parked behind it
+  expect(w.prompts.length).toBe(2)
+  const parked = w.prompts[1]
+  const order: string[] = []
+  const prompt = w.lane.sessions!.prompt
+  w.lane.sessions!.prompt = async input => { order.push(`prompt ${String(input.id)}`); return prompt(input) }
+  const deps = w.lane.deps as { run: Run }, run = deps.run
+  deps.run = async (args, opts) => { if (args[1] === 'interrupt') order.push('answer'); return run(args, opts) }
+  await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  expect(order).toEqual(['answer', `prompt ${inboxId(p)}`])
+  expect(w.prompts.at(-1)).toEqual(parked)                               // the same admission: OpenCode wakes for it
+  // delivered at its own turn: a receipt of its own turn, never `into` the stopped one
+  await ev(w, 'sp', 'execution.started')
+  await ev(w, 'dp', 'inbox.delivered', 'ses_root', { inboxID: inboxId(p) })
+  expect(w.lane.inflight.size).toBe(0)
+  expect(w.said().includes(`chat ack ${p} --by ses_root --how now`)).toBe(true)
+  // a turn the user ends with Escape, no stop of ours, wakes nothing
+  w.files['open.json'] = waiting(message('1800000000006-abc129', 'later', { ts: 1_800_000_006 }))
+  await w.lane.poll()
+  const n = w.prompts.length
+  await ev(w, 'x2', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  expect(w.prompts.length).toBe(n)
+})
+
+test('a message steered into the stopped turn whose receipt still runs on another feed is among the ids wb is told, after its receipt; a receipt begun after the end is not waited for (review round 10)', async () => {
+  // its owed entry came only after the receipt's await: the interrupted end left it out of `--to`, owed after the Interrupted reply (2026-12-05)
+  const a = '1800000000000-abc123', b = '1800000000007-abc12a', c = '1800000000008-abc12b'
+  const w = await busyTurn(a)
+  hostStop(w)
+  stopReqs(w, rq(w, 'uuuuuuuuuuuuuuu1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  w.files['open.json'] = waiting(message(b, 'b', { ts: 1_800_000_007 }), message(c, 'c', { ts: 1_800_000_008 }))
+  await w.lane.poll()
+  const deps = w.lane.deps as { run: Run }, run = deps.run
+  const held = new Map<string, () => void>(), order: string[] = []
+  deps.run = async (args, opts) => {
+    if (args[1] === 'ack') await new Promise<void>(go => held.set(String(args[2]), go))
+    if (args[1] === 'ack') order.push(`ack ${args[2]}`)
+    if (args[1] === 'interrupt') order.push(`answer ${args.filter(x => x.startsWith('18')).join(' ')}`)
+    return run(args, opts)
+  }
+  const receipt = ev(w, 'db', 'inbox.delivered', 'ses_root', { inboxID: inboxId(b) }) // its receipt held on one feed
+  let over = false
+  const ending = ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' }).then(() => { over = true })
+  void ev(w, 'dc', 'inbox.delivered', 'ses_root', { inboxID: inboxId(c) })  // begun after the end: its own turn's
+  await flush()
+  expect(order).toEqual([])                                              // the answer waits for b's receipt
+  held.get(b)!()
+  await receipt
+  await ending
+  expect(over).toBe(true)                                                // never waits for c's
+  expect(order).toEqual([`ack ${b}`, `answer ${a} ${b}`])
+  expect([...w.lane.owed.keys()]).toEqual([c])
+  held.get(c)!()
+})
