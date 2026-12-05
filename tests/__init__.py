@@ -12,13 +12,13 @@ left), which raises Hung again, named so.
 
 With it, SUITE_DEADLINE=S stops the whole process past S seconds, every thread's stack first
 (faulthandler.dump_traceback_later): a hang no test's alarm sees (an import, a tearDownModule,
-interpreter exit joining a thread) where no scripts/suite.sh holds the deadline: the macOS
-nightly's `python3 -m unittest`. suite.sh keeps the deadline to itself (its children run without
+interpreter exit joining a thread) where no scripts/suite.sh holds the deadline: the macOS and
+WSL nightlies' `python3 -m unittest` of the platform tests. suite.sh keeps the deadline to itself (its children run without
 it): it dumps every process's stack and the process tree at S, then prints every log.
 
 WB_TEST_SHARD=K/N: discovery (`python3 -m unittest`, no names) runs only the K-th of N shards,
 every N-th test of the discovered order, so a suite splits across a matrix (check.yml's six, the
-macOS nightly's five), as does naming the package (`python3 -m unittest tests`). Tests, not
+Linux nightly's three), as does naming the package (`python3 -m unittest tests`). Tests, not
 classes: dealt whole by size, one class of slow end-to-end tests (Lifecycle, 147) weighed on one
 shard; dealt one by one, each shard gets a slice of every class (no test has class or module
 fixtures). Naming test modules, classes or tests on the command line runs exactly those."""
@@ -37,7 +37,7 @@ import unittest
 
 HANG_SECS = int(os.environ.get("WB_TEST_HANG_SECS") or 0)
 # The whole process's backstop (the docstring): a hang past every test's alarm was named only by
-# suite.sh's deadline, and the macOS nightly runs unittest without it (2026-12-04)
+# suite.sh's deadline, and the macOS and WSL nightlies run unittest without it (2026-12-04)
 _deadline = os.environ.get("SUITE_DEADLINE") or ""
 if HANG_SECS and _deadline.isdigit() and int(_deadline) > 0:
     faulthandler.dump_traceback_later(int(_deadline), exit=True)
