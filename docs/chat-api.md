@@ -743,7 +743,8 @@ terminal shows the conversation.
 
 `404 no_thread` when there is no such conversation, no live one in that project, or nothing
 listens. A Workbench from before this route answers `404 not_found`, the code for any path it
-doesn't serve.
+doesn't serve, to the user's or a delegate's token, and `403 agent_forbidden` to an agent's (the
+route is outside its allow-list there): read either as no interrupt.
 
 ### `GET /api/driver`
 The model and reasoning effort a conversation's next turn runs on, and the choices (2026-12-05).
@@ -1201,5 +1202,5 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   /api/tokens` and *A2A* (#1724); the page's session in place of a kept token, and `GET
   /api/install` (#1707); `GET /api/thread/state` and a send's `attach`, `say` and `thread_state`
   (#1748); `POST /api/interrupt` and `wb chat interrupt` (2026-12-05: stop a conversation's running
-  turn; an older Workbench answers `404 not_found`); `GET` and `POST /api/driver`, the stream's
-  `event: driver` and `effort` on a `driver` (2026-12-05).
+  turn; an older Workbench answers `404 not_found`, or an agent's token `403 agent_forbidden`); `GET`
+  and `POST /api/driver`, the stream's `event: driver` and `effort` on a `driver` (2026-12-05).

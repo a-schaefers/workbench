@@ -1498,7 +1498,11 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         ids = [i for i in ids if i not in later_ids]  # journaled, never taken (#1802): still the next turn's
         # its own end raced this one, judged before _end_owed's own row: that row made the stopped
         # batch read as answered, and it never was (the interrupt's tenth review)
-        raced = any(float(r.get("ts") or 0) >= began for r in turns(tid))
+        # only a row naming the batch: a tmux boot's turn.json keeps the driver's spawn `ts`, and a
+        # carry-on turn that driver ran before read as this one's own end, the batch acked and never
+        # answered (the interrupt's fourteenth review, 2026-12-05)
+        took = {m["id"] for m in batch}
+        raced = any(took & set(r.get("ids") or []) for r in turns(tid))
         if starting:
             # what the starting pane's mod took (a `now` receipt) before kill ended it: no turn row
             # lists it (the live branch's turn.json has no ids) and no host.json lets recover cut

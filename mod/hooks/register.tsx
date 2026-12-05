@@ -3575,6 +3575,10 @@ async function listen($: any, now: number) {
     } else if (mem.busy) {
       const r = await $.session.send({ to: { sessionId: await $.session.id() }, text: `${text}\n\n${agentOf(m) ? AGENT_NOTE : WEB_NOTE}` })
         .catch(() => ({ isDelivered: false }))
+      // when it went in, not the poll's start: a step that began meanwhile never had it, and read
+      // by the poll's time it was named for "Interrupted" (wb chat interrupt's fourteenth review,
+      // 2026-12-05); a reply settles it from then on, which is as true
+      const into = await $.clock.now()
       // an agent's is `into`, not `now`: it didn't open this turn, so the turn's plain `wb chat
       // reply` isn't its answer. A wake turn's report to the away user went to the agent alone,
       // pushed to no phone (#1175, 2026-11-24); AGENT_NOTE says to answer it with `--to <id>`.
@@ -3584,7 +3588,7 @@ async function listen($: any, now: number) {
       // the away user went to the agent alone, pushed to no phone (#1212, 2026-11-24).
       if (r.isDelivered) await runWb($, ['chat', 'ack', id, '--by', st.key, '--how', agentOf(m) ? 'into' : 'now', ...threadArgs()])
       else void sendWeb($, id, text, 'queued', st.key, agentOf(m) ? 'into' : 'now')
-      mem.chatOwed.set(id, { at: now, grace: r.isDelivered ? 0 : 1, answer: '', agent: agentOf(m) }) // queued: maybe the next turn's
+      mem.chatOwed.set(id, { at: into, grace: r.isDelivered ? 0 : 1, answer: '', agent: agentOf(m) }) // queued: maybe the next turn's
     } else {
       // behind a prompt submitted this poll (a wake, a queued turn, another web message) whose
       // turn hasn't started yet, it enters only the turn after: that turn's end, Claude not yet
@@ -3785,8 +3789,8 @@ async function stopForInterrupt($: any, id: string, ts: number) {
 // before the turn-end record, for an agent's wait ends on that record: first, it ended with no
 // reply (wb chat interrupt's review, 2026-12-05). Every rid's answer carries the dropped ids, wb
 // replying once: on the first alone, a refused or late first answer lost them (the second review).
-async function turnEndStopped($: any, stop: Stop, owedIds: string[]) {
-  const dropped = await owedStopped($, owedIds)
+async function turnEndStopped($: any, stop: Stop, owedIds: string[], unseen: ReadonlySet<string>) {
+  const dropped = await owedStopped($, owedIds, unseen)
   for (const rid of stop.rids) await answerInterrupt($, rid, 'stopped', dropped)
 }
 // A turn this mod stopped for a request (2026-12-05) posts no partial answer as the owed reply: wb
@@ -3801,17 +3805,23 @@ async function turnEndStopped($: any, stop: Stop, owedIds: string[]) {
 // ended (`owedIds`, owedAtTurnEnd's): one given during the tail's read, for the next turn, was
 // answered "Interrupted" and that turn's real answer never posted (the sixth review).
 // A message given after the turn's last step began never reached the model either (a step's
-// request carries what came before it): it stays owed, the turn Claude Code runs for it answers
-// it (the thirteenth review). With no step heard, the turn's own prompt is all it had.
-async function owedStopped($: any, owedIds: string[]): Promise<string[]> {
+// request carries what came before it): `unseen` (unseenAtStop), handed to the next turn whole,
+// the turn Claude Code runs for it answers it (the thirteenth review). No reply settles it here:
+// none was to it; and dated from the stop's end, no reply the stopped turn wrote settles it at the
+// next turn's end either (a `wb chat reply --to user` written after it went in did, and its answer
+// was never posted: the fourteenth review, 2026-12-05).
+async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string>): Promise<string[]> {
   const dropped: string[] = []
+  const endAt = unseen.size ? await $.clock.now() : 0
   const replied = owedIds.length ? await claudeReplies($) : []
   for (const id of owedIds) {
     const o = mem.chatOwed.get(id)
     if (!o) continue
-    if (settledBy(replied, id, o)) mem.chatOwed.delete(id)
+    if (unseen.has(id)) { // the next turn's, as unseenAtStop made it
+      o.grace = Math.max(0, o.grace - 1)
+      o.at = Math.max(o.at, endAt)
+    } else if (settledBy(replied, id, o)) mem.chatOwed.delete(id)
     else if (o.grace > 0) o.grace--
-    else if (mem.stepAt && o.at > mem.stepAt) continue // never seen: still owed
     else if (!o.answer) {
       mem.chatOwed.delete(id)
       dropped.push(id)
@@ -3893,6 +3903,25 @@ async function reportRan($: any) {
     ...(ran.set_ts !== undefined ? ['--set-ts', String(ran.set_ts)] : []), '--thread', mem.thread,
     '--session', mem.threadKey.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
   if (!r.ok && RAN_UNKNOWN.test(r.out)) mem.ranOff = true
+}
+
+// The stopped turn's debts its model never read (given after its last step began, no answer
+// held), decided with no await at its end and handed to the next turn: grace 1 for the debt and
+// the turn-end record alike, so owedStopped and chatTurnEnd step past them and the next turn
+// answers and ends them. chatTurnEnd ended them at once, before owedStopped kept them owed: wb
+// counted the message's turn done and an agent's wait ended with no reply (wb chat interrupt's
+// fourteenth review, 2026-12-05). With no step heard, the turn's own prompt is all it had: none.
+function unseenAtStop(owedIds: string[]): Set<string> {
+  const unseen = new Set<string>()
+  if (!mem.stepAt) return unseen
+  for (const id of owedIds) {
+    const o = mem.chatOwed.get(id)
+    if (!o || o.grace > 0 || o.answer || !(o.at > mem.stepAt)) continue
+    o.grace = 1
+    mem.chatTurn.set(id, 1)
+    unseen.add(id)
+  }
+  return unseen
 }
 
 // The turn-end record (#1042): `wb chat ended <ids>` once a main-loop turn ends, the ids the web
@@ -4909,7 +4938,8 @@ export const register: Register = (on, options) => {
       // agent's wait could end on the record before the answer was in the thread (#1352). The
       // record takes its start size at once, before a next turn's start replaces it, and the end
       // waits on the post alone, as it did, not on the record's stat
-      const owed = stopped ? turnEndStopped($, stop!, owedIds).catch(() => {}) : owedAtTurnEnd($, String(e.answer ?? ''), owedIds).catch(() => {})
+      const unseen = stopped ? unseenAtStop(owedIds) : new Set<string>() // before the record below takes its ids
+      const owed = stopped ? turnEndStopped($, stop!, owedIds, unseen).catch(() => {}) : owedAtTurnEnd($, String(e.answer ?? ''), owedIds).catch(() => {})
       if (stop && !stopped) void owed.then(async () => { for (const rid of stop.rids) await answerInterrupt($, rid, 'idle') })
       void chatTurnEnd($, owed, e)
       await owed

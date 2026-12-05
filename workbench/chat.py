@@ -4489,8 +4489,13 @@ def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict
     # window): no host runs it, so none would act (its third review)
     if t is not None and (dispatched(t) or headless.running(tid)):
         # "answered": it had answered as the Stop came, nothing cut (the thirteenth review)
-        return {"stopped": headless.kill(tid, why="interrupted", said=INTERRUPTED, before=store.now()) is True,
-                "answered": True, "thread": tid}
+        got = headless.kill(tid, why="interrupted", said=INTERRUPTED, before=store.now())
+        fresh = next((x for x in threads() if x.get("thread") == tid), None) if got is False else None
+        # nothing of wb's ran: its tmux host may have just registered, the pane's turn its host's
+        # now, asked below (the fourteenth review: "nothing was stopped" while that turn ran on)
+        if not (fresh and fresh.get("live") and not dispatched(fresh) and not headless.running(tid)):
+            return {"stopped": got is True, "answered": True, "thread": tid}
+        t = fresh
     rid = secrets.token_hex(8)
     # the process that hosts it: an older one that once registered the thread, or stood it by,
     # never acts (its second review: a resumed conversation's first process stopped its own turn)
