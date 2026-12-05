@@ -2072,6 +2072,9 @@ const mem = {
   // waits for the next turn; `reverted`: a step of it got no response on the set model, the rest of
   // the turn runs on the session's own (the driver's second review, 2026-12-05)
   turnSet: { turn: '', s: null as DriverSetting | null, reverted: false },
+  // the setting last read when that turn began (turn.start, before its awaits): the one in force,
+  // when a newer row replaced it before the turn's first step (pinDriver)
+  preTurn: { turn: '', s: null as DriverSetting | null },
   listening: false, // this session wrote the listener claim at its last look (listen): the claim carries `driver`
   ranSaid: '', // the roster report last made (`<thread>|<what ran>`): made once a change (reportRan)
   ranOff: false, // wb has no `chat thread --model`: not asked again this load
@@ -3900,9 +3903,15 @@ function driverStep<E extends { turnId: string; model: string; effort?: unknown 
 }
 // The turn's setting, at its first step (or the first this load hears): the row just read, if it
 // was made before the turn began (or before this load, for a turn whose start it never heard).
+// The driver's third review, 2026-12-05: a row written between turn.start and the first step (the
+// prompt.context hooks, this mod's `wb status` among them) replaced the one in force, and wb keeps
+// one row a conversation, so the turn ran on neither: the row read before the turn began is then
+// the turn's, as the page says (a newer one waits for the next turn).
 function pinDriver(turn: string) {
-  const s = mem.driverSet
-  mem.turnSet = { turn, s: s && s.ts * 1000 < (mem.turnStartedAt || mem.startedAt) ? s : null, reverted: false }
+  const start = mem.turnStartedAt || mem.startedAt
+  const before = (s: DriverSetting | null) => s && s.ts * 1000 < start ? s : null
+  const pre = mem.preTurn.turn === turn ? mem.preTurn.s : null
+  mem.turnSet = { turn, s: before(mem.driverSet) ?? before(pre), reverted: false }
 }
 // Why a step on the set model failed before a chunk (the driver's second review, 2026-12-05: an
 // expired login, a credit balance too low or a prompt too long, any request that failed so, was
@@ -4898,6 +4907,7 @@ export const register: Register = (on, options) => {
       mem.busy = true
       mem.turnId = e.turnId // what `wb chat interrupt` aborts (readInterrupt)
       mem.turnStartedAt = Infinity // until the clock answers: a Stop read meanwhile came before it
+      mem.preTurn = { turn: e.turnId, s: mem.driverSet } // in force now: a row written before the first step waits (pinDriver)
       mem.stepAt = 0 // no step of this turn yet: its start once the clock answers
       mem.submitted = false
       chatTurnStart($)

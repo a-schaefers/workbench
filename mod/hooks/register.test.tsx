@@ -9199,6 +9199,36 @@ test('driver: a setting changed or cleared while a turn runs leaves that turn on
   await clock.advance(3000)
 })
 
+test('driver: a setting changed or cleared between a turn\'s start and its first step leaves that turn on the setting in force when it began', async ($, on) => {
+  // the driver's third review, 2026-12-05: the first step read the newer row (wb keeps one a
+  // conversation), found it made after the turn's start and pinned none, so the turn ran on the
+  // session's own model and effort, neither the old setting nor the new
+  const { clock, files, steps, line } = await interruptSession($, on)
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts: clock.now() / 1000 - 5 })
+  await line()                                                        // the poll reads it before the turn
+  await clock.advance(31_000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await clock.advance(500)                                            // the prompt.context hooks
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: clock.now() / 1000 })
+  await driverStep($, 't1', 0)
+  await driverStep($, 't1', 1)
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await clock.advance(500)
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: {}, sessions: {} })  // cleared before t2's first step
+  await driverStep($, 't2', 0)
+  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'low' })      // the next turn: the newer one, still in force at its start
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't3' })
+  await driverStep($, 't3', 0)
+  expect(steps.at(-1)).toEqual(MAIN)                                  // and the clear from the turn after
+  await $.turn.complete(endTurn('t3'))
+  await clock.advance(3000)
+})
+
 test('driver: only an error that says the model is the problem refuses it for the load; one that says another goes up untouched', () => {
   // the driver's second review, 2026-12-05: an expired login or a prompt too long, failing before a
   // chunk, was taken for a refusal of the set model, run again on the session's, and the valid

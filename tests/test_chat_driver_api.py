@@ -261,6 +261,59 @@ class DriverApi(Served):
                                 "--set-ts", repr(ts), "--refused", "opsu").strip(), f"{rep} reported")
         self.assertEqual(chat.driver_view({"thread": rep})["model"], "fixture-r")
 
+    def test_a_refused_setting_reads_with_the_effort_the_host_runs_instead(self):
+        # the driver's third review, 2026-12-05: OpenCode refused {p/gone, max} and switched the
+        # session back to p/m#high, yet GET /api/driver and health said p/m · max; an effort alone
+        # it refused was never read as refused at all (the setting names no model)
+        tid = self.listening(model="fixture-a", effort="medium")
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "opsu", "effort": "max"})
+        ts = chat.driver_setting({"thread": tid})["ts"]
+        self.claim(model="fixture-a", effort="high", set_ts=ts, refused="opsu")
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-a", "effort": "high"})
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude", "model": "fixture-a", "effort": "high"})
+        run_wb("driver", "--thread", tid, "--model", "", "--effort", "max")       # an effort alone (the rule is the host's)
+        ts = chat.driver_setting({"thread": tid})["ts"]
+        self.claim(model="fixture-a", effort="high", set_ts=ts - 1, refused="fixture-a#max")  # an older setting's
+        self.assertEqual(chat.driver_view({"thread": tid})["effort"], "max")
+        self.claim(model="fixture-a", effort="high", set_ts=ts, refused="fixture-a#max")      # this one's
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-a", "effort": "high"})
+
+    def test_a_cleared_setting_reads_as_the_sessions_own_until_its_host_reports_a_turn_on_it(self):
+        # the driver's third review, 2026-12-05: a clear left the report of a step on the cleared
+        # setting standing, so the answer, the note, health and the header named the cleared model
+        # while the next Claude turn ran the session's own
+        tid = self.listening(model="fixture-own", effort="medium")
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "fixture-set"})
+        self.claim(model="fixture-set-1", effort="high", set_ts=chat.driver_setting({"thread": tid})["ts"])
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-set", "effort": "high"})
+        self.assertEqual(run_wb("driver", "--thread", tid, "--model", "").strip(),
+                         f"{tid}: Model: its own default, from the next turn")
+        self.assertEqual(self.said(tid)[-1], "Model: its own default, from the next turn (by you)")
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": None, "effort": None})
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude"})
+        self.claim(model="fixture-own", effort="medium")                         # a turn on its own: it says
+        self.assertEqual(chat.driver_view({"thread": tid})["model"], "fixture-own")
+        run_wb("driver", "--thread", tid, "--effort", "low")                    # efforts alone: no model cleared
+        self.claim(model="fixture-own", effort="low", set_ts=chat.driver_setting({"thread": tid})["ts"])
+        run_wb("driver", "--thread", tid, "--effort", "max")
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-own", "effort": "max"})
+        # the model cleared and an effort kept: its own model at that effort
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "fixture-set"})
+        self.claim(model="fixture-set-1", effort="high", set_ts=chat.driver_setting({"thread": tid})["ts"])
+        run_wb("driver", "--thread", tid, "--model", "", "--effort", "low")
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": None, "effort": "low"})
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude", "effort": "low"})
+        # headless turns: Claude's and OpenCode's off the service go back to their own, a service
+        # session keeps the model switched on it
+        for driver, host, want in (("claude", None, None), ("opencode", None, None),
+                                   ("opencode", "service", "prov/set")):
+            hl = chat.thread_register(driver, f"ses_hl{driver}{host}", self.proc(), cwd=self.app)[0]
+            log = headless.thread_dir(hl) / "turns.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(json.dumps({"outcome": "ran", "model": "prov/set", "effort": "high", "set_ts": 5,
+                                       **({"host": host} if host else {})}) + "\n")
+            self.assertEqual(chat.driver_view({"thread": hl})["model"], want, (driver, host))
+
     def test_an_opencode_beat_keeps_the_refused_model_beside_what_the_session_runs(self):
         # the driver's second review, 2026-12-05: write_beat dropped `refused`, so wb went on
         # reporting the model OpenCode had refused and reverted

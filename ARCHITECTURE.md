@@ -4359,8 +4359,8 @@ The README calls it the orchestrator, the word readers know from agent harnesses
 `driver` stays the name in code, commands and files. Which model has the final say on the OpenCode path (#1316, by the host-shape decision): whatever
 the OpenCode session runs on, picked in OpenCode's own `/models` (variants included) or set by the
 `workbench` agent's `model`. wb doesn't own the choice; it records it and says what it means.
-Under Claude Code the driver is Claude Code (`driver.CLAUDE_CODE`, "Claude Code (fixed)", while its
-conversation has no setting), and nothing here changes that path; its model and effort are set per
+Under Claude Code the driver is Claude Code (`driver.CLAUDE_CODE`; `wb driver` says "Claude Code
+(fixed)" only for a caller whose conversation isn't on the roster), and nothing here changes that path; its model and effort are set per
 conversation from any client (*Setting the driver's model and effort*), and `wb driver` there says
 them (`driver: Claude Code · Model: <m> · effort: <e>`).
 
@@ -10930,9 +10930,16 @@ conversation, and the conversation's host applies it natively from its next turn
   set (the setting's `was`), or it names the set model. Names alone couldn't say: the mod reports the
   API's resolved id for an alias, and the effort stayed null for good after `opus` (its review).
   A set model the host refused reads as what it runs instead: a report (claim, beat row or
-  driver-ran.json) with `refused` equal to the setting's model and `set_ts` its `ts` gives its own
-  `model` (a typo'd model stayed in the header and health while every turn ran on the session's own:
-  the driver's second review, 2026-12-05). Workbench names no model: `models` is the current one, then `driver-history.json`'s
+  driver-ran.json) with `refused` equal to the setting's model (any, for a setting of an effort
+  alone) and `set_ts` its `ts` gives its own `model` and `effort` (a typo'd model stayed in the
+  header and health while every turn ran on the session's own: the driver's second review; the
+  setting's effort stayed after OpenCode reverted the session's variant: its third, 2026-12-05).
+  A cleared setting (`chat._driver_next`): where the host goes back to the session's own (a Claude
+  conversation; a headless OpenCode one off the service, the turn row's `reverts`), a report with a
+  `set_ts` and no setting, or one of no model made after a model call (`was`) and newer than it,
+  reads as its own default (`model` null, `effort` the setting's), and the listener's in
+  /api/health the same (`chat.listening_driver`); a live OpenCode session keeps the model switched
+  on it, so its report stands (the clear's note named the cleared model: its third review). Workbench names no model: `models` is the current one, then `driver-history.json`'s
   for the project (newest first, 20), then the user's `driver-models.json` beside the chat config
   (`{"claude": [...], "opencode": [...]}`; never models.json, the GPU models'), then for OpenCode
   `models.discover()` and hosted.json as it is (never read again in a request), each once with its
@@ -10963,7 +10970,10 @@ conversation, and the conversation's host applies it natively from its next turn
   model and effort (`driverStep`), only once a turn started after the setting's `ts`: the turn's
   setting is pinned at its first step (`pinDriver`, `mem.turnSet`), so one set, changed or cleared
   while a turn runs waits for the next turn, never switching it halfway (each poll's read once
-  sent the rest of the turn to the session's own: the driver's second review). It reports what ran
+  sent the rest of the turn to the session's own: the driver's second review). A row written
+  between `turn.start` and the first step (the prompt hooks) leaves the turn on the one read when
+  it began (`mem.preTurn`): wb keeps one row a conversation, and the first step's read once found
+  only the newer one and pinned none (the driver's third review). It reports what ran
   as its listener claim's `driver: {tool: "claude", model, effort}` (`driverRan`, the API's
   answering model), or the roster's (`reportRan`, `wb chat thread … --refused`); an in-process
   `/resume` of another registered conversation drops it until that one's first answer (`/clear`
@@ -10981,13 +10991,23 @@ conversation, and the conversation's host applies it natively from its next turn
   listener key's `sessions` row while none does: a root another server's TUI took is registered
   again at its next typed prompt, the driver's second review) as the
   session's model selection, `session.switchModel` with `provider/id#variant` (the effort the
-  variant; an effort alone on the session's own model), once per setting and only between turns. Its
+  variant; an effort alone on the session's own model), once per setting and only between turns (a
+  root is in an execution from its typed prompt, `typed()`, before any await: the event feed starts
+  at that prompt's hold(), after OpenCode published the turn's start, and a new server's first turn
+  was switched halfway: the driver's third review). A model or variant the session's location
+  doesn't list (`ChatLane.unlisted`, the instance's `ctx.model.list`, the list the TUI sends a
+  prompt only on) is refused before any switch, said once (switched to, the TUI refused every
+  prompt and no turn failed to revert it: the third review). Its
   heartbeat row reports what ran, `effort` beside `variant` (wb reads the `variant`); a model
   OpenCode refuses at the next turn is said once and the session goes back to the model it ran on
   before the settings since its last turn (a model then an effort set between two turns went back
   to the unrun model), and a refused one (that turn, its switch, or no `provider/id`) is in the beat
   row as `refused: <the setting's model>` with the setting's `set_ts` beside what it runs instead
-  (`ChatLane.driverRefuse`, the driver's second review). A null
+  (`ChatLane.driverRefuse`, the driver's second review). A model selected after a setting applied
+  (`session.model.selected` published after the plugin's switch: a `/models` pick or variant cycle
+  the TUI commits with a prompt, a pin) stands, and the beat row says it as `refused: <the
+  setting's model>` with the setting's `set_ts` until the setting is picked again
+  (`ChatLane.modelSelected`; wb said the setting until the next POST: the driver's third review). A null
   setting stops overriding but can't restore a default.
 - **Headless.** A conversation wb runs (`chat.dispatched`) takes it in its next turn's argv
   (`headless.driver_args`): Claude `--model M`, and `--effort E` where the installed claude's `--help`
@@ -13973,7 +13993,7 @@ model and effort*) and `messages.jsonl`'s size.
   feed, and events are taken once by id (`seen`). Setup registers the tool and the hooks only; the
   poll (`POLL_MS` 2 s, a file read) and the event feed (`EVENTS`: `session.execution.*`,
   `session.inbox.delivered`/`cancelled`, `session.text.ended`, `session.revert.*`,
-  `session.agent.selected`, `permission.asked`/`replied`, `form.created`/`replied`/`cancelled`) start once a session here
+  `session.agent.selected`, `session.model.selected` (the driver's setting left, `modelSelected`), `permission.asked`/`replied`, `form.created`/`replied`/`cancelled`) start once a session here
   listens (`activate`), so wb's own `--standalone` servers, which remove the plugin anyway
   (`models.plugin_off`), never start or claim the chat. The last cleanup drops the claim.
 - **Who listens.** A prompt the user typed (the `prompt` hook: a root session, unmarked metadata,
@@ -17660,7 +17680,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   the beat row's `variant` (the plugin's `effort` beside it) ↔ `chat.driver_ran` and `chat._driver_row`; the hosts' `set_ts` (the claim's `driver.set_ts`, the
   beat row's, `wb chat thread --set-ts`, kept by `driver.write_beat`) ↔ `chat._ran_since`; their
   `refused` (the claim's `driver.refused`, the beat row's, `wb chat thread --refused`) ↔
-  `chat.driver_view`; the note's
+  `chat._driver_next`; the note's
   `note: "driver"` ↔ every check of what answers a message (`chat.addressed`, `headless._owed`; the
   `auto` ones: `chat.answers`, `chat.owed`, the mod's `settledBy`); `headless._service_turn`'s
   `session.switchModel` ↔ `tests/fake_opencode.py`'s;

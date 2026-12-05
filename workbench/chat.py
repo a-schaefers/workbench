@@ -4708,7 +4708,10 @@ def driver_ran(target: dict, lst: dict | None = None) -> dict:
     last = next((r for r in reversed(headless.turns(tid)) if r.get("outcome") in ("ran", "stopped", "interrupted")), None)
     if last:
         model, _, variant = (last.get("model") or "").partition("#")
-        return _ran({"model": model, "effort": last.get("effort") or variant}, last.get("set_ts"))
+        # `reverts`: a turn off the service runs `-m opencode_model()` again once the setting is cleared
+        # (driver_view), as a Claude turn runs the session's own; a service session keeps its model
+        return {**_ran({"model": model, "effort": last.get("effort") or variant}, last.get("set_ts")),
+                **({"reverts": True} if t["driver"] == "opencode" and last.get("host") != "service" else {})}
     return {}
 
 
@@ -4738,15 +4741,35 @@ def driver_view(target: dict, lst: dict | None = None, doc: dict | None = None) 
     else what its host last reported running, else None. A model set but not yet run keeps no
     effort of the model before it: its own default (None) unless one is set. A set model the host
     refused (its report's `refused` is it, on this setting's `ts`) reads as what the host runs
-    instead: a typo'd model stayed in the header and health while every turn ran on the session's
-    own (the driver's second review, 2026-12-05)."""
+    instead, its effort too: a typo'd model stayed in the header and health while every turn ran on
+    the session's own (the driver's second review, 2026-12-05). A report of a setting cleared since
+    reads as the session's own where its host goes back to it (_driver_next)."""
     lst = listener() if lst is None else lst
-    s, ran = driver_setting(target, doc), driver_ran(target, lst)
-    refused = bool(s.get("model")) and ran.get("refused") == s["model"] and ran.get("set_ts") == s.get("ts")
-    model = ran.get("model") if refused else s.get("model") or ran.get("model")
+    s, ran, tool = driver_setting(target, doc), driver_ran(target, lst), driver_tool(target, lst)
+    model, effort = _driver_next(s, ran, tool == "claude" or bool(ran.get("reverts")))
+    return {"tool": tool, "model": model, "effort": effort}
+
+
+def _driver_next(s: dict, ran: dict, reverts: bool) -> tuple[str | None, str | None]:
+    """The (model, effort) the next turn runs on, from setting ``s`` and the host's report ``ran``.
+    - The host refused the setting (its report's `refused` is the set model, or any for a setting of an
+      effort alone, on this setting's `ts`): what it runs instead, its effort too. The effort stayed the
+      setting's after OpenCode had reverted the session to its previous model and variant (the driver's
+      third review, 2026-12-05).
+    - ``reverts`` (Claude's turns, OpenCode's off the service: a cleared setting runs the session's
+      own again) and the report is of a setting no longer in force (its `set_ts`, and no setting, or
+      one with no model made since a model call, `was`): its own default (None; a refusal's report
+      names the session's own), the effort only a setting's. A clear reported the cleared model as
+      what the next turn runs (the driver's third review, 2026-12-05). A live OpenCode session keeps
+      a model switched on it, so its report stands.
+    - Else the setting over the report; a model set but not yet run keeps no effort of the one before."""
+    st = ran.get("set_ts")
+    if s and _text(ran.get("refused")) and st == s.get("ts") and (not s.get("model") or ran["refused"] == s["model"]):
+        return ran.get("model"), ran.get("effort")
+    if reverts and isinstance(st, (int, float)) and not s.get("model") and (not s or ("was" in s and st < s["ts"])):
+        return ran.get("model") if ran.get("refused") else None, s.get("effort")
     moved = bool(s.get("model")) and not _ran_since(s, ran)
-    return {"tool": driver_tool(target, lst), "model": model,
-            "effort": s.get("effort") or (None if moved else ran.get("effort"))}
+    return s.get("model") or ran.get("model"), s.get("effort") or (None if moved else ran.get("effort"))
 
 
 def driver_repo(target: dict, lst: dict | None = None) -> str:
@@ -4917,15 +4940,21 @@ def listening_driver(lst: dict) -> dict:
     driver.json holds a setting: nobody else pays for the lookup."""
     d = listener_driver(lst)
     doc = driver_doc()
+    def own() -> dict:  # no setting: a Claude claim of a step on one cleared since is the session's own again
+        c = lst.get("driver") if isinstance(lst.get("driver"), dict) else {}
+        if d["tool"] != "claude" or not isinstance(c.get("set_ts"), (int, float)):
+            return d
+        m, e = _driver_next({}, _ran(d, c.get("set_ts"), c.get("refused")), True)
+        return {"tool": d["tool"], **({"model": m} if m else {}), **({"effort": e} if e else {})}
     if not (doc["threads"] or doc["sessions"]):
-        return d
+        return own()
     try:
         target = interrupt_target()
     except RouteRefused:
-        return d
+        return own()
     s = driver_setting(target, doc)
     if not s:
-        return d
+        return own()
     v = driver_view(target, lst, doc)
     return {"tool": d["tool"], **{k: v[k] for k in ("model", "effort") if v[k]}}
 

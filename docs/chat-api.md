@@ -785,8 +785,12 @@ no_thread`. The answer is `200`:
 - `driver`: what its next turn runs on. `model` and `effort` are the setting where one is set,
   else what its host last reported running, else `null` (a model set but not run yet has no
   effort of the model before it: its own default, `null`, unless one is set; once the host reports
-  a turn run on the setting, whatever it calls the model, its effort is reported). A set model
-  its host refused reads as the model the host runs instead, once the host says so.
+  a turn run on the setting, whatever it calls the model, its effort is reported). A setting its
+  host refused reads as the model and effort the host runs instead, once the host says so (on
+  OpenCode, too, a model picked in its `/models` since the setting: the pick stands). Once
+  a setting is cleared, a Claude Code conversation (or a headless OpenCode one off its service)
+  reads as its own default, `null`, until its host reports a turn; a live OpenCode session keeps
+  the model it was switched to, so it reads as that.
 - `models`: each once, in this order: the current one (`source: "current"`), those set before in
   this project, newest first, at most 20 (`history`), the user's own list
   (`driver-models.json` beside the chat config: `$WB_CHAT_CONFIG`'s directory, else
@@ -814,7 +818,8 @@ anyone's message, never a reply a wait gets, pushed to no phone).
   control characters or spaces around it (on OpenCode, one that isn't `provider/id`); `400` for a
   body with neither field or another key.
 - The conversation's host applies it natively: the Claude Code mod on its main loop's steps, the
-  OpenCode plugin as the session's model selection (the effort its variant). A conversation
+  OpenCode plugin as the session's model selection (the effort its variant; a model or variant
+  OpenCode doesn't offer in that session's location is refused, never switched to). A conversation
   Workbench runs headless takes it in its next turn: `claude --model`, `--effort`; `opencode run -m
   provider/id#variant`, or on OpenCode's background service the session's model switched before
   the prompt.

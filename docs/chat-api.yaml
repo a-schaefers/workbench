@@ -1638,7 +1638,10 @@ components:
       type: object
       description: >-
         what a conversation's next turn runs on; null fields are its host's own defaults, unknown here.
-        A set model its host refused reads as the model the host runs instead, once the host says so
+        A setting its host refused reads as the model and effort the host runs instead, once the host
+        says so. Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
+        its service) reads as its own default, null, until its host reports a turn. On OpenCode a model
+        picked in its /models since the setting stands and reads as refused likewise
       required: [tool, model, effort]
       properties:
         tool:

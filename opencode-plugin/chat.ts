@@ -128,9 +128,16 @@ export interface ChatContext {
     hook(name: 'execute.before', cb: (e: { tool: string; sessionID: string; input: unknown }) => unknown): Promise<unknown>
   }
   readonly event: { subscribe(options?: { types?: string[]; signal?: AbortSignal }): AsyncIterable<OcEvent> }
+  // plugin/src/promise/model.ts `ModelDomain.list` (server handlers/model.ts `model.list`: the
+  // location's enabled chat models, `Model.Available`), the list the TUI sends a prompt only on a
+  // model of (tui local.tsx `available`); optional: an older server lacks it
+  readonly model?: ModelList
   // plugin/src/promise/permission.ts: the web's answer to a permission ask goes through it (#1708)
   readonly permission?: PermissionReplies
 }
+// schema/src/model.ts `Model.Info`, the fields the driver's check reads
+export type Listed = { readonly providerID?: string; readonly id?: string; readonly variants?: readonly { readonly id?: string }[] }
+export interface ModelList { list(input?: Row): Promise<{ readonly data?: readonly Listed[] } | undefined> }
 export interface ToolEditor {
   namespace(ns: { name: string; description: string }): void
   add(tool: {
@@ -148,7 +155,7 @@ export const EVENTS = [
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed',
   'session.execution.interrupted', 'session.inbox.delivered', 'session.inbox.cancelled',
   'session.text.ended', 'session.revert.staged', 'session.revert.cleared', 'session.revert.committed',
-  'session.agent.selected', 'permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled',
+  'session.agent.selected', 'session.model.selected', 'permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled',
 ]
 
 // Another agent's name, as wb makes them, else '' (the mod's agentOf)
@@ -317,6 +324,14 @@ export class ChatLane {
   // the setting each session was switched to (or already ran): its driver.json `ts` and the model it
   // named, which the heartbeat says as `set_ts` while the session still runs that model (driver.ts beatOf)
   readonly driverSet = new Map<string, DriverSet>()
+  // beside each setting applied (driverSet, not refused): when (the lane's clock, after the switch:
+  // a model selected before it is the plugin's own switch or older), the setting's model as wb wrote
+  // it (the beat's `refused` once the session leaves it), and the setting itself while a /models
+  // pick or variant cycle since runs another model (``left``: put back if the user picks it again)
+  readonly driverMeta = new Map<string, { at: number; setting: string; left?: DriverSet }>()
+  // each instance's model list and its location's directory (chat(): ctx.model): a setting OpenCode
+  // doesn't list is refused before any switch
+  readonly catalogs: { dir?: string; list: ModelList }[] = []
   driving = false
   // chat/threads.jsonl's fold for the driver, read again only when the file's size moves: each
   // thread's host pid and state (chat.threads)
@@ -473,6 +488,12 @@ export class ChatLane {
   // Workbench, where the Claude Code mod listens only in workbench mode (#1695, 2026-12-03).
   async typed(e: { sessionID: string; prompt?: { text?: string }; metadata?: Row }) {
     if (!typedByUser(e)) return
+    // in an execution from here, before any await: the event feed starts only at this prompt's
+    // hold() (or comes back after a reconnect), after OpenCode published its started event, so a
+    // new server's first turn was never in `executing` and a setting made during it switched the
+    // model halfway through (the driver's third review, 2026-12-05); its end clears it, the feed
+    // live by then
+    if (e.sessionID) this.executing.add(e.sessionID)
     const root = await this.root(e.sessionID)
     if (!root || root !== e.sessionID) return
     if (!(await this.whenShown(root, this.shownWaitMs, true))) return
@@ -806,6 +827,7 @@ export class ChatLane {
     if (byThread && !this.hostsThread(`opencode:${root}`)) return
     this.driverDone.set(root, key)
     this.driverSet.delete(root)
+    this.driverMeta.delete(root)
     if (!model && !effort) return // unset: the session's own choice
     const info = await this.sessions!.get({ sessionID: root }).catch(() => undefined)
     const prev = info?.model?.providerID && info.model.id ? info.model : undefined
@@ -827,8 +849,17 @@ export class ChatLane {
     const pending = this.driverTried.get(root)
     const tried = { ref: driverText(ref), ts: set.ts, refused: model || driverText(ref) }
     if (prev && refText(prev) === refText(ref) && (prev.variant ?? 'default') === (ref.variant ?? 'default')) {
-      if (set.ts) this.driverSet.set(root, set) // it runs the setting already
+      if (set.ts) this.driverApplied(root, set, tried.refused) // it runs the setting already
       if (pending) this.driverTried.set(root, { ...pending, ...tried })
+      return
+    }
+    // a model (or variant) OpenCode doesn't offer here: switched to, the TUI refused every prompt
+    // typed there ("Model unavailable"), no turn began to fail and revert it, and wb said it ran
+    // next (the driver's third review, 2026-12-05)
+    const why = await this.unlisted(ref, info?.location?.directory)
+    if (why) {
+      this.warnOnce(`driver:${key}`, `${why}: the conversation stays on ${prev ? driverText(prev) : 'its own model'}`)
+      this.driverRefuse(root, s, tried.refused, prev)
       return
     }
     try {
@@ -838,7 +869,7 @@ export class ChatLane {
       this.driverRefuse(root, s, tried.refused, prev)
       return
     }
-    if (set.ts) this.driverSet.set(root, set)
+    if (set.ts) this.driverApplied(root, set, tried.refused)
     const back = pending ? pending.prev : prev
     this.driverTried.set(root, { ...tried, ...(back ? { prev: back } : {}) })
   }
@@ -847,9 +878,53 @@ export class ChatLane {
   // session runs instead, with the setting's ts and ``refused``, the setting's model, so wb says that
   // and never the refused model as what the next turn runs on (the driver's second review, 2026-12-05)
   driverRefuse(root: string, s: Row, refused: string, runs?: ModelRef) {
+    this.driverMeta.delete(root)
     const ts = typeof s.ts === 'number' ? s.ts : 0
     if (!ts) { this.driverSet.delete(root); return }
     this.driverSet.set(root, { ts, model: runs ? refText(runs) : '', ...(runs && variantOf(runs) ? { variant: variantOf(runs) } : {}), refused })
+  }
+
+  // A setting the session runs now (switched to, or already so): kept for the beat's `set_ts`, with
+  // when and the setting's model (``setting``), for a /models pick after it (modelSelected)
+  driverApplied(root: string, set: DriverSet, setting: string) {
+    this.driverSet.set(root, set)
+    this.driverMeta.set(root, { at: this.deps.now(), setting })
+  }
+
+  // Why OpenCode can't take ``ref`` in the location ``dir`` (its model list: the model, and the
+  // variant among the model's), '' when it can or there is no list to tell (an older server, a
+  // list that failed: the switch goes ahead, and a turn's failure still reverts it)
+  async unlisted(ref: ModelRef, dir?: string): Promise<string> {
+    const api = (dir ? this.catalogs.find(c => c.dir === dir) : undefined) ?? this.catalogs[0]
+    if (!api) return ''
+    let models: readonly Listed[] | undefined
+    try { models = (await api.list.list())?.data } catch { return '' }
+    if (!Array.isArray(models)) return ''
+    const m = models.find(x => x?.providerID === ref.providerID && x?.id === ref.id)
+    if (!m) return `${refText(ref)} isn't a model OpenCode offers here`
+    const v = variantOf(ref)
+    if (v && Array.isArray(m.variants) && !m.variants.some((x: { readonly id?: string }) => x?.id === v)) return `${refText(ref)} has no variant ${v}`
+    return ''
+  }
+
+  // A model selected on a session (`session.model.selected`) after the plugin applied a setting: a
+  // /models pick or a variant cycle the TUI committed with a prompt (or a pin). OpenCode runs it
+  // from then and the setting is never applied again, so the beat reports it with the setting's ts
+  // and `refused` (the setting's model), which wb reports as what runs next; wb said the setting
+  // until the next POST (the driver's third review, 2026-12-05). The setting picked again is put
+  // back. One published before the plugin's own switch returned (``at``, its event's `created`) is
+  // that switch's or older.
+  modelSelected(sid: string, m: ModelRef | undefined, at?: number) {
+    const meta = this.driverMeta.get(sid)
+    if (!meta || !m?.providerID || !m.id || (at !== undefined && at <= meta.at)) return
+    const set = meta.left ?? this.driverSet.get(sid)
+    if (!set || set.refused) return
+    if (refText(m) === set.model && (variantOf(m) ?? '') === (set.variant ?? '')) {
+      if (meta.left) { this.driverSet.set(sid, meta.left); delete meta.left }
+      return
+    }
+    meta.left = set
+    this.driverSet.set(sid, { ts: set.ts, model: refText(m), ...(variantOf(m) ? { variant: variantOf(m) } : {}), refused: meta.setting })
   }
 
   // Whether wb's record of thread ``tid`` (chat/threads.jsonl, folded as chat.threads does: a row's
@@ -1143,6 +1218,7 @@ export class ChatLane {
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
       case 'session.text.ended': return this.text(sid, String(d.assistantMessageID ?? ''), String(d.text ?? ''))
       case 'session.agent.selected': return this.selected(sid, String(d.agent ?? ''))
+      case 'session.model.selected': return this.modelSelected(sid, d.model as ModelRef | undefined, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.revert.staged': if (sid === this.listening) this.reverting = true; return
       case 'session.revert.cleared':
       case 'session.revert.committed': if (sid === this.listening) this.reverting = false; return
@@ -1346,6 +1422,8 @@ export async function chat(ctx: ServerContext): Promise<(() => Promise<void>) | 
   const sessions = c.session
   s.apis.push(sessions)
   l.sessions = s.apis[0]
+  const catalog = c.model?.list ? { dir: c.location?.directory || undefined, list: c.model } : undefined
+  if (catalog) l.catalogs.push(catalog)
   await c.tool.transform(editor => {
     editor.namespace({ name: NAMESPACE, description: NAMESPACE_DESCRIPTION })
     editor.add(replyTool(l, run))
@@ -1384,6 +1462,7 @@ export async function chat(ctx: ServerContext): Promise<(() => Promise<void>) | 
     await shownReg?.dispose().catch(() => {})
     s.apis.splice(s.apis.indexOf(sessions), 1)
     s.feeds.splice(s.feeds.indexOf(feed), 1)
+    if (catalog) l.catalogs.splice(l.catalogs.indexOf(catalog), 1)
     l.sessions = s.apis[0]
     if (--s.users > 0) return
     if (s.timer) clearInterval(s.timer)
