@@ -138,7 +138,22 @@ class Interrupt(Served):
         self.assertEqual(run_wb("chat", "interrupt", rid, "stopped", "--to", mid).strip(), "ok")
         self.assertEqual([r["re"] for r in self.said(tid)], [[mid]])
         with mock.patch.object(store, "now", lambda: time.time() + chat.INTERRUPT_FOR + 1):
+            self.assertEqual(chat.interrupt_answered(rid, "stopped")["id"], rid)  # past acting, still answered
+        with mock.patch.object(store, "now", lambda: time.time() + chat.INTERRUPT_ANSWER_FOR + 1):
             self.assertIn("no interrupt asked now", fails("chat", "interrupt", rid, "stopped"))
+
+    def test_a_session_key_stop_counts_the_opencode_sessions_own_reply_to_the_sender(self):
+        # its fifth review: with no thread named, none of the host's rows matched, and a message the
+        # OpenCode session answered with `wb chat reply --to user` was told it never was
+        m = chat.send("status?", "user")
+        chat.ack(m["id"], "ses_root", "now")
+        chat.reply("two tasks run", to=["user"], opencode_session="ses_root")
+        req = {"id": "0123456789abcdef", "ts": store.now(), "thread": None, "session": "ses_root", "pid": 4242, "by": "user"}
+        chat._requests(lambda reqs: [*reqs, req])
+        chat._requests(lambda reqs: [])                                         # its asker gave up: `asked`
+        self.assertEqual(chat.interrupt_answered(req["id"], "stopped", None, [m["id"]])["verdict"], "stopped")
+        self.assertEqual([r["text"] for r in store.read_jsonl_tail(chat.chat_dir() / "messages.jsonl", 1 << 16)
+                          if r.get("from") == "claude"], ["two tasks run"])
 
     def test_a_second_answer_with_debts_the_first_lacked_replies_to_those(self):
         tid = self.live("s-app", self.app)

@@ -4336,6 +4336,9 @@ def named_repo_or_none(path) -> str | None:
 INTERRUPT_FILE = "interrupt.json"     # {requests: [{id, ts, thread, session, pid, by}], asked: [{id, ts, thread}]}
 INTERRUPTS = "interrupts.jsonl"       # the hosts' answers: {id, verdict, ts, thread?, to?}
 INTERRUPT_FOR = 30                    # seconds: a request older than this, no host acts on
+# seconds a host's answer to a request still lands: past the OpenCode plugin's stop window (60 s), as
+# the hosts drop their debts before answering and a slow aborted end lost them (its fifth review)
+INTERRUPT_ANSWER_FOR = 120
 INTERRUPT_WAIT = 5.0                  # seconds the asker waits for the host's answer
 INTERRUPT_KEEP = 20                   # requests kept at once
 INTERRUPT_VERDICTS = ("stopped", "idle")
@@ -4407,21 +4410,21 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
 def _requests(edit=None) -> list[dict]:
     """The live interrupt requests (INTERRUPT_FILE `requests`), under INTERRUPT_FOR old; ``edit`` (a
     function of that list returning the new one) rewrites them under its lock. A request taken out
-    stays in `asked` until INTERRUPT_FOR: no host acts on it, but its host's late answer still lands
+    stays in `asked` until INTERRUPT_ANSWER_FOR: no host acts on it, but its host's late answer still lands
     (its second review: a turn that ended past the asker's wait had its debts dropped, and wb
     refused the answer that would have replied to them)."""
     path = chat_dir() / INTERRUPT_FILE
     with store.locked(chat_dir() / "interrupt.lock"):
         got = store.read_json(path, None)
         now = store.now()
-        fresh = lambda key: [r for r in (got.get(key) if isinstance(got, dict) else None) or []  # noqa: E731
-                             if isinstance(r, dict) and isinstance(r.get("id"), str)
-                             and now - float(r.get("ts") or 0) <= INTERRUPT_FOR]
-        reqs, asked = fresh("requests"), fresh("asked")
+        fresh = lambda key, age: [r for r in (got.get(key) if isinstance(got, dict) else None) or []  # noqa: E731
+                                  if isinstance(r, dict) and isinstance(r.get("id"), str)
+                                  and now - float(r.get("ts") or 0) <= age]
+        reqs, asked = fresh("requests", INTERRUPT_FOR), fresh("asked", INTERRUPT_ANSWER_FOR)
         if edit is not None:
             new = edit(reqs)[-INTERRUPT_KEEP:]
             kept = {r["id"] for r in new}
-            asked = [*asked, *({"id": r["id"], "ts": r["ts"], "thread": r.get("thread")}
+            asked = [*asked, *({k: r.get(k) for k in ("id", "ts", "thread", "session", "pid")}
                                for r in reqs if r["id"] not in kept)][-4 * INTERRUPT_KEEP:]
             store.write_json(path, {"requests": new, "asked": asked})
             reqs = new
@@ -4473,7 +4476,7 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
     row of Claude's answered since their delivery get INTERRUPTED, an `auto` reply naming them
     (`re`) as the turn that had them (`turn_by`, their receipt's `by`), and that turn's end for
     them, so none stays owed and a wait on one ends with that reply. ValueError for a malformed id
-    or verdict, or an id no request had in the last INTERRUPT_FOR. A second answer to one id records
+    or verdict, or an id no request had in the last INTERRUPT_ANSWER_FOR. A second answer to one id records
     nothing more, but its ``to`` ids no reply names yet still get one (each host's answer carries
     them, so a refused first one lost none)."""
     if not (isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{16}", rid)) or verdict not in INTERRUPT_VERDICTS:
@@ -4497,7 +4500,10 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
     # by `re`, or as owed() and the mod's owedAtTurnEnd count it: the stopped host's own reply to
     # the message's sender (`wb chat reply --to user` names no id, and the message was answered
     # twice: its fourth review)
-    pid, oc = req.get("pid"), (tid[len("opencode:"):] if (tid or "").startswith("opencode:") else None)
+    # with no thread named, the request's session key: an OpenCode listener's is its session id
+    # (its fifth review: a session-key stop matched none of the host's rows)
+    pid = req.get("pid")
+    oc = tid[len("opencode:"):] if (tid or "").startswith("opencode:") else (None if tid else req.get("session"))
     def mine(r: dict) -> bool:
         return not r.get("auto") and ((bool(tid) and r.get("thread") == tid)
                                       or (isinstance(pid, int) and r.get("claude_pid") == pid)
