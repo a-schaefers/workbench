@@ -15996,8 +15996,9 @@ on its commit (`docs/release-checklist.md`; the 2026-11-19 audit: macOS failed u
 Its last job, `retry-failed` (first attempt only, and only when a job failed or was cancelled in a run that wasn't), starts
 `nightly-retry.yml` (`workflow_dispatch`, `run_id`), which waits for the run to end and asks GitHub to re-run its failed
 jobs once; the re-run is attempt 2, where `retry-failed` is skipped: never a loop. The owner prefers green over chasing one-off
-flakes ("i cant afford you fixing nightly jobs for hours every single night", 2026-12-05), so a test is fixed only when it fails
-twice in a row; until then only jobs GitHub never gave a machine were retried (macOS arm64 at capacity, 2026-12-04). The event
+flakes ("i cant afford you fixing nightly jobs for hours every single night", 2026-12-05), and allows no flaky tests (2026-12-05):
+a test that flakes twice, a `Flaky test` warning or red then green on one commit, is made deterministic or
+deleted the same day (CLAUDE.md); until then only jobs GitHub never gave a machine were retried (macOS arm64 at capacity, 2026-12-04). The event
 policy needs nothing new: `workflow_dispatch` is allowed.
 `opencode.yml`: the suite daily on the newest OpenCode (the highest release, not GitHub's "Latest"), then the kernel's Bun goldens on it. Sharding:
 `tests/__init__.py`'s `load_tests` deals the i-th test of discovery's sorted order to shard i mod N, once, by the
