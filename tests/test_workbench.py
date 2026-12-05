@@ -2848,13 +2848,16 @@ class Lifecycle(Base):
     def test_an_agent_flipping_a_line_with_reads_and_test_runs_between_is_stopped_by_a_guard_not_the_wall(self):
         # #1584 (the bar loop, 2026-11-26): read, edit 41 -> 43, test, read, edit 43 -> 41, test:
         # each edit reset the explore count and no block repeated in CYCLE, so every round ran to
-        # its 40-minute wall. The runner judges an edit by the tree it leaves
-        # the wall well past the guard: at 40 s a slow runner's 40-odd calls reached it first (CI,
-        # 2026-11-28: WSL and the newest-OpenCode run stopped it as "ran past its 0-minute limit")
-        self.start("t-flip", "flip", "--round-timeout", "900")
-        st = wait_phase("t-flip", {"stuck"}, timeout=600)
-        self.assertEqual((st["last"], st["nudges"]),
-                         ("40 tool calls without changing a file in the task, even after a nudge", 1))
+        # its 40-minute wall. The runner judges an edit by the tree it leaves.
+        # Nothing here races a clock (2026-12-05, the no-flaky-tests rule; CI runs 46097721995,
+        # 46097724868, 46496435375, 46978055231: a 40 s wall reached first, a second nudge, a
+        # hang): each flip waits for the runner to count its calls, so the guard comes at its call
+        # count however slow the runner; the round's wall is the default 40 minutes, never reached;
+        # and a guard that never fires ends the fake's turn, read here as review at once
+        self.start("t-flip", "flip")
+        st = wait_phase("t-flip", {"stuck", "review", "failed"}, timeout=600)
+        self.assertEqual((st["phase"], st["last"], st.get("nudges")), (
+            "stuck", "40 tool calls without changing a file in the task, even after a nudge", 1))
 
     def test_silence_is_stopped(self):
         self.start("t-hang", "hang", "--silence-timeout", "2")
