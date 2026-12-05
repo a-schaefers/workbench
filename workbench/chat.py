@@ -2209,6 +2209,13 @@ def build() -> str:
     return format(zlib.crc32(repr(files).encode()), "x")  # not hash(): it differs per process
 
 
+def built(page: bytes) -> bytes:
+    """index.html as served with its build (build()) in `<meta name="wb-build">`: the page compares
+    each state's with it, so page files that changed between its load and its first state reload it
+    too; before, it took the first state's as its own (2026-12-04)."""
+    return page.replace(b"</head>", f'<meta name="wb-build" content="{build()}">\n</head>'.encode(), 1)
+
+
 # The kinds of dialog a notice may name (`wb chat notice --kind`), and the most of its `what` kept
 KINDS = ("permission", "plan", "question", "elicitation")
 ASK_TEXT = 2000
@@ -2940,6 +2947,55 @@ def move(port: int) -> None:
     stop_started()
     if _unit_keeps_it():
         _start_unit(restart=True)
+
+
+def unit_active() -> bool:
+    """Whether the unit that keeps the chat runs now: wb-chat.service active (Linux), the
+    workbench.chat agent loaded (macOS). Enabled is _unit_keeps_it; one started by hand counts too."""
+    argv = (["launchctl", "print", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"] if _macos()
+            else ["systemctl", "--user", "is-active", "--quiet", "wb-chat"])
+    if not shutil.which(argv[0]):
+        return False
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+RESTARTED = "restarted the web app on {bind}:{port}: open pages reload themselves"
+RESTART_OFF = "the web app is off: wb chat on turns it on"
+
+
+# `wb chat restart` (2026-12-04, the owner, after `wb update`: "how do i reload or restart the
+# server so that the web app is up to date too?", then "make a wb chat restart command"): the unit
+# went on serving the old code, and the way to the new was a systemctl or launchctl line nobody
+# remembers. wb update runs the updated copy's when the unit runs. The page needs no refresh: it
+# reloads itself on the new build (build(), the page's reloadOnce). A headless conversation's turn
+# runs in its own scope and session (cli.detach), so a restart cuts none, and the line counts none.
+def restart() -> tuple[bool, str]:
+    """Restart the web app and wait START_WAIT for it to answer: the unit that keeps it (enabled
+    or running), else the server wb started (serve.pid), started again as ensure starts one. (ok,
+    the line to say). Off when neither runs: nothing is started."""
+    if _unit_keeps_it() or unit_active():
+        p = chosen_port()  # the port the unit serves
+        _start_unit(restart=True)
+        if wait_up(p, None):
+            return True, RESTARTED.format(bind=BIND, port=p)
+        return False, (f"restarted {service_name()}, but the web app didn't answer on port {p} within "
+                       f"{START_WAIT} s ({service_hint('status')})")
+    rec = store.read_json(chat_dir() / "serve.pid", None) or {}
+    pid, p = (rec.get("pid"), rec.get("port")) if isinstance(rec, dict) else (None, None)
+    if pid and _valid_port(p) and stop_started():
+        deadline = time.monotonic() + START_WAIT
+        while (_alive(pid, rec.get("start")) or running(p)) and time.monotonic() < deadline:
+            time.sleep(0.1)  # its port free before the next one takes it
+        got = ensure(p)
+        if got["state"] in ("up", "started"):
+            return True, RESTARTED.format(bind=BIND, port=p)
+        return False, f"stopped the web app's server, but it didn't start again: {got.get('why') or got['state']}"
+    if running(p := port()):  # a `wb chat serve` run by hand: only where it runs can it restart
+        return False, f"the web app on port {p} runs outside {service_name()} and wb: restart it where it runs"
+    return False, RESTART_OFF
 
 
 def stop_started() -> bool:
@@ -6357,7 +6413,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "not found"})
         body = f.read_bytes()
         if name == "index.html":  # in the user's theme and language, for the first paint (#1719; i18n)
-            body = localized(themed(body), pick_lang(self.headers.get("Accept-Language")))
+            body = built(localized(themed(body), pick_lang(self.headers.get("Accept-Language"))))
         self._send(200, body, TYPES[f.suffix])
 
     def _stream(self):

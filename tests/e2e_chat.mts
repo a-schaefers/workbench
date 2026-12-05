@@ -863,15 +863,39 @@ async function run(engine: string, device?: string) {
       proxy.close()
     }
   })
-  await check('an updated page reloads itself, keyed, with the thread', async () => {
-    await page.evaluate(() => { window.sameLoad = true })
+  await check('an updated page reloads itself once per build, keyed, with the thread and the draft, a second update inside the gap waited out (2026-12-04)', async () => {
+    // the owner, 2026-12-04: "nobody should ever have to manually hit refresh, for any reason". A
+    // second build inside the once-a-minute limit was dropped, and the page stayed on the first
     const css = join(ROOT, 'workbench/chat_static/app.css'), was = statSync(css)
+    const served = /<meta name="wb-build" content="([0-9a-f]+)">/.exec(await (await fetch(base)).text())
+    if (!served) throw new Error('index.html carries no wb-build meta')
+    let loads = 0
+    const loaded = () => { loads++ }
+    const box = async () => {
+      if ((await page.inputValue('#input')) !== 'half a thought') throw new Error('the draft: ' + JSON.stringify(await page.inputValue('#input')))
+    }
+    const update = async (at: Date, said: string) => {
+      await page.evaluate(() => { window.sameLoad = true })
+      utimesSync(css, was.atime, at)
+      wb('chat', 'reply', '--text', said)  // any change sends the new build
+      await until(async () => !(await page.evaluate(() => window.sameLoad)), 30000)
+      await until(async () => (await page.locator('.row.claude .bubble').last().textContent()).includes(said))
+    }
+    await page.fill('#input', 'half a thought')
+    page.on('load', loaded)
     try {
-      utimesSync(css, was.atime, new Date())
-      wb('chat', 'reply', '--text', 'After the update.')  // any change sends the new build
-      await until(async () => !(await page.evaluate(() => window.sameLoad)), 20000)
-      await until(async () => (await page.locator('.row.claude .bubble').last().textContent()).includes('After the update.'))
-    } finally { utimesSync(css, was.atime, was.mtime) }
+      await update(new Date(), 'After the update.')
+      await box()
+      await update(new Date(Date.now() + 5000), 'After the second update.')  // inside RELOAD_GAP_MS
+      await sleep(2000)
+      if (loads !== 2) throw new Error(`${loads} loads for two builds`)
+      await box()
+    } finally {
+      utimesSync(css, was.atime, was.mtime)
+      await update(was.mtime, 'Back as it was.')  // and its reload, before the next check
+      page.off('load', loaded)
+      await page.fill('#input', '')
+    }
   })
   await check('the strip over the thread names each open task\'s model, GPU or API, by the web app\'s one name for it (#1016, #1339)', async () => {
     const t = join(home, 'state/tasks/fix-auth')

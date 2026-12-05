@@ -9,8 +9,9 @@
    - Always reconnecting. A fetch-streamed event stream (it carries the key as a header, which
      EventSource can't), a heartbeat watchdog, jittered backoff, a pause while hidden and an
      instant resync on return or when the network comes back.
-   - Never a reload. The stream's `changed` names the views whose files moved (live.py); the one
-     on screen reads its data again (liveView), and a reconnect reads it again too. */
+   - Never a reload for data. The stream's `changed` names the views whose files moved (live.py); the
+     one on screen reads its data again (liveView), and a reconnect reads it again too. New page
+     files (the server's `build`) are the one reload, by itself (reloadOnce). */
 (() => {
   'use strict'
   const K = { token: 'wb-chat-token', proof: 'wb-chat-proof', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint', grant: 'wb-chat-grant' }
@@ -1486,7 +1487,9 @@
   // ---- the connection ----
   let online = navigator.onLine, conn: AbortController | null = null, failures = 0, retryTimer = 0, lastRx = 0, hiddenTimer = 0
   let dials = 0  // the stream's whole states taken: each after the first is a reconnect
-  let build = ''  // the page's files when this page loaded (the server's `build`)
+  // the page's files when this page loaded: the server's `build`, served in index.html's wb-build meta,
+  // so files that changed between this page's load and its first state reload it too (2026-12-04)
+  let build = (document.querySelector('meta[name="wb-build"]') as HTMLMetaElement | null)?.content || ''
   const HELD = t("This browser's storage is full, so your message stays in the box until it's sent: keep this page open.")
   function banner(text: string, bad?: boolean) {
     if (held) { text = text ? text + ' ' + HELD : HELD; bad = true }  // said for as long as it waits
@@ -1524,7 +1527,7 @@
   function apply(s: Snapshot, { reply = false, quiet = false } = {}) {
     if (reply && typeof s.now === 'number' && s.now < stamp) return render()
     if (typeof s.now === 'number') { skew = s.now - Date.now() / 1000; stamp = Math.max(stamp, s.now) }
-    if (s.build && build && s.build !== build && reloadOnce()) return  // updated: the new page
+    if (s.build && build && s.build !== build && reloadOnce('build:' + s.build)) return  // updated: the new page
     if (s.build) build = s.build
     if (s.theme && s.theme !== kept && !themeHeld()) setTheme(s.theme, true)
     const first = !live
@@ -1532,7 +1535,7 @@
     // the page loads again, served in it; the draft and the outbox are in localStorage already
     // (absent: auto, the default; every state and patch carries `build`, so one without it is no word on it)
     const sl = typeof s.lang === 'string' ? s.lang : s.build ? 'auto' : undefined
-    if (sl !== undefined) { if (langKept === undefined) langKept = sl; else if (sl !== langKept) { if (reloadOnce()) return; langKept = sl } }
+    if (sl !== undefined) { if (langKept === undefined) langKept = sl; else if (sl !== langKept) { if (reloadOnce('lang:' + sl)) return; langKept = sl } }
     live = true; reachable = true
     if (!quiet) save(K.thread, (s.messages || []).slice(-50))  // a patch without messages: no rewrite (#755)
     state = { messages: s.messages || [], push: s.push || {}, listener: s.listener || null, spend: s.spend || null, expire: s.expire || 0, uploads: s.uploads || null, tasks: s.tasks || [], runs: s.runs || [], commands: s.commands || [], dictate: !!s.dictate,
@@ -1562,15 +1565,36 @@
   }
   const applyPatch = (p: Patch) => apply({ ...p, messages: merge(state.messages, p.messages) },
     { quiet: !p.messages })
-  function reloadOnce() {
-    // at most once a minute, so a page whose files keep changing can't reload for ever; the draft
-    // and the outbox are in localStorage already
-    let last = 0
-    try { last = Number(sessionStorage.getItem('wb-chat-reloaded')) || 0 } catch {}
-    if (Date.now() - last < 60000) return false  // carry on with this page, taking the new build
-    try { sessionStorage.setItem('wb-chat-reloaded', String(Date.now())) } catch {}
-    location.reload()
-    return true
+  // The page reloads itself onto a new build or language (2026-12-04, the owner: "nobody should ever
+  // have to manually hit refresh, for any reason"; `wb chat restart`, which wb update runs). Once for
+  // each (`to`, kept in sessionStorage): the page it loads is that one, so it never loops. At most once
+  // every RELOAD_GAP_MS, a sooner one waiting out the gap: dropped, as the once-a-minute limit dropped
+  // it, an update writing its files one by one left the page on the first files' build for good. And
+  // never under a field of a view being typed in (Settings' How you work), whose words live only on the
+  // page: it waits for the field to be left. The chat box's draft and the outbox are in localStorage.
+  const RELOAD_GAP_MS = 15000, RELOADED = 'wb-chat-reloaded'
+  let reloadTimer = 0
+  function typingInAView() {
+    const el = document.activeElement as HTMLInputElement | null
+    if (!el || el.id === 'input') return false
+    return el.tagName === 'TEXTAREA' || el.isContentEditable
+      || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'range', 'file', 'color'].includes(el.type))
+  }
+  function reloadOnce(to: string) {
+    let last: { to?: string, at?: number } = {}
+    try { last = JSON.parse(sessionStorage.getItem(RELOADED) || '{}') || {} } catch {}
+    if (last.to === to) return false  // this page is the reload for it: carry on, taking it
+    const go = () => {
+      reloadTimer = 0
+      if (typingInAView()) { reloadTimer = setTimeout(go, 5000); return false }
+      try { sessionStorage.setItem(RELOADED, JSON.stringify({ to, at: Date.now() })) } catch {}
+      location.reload()
+      return true
+    }
+    clearTimeout(reloadTimer); reloadTimer = 0
+    const wait = (Number(last.at) || 0) + RELOAD_GAP_MS - Date.now()
+    if (wait > 0) { reloadTimer = setTimeout(go, wait); return false }  // carry on until then
+    return go()
   }
   async function post(path: string, body: unknown): Promise<Posted> {  // a POST that gives up after POST_MS silent, so a dead line can't hold it
     const ctrl = new AbortController()
