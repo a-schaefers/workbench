@@ -1415,7 +1415,11 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         # starts below, as the driver this ended would have (#1771's second review: it sat held,
         # in no host's open.json and no turn's, until some later send started a driver)
         later = waiting(tid) if t else []
-        batch = [m for m in later if float(m.get("ts") or 0) <= before] if before is not None and not ids else []
+        # only a turn that took no batch yet (no `turn_ts`: a tmux host booting, a driver before
+        # _take, as _recover_turn reads it); a carry-on turn took an empty one, and what came
+        # during it is the next turn's (the interrupt's eleventh review)
+        batch = [m for m in later if float(m.get("ts") or 0) <= before] \
+            if before is not None and not ids and "turn_ts" not in cur else []
         later = [m for m in later if m not in batch]
         handed = later if t and (hand_off or not chat.dispatched(t)) else []
         said = said + (STOP_HANDED if handed else STOP_NEXT if later else "")

@@ -269,6 +269,19 @@ class Interrupt(Served):
         self.assertEqual(sorted(i for r in self.said(tid) for i in r["re"]), sorted([took, waits]))
         self.assertTrue(chat.wait_state(waits, "zed")["done"])
 
+    def test_a_stop_of_a_carry_on_turn_leaves_what_came_during_it_to_the_next_turn(self):
+        # its eleventh review: a carry-on turn took an empty batch, and a message sent during it
+        # was answered as stopped and never run
+        tid = self.live("s-app", self.app)
+        store.write_json(headless.thread_dir(tid) / "turn.json",
+                         {"pid": self.proc(), "ts": store.now() - 5, "ids": [], "turn_ts": store.now() - 5})
+        late = chat.send("and the docs", "zed", thread=tid, role="agent")["id"]
+        with mock.patch.object(headless, "STOP_GRACE", 0.2), mock.patch.object(headless, "_hand_off"), \
+                mock.patch.object(headless, "start"):
+            self.assertTrue(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now()))
+        self.assertNotIn(late, [i for r in self.said(tid) for i in r.get("re") or []])
+        self.assertNotIn(late, chat.newest_receipts())                          # still the next turn's
+
     def test_an_agent_never_stops_another_tokens_conversation_wb_runs_live_in_tmux(self):
         # its eighth review: hosted by the Claude Code wb started in tmux, it counted as a terminal's
         tid = self.live("s-app", self.app)
