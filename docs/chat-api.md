@@ -709,15 +709,20 @@ JSON body, one of:
   several, as *Where a send goes* picks one, but nothing is opened or made. If none is on the
   roster, the listening session is used when its directory is in that project.
 - `{thread: <id>}`: that live conversation.
-- `{}`: the listening session's. A token scoped to one repository means that one.
+- `{}`: the listening session's live conversation. A token scoped to one repository means that one.
 
-An agent's token stops only a conversation its sends may reach: one its request opened or one
-lent to it (`403 not_yours`), inside its repositories (`403 out_of_scope`).
+Several requests can be in flight at once, for the same conversation or for others.
+
+An agent's token stops what its sends would reach: by `thread`, a conversation its request
+opened or one lent to it (`403 not_yours`); by `repo` or `{}`, the conversation a send there would
+go to, never another token's headless one; always inside its repositories (`403 out_of_scope`; a
+token scoped to several names one with `repo`, else `400`).
 
 The answer is `200 {stopped, answered, thread}`:
-- `stopped: true`: a turn was running and is stopped. Its messages, and any an earlier turn left
-  unanswered, get one reply, "Interrupted: the turn was stopped before it answered." (`auto`, `re`
-  naming them), so none stays owed and a wait on one ends.
+- `stopped: true`: a turn was running and is stopped. The messages it owed get one reply,
+  "Interrupted: the turn was stopped before it answered." (`auto`, `re` naming them), so none stays
+  owed and a wait on one ends with that reply. A message that arrived behind the turn waits for the
+  next one.
 - `stopped: false, answered: true`: nothing was running.
 - `answered: false`: the conversation's host didn't answer within 5 seconds (one from before this
   route, or one busy).

@@ -1,8 +1,9 @@
 """wb chat interrupt (2026-12-05): POST /api/interrupt and `wb chat interrupt` stop the turn a
 conversation runs. wb writes one request (chat/interrupt.json) that the conversation's host carries
 out natively (the mod's `$.turn.abort`, the OpenCode plugin's `session.interrupt`) and answers with
-`wb chat interrupt <id> stopped|idle`; a headless conversation wb runs is ended by headless.kill.
-A stopped turn's messages get chat.INTERRUPTED, so none stays owed. The Emacs commander's C-c C-c
+`wb chat interrupt <id> stopped|idle [--to <each debt it dropped>]` at the stopped turn's end; a
+headless conversation wb runs is ended by headless.kill. The debts a host dropped get
+chat.INTERRUPTED, and a turn end, so none stays owed and an agent's wait ends. The Emacs commander's C-c C-c
 reads `{stopped}`, and an unknown conversation's 404 `no_thread`, never the bare `not_found` it
 takes for a Workbench with no interrupt."""
 import http.client
@@ -34,15 +35,21 @@ class Interrupt(Served):
         c.close()
         return out
 
-    def host(self, verdict, seen: list):
-        """The conversation's host: answers the first request it sees with ``verdict``."""
+    def requests(self) -> list[dict]:
+        got = store.read_json(chat.chat_dir() / chat.INTERRUPT_FILE, None)
+        return (got or {}).get("requests") or []
+
+    def host(self, verdict, seen: list, to=(), want=1):
+        """The conversation's host: once ``want`` requests are live, answers each with ``verdict``,
+        the first with the debts ``to`` its stopped turn dropped."""
         def run():
             end = time.monotonic() + 10
             while time.monotonic() < end:
-                req = store.read_json(chat.chat_dir() / chat.INTERRUPT_FILE, None)
-                if isinstance(req, dict):
-                    seen.append(req)
-                    chat.interrupt_answered(req["id"], verdict, req.get("thread"))
+                reqs = self.requests()
+                if len(reqs) >= want:
+                    for n, req in enumerate(reqs):
+                        seen.append(req)
+                        chat.interrupt_answered(req["id"], verdict, req.get("thread"), to if n == 0 else ())
                     return
                 time.sleep(0.02)
         th = threading.Thread(target=run, daemon=True)
@@ -55,47 +62,76 @@ class Interrupt(Served):
         chat.ack(m["id"], "key-1", "now", tid)
         return m["id"]
 
-    def test_the_commanders_request_by_project_stops_that_conversations_turn_and_answers_its_message(self):
+    def said(self, tid) -> list[dict]:
+        return [r for r in chat.thread_rows(tid, 100) if r.get("from") == "claude"]
+
+    def test_the_commanders_request_by_project_stops_that_conversations_turn_and_its_agents_wait_ends_with_the_reply(self):
         tid = self.live("s-app", self.app)
         mid = self.taken(tid)
         seen = []
-        self.host("stopped", seen)
+        self.host("stopped", seen, to=[mid])
         code, got = self.post({"repo": self.app + "/"}, chat.agent_add("emacs-os-commander"))
         self.assertEqual((code, got), (200, {"stopped": True, "answered": True, "thread": tid}))
-        self.assertEqual((seen[0]["thread"], seen[0]["ids"], seen[0]["by"]), (tid, [mid], "emacs-os-commander"))
-        said = [r for r in chat.thread_rows(tid, 100) if r.get("from") == "claude"]
-        self.assertEqual([(r["text"], r["re"], r.get("auto")) for r in said], [(chat.INTERRUPTED, [mid], True)])
+        self.assertEqual((seen[0]["thread"], seen[0]["session"], seen[0]["by"]), (tid, None, "emacs-os-commander"))
+        self.assertEqual([(r["text"], r["re"], r.get("auto"), r.get("turn_by")) for r in self.said(tid)],
+                         [(chat.INTERRUPTED, [mid], True, "key-1")])
+        waited = chat.wait_state(mid, "hermes")                                 # hermes's GET /api/wait
+        self.assertEqual(([r["text"] for r in waited["replies"]], waited["done"]), ([chat.INTERRUPTED], True))
+        self.assertEqual(self.requests(), [])                                   # answered: gone from the file
 
-    def test_a_message_an_earlier_silent_turn_left_owed_is_answered_as_interrupted_too_never_one_queued_behind(self):
-        # the hosts drop every debt of the turn they stop (the OpenCode plugin's review, 2026-12-05):
-        # one an earlier turn ended without answering would have gone unanswered for good
+    def test_only_the_debts_the_host_dropped_are_answered_never_one_it_keeps_for_the_next_turn(self):
+        # its review: wb's own id set answered a message the mod kept for the next turn, whose
+        # real answer then never went out
         tid = self.live("s-app", self.app)
-        old = self.taken(tid, "earlier question")
-        chat.turn_ended([old], by="key-1", thread=tid)                          # that turn said nothing
-        new = self.taken(tid)
-        later = chat.send("and then this", "hermes", thread=tid, role="agent")
-        chat.ack(later["id"], "key-1", "queued", tid)                           # behind the turn: the next one's
-        seen = []
-        self.host("stopped", seen)
+        dropped, kept = self.taken(tid), self.taken(tid, "and this, after the prompt")
+        self.host("stopped", [], to=[dropped])
         self.post({"thread": tid})
-        self.assertEqual(sorted(seen[0]["ids"]), sorted([old, new]))
-        said = [r for r in chat.thread_rows(tid, 100) if r.get("from") == "claude"]
-        self.assertEqual(sorted(said[0]["re"]), sorted([old, new]))
+        self.assertEqual([r["re"] for r in self.said(tid)], [[dropped]])
+        self.assertNotIn(kept, [i for r in self.said(tid) for i in r["re"]])
+
+    def test_a_message_the_turn_answered_minutes_before_the_stop_gets_no_second_answer(self):
+        tid = self.live("s-app", self.app)
+        with mock.patch.object(store, "now", lambda: time.time() - 120):
+            mid = self.taken(tid)
+            chat.reply("on it", to=[mid], thread=tid)
+        self.host("stopped", [], to=[mid])
+        self.post({"thread": tid})
+        self.assertEqual([r["text"] for r in self.said(tid)], ["on it"])
+
+    def test_two_requests_at_once_are_both_carried_out_and_answered(self):
+        # its review: one request file let the second overwrite the first, whose host's answer was
+        # then refused after its turn had stopped
+        tid = self.live("s-app", self.app)
+        mid = self.taken(tid)
+        self.host("stopped", [], to=[mid], want=2)
+        out = []
+        both = [threading.Thread(target=lambda: out.append(self.post({"thread": tid}))) for _ in range(2)]
+        for th in both:
+            th.start()
+        for th in both:
+            th.join(20)
+        self.assertEqual(sorted(code for code, _ in out), [200, 200])
+        self.assertTrue(all(got["stopped"] for _, got in out))
+        self.assertEqual([r["re"] for r in self.said(tid)], [[mid]])            # one reply for the one turn
 
     def test_an_idle_conversation_answers_that_nothing_was_running_and_nothing_is_replied(self):
         tid = self.live("s-app", self.app)
         self.taken(tid)                                                         # its turn ended as the request came
-        self.host("idle", [])
+        self.host("idle", [], to=[])
         self.assertEqual(self.post({"thread": tid}), (200, {"stopped": False, "answered": True, "thread": tid}))
-        self.assertFalse([r for r in chat.thread_rows(tid, 100) if r.get("from") == "claude"])
+        self.assertFalse(self.said(tid))
 
-    def test_a_host_that_never_answers_reads_as_not_answered_once_the_wait_ends(self):
+    def test_a_host_that_never_answers_reads_as_not_answered_once_the_wait_ends_and_its_request_goes(self):
         tid = self.live("s-app", self.app)
         with mock.patch.object(chat, "INTERRUPT_WAIT", 0.2):
             self.assertEqual(self.post({"thread": tid}), (200, {"stopped": False, "answered": False, "thread": tid}))
+        self.assertEqual(self.requests(), [])                                   # no later host acts on it
 
-    def test_an_unknown_conversation_or_a_project_with_none_is_404_no_thread_never_the_bare_not_found(self):
+    def test_an_unknown_closed_or_gone_conversation_or_a_project_with_none_is_404_no_thread(self):
         code, got = self.post({"thread": "claude:nobody"})
+        self.assertEqual((code, got["code"]), (404, "no_thread"))
+        gone = chat.thread_register("claude", "s-gone", self.proc(), cwd=self.app)[0]  # no `wb events`: not live
+        code, got = self.post({"thread": gone})
         self.assertEqual((code, got["code"]), (404, "no_thread"))
         code, got = self.post({"repo": self.lib})
         self.assertEqual((code, got["code"]), (404, "no_thread"))
@@ -103,6 +139,18 @@ class Interrupt(Served):
         self.assertEqual((code, got["code"]), (404, "no_thread"))
         self.assertEqual(self.post({"repo": self.app, "thread": "claude:x"})[0], 400)
         self.assertEqual(self.post({"text": "stop"})[0], 400)
+
+    def test_with_nothing_named_the_listeners_live_conversation_is_stopped_never_one_it_ran_before(self):
+        # its review: an in-process /resume left the process's older conversation first on the roster
+        claude, events = self.proc(), self.proc()
+        old = chat.thread_register("claude", "s-old", claude, events=events, cwd=self.app)[0]
+        other = self.proc()
+        new = chat.thread_register("claude", "s-new", other, events=self.proc(), cwd=self.app)[0]
+        chat.thread_register("claude", "s-new", claude, events=events, cwd=self.app)   # resumed in the first process
+        store.write_json(chat.chat_dir() / "listener.json", {"session": "key-1", "pid": events, "parent": claude,
+                                                             "cwd": self.app, "ts": store.now()})
+        self.assertEqual(chat.interrupt_target(), {"thread": new, "session": None})
+        self.assertNotEqual(old, new)
 
     def test_an_agent_stops_only_a_conversation_it_may_send_to(self):
         tid = self.live("s-app", self.app)
@@ -117,29 +165,39 @@ class Interrupt(Served):
                 mock.patch.object(headless, "kill", return_value=True) as kill:
             self.assertEqual(self.post({"thread": tid}), (200, {"stopped": True, "answered": True, "thread": tid}))
         kill.assert_called_once_with(tid, why="interrupted", said=chat.INTERRUPTED)
-        self.assertIsNone(store.read_json(chat.chat_dir() / chat.INTERRUPT_FILE, None))  # no host asked
+        self.assertEqual(self.requests(), [])                                   # no host asked
 
-    def test_a_hosts_second_answer_or_one_to_no_request_replies_nothing_more(self):
+    def test_a_hosts_second_answer_or_one_to_no_live_request_replies_nothing_more(self):
         tid = self.live("s-app", self.app)
         mid = self.taken(tid)
-        self.host("stopped", [])
+        rid = []
+        def host():
+            end = time.monotonic() + 10
+            while time.monotonic() < end and not (reqs := self.requests()):
+                time.sleep(0.02)
+            rid.append(reqs[0]["id"])
+            self.assertEqual(run_wb("chat", "interrupt", rid[0], "stopped", "--to", mid, "--thread", tid).strip(), "ok")
+            self.assertEqual(run_wb("chat", "interrupt", rid[0], "idle").strip(), "ok")  # the first answer stands
+        th = threading.Thread(target=host, daemon=True)
+        th.start()
         self.post({"thread": tid})
-        rid = store.read_json(chat.chat_dir() / chat.INTERRUPT_FILE, None)["id"]
-        self.assertEqual(run_wb("chat", "interrupt", rid, "stopped", "--thread", tid).strip(), "ok")
-        self.assertEqual(len([r for r in chat.thread_rows(tid, 100) if mid in (r.get("re") or [])]), 1)
-        self.assertEqual(run_wb("chat", "interrupt", rid, "idle").strip(), "ok")    # the first answer stands
+        th.join(10)
+        self.assertEqual([r["re"] for r in self.said(tid)], [[mid]])
         self.assertEqual([r["verdict"] for r in store.read_jsonl_tail(chat.chat_dir() / chat.INTERRUPTS, 1 << 16)],
                          ["stopped"])
-        self.assertIn("no interrupt asked now", fails("chat", "interrupt", "0123456789abcdef", "stopped"))
-        self.assertIn("stopped|idle", fails("chat", "interrupt", rid, "maybe"))
+        self.assertIn("no interrupt asked now", fails("chat", "interrupt", rid[0], "stopped"))  # it left the file
+        self.assertIn("stopped|idle", fails("chat", "interrupt", rid[0], "maybe"))
 
-    def test_wb_chat_interrupt_stops_the_named_conversation_and_says_so(self):
+    def test_wb_chat_interrupt_stops_the_named_conversation_and_says_so_never_its_own(self):
         tid = self.live("s-app", self.app)
         self.host("stopped", [])
         self.assertEqual(run_wb("chat", "interrupt", "--thread", tid).strip(), f"{tid}: stopped")
         self.assertIn("no conversation listens now", fails("chat", "interrupt"))
         with mock.patch.dict(os.environ, {"WB_TASK": "t1"}):
             self.assertIn("an agent stops no conversation", fails("chat", "interrupt", "--thread", tid))
+        own = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-app", "CLAUDE_PID": str(chat.thread_record(tid)["pid"])}
+        with mock.patch.dict(os.environ, own):                                  # its own Bash: the very turn running it
+            self.assertIn("this conversation's own turn", fails("chat", "interrupt", "--thread", tid))
 
 
 if __name__ == "__main__":

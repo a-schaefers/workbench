@@ -213,6 +213,7 @@ const conflict = (e: unknown) => {
 }
 
 type Owed = { session: string; sender: string; answer: string }
+type Stop = { rids: string[]; thread: string; at: number }
 // a session's turn as its events tell it: the messages it took, messages.jsonl's size at its
 // start, and the last assistant message's text (its answer)
 type Turn = { ids: string[]; size: number; message: string; parts: string[] }
@@ -266,9 +267,10 @@ export class ChatLane {
   answers: WebAnswers | undefined
   // every session in an execution now, whoever's (a thread's turn with the mirror off has no Turn)
   readonly running = new Set<string>()
-  // `wb chat interrupt`: the request ids acted on, and the sessions this server stopped (since when)
+  // `wb chat interrupt`: the request ids seen, and each session's stop in progress: the requests it
+  // answers (`rids`, the first started it), its thread for the answer, since when
   readonly interrupts = new Set<string>()
-  readonly stopping = new Map<string, number>()
+  readonly stops = new Map<string, Stop>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -578,42 +580,75 @@ export class ChatLane {
     }
   }
 
-  // `wb chat interrupt` (chat/interrupt.json, the newest request): the page's Stop for a conversation
-  // here, a thread this server registered (`opencode:<root>`) or the session it listens for while
-  // listener.json is its claim. A running turn is stopped in-process (`session.interrupt`, never
-  // `resume`: a web message parked in the inbox must not start the next turn by itself), and wb is
-  // answered `stopped` or `idle`; each request once, none older than INTERRUPT_STALE_S. A server
-  // without the session domain's interrupt answers nothing: wb's wait ends and says so. The same
-  // outcomes as the Claude Code mod's (`turn.abort`), never a key pressed.
+  // `wb chat interrupt` (chat/interrupt.json, `{requests: [...]}`, every live one; the protocol's
+  // version 2): the Stop for a conversation here. A request naming a thread is this server's only
+  // when it is a root it registered (`opencode:<root>`), whatever it listens for: another
+  // conversation's Stop never stops this one; one naming none, when its session is the one this
+  // server listens for and listener.json is its claim. Each id once, none older than
+  // INTERRUPT_STALE_S. A running turn is stopped in-process (`session.interrupt`, never `resume`: a
+  // web message parked in the inbox must not start the next turn by itself); a second request for
+  // a stop in progress joins it. `stopped` is answered only at that turn's interrupted end
+  // (`ended`), `idle` when nothing ran or the stop didn't take. A server without the session
+  // domain's interrupt answers nothing: wb's wait ends and says so. The same outcomes as the Claude
+  // Code mod's (`turn.abort`), never a key pressed.
   async interrupt() {
-    let req: Row = {}
-    try { req = JSON.parse(this.deps.read(this.path('interrupt.json')) ?? '{}') } catch { return }
-    const id = typeof req?.id === 'string' ? req.id : ''
-    if (!id || this.interrupts.has(id) || typeof req.ts !== 'number') return
-    if (this.deps.now() - req.ts * 1000 > INTERRUPT_STALE_S * 1000) return
-    const thread = typeof req.thread === 'string' ? req.thread : ''
-    const byThread = thread.startsWith('opencode:') ? thread.slice('opencode:'.length) : ''
-    const claim = this.claim()
-    let root = ''
-    if (byThread && (this.threads.get(byThread) === 'on' || this.threads.get(byThread) === 'standby')) root = byThread
-    else if (typeof req.session === 'string' && req.session && req.session === this.listening &&
-      claim.pid === this.deps.pid && claim.session === this.listening) root = this.listening
-    if (!root) return
-    this.interrupts.add(id)
-    if (this.interrupts.size > 200) this.interrupts.delete(this.interrupts.values().next().value!)
-    const stop = this.sessions?.interrupt
-    if (!stop) return
-    let verdict = 'idle'
-    if (this.running.has(root) || (root === this.listening && this.busy)) {
-      // marked before the call: the end event may come before it resolves
-      this.stopping.set(root, this.deps.now())
-      const done = await stop.call(this.sessions, { sessionID: root, resume: false }).catch(() => undefined)
-      if (done?.interrupted === true) verdict = 'stopped'
-      else this.stopping.delete(root)
+    let file: Row = {}
+    try { file = JSON.parse(this.deps.read(this.path('interrupt.json')) ?? '{}') } catch { return }
+    const requests: Row[] = Array.isArray(file?.requests) ? file.requests : []
+    for (const req of requests) {
+      if (!req || typeof req !== 'object') continue
+      const id = typeof req.id === 'string' ? req.id : ''
+      if (!id || this.interrupts.has(id) || typeof req.ts !== 'number') continue
+      if (this.deps.now() - req.ts * 1000 > INTERRUPT_STALE_S * 1000) continue
+      const root = this.stopTarget(req)
+      if (!root) continue
+      this.interrupts.add(id)
+      if (this.interrupts.size > 200) this.interrupts.delete(this.interrupts.values().next().value!)
+      if (!this.sessions?.interrupt) continue
+      const known = this.threads.get(root)
+      const thread = known === 'on' || known === 'standby' ? `opencode:${root}` : ''
+      const pending = this.stops.get(root)
+      if (pending) { pending.rids.push(id); continue } // joins it: never a second interrupt
+      if (!this.running.has(root) && !(root === this.listening && this.busy)) {
+        await this.stopAnswer(root, [id], 'idle', thread)
+        continue
+      }
+      // kept before the call: the end event may come before it resolves
+      const stop: Stop = { rids: [id], thread, at: this.deps.now() }
+      this.stops.set(root, stop)
+      void this.stopCall(root, stop)
     }
-    const known = this.threads.get(root)
-    await this.deps.run(['chat', 'interrupt', id, verdict,
-      ...(known === 'on' || known === 'standby' ? ['--thread', `opencode:${root}`] : [])], { session: root })
+  }
+
+  // The session a request is this server's for, else ''
+  stopTarget(req: Row): string {
+    const thread = typeof req.thread === 'string' ? req.thread : ''
+    if (thread) {
+      const root = thread.startsWith('opencode:') ? thread.slice('opencode:'.length) : ''
+      const known = root ? this.threads.get(root) : undefined
+      return known === 'on' || known === 'standby' ? root : ''
+    }
+    const claim = this.claim()
+    return typeof req.session === 'string' && req.session && req.session === this.listening &&
+      claim.pid === this.deps.pid && claim.session === this.listening ? this.listening : ''
+  }
+
+  // The interrupt call: resolving `{interrupted: false}` or rejecting while the turn has not ended
+  // as stopped (the stop still pending), every request it holds is `idle`. Not awaited by the poll:
+  // OpenCode resolves it once the stop is accepted, and its end event may come first
+  async stopCall(root: string, stop: Stop) {
+    const done = await this.sessions!.interrupt!({ sessionID: root, resume: false }).catch(() => undefined)
+    if (done?.interrupted === true || this.stops.get(root) !== stop) return
+    this.stops.delete(root)
+    await this.stopAnswer(root, stop.rids, 'idle', stop.thread)
+  }
+
+  // wb chat interrupt <rid> <verdict> [--to <d>…] [--thread T]: the ``to`` ids on the first only
+  async stopAnswer(root: string, rids: string[], verdict: 'stopped' | 'idle', thread: string, to: string[] = []) {
+    for (const [i, rid] of rids.entries()) {
+      await this.deps.run(['chat', 'interrupt', rid, verdict, ...(i === 0 ? to.flatMap(d => ['--to', d]) : []),
+        ...(thread ? ['--thread', thread] : [])], { session: root })
+    }
   }
 
   // wb's claim on each message OpenCode still holds, renewed every CLAIM_RENEW_MS (#1760): the same
@@ -690,21 +725,28 @@ export class ChatLane {
   // The turn ended: its answer posted to whoever it still owes (one post per sender, #1273), then
   // the turn-end record (after the post, #1352), the dialogs' lines cleared, `busy` off
   // ``done``: it succeeded, so its answer is whole (a failed or interrupted one's is never mirrored).
-  // ``interrupted``: a turn this server stopped for `wb chat interrupt` posts no partial answer, and
-  // what that session owes is dropped: wb posts one "Interrupted" reply to the messages it had taken
-  // (the protocol's, the mod's too); `wb chat ended` still runs, as agents' waits end on it
+  // ``interrupted``: with a stop of `wb chat interrupt` pending (the protocol's version 2), the turn
+  // posts no partial answer: what that session owes is dropped, and wb is told exactly those ids
+  // (`wb chat interrupt <rid> stopped --to …`, awaited), so its one "Interrupted" reply is written
+  // before the turn-end record (an agent's wait ended with no reply when the record came first). A
+  // pending stop's turn that ended otherwise (it finished as Stop came) takes the usual path, then
+  // its requests are `idle`.
   async ended(sid: string, done = false, interrupted = false) {
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
     this.running.delete(sid)
-    const at = this.stopping.get(sid)
-    this.stopping.delete(sid)
-    if (interrupted && at !== undefined && this.deps.now() - at < INTERRUPT_END_MS) {
-      for (const [id, o] of [...this.owed]) if (o.session === sid) this.owed.delete(id)
+    const stop = this.stops.get(sid)
+    this.stops.delete(sid)
+    const stopped = !!stop && interrupted && this.deps.now() - stop.at < INTERRUPT_END_MS
+    if (stop && stopped) {
+      const dropped = [...this.owed].filter(([, o]) => o.session === sid).map(([id]) => id)
+      for (const id of dropped) this.owed.delete(id)
+      await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
     }
     const t = this.turns.get(sid)
     this.turns.delete(sid)
     if (t) await this.answered(sid, t, done)
+    if (stop && !stopped) await this.stopAnswer(sid, stop.rids, 'idle', stop.thread)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)

@@ -10500,25 +10500,28 @@ def chat_owed(a) -> None:
 def chat_interrupt(a) -> None:
     """`wb chat interrupt [--thread T]`: stop the turn the listening conversation (or ``T``) is
     running, as Escape would in its terminal, its messages answered as interrupted (chat.interrupt);
-    `wb chat interrupt <id> stopped|idle`: a host's answer to that request (the mod's, the OpenCode
-    plugin's)."""
+    `wb chat interrupt <id> stopped|idle [--to <id>]…`: a host's answer to that request (the mod's,
+    the OpenCode plugin's), with the debts its stopped turn dropped."""
     if store.caller_kind() == "agent":
         die("wb chat interrupt: an agent stops no conversation")
     if a.id is not None:
         try:
-            chat.interrupt_answered(a.id, a.verdict or "", a.thread)
+            chat.interrupt_answered(a.id, a.verdict or "", a.thread, a.to or ())
         except ValueError as e:
             die(f"wb chat interrupt: {e}")
         print("ok")
         return
     if refused := user_decides("stopping a conversation's turn", "wb chat interrupt"):
         die(refused)
-    if a.thread and (own := _headless_caller()) and own.get("thread") == a.thread:
-        die("wb chat interrupt: this is that conversation's own turn")
     try:
         target = chat.interrupt_target(thread=a.thread)
     except chat.RouteRefused as e:
         die(f"wb chat interrupt: {e}")
+    # the caller's own conversation: its host would stop the very turn running this (its review:
+    # the headless-only check before it could never fire, user_decides refusing those first)
+    own = chat.writer_thread()
+    if (target["thread"] and target["thread"] == own) or (target["session"] and chat.caller_listens()):
+        die("wb chat interrupt: that is this conversation's own turn")
     got = chat.interrupt(target, by="terminal")
     who = got["thread"] or "the listening session"
     print(f"{who}: stopped" if got["stopped"] else f"{who}: nothing was running" if got["answered"]
@@ -13954,7 +13957,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="owed: the list")
     s.add_argument("--text", help="reply, notice, listen: the text"); s.add_argument("--message", help="reply: file, or -")
     s.add_argument("--to", action="append", metavar="ID", help="reply: the message it answers (again "
-                   "for more; `user`: the user's thread; default: those this turn took, the user's alone if any)")
+                   "for more; `user`: the user's thread; default: those this turn took, the user's alone if any); "
+                   "interrupt <id> stopped: a debt the stopped turn dropped (the hosts')")
     s.add_argument("--by", help=argparse.SUPPRESS); s.add_argument("-n", type=int, default=10)
     # into: an agent's message delivered into a running turn it didn't open (#1175, 2026-11-24)
     s.add_argument("--how", choices=["now", "into", "queued"], default="now", help=argparse.SUPPRESS)
