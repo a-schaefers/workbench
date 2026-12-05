@@ -353,6 +353,34 @@ class Interrupt(Served):
         self.assertEqual(chat.newest_receipts()[early]["how"], "now")           # taken: no turn runs it
         self.assertNotIn(late, chat.newest_receipts())                          # the next turn's
 
+    def test_a_stop_as_the_tmux_host_boots_after_a_carry_on_turn_still_answers_what_waited(self):
+        # its fourteenth review: the carry-on turn's row (after the driver's spawn `ts`) read as the
+        # batch's own end, so the batch was acked as taken and never answered or run
+        tid = self.live("s-app", self.app)
+        spawn = store.now()
+        store.append_jsonl(headless.thread_dir(tid) / "turns.jsonl", {"ts": spawn + 0.5, "ids": [], "outcome": "ran"})
+        mid = chat.send("fix the parser", "hermes", thread=tid, role="agent")["id"]
+        store.write_json(headless.thread_dir(tid) / "turn.json", {"pid": self.proc(), "host": "tmux", "ts": spawn})
+        with mock.patch.object(headless, "STOP_GRACE", 0.2), \
+                mock.patch.object(headless, "_end_starting", return_value=False), \
+                mock.patch.object(headless, "_hand_off"):
+            self.assertIs(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now() + 1), True)
+        self.assertEqual([(r["re"], r.get("auto")) for r in self.said(tid)], [([mid], True)])
+        self.assertTrue(chat.wait_state(mid, "hermes")["done"])
+
+    def test_a_stop_as_wbs_tmux_host_finishes_booting_is_asked_of_that_host_never_answered_idle(self):
+        # its fourteenth review: kill found turn.json gone (the pane's Claude Code had registered),
+        # and the API said nothing was stopped while the pane's turn ran on
+        tid = self.live("s-app", self.app)
+        took = []
+        seen = []
+        self.host("stopped", seen)
+        with mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid and not took), \
+                mock.patch.object(headless, "kill", lambda *a, **k: took.append(1) or False):
+            self.assertEqual(self.post({"thread": tid}), (200, {"stopped": True, "answered": True, "thread": tid}))
+        self.assertEqual(took, [1])
+        self.assertEqual([r["thread"] for r in seen], [tid])                     # its host asked
+
     def test_a_headless_conversation_wb_runs_is_ended_by_wb_with_the_interrupted_reply(self):
         tid = self.live("s-app", self.app)
         with mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid), \

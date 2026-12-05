@@ -1354,7 +1354,7 @@ components:
     NoThread:
       description: >-
         no such conversation, no live one in that project, or nothing listens (no_thread); a
-        Workbench without the route answers not_found
+        Workbench without the route answers not_found (an agent's token: 403 agent_forbidden)
       content:
         application/json:
           schema:

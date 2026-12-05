@@ -738,7 +738,8 @@ terminal shows the conversation.
 
 `404 no_thread` when there is no such conversation, no live one in that project, or nothing
 listens. A Workbench from before this route answers `404 not_found`, the code for any path it
-doesn't serve.
+doesn't serve, to the user's or a delegate's token, and `403 agent_forbidden` to an agent's (the
+route is outside its allow-list there): read either as no interrupt.
 
 ### `PUT /api/upload/<id>`
 Store a file under an id of yours (`[A-Za-z0-9-]{8,64}`), once: the same id again stores nothing
@@ -1135,4 +1136,4 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   /api/tokens` and *A2A* (#1724); the page's session in place of a kept token, and `GET
   /api/install` (#1707); `GET /api/thread/state` and a send's `attach`, `say` and `thread_state`
   (#1748); `POST /api/interrupt` and `wb chat interrupt` (2026-12-05: stop a conversation's running
-  turn; an older Workbench answers `404 not_found`).
+  turn; an older Workbench answers `404 not_found`, or an agent's token `403 agent_forbidden`).

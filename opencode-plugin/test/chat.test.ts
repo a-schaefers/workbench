@@ -1388,3 +1388,31 @@ test('a Stop OpenCode refuses in the settlement window answers idle and still st
   await hb.settle(new Error('gone'))
   expect(b.prompts.length).toBe(m)
 })
+
+test('a Stop made before the plugin wakes a parked message is the ended turn\'s and never stops the woken one; one made after the wake stops it (review round 14)', async () => {
+  // a request made between the stopped turn's end and the wake read as newer than every known
+  // start or end, and stopped the woken turn, its started event still queued (2026-12-05)
+  const a = '1800000000000-abc123', p = '1800000000010-abc12d'
+  const w = await busyTurn(a)
+  const host = hostStop(w)
+  stopReqs(w, rq(w, 'wwwwwwwwwwwwwww1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  w.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_010 }))
+  await w.lane.poll()                                                    // parked behind the stopping turn
+  const deps = w.lane.deps as { run: Run }, run = deps.run
+  deps.run = async (args, opts) => { if (args[1] === 'interrupt') w.tick(500); return run(args, opts) } // the end's answer takes a moment
+  await w.lane.event({ id: 'x', type: 'session.execution.interrupted', created: w.now(), data: { sessionID: 'ses_root', reason: 'user' } })
+  deps.run = run
+  expect(w.prompts.at(-1)?.id).toBe(inboxId(p))                          // woken
+  stopReqs(w, rq(w, 'wwwwwwwwwwwwwww2', { session: 'ses_root' }, 250))   // made after A's end, before the wake
+  await w.lane.poll()
+  await flush()
+  expect(host.calls.length).toBe(1)
+  expect(answersOf(w).at(-1)).toBe('chat interrupt wwwwwwwwwwwwwww2 idle --thread opencode:ses_root @ses_root')
+  w.tick(100)
+  stopReqs(w, rq(w, 'wwwwwwwwwwwwwww3', { session: 'ses_root' }))        // made after the wake: stops B
+  await w.lane.poll()
+  await flush()
+  expect(host.calls.length).toBe(2)
+})

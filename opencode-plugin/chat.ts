@@ -862,6 +862,9 @@ export class ChatLane {
     if (!parked || !this.sessions) return
     const [inbox, f] = parked
     for (const g of this.inflight.values()) if (g.sid === sid) g.into = false
+    // the wake starts the next execution: a Stop made before it was for the turn that ended, and
+    // stopped the woken one, its started event not yet seen (review round 14, 2026-12-05)
+    when(this.endedAt, sid, this.deps.now())
     await this.sessions.prompt({ sessionID: sid, id: inbox, text: f.text, metadata: { source: SOURCE, chat: f.id }, delivery: 'steer' })
       .catch(() => undefined) // delivered meanwhile, or gone: nothing parked to wake
   }
