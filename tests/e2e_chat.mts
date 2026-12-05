@@ -2450,7 +2450,8 @@ async function run(engine: string, device?: string) {
       await until(async () => (await two.locator('#tray .att.done').count()) === 2)  // Alpha's one list, both uploaded
         .catch(async () => { throw new Error('tray: ' + await two.evaluate(() => [...document.querySelectorAll('#tray .att')].map(a => a.className + ' ' + (a.textContent || '').replace(/\s+/g, ' ')).join(' | '))) })
       await two.close()
-      await page.reload()  // this tab forgets what it picked
+      await page.evaluate(() => sessionStorage.removeItem('wb-chat-picked'))  // a tab back without its session: it forgets what it picked
+      await page.reload()
       await until(async () => (await page.locator('#tray .att').count()) === 2)
       for (const p of procs.splice(2)) p.kill()  // Beta's terminal exits: Alpha alone takes a message, and the list goes
       writeFileSync(join(home, 'state/chat/listener.json'), '{}')

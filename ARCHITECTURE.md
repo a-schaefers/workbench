@@ -9436,27 +9436,38 @@ itself, `picked`, and leaves the rest, `trayTo`: the whole shared list, taken by
 Alpha, emptied Alpha's tray and went with Beta's message, the #1793 review). A conversation's list
 is kept only while that conversation can take a message (listed and live, `trayThread`); on the
 server's state, each time that set changes, every other conversation's list joins All's
-(`rehome`): `picked` is one tab's memory, so after a reload, or from a tab since closed, the files
-picked in Alpha's view sat under Alpha's key once the list went, read by no view, and Alpha's
-message went without them (the second #1793 review). A file removed (✕, `unpick`) or sent (`clearTray`) is marked in `wb-chat-files-gone` (`GONE`, `{id, at}`, kept a day, at most 500; `markGone`; an unsent message taken back with Edit unmarks its files).
+(`rehome`): a file picked from a tab since closed (or, while `picked` was memory alone, before a
+reload) sat under Alpha's key once the list went, read by no view, and Alpha's
+message went without them (the second #1793 review).
 
-`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab alone and survives its reload. An id leaves `picked` when its file leaves the tray (unpick, clearTray, `GONE`).
+Marks for every tab are kept in `wb-chat-files-gone` (`GONE`, `{id, at, key?}`, kept a day, at most 500; `writeMarks`):
+- `markGone`: a mark without a key, for a file removed (✕, `unpick`) or sent (`clearTray`, which also drops the refused files this tab picked; another tab's refused files stay for it to decide). The file is gone from every list.
+- `markLeft`: a mark with a key, for a file a tab took along to another conversation (`trayTo`, or `rehome` into All's). The file is gone from that one list. `unmarkLeft` clears it when the file is taken back to that list.
+- `unmark`: Edit, taking an unsent message back, clears every mark of its files.
+
+A tab keeps its own marks in memory too, so a storage too full to save a mark still honours it in that tab.
+
+`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab and survives its reload. An id leaves `picked` when its file is marked gone. A duplicated tab copies `picked`, so two tabs may claim a file. The key marks keep that harmless: a tab never writes back a file another tab moved off its list.
 
 A tab merges its tray with the stored list (`syncDraft`) at these points:
-- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo`;
+- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo` (on both the list it leaves and the one it enters), `rehome` when it shows All's;
 - on each storage event of its list or `GONE`;
 - on a `pageshow` back from the bfcache.
 
-The stored list is the truth for other tabs' files. A tab keeps its own picks the read lacks, because the read can be older than its own write, and writes them back. A file marked gone leaves every tab. A chip this tab finished (`done`, or `refused` here) is never set back. A file this tab picked and still holds the bytes of keeps uploading, whatever refusal another tab without them stored.
+How the merge decides:
+- The stored list, minus the files marked gone from it, is the truth for other tabs' files.
+- A tab keeps its own picks the read lacks, because the read can be older than its own write, and writes them back.
+- A chip finished here is never set back: a `done`, and a `refused` this tab picked.
+- A file this tab picked and still holds the bytes of keeps uploading, whatever refusal another tab without them stored. That tab's refusal gives way to the picker's state.
 
 Why each rule exists:
 - Without the merge, an upload finishing in one tab saved its older list over a file just picked in another, and the file left the tray (the #1793 check's flake, 2026-12-04).
-- Without the marks, a tab with an older list wrote back a file another tab had removed or sent, and the file went with the next message (the review of the fix, 2026-12-05).
-- With `picked` in memory only, two problems followed (the second review). A reload made a tab's own files read as another's. And after an Edit in another tab, two tabs claimed one file, and a conversation switch left it in two trays.
+- Without the marks, a tab with an older list wrote back a file another tab had removed, sent or moved. A removed file went with the next message, a sent one twice (the review of the fix, 2026-12-05), and a moved one sat in two trays (the third review).
+- With `picked` in memory only, a reload made a tab's own files read as another's. And after an Edit in another tab, two tabs claimed one file (the second review).
 
 Bytes missing:
 - A file another tab picked under `ELSEWHERE_MS` (30 s) ago (`at`, the pick's time, never sent), whose bytes aren't stored here yet, is tried again. It was refused at once while the picking tab still wrote them.
-- This tab's own file without bytes, after a reload too, is refused at once, after one check.
+- This tab's own file without bytes, after a reload too, is refused after one check.
 - So is any other file without bytes.
 
 Bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
@@ -17340,7 +17351,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   (`how: "withdrawn"`) ↔ `chat.thread`'s `withdrawn` ↔ `app.ts`'s `addressedMeta` ↔ docs/chat-api.md and chat-api.yaml;
   `chat.taken_in` ↔ the hosts' acks (`--how now`, the thread on the receipt) and turn ends; `test_chat_threads.Addressed`'s
   `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 and #1795 checks ↔ `sendTo`, `destFor`, `askTo`, `address`, `heldTo`, `Outgoing.tab`, `Outgoing.view`, `#th-pick`, `#th-ro`; their
-  #1793 checks ↔ `filesKey`, `trayThread`, `trayTo`, `rehome`, `picked`, `syncDraft`, `markGone`.
+  #1793 checks ↔ `filesKey`, `trayThread`, `trayTo`, `rehome`, `picked`, `syncDraft`, `writeMarks`.
 - **Owed answers** (#1705): `chat.OWED_HOW` ↔ the hosts' ack `--how` words; `chat.answers` ↔ the mod's `owedAtTurnEnd` and
   `chat.owed` (one rule, by conversation there); `wb status`'s `owed: ` opening ↔ the mod's prompt.context and the plugin's
   `openListed` (kept after `no open tasks`); `chat.owed_note` ↔ `Task.notify`'s kinds and the skill's *Agents on the web chat*;
