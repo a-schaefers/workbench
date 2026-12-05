@@ -1872,7 +1872,7 @@
   const trayThread = () => !live ? thView : liveThread(openThread()) ? thView : ''
   const filesKey = () => { const t = trayThread(); return t ? FILES + ':' + t : FILES }
   const loadFiles = (k: string): DraftFile[] => (load(k, []) || []).filter((d: DraftFile) => d && d.id)
-  const saveFiles = (k: string, list: DraftFile[]) => { if (list.length) save(k, list); else try { localStorage.removeItem(k) } catch {} }
+  const saveFiles = (k: string, list: DraftFile[]): boolean => { if (list.length) return save(k, list); try { localStorage.removeItem(k) } catch {} return true }
   let draftKey = '', draft: DraftFile[] = []
   // the ids this tab put in a tray (picked, or an unsent message's taken back), in sessionStorage:
   // this tab's alone, and kept across its reload. In memory only, a reload emptied it, so this
@@ -1880,12 +1880,29 @@
   // #1793's flake fix, 2026-12-05). An id leaves it when its file leaves the tray (unpick,
   // clearTray, GONE): kept, a tab that sent a file still claimed it after another tab took the
   // message back with Edit, and a conversation switch left it in two trays (the same review)
+  // A duplicated tab copies sessionStorage, so it claimed the original's picks and took them to
+  // its own conversation (the fourth review): each tab has an id kept beside them, and a tab that
+  // finds its id answered by a live tab (BroadcastChannel) is a copy, and starts with none
   const PICKED = 'wb-chat-picked'
+  const tabId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2))
   const picked = (() => {
-    let have: string[] = []
-    try { have = JSON.parse(sessionStorage.getItem(PICKED) || '[]') } catch {}
-    const set = new Set<string>(Array.isArray(have) ? have.filter(x => typeof x === 'string') : [])
-    const keep = () => { try { sessionStorage.setItem(PICKED, JSON.stringify([...set])) } catch {} }
+    let have: any = {}
+    try { have = JSON.parse(sessionStorage.getItem(PICKED) || '{}') } catch {}
+    let tab = typeof have.tab === 'string' ? have.tab : ''
+    const set = new Set<string>(Array.isArray(have.ids) ? have.ids.filter((x: unknown) => typeof x === 'string') : [])
+    const asked = tab
+    if (!tab) tab = tabId()
+    const keep = () => { try { sessionStorage.setItem(PICKED, JSON.stringify({ tab, ids: [...set] })) } catch {} }
+    keep()
+    try {
+      const ch = new BroadcastChannel('wb-chat-tabs')
+      ch.onmessage = e => {
+        const m = e.data || {}
+        if (m.ask === tab && m.from !== tab) ch.postMessage({ have: tab })
+        else if (asked && m.have === asked && tab === asked) { tab = tabId(); set.clear(); keep() }  // a copy: the original answered
+      }
+      if (asked) ch.postMessage({ ask: asked, from: '' })
+    } catch {}
     return {
       has: (id: string) => set.has(id),
       add: (id: string) => { set.add(id); keep() },
@@ -1899,18 +1916,22 @@
   // the stored list could be one another tab removed, sent or moved, or only a read older than
   // that tab's write, and a tab with an older list wrote it back: a removed file went with the
   // next message, a sent one twice (the review of #1793's flake fix, 2026-12-05), a moved one sat
-  // in two conversations' trays (the third review). This tab's own are kept in memory too: a
-  // storage too full to save one had a file removed in a single tab come back (the third review)
+  // in two conversations' trays (the third review). A mark the storage refused is kept in memory
+  // (`unsaved`) and joins the next write that succeeds: a storage too full to save one had a file
+  // removed in a single tab come back (the third review). Only those: all of this tab's kept in
+  // memory outlived another tab's unmark (Edit) and unmarkLeft (rehome), and the two tabs
+  // rewrote the list at each other for good (the fourth review)
   type Mark = { id: string, at: number, key?: string }
   const GONE = FILES + '-gone', GONE_MS = 86400000
-  let ownMarks: Mark[] = []
+  let unsaved: Mark[] = []
   const fresh = (l: Mark[]) => { const now = Date.now(); return l.filter(g => g && typeof g.id === 'string' && now - g.at < GONE_MS) }
-  const goneFrom = (key?: string) => new Set(fresh([...(load(GONE, []) || []), ...ownMarks])
+  const goneFrom = (key?: string) => new Set(fresh([...(load(GONE, []) || []), ...unsaved])
     .filter(g => !g.key || g.key === key).map(g => g.id))  // key undefined: the marks of every list alone
   function writeMarks(change: (l: Mark[]) => Mark[]) {
-    ownMarks = fresh(change(ownMarks)).slice(-500)
-    const next = fresh(change(load(GONE, []) || [])).slice(-500)
-    if (next.length) save(GONE, next); else try { localStorage.removeItem(GONE) } catch {}
+    const next = fresh(change([...(load(GONE, []) || []), ...unsaved])).slice(-500)
+    let ok = true
+    if (next.length) ok = save(GONE, next); else try { localStorage.removeItem(GONE) } catch {}
+    unsaved = ok ? [] : fresh(change(unsaved)).slice(-500)
   }
   const markGone = (ids: string[]) => writeMarks(l => [...l, ...ids.map(id => ({ id, at: Date.now() }))])
   const unmark = (ids: string[]) => { const d = new Set(ids); writeMarks(l => l.filter(g => !d.has(g.id))) }  // an unsent message taken back (Edit): its files in a tray again
@@ -1956,15 +1977,18 @@
       }
     } catch { return }
     if (!lists.length) return
-    const left = goneFrom(FILES), all = loadFiles(FILES).filter(d => !left.has(d.id))
+    const left = goneFrom(FILES), all = loadFiles(FILES).filter(d => !left.has(d.id)), from = new Map<string, string[]>()
     for (const k of lists) {
       const off = goneFrom(k), moved = loadFiles(k).filter(d => !off.has(d.id))
+      from.set(k, moved.map(d => d.id))
       for (const d of moved) if (!all.some(x => x.id === d.id)) all.push(d)
-      markLeft(k, moved.map(d => d.id))  // a tab still showing that list never writes them back
-      saveFiles(k, [])
     }
-    unmarkLeft(FILES, all.map(d => d.id))
-    saveFiles(FILES, all)
+    // All's list saved before the sources are emptied: a storage too full to save it had them
+    // emptied and marked, and a tab's own files left every tray (the fourth review)
+    const back = all.map(d => d.id)
+    unmarkLeft(FILES, back)
+    if (!saveFiles(FILES, all)) { homes = null; return }  // tried again at the next state
+    for (const [k, ids] of from) { markLeft(k, ids); saveFiles(k, []) }  // a tab still showing that list never writes them back
     if (draftKey === FILES) { syncDraft(); drawTray(); armSend(); pump() }  // this tab's own write: no storage event here
   }
   function trayTo() {

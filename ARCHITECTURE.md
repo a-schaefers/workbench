@@ -9445,12 +9445,13 @@ Marks for every tab are kept in `wb-chat-files-gone` (`GONE`, `{id, at, key?}`, 
 - `markLeft`: a mark with a key, for a file a tab took along to another conversation (`trayTo`, or `rehome` into All's). The file is gone from that one list. `unmarkLeft` clears it when the file is taken back to that list.
 - `unmark`: Edit, taking an unsent message back, clears every mark of its files.
 
-A tab keeps its own marks in memory too, so a storage too full to save a mark still honours it in that tab.
+A mark the storage refused is kept in that tab's memory (`unsaved`) and joins the next write that succeeds, so a full storage still honours it there. Only those: when a tab kept all of its own marks in memory, they outlived another tab's `unmark` or `unmarkLeft`, and the two tabs rewrote the list at each other for good (the fourth review).
 
-`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab and survives its reload. An id leaves `picked` when its file is marked gone. A duplicated tab copies `picked`, so two tabs may claim a file. The key marks keep that harmless: a tab never writes back a file another tab moved off its list.
+`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab and survives its reload. An id leaves `picked` when its file is marked gone. Beside the ids it keeps the tab's id. A duplicated tab copies sessionStorage, so on load a tab asks on the BroadcastChannel `wb-chat-tabs` whether a live tab holds its id. A copy is answered, takes a new id and starts with no picks. Without this, a copy claimed the original's files and took them to its own conversation (the fourth review).
 
 A tab merges its tray with the stored list (`syncDraft`) at these points:
-- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo` (on both the list it leaves and the one it enters), `rehome` when it shows All's;
+- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo` (on both the list it leaves and the one it enters);
+- after `rehome`, when the tab shows All's. `rehome` saves All's list before it marks and empties the lists it moved; if the save fails it stops, and tries again at the next state. Emptying first, a full storage made a tab's own files leave every tray (the fourth review);
 - on each storage event of its list or `GONE`;
 - on a `pageshow` back from the bfcache.
 
