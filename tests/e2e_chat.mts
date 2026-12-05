@@ -2553,11 +2553,16 @@ async function run(engine: string, device?: string) {
       await until(async () => (await page.locator('#tray .att:not(.done):not(.refused)', { hasText: 'bytes-lost.txt' }).count()) === 1)
       id = await page.evaluate(async () => {  // its bytes since gone from this device
         const d = JSON.parse(localStorage.getItem('wb-chat-files') || '[]').find((x: { name: string }) => x.name === 'bytes-lost.txt')
-        await new Promise<void>((ok, bad) => {
+        // the app's own put first (WebKit commits it later than Chromium: deleted before it, the
+        // bytes came back and the upload stalled on the route), then the delete, then none there
+        const op = (mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest) => new Promise<any>((ok, bad) => {
           const o = indexedDB.open('wb-chat')
           o.onerror = () => bad(o.error)
-          o.onsuccess = () => { const tx = o.result.transaction('files', 'readwrite'); tx.objectStore('files').delete(d.id); tx.oncomplete = () => { o.result.close(); ok() }; tx.onerror = () => bad(tx.error) }
+          o.onsuccess = () => { const tx = o.result.transaction('files', mode), r = f(tx.objectStore('files')); tx.oncomplete = () => { o.result.close(); ok(r.result) }; tx.onerror = () => bad(tx.error) }
         })
+        for (let i = 0; i < 100 && await op('readonly', s => s.get(d.id)) === undefined; i++) await new Promise(r => setTimeout(r, 100))
+        await op('readwrite', s => s.delete(d.id))
+        if (await op('readonly', s => s.get(d.id)) !== undefined) throw new Error('its bytes still stored')
         return d.id as string
       })
       const back = page.url()
