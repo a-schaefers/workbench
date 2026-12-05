@@ -1678,9 +1678,9 @@ class StudioRows(Rows):
         self.assertTrue(choose["stale"])  # the page was written after the lines were
         asks = by[settings.STUDIO_ASKS]
         self.assertEqual((asks["kind"], asks["level"]), ("asking", "normal"))  # Asking first's card (#1720)
-        # Studio's opening line says what it holds: what the driver finds and learns (the review, 2026-12-04)
-        self.assertTrue(page["intro"].startswith("The tools "))
-        self.assertTrue(page["intro"].endswith("and how you like that work done."))
+        # Studio's opening line is the tour's Studio slide (the owner, 2026-12-04): what it holds, kept up to date as the driver learns
+        self.assertTrue(page["intro"].startswith("Pictures, sound, video and 3D: the tools and online services "))
+        self.assertTrue(page["intro"].endswith("as it finds your tools and learns what you want."))
         self.assertEqual(page["pointer"], "When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading.")
         # every row of the table carries the group, after What your agents get, with Agents and roles' pointer;
         # Asking first is Settings' own card, its own section after Models and spending (2026-12-04; the owner-approved Studio vs Settings
