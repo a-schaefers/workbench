@@ -403,6 +403,17 @@ class Interrupt(Served):
         self.assertGreater(chat._active_at(by[bg], idx), chat._active_at(by[live], idx))
         self.assertEqual(chat.interrupt_target(repo=self.app)["thread"], live)
 
+    def test_a_message_waiting_for_a_session_no_tui_shows_never_draws_the_stop_from_the_live_turn(self):
+        # its seventeenth review: the user's message to the background session waited for a TUI
+        # (no receipt), counted as held, and the Stop went there while the live turn ran on;
+        # once that session's running turn took one, it is the one
+        live = self.live("s-app", self.app)
+        bg = chat.thread_register("opencode", "ses_bg", self.proc(), cwd=self.app)[0]
+        chat.send("and the tests?", "user", thread=bg)
+        self.assertEqual(chat.interrupt_target(repo=self.app)["thread"], live)
+        self.taken(bg, frm="user")
+        self.assertEqual(chat.interrupt_target(repo=self.app)["thread"], bg)
+
     def test_an_agents_stop_by_project_never_reaches_a_session_its_sends_cant(self):
         # its sixteenth review: `_stoppable` let an agent's {repo} stop the user's background
         # OpenCode session, which route() never sends it to

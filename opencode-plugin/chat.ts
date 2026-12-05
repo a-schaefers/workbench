@@ -568,8 +568,11 @@ export class ChatLane {
     // with the web chat off too: `wb driver --model` from a terminal needs no server, and its setting
     // waited for some turn's end (the driver review, 2026-12-05)
     await this.driver()
-    if (!this.on) return
+    // a Stop is read whatever the chat's state, as the mod reads it: `wb chat interrupt` needs no
+    // server, and with the chat off the request sat unread while wb said "no answer yet" (wb chat
+    // interrupt's seventeenth review, 2026-12-05)
     await this.interrupt()
+    if (!this.on) return
     await this.renew()
     await this.addressed()
     // the prompts' cards (#1708): every registered conversation's, whoever holds the claim

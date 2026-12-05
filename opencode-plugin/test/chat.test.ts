@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
-  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS,
+  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, CHECK_MS, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS,
   SOURCE, WEB_NOTE,
   WorkbenchChat, chat, chatPrompt, chatTui, inboxId, replyTool, type Run,
 } from '../chat.ts'
@@ -890,6 +890,23 @@ test('wb chat interrupt for an idle session answers idle once OpenCode says noth
   expect(host.calls).toEqual([{ sessionID: 'ses_root', resume: false }])
   expect(answersOf(w)).toEqual(['chat interrupt aaaaaaaaaaaaaaa2 idle --thread opencode:ses_root @ses_root'])
   expect(w.lane.stops.size).toBe(0)
+})
+
+test('wb chat interrupt is read with the web chat off too: the CLI needs no server, and the request sat unread', async () => {
+  // wb chat interrupt's seventeenth review, 2026-12-05: poll returned at the chat-off gate before
+  // reading requests, and wb said "no answer yet" while OpenCode's turn ran on
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  w.answers['chat url --json'] = { ok: true, out: '{"state": "off"}' }
+  w.tick(CHECK_MS + 1)
+  const host = hostStop(w, false)
+  stopReqs(w, rq(w, 'aaaaaaaaaaaaaaa9', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  expect(w.lane.on).toBe(false)
+  expect(host.calls).toEqual([{ sessionID: 'ses_root', resume: false }])
+  expect(answersOf(w)).toEqual(['chat interrupt aaaaaaaaaaaaaaa9 idle --thread opencode:ses_root @ses_root'])
 })
 
 test('a turn whose started event the plugin never saw (begun before its feed, or queued behind a slow turn end) is still stopped', async () => {
