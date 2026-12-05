@@ -350,7 +350,7 @@ class Headless(FakeDrivers):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
             self.assertIn("only the user lets", fails("chat", "token", "add", "sneaky", "--dispatch"))
         self.assertNotIn("sneaky", chat.agent_tokens())
-        self.assertIn("goes with wb chat token add", fails("chat", "token", "add", "x", "--driver", "claude"))
+        self.assertIn("goes with wb server token add", fails("chat", "token", "add", "x", "--driver", "claude"))
         with mock.patch.dict(os.environ, {"WB_HEADLESS": tid}):
             self.assertIn("never merges", fails("accept", "t-any", "--merge"))
 

@@ -653,7 +653,7 @@ export class Gates {
   private keyLine(line: string, commands: ReadonlyArray<string>, cwd: string): boolean {
     const p = this.d.places()
     const file = chatKeyFile(p)
-    if (!/chat|token|bearer|wbu-/i.test(line) && !line.includes(basename(file))) return false // most calls: no parse
+    if (!/chat|server|token|bearer|wbu-/i.test(line) && !line.includes(basename(file))) return false // most calls: no parse
     return chatKeyUse(line, commands.map(c => simpleWords(c).words), { file, home: p.user, cwd, port: chatPort(p.home, this.d.read) })
   }
 

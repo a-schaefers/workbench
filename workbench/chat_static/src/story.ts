@@ -52,7 +52,7 @@ const STORY_TEXTS: Record<string, string> = {
   "tour.studio": "Pictures, sound, video and 3D: the tools and online services {orchestrator} makes them with, and its notes on how you like your work done. It keeps this page up to date as it finds your tools and learns what you want.",
   "tour.connect": "Let other programs talk to {orchestrator}: scripts, bots and other AI tools. Each gets a token of its own, and the setup for each is filled in for this computer.",
   "tour.settings": "These are set by {orchestrator} as it learns what you want. Change anything yourself whenever you like; you work on it together.",
-  "tour.done": "You can show this tour again from Settings, under This device."
+  "tour.done": "You can show this tour again from Settings: Show the tour, at the top."
 }
 const STORY_PROSE: string[] = ["listen", "prompts", "orchestrator", "orchestrator_intro"]
 function storyFill(t: string, fields: Record<string, string>, partial = false): string {

@@ -286,7 +286,7 @@ export class ChatLane {
   }
 
   // On or off, as wb says (`wb chat url --json`, which also brings the server up, as the mod's
-  // chatLink does); turned on again, the claim is taken again (wb chat off empties listener.json)
+  // chatLink does); turned on again, the claim is taken again (wb server off empties listener.json)
   async check(force = false) {
     const now = this.deps.now()
     if (!force && now - this.checkedAt < CHECK_MS) return
@@ -478,7 +478,7 @@ export class ChatLane {
     await this.addressed()
     // the prompts' cards (#1708): every registered conversation's, whoever holds the claim
     await this.answers?.poll()
-    // listener.json still ours? `wb chat off` and on again empty it between two checks: taken
+    // listener.json still ours? `wb server off` and on again empty it between two checks: taken
     // again at once; another listener's claim is tried again at the next check (it may end)
     const claim = this.claim()
     const ours = claim.tool === 'opencode' && claim.pid === this.deps.pid && claim.session === this.listening

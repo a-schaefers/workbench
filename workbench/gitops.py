@@ -260,7 +260,7 @@ def end_session(pid: int, start: str | None = None, gone: Callable[[], bool] | N
         return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(pid, sig)
+            store.killpg(pid, sig)
         except (ProcessLookupError, PermissionError):
             return
         deadline = time.monotonic() + END_SECS
@@ -269,7 +269,7 @@ def end_session(pid: int, start: str | None = None, gone: Callable[[], bool] | N
         if gone():
             break
     with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(pid, signal.SIGKILL)  # the signer, if it outlived git
+        store.killpg(pid, signal.SIGKILL)  # the signer, if it outlived git
 
 
 def git(cwd, *args, check=True, env=None) -> str:

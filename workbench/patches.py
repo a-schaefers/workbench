@@ -781,7 +781,7 @@ def _trial(argv, cwd, env, skipped=None) -> tuple[str, str]:
             code = proc.wait(timeout=CHECK_SECS)
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                store.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 pass
             proc.wait()

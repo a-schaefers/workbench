@@ -56,15 +56,16 @@ export function places(env: Env, cwd: string): Places {
 // --- the web app's key (#1707, 2026-12-03)
 // The user's web chat token speaks for them in the web app: Settings without the forms, and soon
 // the answers to asks. No orchestrator reads it (a tool on its path, a command naming it or
-// $WB_CHAT_TOKEN), prints it (`wb chat url`: the plugin's own runs are no tool call; `wb chat on`
-// prints a model's shell no token, cli.py) or sends a bearer to the web app's port with it. This stops a mistake and casual misuse, never a
+// $WB_CHAT_TOKEN), prints it (`wb server url`, or the old `wb chat url`: the plugin's own runs are no
+// tool call; `wb server on` prints a model's shell no token, cli.py) or sends a bearer to the web
+// app's port with it. This stops a mistake and casual misuse, never a
 // determined process: the file is the user's, and their own shell, or a command spelled to slip
 // past these words, still reads it. The Claude Code mod's register.tsx (chatKeyUse), the same rule:
 // this file imports nothing of the mod's.
 export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) is the user's alone: no " +
-  'orchestrator reads it, prints it (wb chat url) or sends it as a bearer to the web app. Tell ' +
+  'orchestrator reads it, prints it (wb server url) or sends it as a bearer to the web app. Tell ' +
   'the user what you wanted done there; they do it in the web app or their own terminal. Another agent ' +
-  'gets a token of its own, which the user makes (wb chat token add).'
+  'gets a token of its own, which the user makes (wb server token add).'
 export interface ChatKey { readonly file: string; readonly home: string; readonly cwd: string; readonly port: number }
 export const AGENTS_FILE = 'chat-agents.json' // the tokens' hashes, beside the key (chat.agents_path)
 export const TOKENS_DIR = '.workbench-tokens' // in the home: where the Connect page keeps clients' tokens
@@ -100,7 +101,10 @@ export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<s
   if (line.includes(TOKENS_DIR) || /\$\{?(?:WORKBENCH|CLAUDE_WB)_TOKEN(?:_FILE)?\b/.test(line)) return true
   for (const w of commands) {
     const i = w.findIndex(x => !/^[A-Za-z_]\w*=/.test(x) && !WRAPPERS.includes(x))
-    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && w[i + 1] === 'chat' && w[i + 2] === 'url') return true
+    // `wb server url`, and the old `wb chat url` it still runs (the rename, 2026-12-04): both print the key,
+    // and `url` past a flag too (`wb server --json url`, `--port 8090 url`): any bare `url` word after
+    // chat or server, as only the third word slipped those past (the review, 2026-12-04)
+    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && (w[i + 1] === 'chat' || w[i + 1] === 'server') && w.slice(i + 2).includes('url')) return true
   }
   // a bearer to the web app (its port, or $WORKBENCH_URL), but an agent's own token (wba-…)
   const bearers = line.match(/authorization["']?\s*[:=,]\s*["']?\s*bearer\b|--oauth2-bearer\b/gi)?.length ?? 0

@@ -144,7 +144,7 @@ export type ListenerClaim = {
 export type Listener = Omit<ListenerClaim, 'driver' | 'cwd'> & { cwd: string; driver?: Driver | null }
 /** chat/open.json: the user's messages without a receipt (#329), by id */
 export type ChatOpen = { messages?: Record<string, ChatMsg> }
-/** `wb chat url --json` (chat.ensure, #1283): the web app's link while up, why not otherwise */
+/** `wb server url --json` (chat.ensure, #1283): the web app's link while up, why not otherwise */
 export type ChatLink = { state: 'up' | 'started' | 'off' | 'blocked' | 'failed'; url?: string; why?: string }
 
 /** chat.open_tasks: the strip's and the task sheet's */
@@ -307,6 +307,8 @@ export type SettingRow = {
   caption?: string; on?: string[]; aside?: string; only?: string; pick?: Record<string, string>; gpu_busy?: string
   /** the page's section a card is drawn in when not its group's own (a deep workflow's role: `workflows`) */
   section?: string
+  /** a choice row with no value (a media kind with no default engine, 2026-12-04): what its list says in place of one */
+  none?: string
   /** kind `form` (Add a role, #1625; a role's Used for and skill upload, #1652): its fields, posted together as one JSON string */
   fields?: SettingField[]
   /** what a folded card's one-line summary says of it ("" nothing; without it a choice's `label: choice`) */

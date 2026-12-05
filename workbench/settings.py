@@ -67,11 +67,11 @@ from . import chat, cli, context, driver, models, ocplugin, progress, routes, ru
 # (ASK_MIRROR) and the paid limit (asking_rows)
 # The order is the page's sections' (the owner, 2026-12-04: "settings is just a bunch of bubble
 # windows with no sections … i cant find anything"; settings.ts's SECTIONS name them): Roles (each
-# role's card, then `addrole`, Add a role's own card), Models and spending (`shared`, `gpu`, `api`),
-# Asking first, Studio and media (`media`: Studio's pointer and the default engines, which sat in the
-# GPU card), Deep workflows, Terminal, Experimental, then Web app, which the page's device cards end;
-# `setup` (What subagents get) ends Roles
-GROUPS = (*routes.ROLES, "addrole", "shared", "gpu", "api", "asking", "media", "setup", "studio", "workflows",
+# role's card, then `addrole`, Add a role's form behind the button after them), Every subagent (`setup`,
+# its own section since the owner read it as a role, 2026-12-04), Models and spending (`shared`, `gpu`,
+# `api`), Asking first, Studio and media (`media`: the default engines, which sat in the GPU card, and
+# Studio's pointer), Deep workflows, Terminal, Experimental, then Web app, which the page's device cards end
+GROUPS = (*routes.ROLES, "addrole", "setup", "shared", "gpu", "api", "asking", "media", "studio", "workflows",
           "terminal", "experimental", "web")
 # form: Add a role's fields, #1625; page, found, learned, choose: the studio's (studio_rows)
 # asking: Asking first's card (#1720), its topics' lines written through it
@@ -156,12 +156,12 @@ REVIEW = [("off", "Off (default)", "An API task skips its own review round: {who
 SIZES = [("all", "Any size (default)", "For roles on Auto, the router may give it any task."),
          ("trivial", "Trivial only", "For roles on Auto, the router gives it trivial coding tasks only."),
          ("significant", "Complex only", "For roles on Auto, the router gives it complex coding tasks only.")]
-# The web app's theme (#1719, the owner, 2026-12-03): chat.THEMES, `wb chat theme <value>`, kept
+# The web app's theme (#1719, the owner, 2026-12-03): chat.THEMES, `wb server theme <value>`, kept
 # in chat.json for every device; the page switches at once, other open pages on their next state
 THEME = [("opencode-dark", "OpenCode dark (default)", "The web app in OpenCode's own dark theme, on every device."),
          ("claude-light", "Claude light", "The web app in Claude's light colours, on every device."),
          ("claude-dark", "Claude dark", "The web app in Claude's dark colours, on every device.")]
-# The web app's New chat (#1713): `wb chat newchat on|off`, chat.json `new_chat`. Off by default: the
+# The web app's New chat (#1713): `wb server newchat on|off`, chat.json `new_chat`. Off by default: the
 # plan's GPU-only guarantee, no web action starts a turn in a session no TUI shows without an
 # explicit click; on, each conversation is still the user's click
 NEWCHAT = [("off", "Off (default)", "Conversations start in a terminal, or from a connected agent you let start one."),
@@ -179,32 +179,36 @@ DECIDE = [("off", "Off (default)", DECIDE_SAYS),
            "duplicates or out of scope set aside by name. " + DECIDE_SAYS)]
 
 # Prompts answered from the web (#1708, the threads plan's Authority; Claude Code's permissions too,
-# #1712, on probe E1): `wb chat answers on|off`, chat.json `answers`, off by default; drawn on either
+# #1712, on probe E1): `wb server answers on|off`, chat.json `answers`, off by default; drawn on either
 # driver's path (Claude Code's is every install's)
 ANSWERS = [("off", "Off (default)", "Permission prompts and OpenCode's questions are answered in the terminal; "
             "the chat says when one waits."),
            ("on", "On", "A permission prompt or an OpenCode question that waits two seconds also shows in the chat, "
             "with Allow once and Reject. The first answer, here or in the terminal, wins.")]
-# Each turn's answer mirrored into the chat (#1706): `wb chat mirror on|off`, chat.json `mirror`, off by default
+# Each turn's answer mirrored into the chat (#1706): `wb server mirror on|off`, chat.json `mirror`, off by default
 MIRROR = [("off", "Off (default)", "The chat shows the orchestrator agent's replies to the chat and its answers "
            "to messages sent from here."),
           ("on", "On", "Every final answer in the terminal also shows here, folded and without a notification.")]
-# Always on (#1748): `wb chat boot on|off` (chat.json `boot`) and `wb chat carry-on on|off` (chat.json
-# `resume_after_restart`); drawn once a token dispatches (headless conversations) or either is on
-BOOT = [("off", "Off (default)", "The web app starts when you log in or open a session; a connected agent's "
-         "request waits until then."),
-        ("on", "On", "The web app starts with the machine, before anyone logs in, so a connected agent's request "
-         "reaches it any time.")]
+# Always on (#1748): `wb server boot on|off` (chat.json `boot`) and `wb server carry-on on|off` (chat.json
+# `resume_after_restart`); Carry on drawn once a token dispatches (headless conversations) or either is on
+# Always shown since 2026-12-04 (the owner), in plain words: what each choice starts it with
+BOOT = [("off", "Off (default)", "The web app starts when you log in."),
+        ("on", "On", "The web app starts with the computer, before anyone logs in.")]
+# macOS's: launchd starts a user's agent only at login, so On there is a start at login that comes back
+# whenever it stops (cli.boot_setup says to turn on automatic login): "before anyone logs in" was
+# untrue on a Mac (the review, 2026-12-04)
+BOOT_MACOS = [BOOT[0], ("on", "On", "The web app starts when you log in and comes back whenever it stops; "
+                        "turn on automatic login for a start with the computer.")]
 CARRY = [("off", "Off (default)", "A headless conversation cut off by a restart tells whoever started it, and "
           "continues at the next message."),
          ("on", "On", "A headless conversation cut off by a restart continues by itself once the web app is back.")]
-# Claude live in tmux (#1748's PR 5): `wb chat live on|off`, chat.json `claude_host`; drawn once a
+# Claude live in tmux (#1748's PR 5): `wb server live on|off`, chat.json `claude_host`; drawn once a
 # token dispatches to Claude Code with tmux found, or while it is on
 LIVE = [("off", "Off (default)", "Claude's headless conversations run as claude -p: wb attach opens one in your "
          "terminal between turns, and anything not allowed is refused."),
         ("on", "On", "Where tmux is found, each runs in a tmux session of wb's: wb attach joins it mid-turn, and "
          "anything not allowed waits for your answer there.")]
-# The web app's language (chat.LANGS, `wb chat lang <value>`, chat.json `lang`): Auto, then English
+# The web app's language (chat.LANGS, `wb server lang <value>`, chat.json `lang`): Auto, then English
 # and each language a catalog is written for, each named in itself (never translated, lang_stops)
 LANG_AUTO = ("auto", "Auto (default)", "Each device in its browser's language when there is a translation for it, else English.")
 LANG_SAYS = "The web app in this language, on every device."
@@ -354,7 +358,7 @@ LABELS = {"agents": "Every role on", "busy": "When the GPU is busy", "driver": "
           "web-answers": "Answer prompts here",
           "web-mirror": "Show the terminal's answers here",
           "web-boot": "Start at boot", "web-carry-on": "Carry on after a restart",
-          "web-live": "Live Claude conversations",
+          "web-live": "Live Claude conversations", "web-restart": "Restart the web app",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date", "decide": "Decision model",
           "decide-via": "Decision model runs on",
@@ -749,34 +753,69 @@ def _probe_row() -> dict:
 
 
 def _media_rows(m: dict | None) -> list[dict]:
-    """Studio and media's default engine rows: each kind's own engines (the user's files), and an online
-    service's model only while it is that kind's default, its value the real default, never the first
-    engine in its place. The services review (2026-12-04): a service's hundreds of models listed here,
-    and a paid one shown as the default video engine when none was named; a kind with fewer than two
-    choices has no row (one alone is no choice)."""
+    """Studio and media's default engine rows: each kind with any engine to choose, the user's own
+    first, then each online service's models under its service with its price (the page's filter past
+    a few, as a role's Engine picker lists them). The owner (2026-12-04) saw only a card pointing to
+    Studio: a kind needed two engines of the user's own, and a service's models were left out unless one
+    was the default. The services review's rule stands (2026-12-04): the value is the kind's real
+    default (images.default_name, audio.default_of: a named one, else the first of the user's own), and
+    a kind with none, only services' models and none named, says "None set" with nothing chosen,
+    never a paid model shown as the default."""
     out = []
     for kind, label, cmd in MEDIA:
         k = ((m or {}).get("media") or {}).get(kind) or {}
-        default = k.get("default") if isinstance(k.get("default"), str) else None
-        engines = [e for e in k.get("engines") or [] if isinstance(e, dict) and isinstance(e.get("name"), str)
-                   and (not e.get("service") or e["name"] == default)]
-        if len(engines) < 2:
+        engines = [e for e in k.get("engines") or [] if isinstance(e, dict) and isinstance(e.get("name"), str)]
+        if not engines:
             continue
+        names = [e["name"] for e in engines]
+        default = k.get("default") if k.get("default") in names else None
+        own = [e for e in engines if not e.get("service")]
+        svc = [e for e in engines if e.get("service")]
+        order = list(dict.fromkeys(str(e["service"]) for e in svc))  # each service's models together
         # by its label and marks as a role's Engine row has it (_engine_label): "vidlab-grok · off this GPU"
         # here was "Grok Imagine (VidLab) · online" there, one engine with two names (the UX review,
         # 2026-12-04); "off this GPU" only for a local engine on another GPU
         stops = [(e["name"], _engine_label(e) if e.get("service")
                   else f"{_engine_name(e)}{_engine_mark(e) or ('' if e.get('gpu') else ' · off this GPU')}",
-                  f"{_engine_name(e)} makes {_MEDIA_WORDS[kind]} unless a request names another engine.") for e in engines]
-        out.append(_choice(f"media-{kind}", "media", label, stops, default))
+                  f"{_engine_name(e)} makes {_MEDIA_WORDS[kind]} unless a request names another engine.",
+                  *([str(e.get("service_label") or e["service"])] if e.get("service") else []))
+                 for e in own + sorted(svc, key=lambda e: order.index(str(e["service"])))]
+        row = _choice(f"media-{kind}", "media", label, stops, default)
+        services = {e["name"]: str(e["service"]) for e in svc}
+        for ch in row["choices"]:
+            if ch["value"] in services:
+                ch["service"] = services[ch["value"]]
+        if default is None:
+            row.update(none="None set", says=f"None set: a request names the engine that makes {_MEDIA_WORDS[kind]}.")
+        out.append(row)
     return out
+
+
+def _studio_pointer(m: dict | None) -> dict | None:
+    """Studio and media's one line for the kinds with no engine at all, linking to Studio, or None when
+    every kind has one: the bare "Open Studio" card stood in for the rows the owner wanted (2026-12-04).
+    A kind left out of media is one whose engine file doesn't parse (cli._media_json), not one with no
+    engine: a broken images.json said "No engine makes images" with its engines all there (the review,
+    2026-12-04), so it is never named, and with no kind to name the old line points to Studio."""
+    if not isinstance((m or {}).get("media"), dict):  # unread: the line that says where they are
+        return {**_info(STUDIO_POINTER, "media", "Studio", STUDIO_POINTER_TEXT), "view": "studio"}
+    media = m["media"]
+    none = [_MEDIA_WORDS[kind] for kind, _, _ in MEDIA if isinstance(media.get(kind), dict)
+            and not any(isinstance(e, dict) for e in media[kind].get("engines") or [])]
+    if not none:
+        if all(isinstance(media.get(kind), dict) for kind, _, _ in MEDIA):
+            return None
+        return {**_info(STUDIO_POINTER, "media", "Studio", STUDIO_POINTER_TEXT), "view": "studio"}
+    what = none[0] if len(none) == 1 else f"{', '.join(none[:-1])} or {none[-1]}"
+    return {**_info(STUDIO_POINTER, "media", "Studio", STUDIO_NONE_TEXT.format(what=what)), "view": "studio"}
 
 
 def media_defaults(media: dict | None = None) -> list[dict]:
     """Each media kind's default engine as Settings › Studio and media's row has it (#1751: Studio's What <who>
     can use marks it, read-only, linking to that row): [{kind, label, name, key}], a kind only while
-    its row is drawn (_media_rows: two engines or more; one alone is no choice). ``media`` is `wb
-    models --json`'s; None reads the engine files here (cli._media_json: small files, in-process)."""
+    its row has a default (_media_rows: a kind of only services' models, none named, has none, and no
+    mark). ``media`` is `wb models --json`'s; None reads the engine files here (cli._media_json: small
+    files, in-process)."""
     media = cli._media_json() if media is None else media
     rows = {r["key"]: r for r in _media_rows({"media": media})}
     return [{"kind": kind, "label": label, "name": rows[key]["value"], "key": key}
@@ -791,6 +830,20 @@ def _outbox_row(waiting: list[dict]) -> dict:
             "brief": f"{n} waiting",
             "choices": [{"value": "send", "label": "Send all", "says": "Posts them to GitHub now."},
                         {"value": "drop", "label": "Drop all", "says": "Deletes them, unsent."}]}
+
+
+# Settings' Restart the web app (2026-12-04, the owner): `wb server restart`, which the web's own child
+# detaches (cli.cmd_chat) so the click is answered first; the page reconnects by itself. No Off row: off
+# from its own page cuts the page off, so the note says where it is turned off
+WEB_OFF = "wb server off in a terminal turns the web app off."
+
+
+def _restart_row() -> dict:
+    return {"key": "web-restart", "group": "web", "label": LABELS["web-restart"], "kind": "action",
+            "text": "Restarts the web app onto the code installed now. This page reconnects by itself.",
+            "brief": "",
+            "choices": [{"value": "restart", "label": "Restart now",
+                         "says": "Restarts the web app; this page goes quiet for a few seconds and comes back."}]}
 
 
 def _optimize_row(m: dict) -> dict:
@@ -1370,8 +1423,10 @@ def _build() -> dict:
         out.append(_optimize_row(m))
     # pictures, sound and video have a view of their own (Studio), whose rows these are; its pointer and
     # each kind's default engine are Studio and media's card (2026-12-04: the engines sat in the GPU card)
-    out.append({**_info(STUDIO_POINTER, "media", "Studio", STUDIO_POINTER_TEXT), "view": "studio"})
+    # (2026-12-04: the owner saw only the pointer) the pointer only for kinds with no engine at all
     out.extend(_media_rows(m))
+    if pointer := _studio_pointer(m):
+        out.append(pointer)
 
     # api
     if r is None:
@@ -1410,12 +1465,15 @@ def _build() -> dict:
     out.append(_choice("web-mirror", "web", LABELS["web-mirror"], MIRROR, "on" if chat.mirror_on() else "off"))
     boot, carry = _always_on()
     shown = boot == "on" or carry == "on" or any(r.get("dispatch") is True for r in chat.agent_tokens().values())
-    out.append(_choice("web-boot", "web", LABELS["web-boot"], BOOT, boot, **({} if shown else {"hidden": True})))
+    # Start at boot always drawn (2026-12-04, the owner): hidden until a token dispatched, nobody found it
+    out.append(_choice("web-boot", "web", LABELS["web-boot"], BOOT_MACOS if chat._macos() else BOOT, boot))
     out.append(_choice("web-carry-on", "web", LABELS["web-carry-on"], CARRY, carry, **({} if shown else {"hidden": True})))
     live = _live()
     seen = live == "on" or (bool(shutil.which("tmux")) and any(
         r.get("dispatch") is True and (r.get("driver") or "claude") == "claude" for r in chat.agent_tokens().values()))
     out.append(_choice("web-live", "web", LABELS["web-live"], LIVE, live, **({} if seen else {"hidden": True})))
+    out.append(_restart_row())
+    out.append(_note("web-off", "web", WEB_OFF))
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
@@ -1456,7 +1514,7 @@ def setup_rows() -> list[dict]:
     try:
         said = context.setup_said(context.agent_setup())
     except (OSError, RuntimeError) as e:
-        return [_note("setup-why", "setup", f"What subagents get can't be read: {e}")]
+        return [_note("setup-why", "setup", f"What every subagent gets can't be read: {e}")]
     from . import studio
     found = studio.read_found()
     who = story.DRIVERS[_driver_key(found.get("who") if isinstance(found, dict) else None)]["who"]  # Studio's driver: the line points there
@@ -1561,7 +1619,8 @@ ASK_UNDER = {"github": ("outbox",), "spend": ("studio.limit",)}
 # How you work's pointer in Studio: Asking first's lines live in its Asking section, the card in Settings
 ASKING_POINTER = "When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading."
 STUDIO_UNIT = "usd-request"  # the paid limit's unit: dollars a request ($ … a request), never a day
-STUDIO_POINTER_TEXT = "Pictures, sound and video have a view of their own."
+STUDIO_POINTER_TEXT = "Pictures, sound and video have a view of their own."  # media not read (wb models failed)
+STUDIO_NONE_TEXT = "No engine makes {what} yet."  # the kinds with none: Studio is where one is found
 STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write: the page's are its own
 
 
@@ -1849,21 +1908,23 @@ def _argv(row: dict, value) -> list[str]:
     if key == "upstream":
         return ["upstream", "mode", value]
     if key == "theme":
-        return ["chat", "theme", value]
+        return ["server", "theme", value]
     if key == "lang":
-        return ["chat", "lang", value]
+        return ["server", "lang", value]
     if key == "web-answers":
-        return ["chat", "answers", value]
+        return ["server", "answers", value]
     if key == "web-mirror":
-        return ["chat", "mirror", value]
+        return ["server", "mirror", value]
     if key == "newchat":
-        return ["chat", "newchat", value]
+        return ["server", "newchat", value]
     if key == "web-boot":
-        return ["chat", "boot", value]
+        return ["server", "boot", value]
     if key == "web-carry-on":
-        return ["chat", "carry-on", value]
+        return ["server", "carry-on", value]
     if key == "web-live":
-        return ["chat", "live", value]
+        return ["server", "live", value]
+    if key == "web-restart":
+        return ["server", "restart"]
     if key == "tool-updates":
         return ["studio", "updates", value]
     if key == STUDIO_LEVEL:
@@ -2193,7 +2254,7 @@ ROUTE_FLAGS = {"--gpu": "gpu", "--api": "api", "--thinking": "think", "--thinkin
 DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "skills", "--skill-from": "skillup",
                   "--generator": "gen"}
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
-          "image", "audio", "video", "chat", "skill", "upstream", "studio", "decide")  # the commands key_for reads: cli.main imports this module only for them
+          "image", "audio", "video", "chat", "server", "skill", "upstream", "studio", "decide")  # the commands key_for reads: cli.main imports this module only for them
 # the studio's settings (studio.py): How you work, written whole with its flags, the paid limit,
 # Asking first's level and a topic's line in How you work (`studio.ask-<topic>`, logged as its own
 # row: "Asking first: spend", default → never; #1720)
@@ -2277,14 +2338,18 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return "decide-via", rest[1]
     if cmd == "experiment" and len(rest) == 2 and rest[0] == "probe":
         return "probe", rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] in ("theme", "newchat", "lang"):
+    # the web app's rows: `wb server <verb>`, and the old `wb chat <verb>` an older driver types (2026-12-04)
+    web = cmd in ("chat", "server")
+    if web and len(rest) == 2 and rest[0] in ("theme", "newchat", "lang"):
         return rest[0], rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] == "answers":
+    if web and len(rest) == 2 and rest[0] == "answers":
         return "web-answers", rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] in ("boot", "carry-on", "live"):
+    if web and len(rest) == 2 and rest[0] in ("boot", "carry-on", "live"):
         return f"web-{rest[0]}", rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] == "mirror":
+    if web and len(rest) == 2 and rest[0] == "mirror":
         return "web-mirror", rest[1]
+    if web and rest == ["restart"]:  # Settings' Restart the web app; its detached restart has --delay: no second row
+        return "web-restart", "restart"
     if a == ["optimize", "start"]:
         return "optimize", "start"
     if cmd == "upstream" and len(rest) == 2 and rest[0] == "mode":
@@ -2445,7 +2510,7 @@ def logged(key: str, value: str, before, said: str, by: str | None = None) -> di
     after it, wb's last line ``said`` and the note HELP gives for it; None for a no-op."""
     if key == STUDIO_PAGE:
         return _page_logged(before, said, by)
-    kind = "action" if key == "optimize" else "number" if key in ("cap", STUDIO_LIMIT) else "choice"
+    kind = "action" if key in ("optimize", "web-restart") else "number" if key in ("cap", STUDIO_LIMIT) else "choice"
     after = current(key)
     to = value if kind == "action" or after is None else after
     said = said or "done"

@@ -80,7 +80,7 @@ class Mirror(Base):
             with self.subTest(shell=shell), mock.patch.dict(os.environ, shell):
                 self.assertIn("the user's switch", fails("chat", "mirror", "off"))
         self.assertTrue(chat.mirror_on())
-        self.assertIn("wb chat mirror [on|off]", fails("chat", "mirror", "maybe"))
+        self.assertIn("wb server mirror [on|off]", fails("chat", "mirror", "maybe"))
         # Settings' Web app row runs it
         self.assertEqual(settings.key_for(["chat", "mirror", "off"]), ("web-mirror", "off"))
         row = {r["key"]: r for r in settings.rows(fresh=True)}["web-mirror"]

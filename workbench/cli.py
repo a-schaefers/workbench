@@ -393,7 +393,7 @@ def runner_scope() -> tuple[str, ...]:
 
 def detach(argv: list[str], awake: str = "", env: dict | None = None, **kw) -> subprocess.Popen:
     """Start what outlives this command: a runner, the bench driver, wb optimize, the chat `wb
-    chat on` starts. Its own session, stdin from /dev/null, and its own scope where logind kills
+    server on` starts. Its own session, stdin from /dev/null, and its own scope where logind kills
     a session's processes at logout (runner_scope): the runners alone had one, so the others
     still died there (#531). With ``awake`` (why, for the inhibitor's list), the machine is kept
     from idle-sleeping while it runs (keep_awake). ``env``: its whole environment, else this
@@ -604,7 +604,7 @@ def reap(task: store.Task, quiet: bool = False) -> bool:
     # (the 2026-11-19 audit): its group, once its command line shows it is still that agent
     if agent and models.runs(agent, "run", "--standalone"):
         try:
-            os.killpg(agent, signal.SIGKILL)
+            store.killpg(agent, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
     runner.sweep(task)
@@ -3858,7 +3858,7 @@ def _stop_runner(task):
                 for group in (pid, task.status.get("agent_pid")):  # the agent has a session of its own
                     try:
                         if group:
-                            os.killpg(group, signal.SIGKILL)
+                            store.killpg(group, signal.SIGKILL)
                     except (ProcessLookupError, PermissionError):
                         pass
     runner.sweep(task)  # whatever the agent left running, the runner dead or alive
@@ -4626,11 +4626,17 @@ def settings_lines(rows: list[dict]) -> list[str]:
         # never the row's own value: a pin outside In use kept its `*` line (#1617's review, 2026-11-27)
         rest = [c for c in choices if r.get("other") and c["value"] != r["value"]
                 and c.get("group") not in (None, settings.IN_USE, "GPU")]
+        # an online service's models counted, never listed, but the one chosen: Studio and media's rows list
+        # them now (2026-12-04), a service lists hundreds, five kinds over and each role's Engine too
+        online = [c for c in choices if c.get("service") and c["value"] != r["value"]]
         for c in choices:  # an API model's line is its name, provider and price: its says only repeat them
-            if c in rest:
+            if c in rest or c in online:
                 continue
             mark = "*" if kind == "choice" and c["value"] == r["value"] else " "
             out.append(f"    {mark} {c['value']}: {c['label']}" + ("" if r.get("other") else f". {c['says']}"))
+        if online:
+            out.append(f"      and {len(online)} online service model{'' if len(online) == 1 else 's'} "
+                       "(wb image, wb audio or wb video --list names them)")
         if r.get("other"):
             out.append(f"      or any of the {len(rest)} other API models' exact provider/model id (wb models lists them)"
                        if rest else "      or any API model's exact provider/model id (wb models lists them)")
@@ -9231,7 +9237,7 @@ def cmd_video(a):
 
 def cmd_services(a):
     """`wb services` (2026-12-04): the online media services of services.json, each with its key
-    (set in this shell or not, never the value), its models by kind, the list's age and last error;
+    (set here or in the login shell, or not; never the value), its models by kind, the list's age and last error;
     `wb services refresh [NAME]` runs their models commands now. Their models are engines of
     wb image|audio|video, "<service>/<model>" (services.py)."""
     from . import services
@@ -9975,7 +9981,7 @@ TOP_EVERY = (0.2, 3600)  # wb top --every's range, in seconds (NaN and inf fail 
 
 
 def _chat_started() -> str:
-    """Who started the chat `wb chat on` just brought up: the service, or wb's own server."""
+    """Who started the chat `wb server on` just brought up: the service, or wb's own server."""
     rec = store.read_json(chat.chat_dir() / "serve.pid", None) or {}
     if isinstance(rec, dict) and rec.get("pid") and chat._alive(rec["pid"], rec.get("start")):
         return f"pid {rec['pid']}, {chat.chat_dir() / 'serve.log'}"
@@ -9983,14 +9989,14 @@ def _chat_started() -> str:
 
 
 def _chat_link_shown(url: str) -> str:
-    """The link `wb chat on` prints: whole at the user's terminal, without its token to a model's
+    """The link `wb server on` prints: whole at the user's terminal, without its token to a model's
     shell (#1707, 2026-12-03). The token is the user's key to the web app, never an orchestrator's;
-    the hosts' panes show the whole link (their own `wb chat url --json`, no tool call). Refusing
-    `wb chat on` instead left an orchestrator unable to turn the chat on when `wb chat listen` said
+    the hosts' panes show the whole link (their own `wb server url --json`, no tool call). Refusing
+    `wb server on` instead left an orchestrator unable to turn the chat on when `wb chat listen` said
     it was off (the review of fence-1707)."""
     if not store.under_model() or "#" not in url:
         return url
-    return url.split("#", 1)[0] + " (its key is the user's: the link in the pane, or `wb chat url` in their terminal)"
+    return url.split("#", 1)[0] + " (its key is the user's: the link in the pane, or `wb server url` in their terminal)"
 
 
 def _chat_writer() -> dict:
@@ -10011,11 +10017,11 @@ def _chat_writer() -> dict:
 
 
 def chat_theme(name: str | None) -> None:
-    """`wb chat theme [opencode-dark|claude-light|claude-dark]`: say the web app's theme, or set it
+    """`wb server theme [opencode-dark|claude-light|claude-dark]`: say the web app's theme, or set it
     for every device (chat.json `theme`, #1719); an open page takes it with no reload."""
     if name is not None:
         if name not in chat.THEMES:
-            die(f"wb chat theme {name}: one of {', '.join(chat.THEMES)}")
+            die(f"wb server theme {name}: one of {', '.join(chat.THEMES)}")
         try:
             chat.set_theme(name)
         except chat.ConfigError as e:
@@ -10025,7 +10031,7 @@ def chat_theme(name: str | None) -> None:
 
 
 def chat_answers(on: str | None) -> None:
-    """`wb chat answers [on|off]`: say whether the web app answers prompts, or set it (chat.json
+    """`wb server answers [on|off]`: say whether the web app answers prompts, or set it (chat.json
     `answers`, off by default, #1708): on, each permission ask and question of an OpenCode
     conversation the chat knows, and each permission prompt of a Claude Code session at its terminal
     (#1712), is a card there too, first answer wins. A model may turn it on: only the user's key
@@ -10040,12 +10046,12 @@ def chat_answers(on: str | None) -> None:
 
 # The mirror (#1706) puts the terminal's answers on the user's phone and pushes nothing: the user's
 # to turn on, in Settings or their own terminal, never a model's (as a delegate's token, #1724).
-MIRROR_REFUSED = ("wb chat mirror on|off: the user's switch, in the web app's Settings (Web app) or their "
+MIRROR_REFUSED = ("wb server mirror on|off: the user's switch, in the web app's Settings (Web app) or their "
                   "own terminal")
 
 
 def chat_mirror(a) -> None:
-    """`wb chat mirror [on|off]`: say whether the hosts mirror each turn's answer into the chat, or
+    """`wb server mirror [on|off]`: say whether the hosts mirror each turn's answer into the chat, or
     set it (chat.json `mirror`, off by default, #1706; refused in a model's shell). `wb chat mirror
     --text <answer> --after <bytes> [--turn <id>] [--thread <id>] [--driver claude]`: the hosts'
     post of one turn's answer (chat.mirror), `mirrored <id>` or why not (`off`, `empty`, `replied`:
@@ -10154,16 +10160,16 @@ def chat_ask_headless(a) -> None:
 
 # The web app's New chat (#1713): a conversation started from the page runs headless at the
 # user's cost, so only the user turns it on, as only the user lets a token dispatch (#1710)
-NEWCHAT_REFUSED = ("wb chat newchat on: only the user turns New chat on, in the web app's Settings "
+NEWCHAT_REFUSED = ("wb server newchat on: only the user turns New chat on, in the web app's Settings "
                    "(Web app) or their own terminal")
 
 
 def chat_newchat(value: str | None) -> None:
-    """`wb chat newchat [on|off]`: say whether the web app offers New chat, or turn it on or off for
+    """`wb server newchat [on|off]`: say whether the web app offers New chat, or turn it on or off for
     every device (chat.json `new_chat`, #1713); on is refused in a model's shell (NEWCHAT_REFUSED)."""
     if value is not None:
         if value not in ("on", "off"):
-            die(f"wb chat newchat {value}: on or off")
+            die(f"wb server newchat {value}: on or off")
         if value == "on" and store.under_model():
             die(NEWCHAT_REFUSED)
         try:
@@ -10174,21 +10180,21 @@ def chat_newchat(value: str | None) -> None:
 
 
 def chat_lang(code: str | None) -> None:
-    """`wb chat lang [auto|<code>]`: say the web app's language, or set it for every device
+    """`wb server lang [auto|<code>]`: say the web app's language, or set it for every device
     (chat.json `lang`): `auto` (the default) is each browser's own, else English; a code needs a
     catalog (docs/translations.md). An open page loads again in it. With none installed (none
     ships: the owner, 2026-12-04) there is nothing to choose, and it says how to add one."""
     if chat.langs() == ["en"]:
         say = f"no translations installed: {chat.LANG_HOWTO}"
         if code not in (None, chat.LANG_DEFAULT):
-            die(f"wb chat lang {code}: {say}")
+            die(f"wb server lang {code}: {say}")
         print(say)
         return
     if code is not None:
         try:
             chat.set_lang(code)
         except ValueError as e:
-            die(f"wb chat lang {e}")
+            die(f"wb server lang {e}")
         except chat.ConfigError as e:
             die(str(e))
     now = chat.lang()
@@ -10196,50 +10202,80 @@ def chat_lang(code: str | None) -> None:
                                   else f"{chat.LANGS[now]} ({now})"))
 
 
+# Settings' Restart the web app (2026-12-04): seconds its detached restart waits, so the click's
+# answer (and the rows read after it) reaches the page before the server goes
+RESTART_DELAY = 3
+RESTART_SOON = "restarting the web app: the page reconnects by itself in a few seconds"
+
+
 def cmd_chat(a):
-    """The web chat: the user's side door to Claude while away from the terminal."""
+    """The web chat: the user's side door to Claude while away from the terminal; `wb server`'s
+    verbs (cmd_server) and the old `wb chat <server verb>` forms run here too."""
     if a.more and a.action not in ("listen", "ended"):
-        die(f"wb chat {a.action}: too many arguments")
+        die(f"wb {a.cmd} {a.action}: too many arguments")
     if a.action == "lang":  # the web app's language: Settings' Language row runs this
         if a.verdict is not None:
-            die("wb chat lang: one language at most")
+            die("wb server lang: one language at most")
         return chat_lang(a.id)
     if a.action == "theme":  # the web app's theme (#1719): Settings' Theme row runs this
         if a.verdict is not None:
-            die("wb chat theme: one theme at most")
+            die("wb server theme: one theme at most")
         return chat_theme(a.id)
     if a.action == "newchat":  # the web app's New chat (#1713): Settings' New chat row runs this
         if a.verdict is not None:
-            die("wb chat newchat: on or off")
+            die("wb server newchat: on or off")
         return chat_newchat(a.id)
     if a.action == "answers":  # OpenCode's prompts answered from the web (#1708): Settings' row runs this
         if a.verdict is not None or a.id not in (None, "on", "off"):
-            die("wb chat answers [on|off]")
+            die("wb server answers [on|off]")
         return chat_answers(a.id)
     if a.action == "ask":  # the OpenCode plugin's cards (#1708)
         return chat_ask(a)
     if a.action == "mirror":  # each turn's answer in the chat (#1706): Settings' row, and the hosts' post
         if a.verdict is not None or a.id not in (None, "on", "off"):
-            die("wb chat mirror [on|off]")
+            die("wb server mirror [on|off]")
         return chat_mirror(a)
     if a.action == "restart":  # after wb update (2026-12-04, the owner: "make a wb chat restart command")
         if a.id is not None or a.verdict is not None:
-            die("wb chat restart: no arguments")
+            die("wb server restart: no arguments")
         if store.caller_kind() == "agent":  # its restart would cut the user's page mid-use
-            die("wb chat restart: an agent's shell never restarts the user's web app")
+            die("wb server restart: an agent's shell never restarts the user's web app")
+        # a headless conversation or a scheduled run, as Settings' web-restart refuses there: another
+        # agent's dispatched request restarted the user's web app, cutting off its own conversation
+        # (the review, 2026-12-04)
+        if refused := user_decides("the web app restarts", "wb server restart"):
+            die(refused)
+        delay = getattr(a, "delay", None)
+        if delay is None and store.web_child():
+            # Settings' Restart the web app (2026-12-04, the owner): run here, the server this child
+            # answers for went down mid-request (a unit's restart kills its whole cgroup, this child
+            # too), so the click never heard back. Detached, in its own scope, it waits RESTART_DELAY
+            # for the click's answer to reach the page; the page reconnects by itself. What it would
+            # refuse (a server run by hand, the switch off) is said here, as nothing hears it there
+            if why := chat.restart_refused():
+                die(f"wb server restart: {why}")
+            # never WB_ACTOR: the server it starts when wb runs its own would keep `web` for good, and
+            # every child it starts unlabelled would read as Settings' (the review, 2026-12-04)
+            detach([sys.executable, str(PKG_ROOT / "bin/wb"), "server", "restart", "--delay", str(RESTART_DELAY)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   env={k: v for k, v in os.environ.items() if k != "WB_ACTOR"})
+            print(RESTART_SOON)
+            return
+        if delay:
+            time.sleep(delay)
         ok, said = chat.restart()
         if not ok:
-            die(f"wb chat restart: {said}")
+            die(f"wb server restart: {said}")
         print(said)
         return
     asked = a.port
     if a.boot and (a.action != "on" or store.under_model()):
-        die(BOOT_REFUSED if a.action == "on" else "--boot goes with wb chat on")
-    if a.action == "on" and a.id is not None:  # wb chat on <port>: the user's from now on (#1616)
+        die(BOOT_REFUSED if a.action == "on" else "--boot goes with wb server on")
+    if a.action == "on" and a.id is not None:  # wb server on <port>: the user's from now on (#1616)
         try:
             asked = int(a.id)
         except ValueError:
-            die(f"wb chat on {a.id}: a port number, as `wb chat on 8090`")
+            die(f"wb server on {a.id}: a port number, as `wb server on 8090`")
     if a.action == "on" and asked is not None and not 1 <= asked <= 65535:  # serve's 0: any free one
         die(f"port {asked}: a number from 1 to 65535")
     if a.port is None:  # named: that port; else the running server's, else the user's (#349, #1616)
@@ -10254,7 +10290,7 @@ def cmd_chat(a):
         if a.json:  # with the mirror on, the hosts post each turn's answer (#1706)
             print(json.dumps({**got, **({"mirror": True} if got.get("state") != "off" and chat.mirror_on() else {})}))
         elif not got["url"]:  # chat.json it can't follow
-            die(f"wb chat url: {got['why']}")
+            die(f"wb server url: {got['why']}")
         else:
             print(got["url"])  # the token is the key: keep it private
     elif a.action == "on":  # the switch, kept: the link shows and a session listens
@@ -10270,10 +10306,10 @@ def cmd_chat(a):
         chat.set_on(True)
         got = chat.ensure(a.port)
         if got["state"] == "blocked" and a.port == chat.chosen_port():
-            # the user's "on" is kept: something holds their port now, and the next `wb chat url`
+            # the user's "on" is kept: something holds their port now, and the next `wb server url`
             # (the hosts' check, every minute) starts it once that is gone; the hosts show a link
             # only once it answers (#690). Put back, a port taken once (a test's stray server)
-            # left it off after the port came free, and a second `wb chat on` was needed (2026-11-28)
+            # left it off after the port came free, and a second `wb server on` was needed (2026-11-28)
             die(f"web chat on, not up yet: {got['why']}; it comes up by itself once the port is free")
         if got["state"] not in ("up", "started"):
             chat.set_on(was)
@@ -10325,7 +10361,7 @@ def cmd_chat(a):
                    a.no_new_under, a.no_boot, a.unattended)
     elif a.action == "boot":  # always on (#1748): Settings' Start at boot runs it too
         if a.verdict is not None or a.id not in (None, "on", "off"):
-            die("wb chat boot [on|off]")
+            die("wb server boot [on|off]")
         if a.id is not None and store.under_model():
             die(BOOT_REFUSED)
         if a.id == "on":
@@ -10334,11 +10370,11 @@ def cmd_chat(a):
         elif a.id == "off":
             print(boot_off())
         else:
-            for good, said in boot_lines() or [(None, "the web app isn't set to start at boot (wb chat boot on)")]:
+            for good, said in boot_lines() or [(None, "the web app isn't set to start at boot (wb server boot on)")]:
                 print(said)
     elif a.action == "carry-on":  # after a restart (#1748): Settings' Carry on after a restart runs it
         if a.verdict is not None or a.id not in (None, "on", "off"):
-            die("wb chat carry-on [on|off]")
+            die("wb server carry-on [on|off]")
         from . import headless
         if a.id is not None:
             try:
@@ -10349,7 +10385,7 @@ def cmd_chat(a):
                                                             else "carried on at the next message (default)"))
     elif a.action == "live":  # Claude live in tmux (#1748's PR 5): Settings' Live Claude conversations runs it
         if a.verdict is not None or a.id not in (None, "on", "off"):
-            die("wb chat live [on|off]")
+            die("wb server live [on|off]")
         from . import headless
         if a.id is not None:
             try:
@@ -10387,8 +10423,8 @@ def cmd_chat(a):
             ok, claim = chat.hold(a.id, a.pid or 0, a.busy, waiting=waiting)
         except ValueError as e:
             die(f"wb chat listener: {e}")
-        if not ok and claim is None:  # switched off (#1480): `wb chat on` turns it on
-            die("the web chat is off: `wb chat on` turns it on")
+        if not ok and claim is None:  # switched off (#1480): `wb server on` turns it on
+            die("the web chat is off: `wb server on` turns it on")
         if not ok:
             die(f"standing by: {story.who(chat.listener_driver(claim or {})['tool'], 'another session')} listens in "
                 f"{(claim or {}).get('cwd', '?')}")
@@ -10612,7 +10648,7 @@ def _other_host_note(t: dict) -> None:
         print(f"--  {who} (pid {t['pid']}) still runs it: close it there first, or two write one conversation")
 
 
-# `wb chat live` (#1748's PR 5): where Claude's headless conversations run
+# `wb server live` (#1748's PR 5): where Claude's headless conversations run
 LIVE_ON = ("Claude's headless conversations: live in tmux where it is found and Claude Code trusts the "
            "project (wb attach joins them mid-turn; a dialog waits for you)")
 LIVE_OFF = "Claude's headless conversations: claude -p, joined between turns (default)"
@@ -10672,7 +10708,7 @@ def cmd_attach(a):
             return
         t = chat.thread_record(t["thread"]) or t  # its tmux host ended: wb's again, opened here
     elif a.live:
-        die(f"wb attach --live: {t['thread']} doesn't run in tmux (wb chat live on runs Claude's there)")
+        die(f"wb attach --live: {t['thread']} doesn't run in tmux (wb server live on runs Claude's there)")
     taken = _attach_take_over(t, wait, "wb attach", "wb attach --stop ends it now, or run this again once it ends",
                        stop=a.stop, follow=True)
     if not taken:
@@ -10812,7 +10848,7 @@ def _row_writer(r: dict) -> str:
 # in the web app's Connect page. A model's shell (store.under_model: Claude Code's Bash, an OpenCode
 # driver's, another driver's, an agent's) is refused in one line, never a dialog: an orchestrator
 # that could mint one would answer its own asks.
-AS_USER_REFUSED = ("wb chat token add --as-user: a token that speaks as the user is made only by the user: "
+AS_USER_REFUSED = ("wb server token add --as-user: a token that speaks as the user is made only by the user: "
                    "in their own terminal, or the web app's Connect page")
 AS_USER_SAID = ("its holder's words count as yours, a model's included; give it as WORKBENCH_TOKEN_FILE "
                 "(a 0600 file), with WORKBENCH_URL the chat's address")
@@ -10820,20 +10856,20 @@ AS_USER_SAID = ("its holder's words count as yours, a model's included; give it 
 
 # A conversation lent to a token (#1709) takes that token's requests as they come: only the user
 # lends one, as only the user makes a delegate's token.
-LEND_REFUSED = ("wb chat token lend: a conversation is lent to another agent only by the user, in "
+LEND_REFUSED = ("wb server token lend: a conversation is lent to another agent only by the user, in "
                 "their own terminal")
-TOKEN_USAGE = ("wb chat token add <name> [--as-user] [--repo <path>]... [--dispatch [--driver claude|opencode] "
+TOKEN_USAGE = ("wb server token add <name> [--as-user] [--repo <path>]... [--dispatch [--driver claude|opencode] "
                "[--new-under <dir>]... [--unattended refuse|fail] [--no-boot]] | set <name> --new-under <dir>... | "
                "--no-new-under | --unattended refuse|fail | list | revoke <name> | lend|unlend <name> --thread <id>")
 # what an ask nobody answers does in an agent's conversations (#1710): only the user sets it
-UNATTENDED_REFUSED = ("wb chat token --unattended: only the user says what an unanswered ask does, "
+UNATTENDED_REFUSED = ("wb server token --unattended: only the user says what an unanswered ask does, "
                       "in their own terminal")
 # A token whose sends may open a headless conversation (#1710): each turn is a driver run at the
 # user's cost, so only the user lets one, as only the user makes a delegate's token.
-DISPATCH_REFUSED = ("wb chat token add --dispatch: only the user lets an agent open headless conversations, "
+DISPATCH_REFUSED = ("wb server token add --dispatch: only the user lets an agent open headless conversations, "
                     "in their own terminal")
 # where a dispatch may make a new project (#1748): only the user names it
-NEW_UNDER_REFUSED = ("wb chat token --new-under: only the user lets an agent's conversation make projects, "
+NEW_UNDER_REFUSED = ("wb server token --new-under: only the user lets an agent's conversation make projects, "
                      "in their own terminal")
 
 
@@ -10841,7 +10877,7 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
                thread: str | None = None, dispatch: bool = False, driver: str | None = None,
                new_under: list | None = None, no_new_under: bool = False, no_boot: bool = False,
                unattended: str | None = None) -> None:
-    """`wb chat token add|list|revoke <name>`: another agent's token for the web chat's API
+    """`wb server token add|list|revoke <name>`: another agent's token for the web chat's API
     (#1042), or with --as-user a delegate's, which speaks as the user (#1724); printed once by
     add, only its sha256 kept. ``repos`` (add's --repo): the projects its sends reach (#1709).
     ``dispatch`` (add's --dispatch, ``driver`` its --driver): its sends may open a headless
@@ -10852,22 +10888,22 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
     changes them.
     `lend|unlend <name> --thread <id>`: a conversation its sends may name (#1709)."""
     if as_user and what != "add":
-        die("--as-user goes with wb chat token add <name>")
+        die("--as-user goes with wb server token add <name>")
     if repos and what != "add":
-        die("--repo goes with wb chat token add <name>")
+        die("--repo goes with wb server token add <name>")
     if (dispatch and what != "add") or (driver and not dispatch) or (no_boot and not dispatch):
-        die("--dispatch [--driver claude|opencode] [--no-boot] goes with wb chat token add <name>")
+        die("--dispatch [--driver claude|opencode] [--no-boot] goes with wb server token add <name>")
     if (new_under or no_new_under) and store.under_model():
         die(NEW_UNDER_REFUSED)
     if (new_under and what not in ("add", "set")) or (no_new_under and what != "set") or (new_under and no_new_under):
-        die("--new-under <dir> goes with wb chat token add|set <name>, --no-new-under with set")
+        die("--new-under <dir> goes with wb server token add|set <name>, --no-new-under with set")
     if unattended and (what not in ("add", "set") or (what == "add" and not dispatch)):
-        die("--unattended refuse|fail goes with wb chat token add <name> --dispatch, or token set <name>")
+        die("--unattended refuse|fail goes with wb server token add <name> --dispatch, or token set <name>")
     if unattended and store.under_model():
         die(UNATTENDED_REFUSED)
     if what == "set":
         if not name or not (new_under or no_new_under or unattended):
-            die("wb chat token set <name> --new-under <dir>... | --no-new-under | --unattended refuse|fail")
+            die("wb server token set <name> --new-under <dir>... | --no-new-under | --unattended refuse|fail")
         said = []
         try:  # both when both are given (#1710's review: --unattended beside --new-under was dropped)
             if (new_under or no_new_under) and not chat.token_new_under(name, None if no_new_under else new_under):
@@ -10875,7 +10911,7 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
             if unattended and not chat.token_unattended(name, unattended):
                 die(f"no token named {name}")
         except ValueError as e:
-            die(f"wb chat token set: {e}")
+            die(f"wb server token set: {e}")
         if new_under or no_new_under:
             roots = chat.token_roots(chat.agent_tokens()[name])
             said.append(f"{name} may make new projects under {', '.join(roots)}" if roots else f"{name} makes no new projects")
@@ -10886,14 +10922,14 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
         return
     if what in ("lend", "unlend"):
         if not (name and thread):
-            die(f"wb chat token {what} <name> --thread <id> (wb chat thread list names them)")
+            die(f"wb server token {what} <name> --thread <id> (wb chat thread list names them)")
         if what == "lend" and store.under_model():
             die(LEND_REFUSED)
         try:
             if not chat.token_lend(name, thread, on=what == "lend"):
                 die(f"no token named {name}")
         except ValueError as e:
-            die(f"wb chat token lend: {e}")
+            die(f"wb server token lend: {e}")
         print(f"lent {thread} to {name}" if what == "lend" else f"{name} no longer has {thread}")
         return
     if what == "add" and name:
@@ -10907,7 +10943,7 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
                                     dispatch=headless.pick_driver(driver) if dispatch else None, new_under=new_under,
                                     unattended=unattended)
         except ValueError as e:
-            die(f"wb chat token add: {e}")
+            die(f"wb server token add: {e}")
         print(secret)
         if dispatch and not no_boot:  # always on in one step (#1748): a dispatch from the road finds the chat up
             for said in boot_setup():
@@ -10918,7 +10954,7 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
             print(f"--  note: its headless conversations can't start here now: {why}", file=sys.stderr)
         said = AS_USER_SAID if as_user else ("give it to that agent as WORKBENCH_TOKEN (or WORKBENCH_TOKEN_FILE), "
                                              "with WORKBENCH_URL the chat's address (docs/chat-api.md)")
-        print(f"--  {name}'s token, shown this once: {said}; wb chat token revoke {name} ends it", file=sys.stderr)
+        print(f"--  {name}'s token, shown this once: {said}; wb server token revoke {name} ends it", file=sys.stderr)
     elif what == "list" and not name:
         agents = chat.agent_tokens()
         day = lambda ts: time.strftime("%Y-%m-%d %H:%M", time.localtime(ts or 0))  # noqa: E731
@@ -10931,7 +10967,7 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
                   + (f"  unattended {rec['unattended']}" if rec.get("unattended") in chat.UNATTENDED else "")
                   + (f"  lent {' '.join(rec['threads'])}" if rec.get("threads") else ""))
         if not agents:
-            print("no tokens (wb chat token add <name>)")
+            print("no tokens (wb server token add <name>)")
     elif what == "revoke" and name:
         if not chat.agent_revoke(name):
             die(f"no token named {name}")
@@ -10941,13 +10977,13 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
 
 
 # Always on (#1748, 2026-12-03): a dispatch from the road needs the web app up with nobody logged in,
-# as Hermes's own service is. One step: `wb chat on --boot`, or `wb chat token add <name> --dispatch`
+# as Hermes's own service is. One step: `wb server on --boot`, or `wb server token add <name> --dispatch`
 # (unless --no-boot): the chat on, its service installed (install_service: linked, enabled,
 # started), and on Linux the user's linger, so the user manager starts it at boot before any login
 # (loginctl enable-linger, which polkit lets a user do for themselves on most desktops; never sudo:
-# refused, the line to run is printed). `wb chat boot off` disables the unit only: linger may keep
+# refused, the line to run is printed). `wb server boot off` disables the unit only: linger may keep
 # other services up (Hermes's). Only the user's own terminal: never a model's shell.
-BOOT_REFUSED = ("wb chat on --boot, wb chat boot: only the user makes the web app start with the machine, "
+BOOT_REFUSED = ("wb server on --boot, wb server boot: only the user makes the web app start with the machine, "
                 "in their own terminal")
 
 
@@ -10961,7 +10997,7 @@ def boot_setup() -> list[str]:
         return out + ["--  macOS starts the web app when you log in: turn on automatic login for a start at boot"]
     if not out:
         return [schedule.wsl_idle_note() or "--  no systemd user manager here: the web app starts with the next "
-                "wb chat url (a session's /workbench), not at boot"]
+                "wb server url (a session's /workbench), not at boot"]
     user = os.environ.get("USER") or str(os.getuid())
     lingers = _loginctl("show-user", user, "-p", "Linger", "--value")
     if lingers == "no":
@@ -10977,7 +11013,7 @@ def boot_setup() -> list[str]:
 
 
 def boot_off() -> str:
-    """`wb chat boot off`: the web app no longer starts with the machine (its unit disabled, still up
+    """`wb server boot off`: the web app no longer starts with the machine (its unit disabled, still up
     now; linger left as it is, which other services may need)."""
     chat._set_conf("boot", False, "start at boot")
     if chat._macos():
@@ -11008,37 +11044,37 @@ def boot_lines() -> list[tuple[bool | None, str]]:
     if linger and enabled:
         return [(True, "starts at boot (linger on, wb-chat enabled)")]
     missing = ", ".join(x for x, ok in (("linger off", linger), ("wb-chat not enabled", enabled)) if not ok)
-    return [(False, f"doesn't start at boot ({missing}): wb chat on --boot")]
+    return [(False, f"doesn't start at boot ({missing}): wb server on --boot")]
 
 
 def chat_line() -> tuple[bool | None, str]:
     """wb doctor's one line on the web app, never its token (#1281): (True, "web app answers on
-    localhost:<port> (<who keeps it>)"), (None, "web app off (wb chat on)") for the user's off,
-    (False, "web app down: <why> (wb chat on)"). Doctor only looks: `wb chat url` and the mod
+    localhost:<port> (<who keeps it>)"), (None, "web app off (wb server on)") for the user's off,
+    (False, "web app down: <why> (wb server on)"). Doctor only looks: `wb server url` and the mod
     start it. A chat gone after a reboot or a crash once went unnoticed (#449). No token file
     means no server of ours ever ran: who_answers would make one, and doctor made the user's
     ~/.config/workbench/chat-token (and the tests' HOME's) just by looking (#1281's review)."""
     if not chat.is_on():
-        return None, "web app off (wb chat on)"
+        return None, "web app off (wb server on)"
     try:
         port = chat.port()
         if not chat.token_path().exists():
-            return False, f"web app down: no server answers on port {port} (wb chat on)"
+            return False, f"web app down: no server answers on port {port} (wb server on)"
         who = chat.who_answers(port)
     except RuntimeError as e:  # chat.json it can't follow
-        return False, f"web app down: {e} (wb chat on)"
+        return False, f"web app down: {e} (wb server on)"
     if who == "workbench":
         return True, (f"web app answers on localhost:{port} "
                       f"({chat.service_name() if chat._unit_keeps_it() else 'started by wb'})")
     why = chat.blocked_why(port) if who == "other" else f"no server answers on port {port}"
-    return False, f"web app down: {why} (wb chat on)"
+    return False, f"web app down: {why} (wb server on)"
 
 
 def logout_stops() -> list[str]:
     """What a logout would stop, from logind: the user manager (so wb-chat.service, and every
     scope `detach` made) unless the user lingers, and every process in the login session, under
     KillUserProcesses=yes, all that `detach` started too (runners, wb bench and wb optimize runs,
-    the chat `wb chat on` started: #531) when it can't give them a scope.
+    the chat `wb server on` started: #531) when it can't give them a scope.
     A headless box reached by SSH, or a desktop logged out overnight, lost the chat and the night's
     backlog without a word (#351, the audit of 1.4). Empty when logind can't say (macOS, WSL
     without systemd, a container): unknown isn't a warning."""
@@ -11054,7 +11090,7 @@ def logout_stops() -> list[str]:
                    f"loginctl enable-linger {user} keeps them up")
     if kills_sessions() and not scoped:
         out.append("logind kills every process of a login session at logout (KillUserProcesses=yes),"
-                   " running tasks, wb bench and wb optimize runs and a chat wb chat on started too,"
+                   " running tasks, wb bench and wb optimize runs and a chat wb server on started too,"
                    " and systemd-run --user can't give them a scope of their own: start wb from a"
                    " session that stays, or set KillUserProcesses=no in /etc/systemd/logind.conf")
     return out
@@ -11143,7 +11179,9 @@ SERVICE_MARK = "Written by `wb setup`"  # a plist that says so is wb's to rewrit
 # sha256 of launchd/workbench.chat.plist as releases before 2.0 shipped it, whose comment said to cp
 # it into ~/Library/LaunchAgents by hand: kept as the user's, the agent ran on without the PATH and
 # WB_* variables (#1406, 2026-11-25). A released change to that file adds its old sha256 here.
-SHIPPED_PLISTS = frozenset({"40c21dc91f5f2788cd015e2e2ee11545de9df4bfc8a6d6b4b5407e750b937001"})
+# 7f50…: 2.0 to 2.6.4's, `wb chat serve`, before the shipped one ran `wb server serve` (2026-12-04)
+SHIPPED_PLISTS = frozenset({"40c21dc91f5f2788cd015e2e2ee11545de9df4bfc8a6d6b4b5407e750b937001",
+                            "7f502301dce38e46ab25e2be6e7dadac34a86b506dad84e91b9c3e43f47ba8bd"})
 
 
 def service_env(manager_path: str = "") -> dict[str, str]:
@@ -11215,14 +11253,14 @@ def install_service(force: bool = False) -> str | None:
     the user manager's unit directory with setup's environment in a drop-in (service_env,
     SERVICE_DROPIN), then daemon-reload, enable, and start (restart when the drop-in changed); on
     macOS the launchd agent written into ~/Library/LaunchAgents with that environment and
-    bootstrapped. First the server `wb chat on` started is stopped (chat.stop_started), so the unit
+    bootstrapped. First the server `wb server on` started is stopped (chat.stop_started), so the unit
     gets the port; a service whose chat doesn't answer then is stopped again and wb's own server
     started (_came_up). Its one line, or None where neither manager serves this HOME (WSL without
     systemd, a container, a HOME not the manager's: a test's, or sudo's), which the mod's `wb chat
     url` covers. Safe to run again. The user's off stays off: nothing is installed while the
     switch is."""
     if not chat.is_on():
-        return "--  web app off: no service installed (wb chat on, then wb setup)"
+        return "--  web app off: no service installed (wb server on, then wb setup)"
     if chat._macos():
         return _install_launchd()
     if not shutil.which("systemctl"):
@@ -12153,7 +12191,7 @@ def cmd_update(a):
 
 def _restart_chat_after_update() -> str | None:
     """After an update that moved HEAD: the web app's unit, when it runs, restarted by the updated
-    copy's `wb chat restart`, and its line (2026-12-04, the owner, after wb update: "how do i reload
+    copy's `wb server restart`, and its line (2026-12-04, the owner, after wb update: "how do i reload
     or restart the server so that the web app is up to date too?"): now, where the server's own
     watch (chat.watch_code) restarts it once the code has settled. A failure is a line, never a
     failed update. None with the unit stopped (off, or wb's own server, which that watch restarts),
@@ -12162,15 +12200,15 @@ def _restart_chat_after_update() -> str | None:
     if not chat.unit_active() or in_service("wb-chat.service"):
         return None
     try:
-        r = subprocess.run([sys.executable, str(PKG_ROOT / "bin/wb"), "chat", "restart"], capture_output=True,
+        r = subprocess.run([sys.executable, str(PKG_ROOT / "bin/wb"), "server", "restart"], capture_output=True,
                            text=True, timeout=chat.START_WAIT + 30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
-        return f"couldn't restart the web app (wb chat restart): {e}"
+        return f"couldn't restart the web app (wb server restart): {e}"
     said = ((r.stdout if r.returncode == 0 else r.stderr or r.stdout).strip().splitlines() or [""])[-1]
     if r.returncode == 0:
         return said or None
-    why = said.removeprefix("wb: ").removeprefix("wb chat restart: ") or f"exit {r.returncode}"
-    return f"couldn't restart the web app (wb chat restart): {why}"
+    why = said.removeprefix("wb: ").removeprefix("wb server restart: ") or f"exit {r.returncode}"
+    return f"couldn't restart the web app (wb server restart): {why}"
 
 
 def _send_queued_pr(row: dict, body: str) -> str:
@@ -12971,12 +13009,24 @@ class _SettingWrite:
 def _setting_write(raw: list[str]) -> _SettingWrite | None:
     """The log of a Settings row's own command line (settings.key_for), or None for any other."""
     if not raw or raw[0] not in ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment",
-                                 "optimize", "model", "image", "audio", "video", "chat", "skill", "upstream",
-                                 "studio", "decide"):  # settings.LOGGED: no import for the rest
+                                 "optimize", "model", "image", "audio", "video", "chat", "server", "skill",
+                                 "upstream", "studio", "decide"):  # settings.LOGGED: no import for the rest
         return None
     from . import settings  # it imports this module
     hit = settings.key_for(raw)
     return _SettingWrite(settings, *hit) if hit else None
+
+
+def _restart_delay(v: str) -> float:
+    """wb server restart's --delay: seconds, 0 to 60. `nan` reached time.sleep and crashed with a
+    traceback (the review, 2026-12-04)."""
+    try:
+        s = float(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{v!r} is not a number of seconds") from None
+    if not math.isfinite(s) or not 0 <= s <= 60:
+        raise argparse.ArgumentTypeError(f"{v}: seconds from 0 to 60")
+    return s
 
 
 def _candidates(v: str) -> int:
@@ -12989,6 +13039,68 @@ def _candidates(v: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError(f"{n}: at least 1")
     return n
+
+
+# The verbs of `wb chat` (the messages) and of `wb server` (the web app's server: it runs and
+# configures it), split on 2026-12-04 (the owner: "wb chat is maybe not the best acronym, i think it
+# should change to wb server"). The rule: a verb that starts, stops, links or configures the server
+# (a switch Settings' Web app rows show, a token) is the server's; one that moves a message, a receipt,
+# a card or a conversation's registration is chat's. `mirror` is both: its switch (on|off) the
+# server's, the hosts' post of a turn's answer (--text) chat's: `wb chat` takes both forms, `wb server`
+# only on|off (its parser has no --text, --after or --turn: nothing posts a turn's answer through it).
+CHAT_VERBS = ("reply", "listen", "log", "ack", "claim", "pending", "notice", "ended", "listener", "away", "back",
+              "thread", "ask", "owed", "mirror")
+SERVER_VERBS = ("serve", "on", "off", "restart", "url", "token", "boot", "live", "carry-on", "theme", "lang",
+                "newchat", "answers", "mirror")
+
+
+class ServerVerbs(tuple):
+    """`wb chat`'s verbs as --help, its usage error and completion list them (iterated: the messages
+    alone), and as argparse checks one (`in`): the server's too, so `wb chat serve` (every unit wb
+    installed before 2026-12-04), `wb chat on` and the rest still run."""
+
+    def __new__(cls, shown, hidden):
+        out = super().__new__(cls, shown)
+        out.hidden = frozenset(hidden)
+        return out
+
+    def __contains__(self, verb) -> bool:
+        return tuple.__contains__(self, verb) or verb in self.hidden
+
+
+def _server_flags(s, hide: bool) -> None:
+    """The flags of the server's verbs: shown on `wb server`, hidden but parsed on `wb chat` (its old forms)."""
+    hide = argparse.SUPPRESS if hide else None
+    s.add_argument("--as-user", action="store_true", help=hide or "token add: a token that speaks as you (wbu-), "
+                   "for a client of your own; only you make one, here or in the web app's Connect page")
+    s.add_argument("--repo", action="append", metavar="PATH", help=hide or "token add: a project its sends may "
+                   "reach (again for more; default: any), the one it reaches when it names none")
+    s.add_argument("--dispatch", action="store_true", help=hide or "token add: its sends may open a headless "
+                   "conversation where none can take them (only you let one; off with a local orchestrator model)")
+    s.add_argument("--driver", choices=["claude", "opencode"], help=hide or "token add --dispatch: the driver its "
+                   "headless conversations run (default: the one on this PATH, Claude Code when both are)")
+    s.add_argument("--new-under", action="append", metavar="DIR", help=hide or "token add --dispatch, token set: a "
+                   "directory its sends may have wb make a new project directly under (again for more)")
+    s.add_argument("--no-new-under", action="store_true", help=hide or "token set: it makes no new projects")
+    s.add_argument("--unattended", choices=["refuse", "fail"], help=hide or "token add --dispatch, token set: what an ask "
+                   "nobody answers on the web app does in its conversations (refuse, the default: the driver "
+                   "carries on without it; fail: the turn ends)")
+    s.add_argument("--no-boot", action="store_true", help=hide or "token add --dispatch: leave the web app's start "
+                   "at boot as it is (by default it is turned on: wb server boot on)")
+    s.add_argument("--boot", action="store_true", help=hide or "on: and start it with the machine (its service enabled; "
+                   "on Linux, your linger on)")
+    s.add_argument("--port", type=int, help=hide or f"on: the port to keep, as `wb server on <port>`; default: "
+                   f"the running server's (chat/port.json), else the one kept, else {chat.PORT}")
+
+
+def cmd_server(a):
+    """`wb server`: the web app's server (cmd_chat's server verbs); no verb: whether it answers."""
+    if a.action is None:
+        print(chat_line()[1])
+        return
+    if a.delay is not None and a.action != "restart":
+        die("--delay goes with wb server restart")
+    cmd_chat(a)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -13778,47 +13890,25 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--every", type=float, metavar="S",
                    help="seconds between ticks, 0.2 to 3600 (default: stats.json every, else 2)")
     s.set_defaults(f=cmd_top)
-    s = sub.add_parser("chat", help="the web chat: turn it on or off (on starts a server; kept as "
-                       "left), restart it (onto new code: wb update does it while the unit runs), serve it, its "
-                       "link, reply to the user there, takes or images for the user to pick by ear or eye (listen), "
-                       "the thread (log), receipts (ack, claim), what waits (pending), what this conversation still owes "
-                       "an answer (owed), the line "
-                       "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
-                       "(token add|set|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
-                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme) and language (lang), the web app's New chat "
-                       "(newchat on|off), the hosts' conversations (thread; thread list; thread attach <id>: continue one in a terminal), whether it answers "
-                       "prompts (answers on|off) and the plugin's cards for them (ask; ask list), whether each turn's answer shows "
-                       "there too (mirror on|off), whether it starts with the machine (boot on|off) and carries on a conversation a "
-                       "restart cut (carry-on on|off), whether Claude's headless conversations run live in tmux (live on|off)")
-    s.add_argument("action", choices=["serve", "url", "on", "off", "restart", "reply", "listen", "log", "ack",
-                                      "claim", "pending", "notice", "token", "ended", "listener",
-                                      "away", "back", "theme", "newchat", "thread", "answers", "ask", "owed", "mirror", "boot", "carry-on",
-                                      "live", "lang"], nargs="?",
-                   default="log")
+    # The web app's server and its messages split (2026-12-04, the owner: "wb chat is maybe not the
+    # best acronym, i think it should change to wb server"): `wb server <verb>` runs and configures
+    # it, `wb chat <verb>` is the messaging. The old `wb chat <server verb>` forms keep working,
+    # hidden from --help and completion (ServerVerbs): installed units run `wb chat serve`, and older
+    # sessions, hosts and skills type `wb chat on`
+    s = sub.add_parser("chat", help="the web chat's messages: reply to the user there, takes or images for the "
+                       "user to pick by ear or eye (listen), the thread (log), receipts (ack, claim), what waits "
+                       "(pending), what this conversation still owes an answer (owed), the line that a dialog waits "
+                       "in the terminal (notice: the mod's), a turn's end (ended: the mod's), the OpenCode plugin's "
+                       "claim on it (listener), away and back, the hosts' conversations (thread; thread list; thread "
+                       "attach <id>: continue one in a terminal), the plugin's cards for prompts (ask; ask list) and "
+                       "a turn's answer mirrored there (mirror --text: the hosts'); the server itself is wb server")
+    s.add_argument("action", choices=ServerVerbs(CHAT_VERBS, SERVER_VERBS), nargs="?", default="log",
+                   metavar="{" + ",".join(CHAT_VERBS) + "}")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
-                   "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
-                   "list, revoke, lend or unlend; theme: opencode-dark (default), claude-light or claude-dark; newchat: on or off "
-                   "(default); lang: auto (default) or a language code with a catalog (en, de, ar, zh-CN, …); ended: the messages the "
-                   f"turn took; on: the port to keep (default {chat.PORT})")
-    s.add_argument("verdict", nargs="?", help="token: the agent's name")
-    s.add_argument("--as-user", action="store_true", help="token add: a token that speaks as you (wbu-), "
-                   "for a client of your own; only you make one, here or in the web app's Connect page")
-    s.add_argument("--repo", action="append", metavar="PATH", help="token add: a project its sends may "
-                   "reach (again for more; default: any), the one it reaches when it names none")
-    s.add_argument("--dispatch", action="store_true", help="token add: its sends may open a headless "
-                   "conversation where none can take them (only you let one; off with a local orchestrator model)")
-    s.add_argument("--driver", choices=["claude", "opencode"], help="token add --dispatch: the driver its "
-                   "headless conversations run (default: the one on this PATH, Claude Code when both are)")
-    s.add_argument("--new-under", action="append", metavar="DIR", help="token add --dispatch, token set: a "
-                   "directory its sends may have wb make a new project directly under (again for more)")
-    s.add_argument("--no-new-under", action="store_true", help="token set: it makes no new projects")
-    s.add_argument("--unattended", choices=["refuse", "fail"], help="token add --dispatch, token set: what an ask "
-                   "nobody answers on the web app does in its conversations (refuse, the default: the driver "
-                   "carries on without it; fail: the turn ends)")
-    s.add_argument("--no-boot", action="store_true", help="token add --dispatch: leave the web app's start "
-                   "at boot as it is (by default it is turned on: wb chat boot on)")
-    s.add_argument("--boot", action="store_true", help="on: and start it with the machine (its service enabled; "
-                   "on Linux, your linger on)")
+                   "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); ended: the messages the "
+                   "turn took")
+    s.add_argument("verdict", nargs="?", help=argparse.SUPPRESS)  # listen's second file; the old token forms' name
+    _server_flags(s, hide=True)  # the old `wb chat token add --as-user`, `wb chat on --boot`: still parsed
     s.add_argument("more", nargs="*", help=argparse.SUPPRESS)  # listen's further clips
     s.add_argument("--check", action="append", metavar="LINE", help="listen: the next file's check "
                    "line (again for each file, in order; at most "
@@ -13830,10 +13920,7 @@ def parser() -> argparse.ArgumentParser:
     # left unparsed before Python 3.12, so the mod's call failed on 3.11 (CI, 2026-11-21)
     s.add_argument("--done", metavar="ID", help="notice: the notice whose dialog settled in the "
                    "terminal (no push for it; the page's line clears)")
-    s.add_argument("--json", action="store_true", help="url: {url, state: "
-                   "up|started|off|blocked|failed, why} (the mod's); owed: the list")
-    s.add_argument("--port", type=int, help=f"on: the port to keep, as `wb chat on <port>`; default: "
-                   f"the running server's (chat/port.json), else the one kept, else {chat.PORT}")
+    s.add_argument("--json", action="store_true", help="owed: the list")
     s.add_argument("--text", help="reply, notice, listen: the text"); s.add_argument("--message", help="reply: file, or -")
     s.add_argument("--to", action="append", metavar="ID", help="reply: the message it answers (again "
                    "for more; `user`: the user's thread; default: those this turn took, the user's alone if any)")
@@ -13848,8 +13935,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--away", action="store_true", help=argparse.SUPPRESS)  # ack: the user is away now
     s.add_argument("--if-owed", action="store_true", help=argparse.SUPPRESS)  # reply: owed ones only
     # the hosts' (#1702): their conversation's registration (thread), and its id on the rows they write
-    s.add_argument("--thread", help="token lend|unlend: the conversation (wb chat thread list); the hosts' "
-                   "reply, ack, ended and notice: the writer's; claim: the one it delivers into (#1704); owed: whose")
+    s.add_argument("--thread", help="the hosts' reply, ack, ended and notice: the writer's; claim: the one it "
+                   "delivers into (#1704); owed: whose")
     s.add_argument("--session", help=argparse.SUPPRESS)  # thread: the Claude Code session
     s.add_argument("--events", type=int, help=argparse.SUPPRESS)  # thread: the mod's `wb events` child
     s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory
@@ -13875,6 +13962,31 @@ def parser() -> argparse.ArgumentParser:
                    "posted for a web message the turn didn't reply to (an `auto` row, cut to "
                    f"{chat.TURN_ANSWER_MAX:,} characters)")
     s.set_defaults(f=cmd_chat)
+    chat_defaults = {x.dest: x.default for x in s._actions if x.dest != "help"}
+    s = sub.add_parser("server", help="the web app's server: turn it on or off (on starts a server; kept as "
+                       "left), restart it (onto new code: wb update does it while the unit runs), serve it, its link "
+                       "(url), other agents' tokens (token add|set|list|revoke|lend|unlend; add --as-user: one that "
+                       "speaks as you), whether it starts with the machine (boot on|off) and carries on a conversation "
+                       "a restart cut (carry-on on|off), whether Claude's headless conversations run live in tmux "
+                       "(live on|off), its theme (theme) and language (lang), the web app's New chat (newchat on|off), "
+                       "whether it answers prompts (answers on|off) and shows each turn's answer (mirror on|off); none: "
+                       "whether it answers, as wb doctor says it")
+    s.add_argument("action", choices=SERVER_VERBS, nargs="?")
+    s.add_argument("id", nargs="?", help="token: add, set, list, revoke, lend or unlend; theme: opencode-dark "
+                   "(default), claude-light or claude-dark; newchat, answers, mirror, boot, carry-on, live: on or off; "
+                   "lang: auto (default) or a language code with a catalog (en, de, ar, zh-CN, …); on: the port to "
+                   f"keep (default {chat.PORT})")
+    s.add_argument("verdict", nargs="?", help="token: the agent's name")
+    _server_flags(s, hide=False)
+    s.add_argument("--json", action="store_true", help="url: {url, state: up|started|off|blocked|failed, why} "
+                   "(the mod's)")
+    s.add_argument("--thread", help="token lend|unlend: the conversation (wb chat thread list)")
+    # Settings' Restart the web app (2026-12-04): the web's own child detaches the restart, which
+    # waits this long so the click's answer reaches the page before the server goes
+    s.add_argument("--delay", type=_restart_delay, help=argparse.SUPPRESS)
+    # every other attribute cmd_chat reads, as `wb chat` leaves it
+    s.set_defaults(f=cmd_server, **{k: v for k, v in chat_defaults.items()
+                                    if k not in {x.dest for x in s._actions}})
     s = sub.add_parser("optimize", help="measure this machine for its models when the user asks: "
                        "the largest window each Ollama model keeps all on the GPU (detached; real "
                        "work stops it), then apply one")
@@ -13911,7 +14023,7 @@ def parser() -> argparse.ArgumentParser:
                    help="follow a running turn at most S seconds (default: to its end on a terminal, else 90)")
     s.add_argument("--print", action="store_true", help="print the command that opens it instead of running it")
     way = s.add_mutually_exclusive_group()
-    way.add_argument("--live", action="store_true", help="one that runs in tmux (wb chat live): join that session, "
+    way.add_argument("--live", action="store_true", help="one that runs in tmux (wb server live): join that session, "
                      "even idle")
     way.add_argument("--own", action="store_true", help="one that runs in tmux: end that session and open the "
                      "conversation in this terminal, even mid-turn")

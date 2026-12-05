@@ -30,14 +30,15 @@ def expected(key: str, value) -> list[str]:
              "studio.limit": ["studio", "limit", value],  # Studio's paid limit
              "studio.level": ["studio", "level", value],  # Asking first (#1720)
              "tool-updates": ["studio", "updates", value],  # Keep tools up to date (studio.json)
-             "theme": ["chat", "theme", value],  # the web app's theme (#1719)
+             "theme": ["server", "theme", value],  # the web app's theme (#1719)
              "decide": ["decide", value], "decide-via": ["decide", "via", value],  # the decision model (#1722)
-             "web-answers": ["chat", "answers", value],  # OpenCode's prompts answered from the web (#1708)
-             "newchat": ["chat", "newchat", value],  # New chat from the web app (#1713)
-             "web-mirror": ["chat", "mirror", value],  # each turn's answer in the chat (#1706)
-             "web-boot": ["chat", "boot", value], "web-carry-on": ["chat", "carry-on", value],  # always on (#1748)
-             "web-live": ["chat", "live", value],  # Claude live in tmux (#1748's PR 5)
-             "lang": ["chat", "lang", value]}  # its language (docs/translations.md)
+             "web-answers": ["server", "answers", value],  # OpenCode's prompts answered from the web (#1708)
+             "newchat": ["server", "newchat", value],  # New chat from the web app (#1713)
+             "web-mirror": ["server", "mirror", value],  # each turn's answer in the chat (#1706)
+             "web-boot": ["server", "boot", value], "web-carry-on": ["server", "carry-on", value],  # always on (#1748)
+             "web-live": ["server", "live", value],  # Claude live in tmux (#1748's PR 5)
+             "lang": ["server", "lang", value],  # its language (docs/translations.md)
+             "web-restart": ["server", "restart"]}  # Restart the web app (2026-12-04)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if head == "undo":  # a learned change's undo (#1733)
@@ -237,7 +238,7 @@ class Settings(Rows):
 
     def test_a_video_engine_is_a_roles_generator_choice_and_two_make_a_video_engine_row_1652(self):
         # #1652 (the owner, 2026-11-28): "video is one more generator kind", picked where image and
-        # audio engines are: a role's Generator row, and the default engine's row once there are two
+        # audio engines are: a role's Generator row, and the default engine's row (one engine is enough since 2026-12-04)
         os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"),  # none: the user's never read
                           WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
         Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({
@@ -529,26 +530,66 @@ class Settings(Rows):
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         self.assertEqual(by["does-art"]["pick"], {"image": "sketch", "video": "pixelforge/clip-1"})
 
-    def test_the_default_engine_rows_list_a_services_model_only_while_it_is_the_default(self):
-        # the services review (2026-12-04): a paid service model showed as the default video engine when it
-        # wasn't (the first engine stood in for none), and a service's hundreds of models filled the row
+    def test_a_kind_with_one_engine_of_its_own_and_a_services_models_gets_a_default_engine_row_listing_them_by_service(self):
+        # the owner (2026-12-04) saw only "Media engines … Open Studio": a kind needed two engines of the user's
+        # own, and a service's models were left out unless one was the default
         cmd = {"command": f"{sys.executable} -c pass {{out}}"}
         os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
-        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd}))
-        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": cmd}))
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd}))
         self.services()
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         image = by["media-image"]
-        self.assertEqual(([c["value"] for c in image["choices"]], image["value"]), (["sketch", "paint"], "sketch"))
-        # one engine of the user's and a service's video model, not the default: no choice, no row
-        self.assertNotIn("media-video", by)
+        self.assertEqual([(c["value"], c["label"], c.get("group"), c.get("service")) for c in image["choices"]],
+                         [("sketch", "sketch", None, None),
+                          ("pixelforge/flux-x", "Flux X · PixelForge · $0.04", "PixelForge", "pixelforge"),
+                          ("pixelforge/pixel-2", "pixel-2 · PixelForge · paid", "PixelForge", "pixelforge")])
+        self.assertEqual((image["value"], image.get("none")), ("sketch", None))   # the user's own: wb image's default
+        self.assertEqual(settings._argv(image, "pixelforge/flux-x"), ["image", "--default", "pixelforge/flux-x"])
+        # `wb settings` counts a service's models, never lists them: hundreds, for Claude to read
+        lines = cli.settings_lines([image])
+        self.assertIn("      and 2 online service models (wb image, wb audio or wb video --list names them)", lines)
+        self.assertFalse(any("pixel-2" in ln for ln in lines))
+        # every kind with an engine has its row, so the card is no bare pointer; the kinds with none, one line
+        self.assertEqual([r["key"] for r in settings.rows(fresh=True) if r["group"] == "media"],
+                         ["media-image", "media-music", "media-video", settings.STUDIO_POINTER])
+        self.assertEqual(by[settings.STUDIO_POINTER]["text"], "No engine makes speech or sound effects yet.")
+
+    def test_a_kind_of_only_a_services_models_none_named_says_none_set_chooses_nothing_and_has_no_mark_in_studio(self):
+        # the services review's rule (2026-12-04): never a paid model shown as the default when none was named
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        self.services()
+        video = {r["key"]: r for r in settings.rows(fresh=True)}["media-video"]
+        self.assertEqual(([c["value"] for c in video["choices"]], video["value"], video["none"]),
+                         (["pixelforge/clip-1"], None, "None set"))
+        self.assertTrue(video["says"].startswith("None set"))
+        self.assertEqual(settings.media_defaults(), [])                   # no default anywhere: nothing marked
+        self.assertNotIn("video", {d["kind"] for d in settings.media_defaults()})
+
+    def test_an_engine_file_that_does_not_parse_is_never_said_as_no_engine_making_its_kind(self):
+        # the review (2026-12-04): images.json set to "{bad" read as "No engine makes images, …" with its
+        # engines all there; a kind left out of media is a broken file, not a kind with none
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_IMAGES"]).write_text("{bad")
+        point = {r["key"]: r for r in settings.rows(fresh=True)}[settings.STUDIO_POINTER]
+        self.assertEqual(point["text"], "No engine makes speech, sound effects, music or video yet.")
+        # every other kind has an engine: no kind to name, the line that points to Studio
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        Path(os.environ["WB_AUDIO"]).write_text(json.dumps({"say": {**cmd, "kind": "speech"}, "boom": {**cmd, "kind": "sfx"},
+                                                             "tune": {**cmd, "kind": "music"}}))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": cmd}))
+        point = {r["key"]: r for r in settings.rows(fresh=True)}[settings.STUDIO_POINTER]
+        self.assertEqual(point["text"], settings.STUDIO_POINTER_TEXT)
+
+    def test_a_services_model_named_the_default_is_the_rows_value_and_studios_mark(self):
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd}))
+        self.services()
         from workbench import images
         images.set_default("pixelforge/flux-x")
-        by = {r["key"]: r for r in settings.rows(fresh=True)}
-        image = by["media-image"]
-        self.assertEqual(([(c["value"], c["label"]) for c in image["choices"]], image["value"]),
-                         ([("sketch", "sketch"), ("paint", "paint"), ("pixelforge/flux-x", "Flux X · PixelForge · $0.04")],
-                          "pixelforge/flux-x"))
+        image = {r["key"]: r for r in settings.rows(fresh=True)}["media-image"]
+        self.assertEqual(([c["value"] for c in image["choices"]], image["value"]),
+                         (["sketch", "paint", "pixelforge/flux-x", "pixelforge/pixel-2"], "pixelforge/flux-x"))
         self.assertEqual(settings.media_defaults()[0], {"kind": "image", "label": "Image engine",
                                                         "name": "pixelforge/flux-x", "key": "media-image"})
 
@@ -1588,7 +1629,8 @@ class OneWriter(Rows):
         for argv in (["route"], ["route", "--json"], ["route", "--dry-run", "cap", "5"], ["route", "trivial"],
                      ["route", "significant", "api", "--api", "x", "--thinking", "on"], ["route", "trivial", "fallback"],
                      ["coding"], ["settings", "set", "coding", "ask"], ["optimize", "start", "--if-due"],
-                     ["chat", "log"], ["chat", "url"], ["experiment"], ["model", "sizes", "m", "--x"],
+                     ["chat", "log"], ["chat", "url"], ["server", "url"], ["server", "restart", "--delay", "3"],
+                     ["experiment"], ["model", "sizes", "m", "--x"],
                      ["experiment", "probe", "--json"], ["image", "--default", "--list"]):
             with self.subTest(argv=argv):
                 self.assertIsNone(settings.key_for(argv))
@@ -1695,7 +1737,9 @@ class StudioRows(Rows):
         groups = list(dict.fromkeys(r["group"] for r in rows))
         self.assertEqual(groups.index("asking"), groups.index("api") + 1)  # its own section after Models and spending
         point = next(r for r in rows if r["key"] == settings.STUDIO_POINTER)
-        self.assertEqual((point["group"], point["view"], point["text"]), ("media", "studio", "Pictures, sound and video have a view of their own."))
+        # no engine of any kind: the one line saying so, linking to Studio (2026-12-04)
+        self.assertEqual((point["group"], point["view"], point["text"]),
+                         ("media", "studio", "No engine makes images, speech, sound effects, music or video yet."))
         # `wb settings` says each in words: never the page's text
         lines = "\n".join(cli.settings_lines(rows))
         self.assertIn("studio.page: How you work: 2 lines, version", lines)
@@ -1833,7 +1877,9 @@ class StudioRows(Rows):
         cmd = {"command": f"{sys.executable} -c pass {{out}}"}
         self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"], [])          # no engine: nothing marked
         Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd}))
-        self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"], [])          # one alone is no choice: no row
+        # one engine is a row too, the kind's default marked (the owner, 2026-12-04: the rows were missing)
+        self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"],
+                         [{"kind": "image", "label": "Image engine", "name": "sketch", "key": "media-image"}])
         Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd, "default": "paint"}))
         Path(os.environ["WB_AUDIO"]).write_text(json.dumps({"boom": {**cmd, "kind": "sfx"}, "bang": {**cmd, "kind": "sfx"},
                                                              "tune": {**cmd, "kind": "music"}}))
@@ -1841,6 +1887,7 @@ class StudioRows(Rows):
         got = self.by()[settings.STUDIO_FOUND]["defaults"]
         self.assertEqual(got, [{"kind": "image", "label": "Image engine", "name": "paint", "key": "media-image"},
                                {"kind": "sfx", "label": "Sound effects engine", "name": "boom", "key": "media-sfx"},
+                               {"kind": "music", "label": "Music engine", "name": "tune", "key": "media-music"},
                                {"kind": "video", "label": "Video engine", "name": "motion", "key": "media-video"}])
         # each the value of the Settings row it links to
         rows = {r["key"]: r for r in settings.rows(fresh=True)}
@@ -2174,7 +2221,8 @@ class AlwaysOnRows(Rows):
         from workbench import chat
         settings.drop()
         rows = {r["key"]: r for r in settings.rows(fresh=True)}
-        self.assertEqual((rows["web-boot"].get("hidden"), rows["web-carry-on"].get("hidden")), (True, True))
+        # Start at boot always drawn (2026-12-04, the owner); Carry on once a token dispatches
+        self.assertEqual((rows["web-boot"].get("hidden"), rows["web-carry-on"].get("hidden")), (None, True))
         chat.agent_add("hermes", dispatch="claude")
         settings.drop()
         rows = {r["key"]: r for r in settings.rows(fresh=True)}
@@ -2182,9 +2230,10 @@ class AlwaysOnRows(Rows):
             row = rows[key]
             self.assertEqual((row["group"], row["value"], row.get("hidden"), [c["value"] for c in row["choices"]]),
                              ("web", "off", None, ["off", "on"]), key)
-            self.assertEqual(settings._argv(row, "on"), ["chat", cmd, "on"])
-            self.assertEqual(settings.key_for(["chat", cmd, "on"]), (key, "on"))
-        tw.run_wb("chat", "carry-on", "on")
+            self.assertEqual(settings._argv(row, "on"), ["server", cmd, "on"])
+            self.assertEqual(settings.key_for(["server", cmd, "on"]), (key, "on"))
+            self.assertEqual(settings.key_for(["chat", cmd, "on"]), (key, "on"))     # the old form an older driver types
+        tw.run_wb("server", "carry-on", "on")
         settings.drop()
         self.assertEqual({r["key"]: r.get("value") for r in settings.rows(fresh=True)}["web-carry-on"], "on")
         settings.drop()
@@ -2204,9 +2253,92 @@ class AlwaysOnRows(Rows):
             row = {r["key"]: r for r in settings.rows(fresh=True)}["web-live"]
             self.assertEqual((row["group"], row["value"], row.get("hidden"), [c["value"] for c in row["choices"]]),
                              ("web", "off", None, ["off", "on"]))
-        self.assertEqual(settings._argv(row, "on"), ["chat", "live", "on"])
-        self.assertEqual(settings.key_for(["chat", "live", "on"]), ("web-live", "on"))
-        self.assertTrue(tw.run_wb("chat", "live", "on").startswith("Claude's headless conversations: live in tmux"))
+        self.assertEqual(settings._argv(row, "on"), ["server", "live", "on"])
+        self.assertEqual(settings.key_for(["server", "live", "on"]), ("web-live", "on"))
+        self.assertTrue(tw.run_wb("server", "live", "on").startswith("Claude's headless conversations: live in tmux"))
         settings.drop()
         self.assertEqual({r["key"]: r for r in settings.rows(fresh=True)}["web-live"]["value"], "on")
         settings.drop()
+
+
+class RestartRow(Rows):
+    """Settings' Restart the web app (2026-12-04, the owner): an action row that runs `wb server restart`
+    as the web's child, which detaches the restart and answers the click before the server goes; with
+    it a note that `wb server off` turns the web app off, and no Off row."""
+
+    def setUp(self):
+        super().setUp()
+        from workbench import chat
+        bin_ = Path(self.tmp.name) / "fakebin"   # never the user's manager: nothing is active, nothing restarts
+        bin_.mkdir()
+        (bin_ / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+        (bin_ / "systemctl").chmod(0o755)
+        for p in (mock.patch.dict(os.environ, PATH=os.pathsep.join([str(bin_), os.environ["PATH"]])),
+                  mock.patch.object(chat, "_macos", return_value=False)):
+            p.start()
+            self.addCleanup(p.stop)
+        import socket
+        with socket.socket() as sock:                       # never 8090, where the user's own may answer
+            sock.bind(("127.0.0.1", 0))
+            chat.set_port(sock.getsockname()[1])
+
+    def click(self, argv, timeout, by="web", via=None):
+        """settings._call in this process, as the web's child would run it (WB_ACTOR web)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {settings.ACTOR: "web"}), \
+                redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(list(argv))
+                code = 0
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else 1
+        return code, out.getvalue(), err.getvalue()
+
+    def test_restart_the_web_app_is_an_action_beside_a_note_on_wb_server_off_and_start_at_boot_always_shows(self):
+        settings.drop()
+        rows = {r["key"]: r for r in settings.rows(fresh=True)}
+        row = rows["web-restart"]
+        self.assertEqual((row["group"], row["kind"], row["label"], [c["value"] for c in row["choices"]]),
+                         ("web", "action", "Restart the web app", ["restart"]))
+        self.assertEqual(settings._argv(row, "restart"), ["server", "restart"])
+        self.assertEqual(rows["web-off"]["kind"], "note")
+        self.assertIn("wb server off in a terminal turns the web app off.", json.dumps(rows["web-off"]))
+        self.assertNotIn("off", [c["value"] for c in row["choices"]])                    # no Off switch
+        boot = rows["web-boot"]
+        self.assertIsNone(boot.get("hidden"))
+        words = json.dumps(boot)
+        self.assertIn("starts when you log in", words)
+        self.assertIn("starts with the computer, before anyone logs in", words)
+        keys = list(rows)
+        self.assertLess(keys.index("web-restart"), keys.index("web-off"))
+
+    # On macOS launchd starts the agent only at login: "before anyone logs in" was untrue there (the
+    # review, 2026-12-04)
+    def test_start_at_boots_on_says_a_start_at_login_and_automatic_login_on_macos(self):
+        from workbench import chat
+        settings.drop()
+        with mock.patch.object(chat, "_macos", return_value=True):
+            words = json.dumps({r["key"]: r for r in settings.rows(fresh=True)}["web-boot"])
+        self.assertNotIn("before anyone logs in", words)
+        self.assertIn("comes back whenever it stops; turn on automatic login", words)
+
+    def test_a_click_detaches_the_restart_answers_at_once_and_is_logged_once_by_the_web(self):
+        with mock.patch.object(settings, "_call", self.click), mock.patch.object(cli, "detach") as detached:
+            got = settings.apply("web-restart", "restart")
+        self.assertTrue(got["ok"], got)
+        self.assertIn("the page reconnects by itself", got["said"])
+        self.assertEqual(detached.call_args.args[0][-4:], ["server", "restart", "--delay", str(cli.RESTART_DELAY)])
+        from workbench import chat
+        logged = [json.loads(ln) for ln in chat.changes_path().read_text().splitlines()]
+        self.assertEqual([(r["key"], r["to"], r["by"], r["from"]) for r in logged], [("web-restart", "restart", "web", None)])
+        self.assertEqual(settings.key_for(["server", "restart"]), ("web-restart", "restart"))
+        self.assertEqual(settings.key_for(["chat", "restart"]), ("web-restart", "restart"))
+        self.assertIsNone(settings.key_for(["server", "restart", "--delay", "3"]))       # the detached call: no row
+        # switched off: refused at the click, in the page's words, nothing detached and nothing logged
+        chat.set_on(False)
+        with mock.patch.object(settings, "_call", self.click), mock.patch.object(cli, "detach") as detached:
+            got = settings.apply("web-restart", "restart")
+        self.assertFalse(got["ok"])
+        self.assertIn("the web app is off", got["said"])
+        detached.assert_not_called()
+        self.assertEqual(len(chat.changes_path().read_text().splitlines()), 1)

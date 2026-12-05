@@ -84,7 +84,7 @@ export type WbLine = { s: string; t: string }
 export type WbLive = { task: string; lines: WbLine[] }
 
 /** This session and the web chat: whether it is in workbench mode (`delegating`), and the web app's
- * link as `wb chat url --json` (chat.ensure) last said it (#1283): `state` `off` after `wb chat
+ * link as `wb chat url --json` (chat.ensure) last said it (#1283): `state` `off` after `wb server
  * off` (then no session listens or sends it prompts), `checking` before the first answer, `up` or
  * `started` with its `url`, `blocked` or `failed` with `why`. When the user last wrote from there is
  * chat/away.json, every session's (#688). */

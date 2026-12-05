@@ -4,7 +4,7 @@ Workbench's web app (the chat, Stats, Studio, Settings, the tour and its notific
 in another language. English is the source. Each other language is one file of translations, a
 catalog, and a language with no catalog isn't offered. None ships: the code is ready, and a language
 comes when someone who reads it sends one. Until then Settings has no Language row and
-`wb chat lang` says no translations are installed.
+`wb server lang` says no translations are installed.
 
 **Your language is welcome by pull request.** It is one JSON file and one check, below; a catalog
 can start with a handful of strings and grow.
@@ -34,7 +34,7 @@ as the page says it, and its value is the translation:
   (`python3 scripts/web.py i18n strings > strings.json` to keep a copy while you work).
 - **`{name}` placeholders** are filled in by the page: a person's name, a number, a file. Keep each
   one as it is, in whatever place your language puts it. A translation may not add, drop or rename one.
-- **Backticks** mark a command the page draws as code, such as `` `wb chat url` ``. Keep the
+- **Backticks** mark a command the page draws as code, such as `` `wb server url` ``. Keep the
   backticks and the command inside them.
 - **Plurals.** A key written `one form|other form` is said with a number. Its value is an object
   with your language's plural forms, as `Intl.PluralRules` names them, and `other` always:
@@ -68,11 +68,11 @@ string, without touching the clone. An open page reloads when the file changes.
 
 ```sh
 python3 scripts/web.py i18n check ~/.config/workbench/i18n   # your file against the strings
-wb chat lang de                                              # every device in German
-wb chat lang auto                                            # back to each browser's language
+wb server lang de                                              # every device in German
+wb server lang auto                                            # back to each browser's language
 ```
 
-Settings › Web app › Language, there once a catalog is, does the same as `wb chat lang`, and names
+Settings › Web app › Language, there once a catalog is, does the same as `wb server lang`, and names
 each language in itself.
 `auto`, the default, picks each browser's first language that has a catalog, or else English.
 
@@ -89,7 +89,7 @@ CI runs the same check through `tests/test_i18n.py`. Strings you haven't transla
 no longer uses, are counted, not failed. A wrong placeholder, a missing plural form or a file that
 isn't JSON fails the check. Then open the pull request, or use `wb patch` (`wb patch send`, or
 `wb patch zip` without GitHub). Once it is merged, the language is offered in Settings and by
-`wb chat lang`.
+`wb server lang`.
 
 ## For developers
 

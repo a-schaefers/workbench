@@ -1457,7 +1457,7 @@
     // the server's sentences, the story's (chat.driver_state), in the page's language as they come
     if (d.state === 'waiting' || d.state === 'off') parts.push(span('dstate-line', t(d.line)))
     if (d.waiting && d.waiting.what) { const c = document.createElement('code'); c.className = 'dstate-what'; c.textContent = d.waiting.what; parts.push(c) }
-    const next = span('dstate-next', ''); storyInto(next, t(d.next)); parts.push(next)  // off's names `wb chat on`
+    const next = span('dstate-next', ''); storyInto(next, t(d.next)); parts.push(next)  // off's names `wb server on`
     // the way to run with permissions granted, said on the first permission on this device and
     // then never again (#1720, 2026-12-03: it was on every waiting permission and every push); a
     // storage that throws says it once per page load
@@ -1545,7 +1545,7 @@
     if (s.build) build = s.build
     if (s.theme && s.theme !== kept && !themeHeld()) setTheme(s.theme, true)
     const first = !live
-    // the language setting moved (Settings' Language row here or on another device, `wb chat lang`):
+    // the language setting moved (Settings' Language row here or on another device, `wb server lang`):
     // the page loads again, served in it; the draft and the outbox are in localStorage already
     // (absent: auto, the default; every state and patch carries `build`, so one without it is no word on it)
     const sl = typeof s.lang === 'string' ? s.lang : s.build ? 'auto' : undefined
@@ -1580,7 +1580,7 @@
   const applyPatch = (p: Patch) => apply({ ...p, messages: merge(state.messages, p.messages) },
     { quiet: !p.messages })
   // The page reloads itself onto a new build or language (2026-12-04, the owner: "nobody should ever
-  // have to manually hit refresh, for any reason"; `wb chat restart`, which wb update runs). Once for
+  // have to manually hit refresh, for any reason"; `wb server restart`, which wb update runs). Once for
   // each (`to`, kept in sessionStorage): the page it loads is that one, so it never loops. At most once
   // every RELOAD_GAP_MS, a sooner one waiting out the gap: dropped, as the once-a-minute limit dropped
   // it, an update writing its files one by one left the page on the first files' build for good. And
@@ -2743,7 +2743,7 @@
     const h = document.createElement('h2'); h.textContent = t('This page needs its key')
     const p = document.createElement('p')
     // one sentence, its command in backticks drawn as code
-    const how = t('On the computer, run `wb chat url` and open the link it prints here, or paste the link below.')
+    const how = t('On the computer, run `wb server url` and open the link it prints here, or paste the link below.')
     p.append(...((why ? why + ' ' : '') + how).split('`').map((part, i) => i % 2 ? Object.assign(document.createElement('code'), { textContent: part }) : part))
     const field = document.createElement('input'); field.placeholder = 'https://…/#token=…'
     field.addEventListener('change', () => {
