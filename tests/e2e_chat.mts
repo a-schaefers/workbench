@@ -897,6 +897,29 @@ async function run(engine: string, device?: string) {
       await page.fill('#input', '')
     }
   })
+  await check('a page served with older files than its first state\'s build reloads itself once: its build is index.html\'s wb-build meta (2026-12-04)', async () => {
+    // it took the first state's build as its own, so files changed between its load and that state
+    // left it on the old page (the review of 2026-12-04: the meta was checked, never read)
+    const c: any = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+    try {
+      const p = await c.newPage()
+      p.on('pageerror', onError)
+      let loads = 0, meta = true
+      p.on('load', () => { loads++ })
+      await c.route(base, async (r: any) => {  // index.html as the older files' build served it
+        const a = await r.fetch()
+        const body = (await a.text()).replace(/(<meta name="wb-build" content=")[0-9a-f]+/, '$1older')
+        if (!body.includes('content="older"')) meta = false
+        await r.fulfill({ response: a, body })
+      })
+      await p.goto(base + '#token=' + token)
+      await until(async () => !meta || loads >= 2, 20000)
+      if (!meta) throw new Error('index.html carries no wb-build meta')
+      await until(async () => await p.locator('#input').isVisible())
+      await sleep(2000)
+      if (loads !== 2) throw new Error(`${loads} loads, not the one reload`)
+    } finally { await c.close() }
+  })
   await check('the strip over the thread names each open task\'s model, GPU or API, by the web app\'s one name for it (#1016, #1339)', async () => {
     const t = join(home, 'state/tasks/fix-auth')
     mkdirSync(t, { recursive: true })

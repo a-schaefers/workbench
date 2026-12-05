@@ -2962,27 +2962,27 @@ def unit_active() -> bool:
         return False
 
 
-RESTARTED = "restarted the web app on {bind}:{port}: open pages reload themselves"
+RESTARTED = "restarted the web app on {bind}:{port}"
+RESTART_STARTED = "the web app wasn't running: started it on {bind}:{port}"
 RESTART_OFF = "the web app is off: wb chat on turns it on"
 
 
 # `wb chat restart` (2026-12-04, the owner, after `wb update`: "how do i reload or restart the
-# server so that the web app is up to date too?", then "make a wb chat restart command"): the unit
-# went on serving the old code, and the way to the new was a systemctl or launchctl line nobody
-# remembers. wb update runs the updated copy's when the unit runs. The page needs no refresh: it
-# reloads itself on the new build (build(), the page's reloadOnce). A headless conversation's turn
-# runs in its own scope and session (cli.detach), so a restart cuts none, and the line counts none.
+# server so that the web app is up to date too?", then "make a wb chat restart command"). Every
+# server restarts itself onto new code once it has settled (watch_code, RELOAD_EVERY), but nothing
+# said so, the page stayed on the old files (its once-a-minute reload limit dropped the new build's
+# reload), and the way to restart now was a systemctl or launchctl line nobody remembers. wb update
+# runs the updated copy's while the unit runs. The page needs no refresh: it reloads itself on new
+# page files (build(), the page's reloadOnce). A headless conversation's turn runs in its own scope
+# and session (cli.detach), so a restart cuts none.
 def restart() -> tuple[bool, str]:
-    """Restart the web app and wait START_WAIT for it to answer: the unit that keeps it (enabled
-    or running), else the server wb started (serve.pid), started again as ensure starts one. (ok,
-    the line to say). Off when neither runs: nothing is started."""
-    if _unit_keeps_it() or unit_active():
-        p = chosen_port()  # the port the unit serves
-        _start_unit(restart=True)
-        if wait_up(p, None):
-            return True, RESTARTED.format(bind=BIND, port=p)
-        return False, (f"restarted {service_name()}, but the web app didn't answer on port {p} within "
-                       f"{START_WAIT} s ({service_hint('status')})")
+    """Restart the web app and wait START_WAIT for it to answer: the server wb started (serve.pid)
+    stopped and started again as ensure starts one, else the unit that runs it, else, the switch
+    on but nothing serving (a crash, a stopped unit, a fresh state), started (ensure). (ok, the
+    line to say). Off with nothing serving: nothing is started."""
+    # wb's own server first, even beside an enabled unit: the one ensure falls back to when the
+    # unit never answers (#1343) holds the port, and restarting the unit, failing again, read that
+    # untouched server's answer as the restart's (the review of 2026-12-04)
     rec = store.read_json(chat_dir() / "serve.pid", None) or {}
     pid, p = (rec.get("pid"), rec.get("port")) if isinstance(rec, dict) else (None, None)
     if pid and _valid_port(p) and stop_started():
@@ -2993,8 +2993,23 @@ def restart() -> tuple[bool, str]:
         if got["state"] in ("up", "started"):
             return True, RESTARTED.format(bind=BIND, port=p)
         return False, f"stopped the web app's server, but it didn't start again: {got.get('why') or got['state']}"
+    # the unit only while it runs: an enabled one stopped after `wb chat off` was started by its
+    # restart, and the off switch said nothing was (the review of 2026-12-04); a stopped one with
+    # the switch on is ensure's, below
+    if unit_active():
+        p = chosen_port()  # the port the unit serves
+        _start_unit(restart=True)
+        if wait_up(p, None):
+            return True, RESTARTED.format(bind=BIND, port=p)
+        return False, (f"restarted {service_name()}, but the web app didn't answer on port {p} within "
+                       f"{START_WAIT} s ({service_hint('status')})")
     if running(p := port()):  # a `wb chat serve` run by hand: only where it runs can it restart
-        return False, f"the web app on port {p} runs outside {service_name()} and wb: restart it where it runs"
+        return False, f"the web app on port {p} was started by hand (wb chat serve): restart it where it runs"
+    if is_on():  # on but down: "off" was untrue, and nothing came up (the review of 2026-12-04)
+        got = ensure(p)
+        if got["state"] in ("up", "started"):
+            return True, RESTART_STARTED.format(bind=BIND, port=p)
+        return False, f"the web app wasn't running and didn't start: {got.get('why') or got['state']}"
     return False, RESTART_OFF
 
 

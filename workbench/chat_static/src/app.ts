@@ -1570,14 +1570,22 @@
   // each (`to`, kept in sessionStorage): the page it loads is that one, so it never loops. At most once
   // every RELOAD_GAP_MS, a sooner one waiting out the gap: dropped, as the once-a-minute limit dropped
   // it, an update writing its files one by one left the page on the first files' build for good. And
-  // never under a field of a view being typed in (Settings' How you work), whose words live only on the
-  // page: it waits for the field to be left. The chat box's draft and the outbox are in localStorage.
-  const RELOAD_GAP_MS = 15000, RELOADED = 'wb-chat-reloaded'
-  let reloadTimer = 0
+  // never under a form of a view being filled in (Settings' role forms), whose values live only on the
+  // page: it waits while a field of one has the focus, and EDIT_HOLD_MS after its last edit, as a form's
+  // choices and selects take the focus from its text (the review, 2026-12-04). The chat box's draft and
+  // the outbox are in localStorage.
+  const RELOAD_GAP_MS = 15000, EDIT_HOLD_MS = 60000, RELOADED = 'wb-chat-reloaded'
+  let reloadTimer = 0, editedAt = 0
+  const edited = (e: Event) => {
+    const el = e.target instanceof Element ? e.target : null
+    if (el?.closest('[data-field]')) editedAt = Date.now()  // a form's field: its text, choice, select or file
+  }
+  for (const k of ['input', 'change', 'click']) document.addEventListener(k, edited, true)
   function typingInAView() {
+    if (Date.now() - editedAt < EDIT_HOLD_MS) return true
     const el = document.activeElement as HTMLInputElement | null
     if (!el || el.id === 'input') return false
-    return el.tagName === 'TEXTAREA' || el.isContentEditable
+    return el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
       || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'range', 'file', 'color'].includes(el.type))
   }
   function reloadOnce(to: string) {
