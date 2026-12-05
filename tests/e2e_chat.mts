@@ -198,7 +198,7 @@ async function run(engine: string, device?: string) {
       await p.reload()
       await until(() => p.evaluate(() => !!document.querySelector('.keyless')))
       const said = await p.textContent('.keyless p')
-      if (!said.includes("This page's session ended") || !said.includes('wb chat url')) throw new Error(said)
+      if (!said.includes("This page's session ended") || !said.includes('wb server url')) throw new Error(said)
       await p.fill('.keyless input', base + '#token=' + token)  // the link again: a new session
       await p.locator('.keyless input').blur()
       await until(async () => (await p.textContent('#presence-text')).includes('No session is listening'))
@@ -2054,16 +2054,16 @@ async function run(engine: string, device?: string) {
       wb('chat', 'answers', 'off')  // as the checks before left it: no `asks` in the state
     }
   })
-  await check('with the chat switched off, the state line says so and names wb chat on, never a driver to start (#1526)', async () => {
+  await check('with the chat switched off, the state line says so and names wb server on, never a driver to start (#1526)', async () => {
     // #1526: a server a service kept up told the user to start their driver and run /workbench,
-    // which can't make it listen while the switch is off (what `wb chat off` writes)
+    // which can't make it listen while the switch is off (what `wb server off` writes)
     const sw = join(home, 'state/chat/switch.json'), line = page.locator('#driver-state')
     const was = existsSync(sw) ? readFileSync(sw, 'utf8') : JSON.stringify({ on: true, v: 2 })
     writeFileSync(sw, JSON.stringify({ on: false, v: 2 }))
     writeFileSync(join(home, 'state/chat/listener.json'), '{}')  // a write the streams wake on
     try {
       await until(async () => (await line.isVisible()) && (await line.textContent()).includes('The web chat is off'))
-      if ((await line.locator('code').textContent()) !== 'wb chat on') throw new Error(await line.textContent())
+      if ((await line.locator('code').textContent()) !== 'wb server on') throw new Error(await line.textContent())
       if ((await line.textContent()).includes('/workbench')) throw new Error(await line.textContent())
       writeFileSync(sw, JSON.stringify({ on: true, v: 2 }))
       writeFileSync(join(home, 'state/chat/listener.json'), '{}')

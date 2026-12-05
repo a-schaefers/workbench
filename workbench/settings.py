@@ -156,12 +156,12 @@ REVIEW = [("off", "Off (default)", "An API task skips its own review round: {who
 SIZES = [("all", "Any size (default)", "For roles on Auto, the router may give it any task."),
          ("trivial", "Trivial only", "For roles on Auto, the router gives it trivial coding tasks only."),
          ("significant", "Complex only", "For roles on Auto, the router gives it complex coding tasks only.")]
-# The web app's theme (#1719, the owner, 2026-12-03): chat.THEMES, `wb chat theme <value>`, kept
+# The web app's theme (#1719, the owner, 2026-12-03): chat.THEMES, `wb server theme <value>`, kept
 # in chat.json for every device; the page switches at once, other open pages on their next state
 THEME = [("opencode-dark", "OpenCode dark (default)", "The web app in OpenCode's own dark theme, on every device."),
          ("claude-light", "Claude light", "The web app in Claude's light colours, on every device."),
          ("claude-dark", "Claude dark", "The web app in Claude's dark colours, on every device.")]
-# The web app's New chat (#1713): `wb chat newchat on|off`, chat.json `new_chat`. Off by default: the
+# The web app's New chat (#1713): `wb server newchat on|off`, chat.json `new_chat`. Off by default: the
 # plan's GPU-only guarantee, no web action starts a turn in a session no TUI shows without an
 # explicit click; on, each conversation is still the user's click
 NEWCHAT = [("off", "Off (default)", "Conversations start in a terminal, or from a connected agent you let start one."),
@@ -179,32 +179,36 @@ DECIDE = [("off", "Off (default)", DECIDE_SAYS),
            "duplicates or out of scope set aside by name. " + DECIDE_SAYS)]
 
 # Prompts answered from the web (#1708, the threads plan's Authority; Claude Code's permissions too,
-# #1712, on probe E1): `wb chat answers on|off`, chat.json `answers`, off by default; drawn on either
+# #1712, on probe E1): `wb server answers on|off`, chat.json `answers`, off by default; drawn on either
 # driver's path (Claude Code's is every install's)
 ANSWERS = [("off", "Off (default)", "Permission prompts and OpenCode's questions are answered in the terminal; "
             "the chat says when one waits."),
            ("on", "On", "A permission prompt or an OpenCode question that waits two seconds also shows in the chat, "
             "with Allow once and Reject. The first answer, here or in the terminal, wins.")]
-# Each turn's answer mirrored into the chat (#1706): `wb chat mirror on|off`, chat.json `mirror`, off by default
+# Each turn's answer mirrored into the chat (#1706): `wb server mirror on|off`, chat.json `mirror`, off by default
 MIRROR = [("off", "Off (default)", "The chat shows the orchestrator agent's replies to the chat and its answers "
            "to messages sent from here."),
           ("on", "On", "Every final answer in the terminal also shows here, folded and without a notification.")]
-# Always on (#1748): `wb chat boot on|off` (chat.json `boot`) and `wb chat carry-on on|off` (chat.json
-# `resume_after_restart`); drawn once a token dispatches (headless conversations) or either is on
-BOOT = [("off", "Off (default)", "The web app starts when you log in or open a session; a connected agent's "
-         "request waits until then."),
-        ("on", "On", "The web app starts with the machine, before anyone logs in, so a connected agent's request "
-         "reaches it any time.")]
+# Always on (#1748): `wb server boot on|off` (chat.json `boot`) and `wb server carry-on on|off` (chat.json
+# `resume_after_restart`); Carry on drawn once a token dispatches (headless conversations) or either is on
+# Always shown since 2026-12-04 (the owner), in plain words: what each choice starts it with
+BOOT = [("off", "Off (default)", "The web app starts when you log in."),
+        ("on", "On", "The web app starts with the computer, before anyone logs in.")]
+# macOS's: launchd starts a user's agent only at login, so On there is a start at login that comes back
+# whenever it stops (cli.boot_setup says to turn on automatic login): "before anyone logs in" was
+# untrue on a Mac (the review, 2026-12-04)
+BOOT_MACOS = [BOOT[0], ("on", "On", "The web app starts when you log in and comes back whenever it stops; "
+                        "turn on automatic login for a start with the computer.")]
 CARRY = [("off", "Off (default)", "A headless conversation cut off by a restart tells whoever started it, and "
           "continues at the next message."),
          ("on", "On", "A headless conversation cut off by a restart continues by itself once the web app is back.")]
-# Claude live in tmux (#1748's PR 5): `wb chat live on|off`, chat.json `claude_host`; drawn once a
+# Claude live in tmux (#1748's PR 5): `wb server live on|off`, chat.json `claude_host`; drawn once a
 # token dispatches to Claude Code with tmux found, or while it is on
 LIVE = [("off", "Off (default)", "Claude's headless conversations run as claude -p: wb attach opens one in your "
          "terminal between turns, and anything not allowed is refused."),
         ("on", "On", "Where tmux is found, each runs in a tmux session of wb's: wb attach joins it mid-turn, and "
          "anything not allowed waits for your answer there.")]
-# The web app's language (chat.LANGS, `wb chat lang <value>`, chat.json `lang`): Auto, then English
+# The web app's language (chat.LANGS, `wb server lang <value>`, chat.json `lang`): Auto, then English
 # and each language a catalog is written for, each named in itself (never translated, lang_stops)
 LANG_AUTO = ("auto", "Auto (default)", "Each device in its browser's language when there is a translation for it, else English.")
 LANG_SAYS = "The web app in this language, on every device."
@@ -354,7 +358,7 @@ LABELS = {"agents": "Every role on", "busy": "When the GPU is busy", "driver": "
           "web-answers": "Answer prompts here",
           "web-mirror": "Show the terminal's answers here",
           "web-boot": "Start at boot", "web-carry-on": "Carry on after a restart",
-          "web-live": "Live Claude conversations",
+          "web-live": "Live Claude conversations", "web-restart": "Restart the web app",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date", "decide": "Decision model",
           "decide-via": "Decision model runs on",
@@ -826,6 +830,20 @@ def _outbox_row(waiting: list[dict]) -> dict:
             "brief": f"{n} waiting",
             "choices": [{"value": "send", "label": "Send all", "says": "Posts them to GitHub now."},
                         {"value": "drop", "label": "Drop all", "says": "Deletes them, unsent."}]}
+
+
+# Settings' Restart the web app (2026-12-04, the owner): `wb server restart`, which the web's own child
+# detaches (cli.cmd_chat) so the click is answered first; the page reconnects by itself. No Off row: off
+# from its own page cuts the page off, so the note says where it is turned off
+WEB_OFF = "wb server off in a terminal turns the web app off."
+
+
+def _restart_row() -> dict:
+    return {"key": "web-restart", "group": "web", "label": LABELS["web-restart"], "kind": "action",
+            "text": "Restarts the web app onto the code installed now. This page reconnects by itself.",
+            "brief": "",
+            "choices": [{"value": "restart", "label": "Restart now",
+                         "says": "Restarts the web app; this page goes quiet for a few seconds and comes back."}]}
 
 
 def _optimize_row(m: dict) -> dict:
@@ -1447,12 +1465,15 @@ def _build() -> dict:
     out.append(_choice("web-mirror", "web", LABELS["web-mirror"], MIRROR, "on" if chat.mirror_on() else "off"))
     boot, carry = _always_on()
     shown = boot == "on" or carry == "on" or any(r.get("dispatch") is True for r in chat.agent_tokens().values())
-    out.append(_choice("web-boot", "web", LABELS["web-boot"], BOOT, boot, **({} if shown else {"hidden": True})))
+    # Start at boot always drawn (2026-12-04, the owner): hidden until a token dispatched, nobody found it
+    out.append(_choice("web-boot", "web", LABELS["web-boot"], BOOT_MACOS if chat._macos() else BOOT, boot))
     out.append(_choice("web-carry-on", "web", LABELS["web-carry-on"], CARRY, carry, **({} if shown else {"hidden": True})))
     live = _live()
     seen = live == "on" or (bool(shutil.which("tmux")) and any(
         r.get("dispatch") is True and (r.get("driver") or "claude") == "claude" for r in chat.agent_tokens().values()))
     out.append(_choice("web-live", "web", LABELS["web-live"], LIVE, live, **({} if seen else {"hidden": True})))
+    out.append(_restart_row())
+    out.append(_note("web-off", "web", WEB_OFF))
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
@@ -1887,21 +1908,23 @@ def _argv(row: dict, value) -> list[str]:
     if key == "upstream":
         return ["upstream", "mode", value]
     if key == "theme":
-        return ["chat", "theme", value]
+        return ["server", "theme", value]
     if key == "lang":
-        return ["chat", "lang", value]
+        return ["server", "lang", value]
     if key == "web-answers":
-        return ["chat", "answers", value]
+        return ["server", "answers", value]
     if key == "web-mirror":
-        return ["chat", "mirror", value]
+        return ["server", "mirror", value]
     if key == "newchat":
-        return ["chat", "newchat", value]
+        return ["server", "newchat", value]
     if key == "web-boot":
-        return ["chat", "boot", value]
+        return ["server", "boot", value]
     if key == "web-carry-on":
-        return ["chat", "carry-on", value]
+        return ["server", "carry-on", value]
     if key == "web-live":
-        return ["chat", "live", value]
+        return ["server", "live", value]
+    if key == "web-restart":
+        return ["server", "restart"]
     if key == "tool-updates":
         return ["studio", "updates", value]
     if key == STUDIO_LEVEL:
@@ -2231,7 +2254,7 @@ ROUTE_FLAGS = {"--gpu": "gpu", "--api": "api", "--thinking": "think", "--thinkin
 DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "skills", "--skill-from": "skillup",
                   "--generator": "gen"}
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
-          "image", "audio", "video", "chat", "skill", "upstream", "studio", "decide")  # the commands key_for reads: cli.main imports this module only for them
+          "image", "audio", "video", "chat", "server", "skill", "upstream", "studio", "decide")  # the commands key_for reads: cli.main imports this module only for them
 # the studio's settings (studio.py): How you work, written whole with its flags, the paid limit,
 # Asking first's level and a topic's line in How you work (`studio.ask-<topic>`, logged as its own
 # row: "Asking first: spend", default → never; #1720)
@@ -2315,14 +2338,18 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return "decide-via", rest[1]
     if cmd == "experiment" and len(rest) == 2 and rest[0] == "probe":
         return "probe", rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] in ("theme", "newchat", "lang"):
+    # the web app's rows: `wb server <verb>`, and the old `wb chat <verb>` an older driver types (2026-12-04)
+    web = cmd in ("chat", "server")
+    if web and len(rest) == 2 and rest[0] in ("theme", "newchat", "lang"):
         return rest[0], rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] == "answers":
+    if web and len(rest) == 2 and rest[0] == "answers":
         return "web-answers", rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] in ("boot", "carry-on", "live"):
+    if web and len(rest) == 2 and rest[0] in ("boot", "carry-on", "live"):
         return f"web-{rest[0]}", rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] == "mirror":
+    if web and len(rest) == 2 and rest[0] == "mirror":
         return "web-mirror", rest[1]
+    if web and rest == ["restart"]:  # Settings' Restart the web app; its detached restart has --delay: no second row
+        return "web-restart", "restart"
     if a == ["optimize", "start"]:
         return "optimize", "start"
     if cmd == "upstream" and len(rest) == 2 and rest[0] == "mode":
@@ -2483,7 +2510,7 @@ def logged(key: str, value: str, before, said: str, by: str | None = None) -> di
     after it, wb's last line ``said`` and the note HELP gives for it; None for a no-op."""
     if key == STUDIO_PAGE:
         return _page_logged(before, said, by)
-    kind = "action" if key == "optimize" else "number" if key in ("cap", STUDIO_LIMIT) else "choice"
+    kind = "action" if key in ("optimize", "web-restart") else "number" if key in ("cap", STUDIO_LIMIT) else "choice"
     after = current(key)
     to = value if kind == "action" or after is None else after
     said = said or "done"

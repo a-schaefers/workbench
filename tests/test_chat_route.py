@@ -135,7 +135,7 @@ class Route(Served):
         tok = chat.agent_add("hermes")
         code, got = self.send({"text": "go", "thread": tid}, tok)
         self.assertEqual((code, got["code"]), (403, "not_yours"))
-        self.assertIn("wb chat token lend hermes --thread <id>", got["error"])
+        self.assertIn("wb server token lend hermes --thread <id>", got["error"])
         self.assertTrue(chat.token_lend("hermes", tid))
         code, got = self.send({"text": "go", "thread": tid}, tok)
         self.assertEqual((code, self.where(got)[:2]), (200, (tid, "thread")))
@@ -181,7 +181,7 @@ class Route(Served):
         with redirect_stderr(io.StringIO()):
             run_wb("chat", "token", "add", "hermes", "--repo", self.app)
         self.assertEqual(chat.agent_tokens()["hermes"]["repos"], [self.app])
-        self.assertIn("goes with wb chat token add", fails("chat", "token", "list", "--repo", self.app))
+        self.assertIn("goes with wb server token add", fails("chat", "token", "list", "--repo", self.app))
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
             self.assertIn("only by the user", fails("chat", "token", "lend", "hermes", "--thread", tid))
         self.assertIn("no conversation", fails("chat", "token", "lend", "hermes", "--thread", "claude:nope"))

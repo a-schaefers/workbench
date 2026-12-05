@@ -10,8 +10,8 @@ info:
   version: "1"
   summary: The user's own local agents asking the user's own Workbench driver (Claude Code or OpenCode) for help.
   description: >-
-    The HTTP API of `wb chat serve`: the chat page's, and local agents' (each with a token of its
-    own, `wb chat token add <name>`). It is for the user's own agents on this machine talking to the
+    The HTTP API of `wb server serve`: the chat page's, and local agents' (each with a token of its
+    own, `wb server token add <name>`). It is for the user's own agents on this machine talking to the
     user's own driver, the Claude Code or OpenCode session in workbench mode that listens (the same
     API for both; `driver` on the listener and on each reply says which): it listens on localhost
     only, an agent token from any other address or through a proxy's forwarding header is refused
@@ -26,7 +26,7 @@ info:
     name: MIT
 servers:
   - url: http://localhost:8090
-    description: the default (`wb chat serve --port`; `wb chat url` prints the page's link)
+    description: the default (`wb server serve --port`; `wb server url` prints the page's link)
 security:
   - bearer: []
 tags:
@@ -1243,7 +1243,7 @@ components:
       type: http
       scheme: bearer
       description: >-
-        The user's token (chat-token), or an agent's (`wb chat token add <name>`, `wba-…`), which
+        The user's token (chat-token), or an agent's (`wb server token add <name>`, `wba-…`), which
         works only from this machine and sees only its own conversation, and is 403 agent_forbidden
         on every route that answers for the user (a prompt, a form, a consent, a Settings change).
         The web app's own page sends its session cookie (wb_session_<id>: HttpOnly, SameSite=Strict,
@@ -1695,11 +1695,11 @@ components:
         theme:
           type: string
           enum: [opencode-dark, claude-light, claude-dark]
-          description: the web app's theme for every device (Settings' Theme row, wb chat theme); opencode-dark by default
+          description: the web app's theme for every device (Settings' Theme row, wb server theme); opencode-dark by default
         lang:
           type: string
           description: >-
-            the web app's language for every device (Settings' Language row, wb chat lang): a language code
+            the web app's language for every device (Settings' Language row, wb server lang): a language code
             with a catalog; absent at auto, the default (each browser's own when a catalog exists for it, else English)
         expire:
           type: number
@@ -1818,7 +1818,7 @@ components:
           description: a project Workbench made for it
         tmux:
           type: string
-          description: the tmux session Workbench runs it in (wb chat live on), which wb attach joins mid-turn
+          description: the tmux session Workbench runs it in (wb server live on), which wb attach joins mid-turn
         attach:
           type: string
           description: how the user opens it at their computer, cd <project> && wb attach
@@ -1872,7 +1872,7 @@ components:
           type: string
           description: >-
             instead of repo, a conversation's id (claude:… or opencode:…): for an agent's token,
-            one its request opened or the user lent it (wb chat token lend). Only that conversation's
+            one its request opened or the user lent it (wb server token lend). Only that conversation's
             session gets the message, listening or not (2.6.3, #1704)
     SendResponse:
       type: object

@@ -505,7 +505,9 @@
       if (h === 'generator') out.push({ t: it.online ? t('generator') : t('generator') + ' · ' + t('this computer') })
       else out.push({ t: TAGS[h] ?? h })
     }
-    if (it.how.includes('service') && it.key_set === false) out.push({ t: t('no key in this shell') })
+    // set nowhere: here, nor in the login shell wb asks (services.key_value, 2026-12-04)
+    if (it.how.includes('service') && it.key_set === false)
+      out.push({ t: t("needs {key}: export it in your shell's startup file", { key: it.key || t('its key') }) })
     // a service's models by kind (services.json's, its cached list), and each one a role makes with, marked
     const models = it.models ?? {}
     if (models.image) out.push({ t: tn('{count} image model|{count} image models', models.image) })

@@ -999,18 +999,18 @@ def _stop(proc: subprocess.Popen):
     # exited, the leader not yet reaped. OpenCode exits right after a failed compaction, and the
     # handover's stop crashed the runner there, the task failed (the macOS nightly, 2026-11-22)
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        store.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=10)
     except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            store.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
 
 
 def _kill_group(pgid: int) -> None:
     try:
-        os.killpg(pgid, signal.SIGKILL)
+        store.killpg(pgid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
 

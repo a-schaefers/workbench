@@ -1,6 +1,6 @@
 # The web chat's HTTP API
 
-`wb chat serve` (or `wb chat on`, which starts it) is a JSON API behind a bearer token. The page
+`wb server serve` (or `wb server on`, which starts it) is a JSON API behind a bearer token. The page
 it serves (`workbench/chat_static/`) is one client of it; another agent with a token of its own is
 another. No browser is needed: the server runs headless, and everything below works with curl.
 
@@ -14,7 +14,7 @@ beside it (OpenAPI 3.1: the `/api/v1/` paths, bearer auth, the one error schema,
 `Idempotency-Key`), for a tool that builds a client from one; a test keeps its paths exactly the
 routes the server serves. The internals are in ARCHITECTURE.md, *The web chat*.
 
-**Handing it to another agent:** make it a token (`wb chat token add my-agent`) and point it at
+**Handing it to another agent:** make it a token (`wb server token add my-agent`) and point it at
 `skill/agents/ask-workbench/` in this repository. That directory is a portable skill (the
 agentskills.io format, `SKILL.md` with `name` and `description`), and its
 `scripts/ask_workbench.py` does the whole flow below with the standard library alone. An agent
@@ -59,7 +59,7 @@ runs the new scripts.
 
 ## Base URL and auth
 
-- **Base URL:** `http://localhost:8090` by default (another is `wb chat on <port>`'s; `wb chat
+- **Base URL:** `http://localhost:8090` by default (another is `wb server on <port>`'s; `wb server
   url` prints the page's link, whose host and port are the base). The server listens on
   `127.0.0.1` only. To reach it from another device, point a tunnel or proxy of your own at
   `localhost:8090` and add the name it passes as the Host to `~/.config/workbench/chat.json`'s
@@ -89,7 +89,7 @@ runs the new scripts.
   `ask_workbench.py` send neither header and are not affected. `OPTIONS`, `HEAD` and every
   method but `GET`, `PUT` and `POST` are `501 not_implemented`, with no CORS headers.
 - **Auth:** every `/api/` path wants `Authorization: Bearer <token>`. A missing or wrong token
-  is `401 {"error": "bad or missing token: open the link from `wb chat url`", "code":
+  is `401 {"error": "bad or missing token: open the link from `wb server url`", "code":
   "bad_token"}`; a revoked agent token is `401` with `"code": "token_revoked"`.
 - **The page's session:** the web app's own page, on its first request with the user's token
   (the link's) from a browser, is answered with a cookie, `wb_session_<id>` (`HttpOnly`,
@@ -107,7 +107,7 @@ runs the new scripts.
   is nothing else (401 to a script).
 - **Two kinds of token:**
   - **The user's** (`~/.config/workbench/chat-token`, or `$WB_CHAT_TOKEN`): everything here.
-  - **An agent's** (`wb chat token add <name>`, printed once and kept only as its sha256 in
+  - **An agent's** (`wb server token add <name>`, printed once and kept only as its sha256 in
     `chat-agents.json` beside the user's token, mode 0600; `<name>` is 1 to 32 of `a-z`, `0-9`
     and `-`). It can check health, send, upload, wait for replies, and read its own conversation
     (*An agent's view*): never the user's messages or the user's settings.
@@ -136,14 +136,14 @@ runs the new scripts.
       request with an agent token that comes through a tunnel or proxy (it carries
       `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `Via`,
       `True-Client-IP`, `Cf-Connecting-Ip` or `Tailscale-User-Login`), or from any other peer, is
-      ``403 {"error": "agent tokens work only from this machine, at the address `wb chat url`
+      ``403 {"error": "agent tokens work only from this machine, at the address `wb server url`
       prints", "code": "not_local"}``. The user's token is unaffected.
     - Its sends are limited to `AGENT_SENDS_PER_MIN` (30) a minute, then `429 {"error", "code":
       "rate_limited", "retry_after": <seconds>}`.
-    - `wb chat token list` names the agents; `wb chat token revoke <name>` ends one at once
+    - `wb server token list` names the agents; `wb server token revoke <name>` ends one at once
       (the next request is 401 `token_revoked`; a held wait answers it too and an open stream
       closes).
-  - **A delegate's** (`wb chat token add <name> --as-user`, or the web app's Connect page;
+  - **A delegate's** (`wb server token add <name> --as-user`, or the web app's Connect page;
     `wbu-…`, kept as an agent's is): speaks as the user, for a client of the user's own (a script,
     Hermes, another Claude Code or OpenCode used as a client). It reaches every route the user's
     token does, but `GET /api/connect`, `GET /api/install` and `POST /api/tokens` (the user's own token or the page's
@@ -156,13 +156,13 @@ runs the new scripts.
     local-only, the day cap or a paid limit: those are the user's settings, which hold for the user
     too. Only the user makes one: `--as-user` is refused in a model's shell (Claude Code's, an
     OpenCode driver's, an agent's). Revoked as an agent's is, at once.
-  - **A token's projects and conversations** (#1709). `wb chat token add <name> --repo <path>`
+  - **A token's projects and conversations** (#1709). `wb server token add <name> --repo <path>`
     (again for more; `repos` in `POST /api/tokens`) scopes either kind to those repositories (a
     directory covers the ones under it): its sends reach only them (*Where a send goes*), and one
-    that names no project goes to its only one. `wb chat token lend <name> --thread <id>` (the
+    that names no project goes to its only one. `wb server token lend <name> --thread <id>` (the
     user's alone: refused in a model's shell) lets an agent's token name that conversation
-    (`thread`); `wb chat token unlend` takes it back. `wb chat thread list` names the conversations,
-    `wb chat token list` each token's `repos` and the conversations lent to it.
+    (`thread`); `wb server token unlend` takes it back. `wb chat thread list` names the conversations,
+    `wb server token list` each token's `repos` and the conversations lent to it.
   - Either kind can be read from a file: `WORKBENCH_TOKEN_FILE=<path>` (`~` expanded) in place of
     `WORKBENCH_TOKEN`, for `ask_workbench.py` and the MCP server, so a client's config names the
     file and never holds the token.
@@ -175,9 +175,9 @@ runs the new scripts.
   setting, the day cap) changes only on their own word; the driver says so in its reply. An
   agent's message never gives that yes.
 - **Agent access** is on while the chat's server runs and at least one agent token exists. There
-  is no other switch. With the chat off (`wb chat off`) no session listens: `/api/health` says
+  is no other switch. With the chat off (`wb server off`) no session listens: `/api/health` says
   `listening: false`, and a message sent waits, unread, until a session listens with the chat on,
-  or is never passed on past 6 hours. `wb chat off` stops a server it started; one a service keeps
+  or is never passed on past 6 hours. `wb server off` stops a server it started; one a service keeps
   up runs on until the service is stopped.
 - **CSRF and origin:** a web page in the user's browser can never act on the chat (#1724). The
   token rides an `Authorization: Bearer` header, and the page's session a `SameSite=Strict`
@@ -260,7 +260,7 @@ landed. Send it again with the same key and the driver is never asked twice:
 ## The agent flow, end to end
 
 ```sh
-export WORKBENCH_URL=http://localhost:8090 WORKBENCH_TOKEN=wba-…   # from wb chat token add my-agent
+export WORKBENCH_URL=http://localhost:8090 WORKBENCH_TOKEN=wba-…   # from wb server token add my-agent
 auth=(-H "Authorization: Bearer $WORKBENCH_TOKEN")
 
 # 1. Is a driver (Claude Code or OpenCode in workbench mode) listening? If not: do it yourself, or try later.
@@ -406,7 +406,7 @@ For clients that read an `mcpServers` map (Cursor's `mcp.json`, Gemini CLI's `se
 "mcpServers": {"ask-workbench": {"command": "python3", "args": ["/path/to/workbench/skill/agents/ask-workbench/scripts/mcp_server.py"], "env": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/my-agent"}}}
 ```
 
-The token is the agent's own (`wb chat token add <name>`), with an agent's view and limits, in
+The token is the agent's own (`wb server token add <name>`), with an agent's view and limits, in
 the file `WORKBENCH_TOKEN_FILE` names (`WORKBENCH_TOKEN` holding it works too). The web app's
 Connect page fills these in for this machine.
 
@@ -522,18 +522,18 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   {kind: "permission"|"question"|"plan"|"elicitation"|"consent", tool, since, what?}, line, next,
   grant?: {line, command}}`. Waiting (a prompt up in the terminal: the listener's own `waiting`
   fact, never another session's notice) beats working beats idle; no session listening is `none`;
-  none while the chat is switched off (`wb chat off`) is `off`, and `next` says `wb chat on`.
+  none while the chat is switched off (`wb server off`) is `off`, and `next` says `wb server on`.
   `line` and `next` are the sentences to show, in the story's words (workbench/story.py); `grant`,
   only for a permission, is the driver's way to run with permissions granted (`command` to copy).
   The line answers nothing; OpenCode's prompts are answered on their cards (`asks`, below).
 - `settings`: the newest Settings change, `{ts, key, label, to, by}` (`by`: `web`, `claude`,
   `opencode`, `terminal`, `agent`), or null: a page with Settings open reads them again when it moves.
 - `theme`: the web app's theme for every device, `opencode-dark` (the default), `claude-light` or
-  `claude-dark` (Settings' Theme row, `wb chat theme`): an open page wears it when it moves.
-- `new_chat?`: `true` while Settings' New chat is on (`wb chat newchat on`, chat.json `new_chat`;
+  `claude-dark` (Settings' Theme row, `wb server theme`): an open page wears it when it moves.
+- `new_chat?`: `true` while Settings' New chat is on (`wb server newchat on`, chat.json `new_chat`;
   absent while off, the default): the page draws New chat (*POST /api/thread/new*).
 - `lang?`: the web app's language setting for every device, a language code with a catalog (Settings'
-  Language row, `wb chat lang`; docs/translations.md); absent at `auto`, the default (each browser's
+  Language row, `wb server lang`; docs/translations.md); absent at `auto`, the default (each browser's
   own when there is a catalog for it, else English): an open page loads again when it moves.
 - `expire`: seconds a message waits before it is never passed on (21600).
 - `threads?` (workbench 2.6.3): the orchestrator conversations, only while two or more can take a
@@ -551,7 +551,7 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   conversation its receipt names (`received.thread`).
 - `asks?` (workbench 2.6.3): OpenCode's permission asks and question forms, and a Claude Code
   session's permission prompts (`driver: "claude"`), the web may answer, only
-  while Settings' Web app row, *Answer prompts here* (`wb chat answers on`), has it on
+  while Settings' Web app row, *Answer prompts here* (`wb server answers on`), has it on
   (absent while off): `[{id, ask: "permission"|"question", tool, text, cut?, questions?, thread?, driver?,
   headless?, closes?, title, where, state: "open"|"answering"|"settled", answer?, how?, reply?, ts}]`, each open one and each
   settled in the last 5 minutes, oldest first. `cut: true` (#1813): its text ran past 2,000
@@ -646,11 +646,11 @@ repositories: name one with repo`, `bad_name`, `name_the_project`; 403 `not_your
 A message names its project or conversation, or neither (#1709). Decided when it is sent:
 - **`thread`**: that conversation. The user's token, the page's and a delegate's may name any the
   roster knows; an agent's only one its request opened (a headless conversation started for it)
-  or one the user lent it (`wb chat token lend <name> --thread <id>`), else `403 not_yours`. A
+  or one the user lent it (`wb server token lend <name> --thread <id>`), else `403 not_yours`. A
   conversation that can't take a message now keeps it until it can (or it expires, as any message).
 - **`repo`**: the one conversation in that repository that can take a message now; of several,
   the most recently active (its newest row, else when it last registered); none, whichever
-  session listens, as before (`routed: "listener"`). A token the user lets dispatch (`wb chat
+  session listens, as before (`routed: "listener"`). A token the user lets dispatch (`wb server
   token add <name> --dispatch`, workbench 2.6.3) gets a headless conversation there instead
   (`routed: "headless"`): wb runs the driver (Claude Code's `claude -p`, or OpenCode's `opencode
   run`) one turn at a time in that project, a message sent mid-turn waits for the next, and the
@@ -686,7 +686,7 @@ own or one lent to it, any other is `404`). The fields:
 - `host`: `wb` or `terminal`; `live`: whether it can take a message now; `created: true` for a
   project made for it.
 - `tmux`: the tmux session Workbench runs a Claude Code conversation in, when the user turned that on
-  (`wb chat live on`): `wb attach` joins it even mid-turn.
+  (`wb server live on`): `wb attach` joins it even mid-turn.
 - `attach`: `cd <project> && wb attach`, how the user opens it at their computer.
 - `say`: one sentence for the user, naming that command, e.g. `Working on it in ~/repos/x (2 tasks
   running). At your computer: cd ~/repos/x && wb attach`. Relay it as written.

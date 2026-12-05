@@ -1150,8 +1150,9 @@ SERVICE_READ = 64 * 1024  # bytes of a SKILL.md read for its key and description
 
 def service_of(skill_md: Path) -> dict | None:
     """A how-to's service: {"group", "key", "key_set"} when its SKILL.md (the first SERVICE_READ
-    bytes) names a `*_API_KEY` variable, else None. Whether the variable is set in this shell,
-    never its value; the user's shell rc files are never read. Of several, its own (`_own_key`)."""
+    bytes) names a `*_API_KEY` variable, else None. Whether the variable is set here or in the
+    user's login shell (services.key_value: the web app's server reads no shell startup file,
+    2026-12-04), never its value. Of several, its own (`_own_key`)."""
     try:
         with open(skill_md, "rb") as f:
             text = f.read(SERVICE_READ).decode("utf-8", "replace").lstrip("\ufeff")
@@ -1166,7 +1167,8 @@ def service_of(skill_md: Path) -> dict | None:
     d = re.search(r"^description:(.*(?:\n[ \t].*)*)", fm.group(1), re.M) if fm else None
     desc = d.group(1) if d else ""
     group = next((KIND_GROUP[w] for w in re.split(r"[^a-z0-9]+", desc.lower()) if w in KIND_GROUP), "other")
-    return {"group": group, "key": key, "key_set": bool(os.environ.get(key))}
+    from . import services
+    return {"group": group, "key": key, "key_set": bool(services.key_value(key))}
 
 
 def _own_key(skill: str, names: list[str]) -> str:
@@ -1778,7 +1780,8 @@ NO_MODELS = {False: "no models listed yet: wb services refresh", True: "no model
 def _tags(it: dict) -> str:
     bits = [{"howto": "how-to"}.get(h, h) for h in it["how"]]
     if "service" in it["how"] and it.get("key_set") is False:
-        bits.append("no key in this shell")
+        from . import services
+        bits.append(services.needs_key(it.get("key") or "its key"))
     if it.get("models"):
         bits.append(" + ".join(f"{n} {k}" for k, n in it["models"].items()) + " models")
     for u in it.get("used") or []:

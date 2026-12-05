@@ -70,7 +70,7 @@ DRIVERS: dict[str, dict[str, str]] = {
 # `lane` (Settings' How the chat works, beside `rule.terminal`: the lines that said "prompts wait in
 # the terminal" five times over three cards, the web app's review, 2026-11-26), `settings.lead`
 # (Settings' opening line, 2026-12-04), `link.*` (wb's own
-# lines on where the web app is: wb setup, wb chat on, wb doctor), `moved.deepmode` (`wb deepmode
+# lines on where the web app is: wb setup, wb server on, wb doctor), `moved.deepmode` (`wb deepmode
 # --moved`'s one line, which both hosts toast once: a 2.1 Dynamic workflows on starts 2.2 off,
 # #1507), `refusal.*` (what a host tells
 # its driver instead of a dialog nobody watches: the mod's AWAY_QUESTION, AWAY_PLAN and
@@ -113,7 +113,7 @@ TEXTS: dict[str, str] = {
     "next.idle": "Send a message: {who} answers here.",
     "next.working": "A message now reaches {who} while it works.",
     "next.waiting": "Answer it in the terminal; a message sent now waits behind it.",
-    "next.off": "Turn it on in a terminal: `wb chat on`.",
+    "next.off": "Turn it on in a terminal: `wb server on`.",
     "next.grant": "To work from the chat, run {app} with permissions granted: `{grant}`.",
     "wait.permission": "a permission for {tool}",
     "wait.question": "a question",
@@ -125,7 +125,7 @@ TEXTS: dict[str, str] = {
     "lane": "This chat is a second lane to {who}, not a copy of the terminal: {who} answers here with what "
             "matters, and most work can run from here, more so with {who} run with permissions granted.",
     "link.where": "Open the web app to message {who} from anywhere and change your settings: its link is on the "
-                  "/workbench pane's modeline, and `wb chat url` prints it (the token in it is the key: keep it private).",
+                  "/workbench pane's modeline, and `wb server url` prints it (the token in it is the key: keep it private).",
     "moved.deepmode": "Deepmode is off: in 2.2, on runs every substantive request as a deep workflow (wb run) on "
                       "your agents, within the day cap, so 2.1's Dynamic workflows on didn't carry over. "
                       "/workbench-deepmode on turns it on.",

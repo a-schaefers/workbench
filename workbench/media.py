@@ -45,7 +45,7 @@ def run_group(argv: list[str], timeout: float, **kw) -> subprocess.CompletedProc
 
 def _kill_group(p: subprocess.Popen) -> None:
     try:
-        os.killpg(p.pid, signal.SIGKILL)
+        store.killpg(p.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
 

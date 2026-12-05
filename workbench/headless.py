@@ -3,7 +3,7 @@ a resumable orchestrator conversation of its own.
 
 Before it, with no driver listening the shipped agent clients refused, and a raw send waited
 MESSAGE_EXPIRE (6 h) for a session that might never open; the only headless driver was `wb
-schedule`'s. Now a token the user lets dispatch (`wb chat token add <name> --dispatch`, never an
+schedule`'s. Now a token the user lets dispatch (`wb server token add <name> --dispatch`, never an
 agent, never from a model's shell) that names a project with no live conversation opens one here
 (chat.headless_thread, from chat.route): a roster thread `headless`, `by` the token, with no `pid`
 (a host's registration always names its process: chat.dispatched), whose session id wb picks, so
@@ -96,7 +96,7 @@ def thread_dir(tid: str) -> Path:
 
 
 def pick_driver(given: str | None) -> str:
-    """`wb chat token add --dispatch`'s driver: --driver, else the one on this PATH (Claude Code
+    """`wb server token add --dispatch`'s driver: --driver, else the one on this PATH (Claude Code
     when both are), as a schedule's (schedule.pick_driver)."""
     return given or next((d for d in DRIVERS if shutil.which(d)), "opencode")
 
@@ -506,7 +506,7 @@ def _run(tid: str, argv: list[str], env: dict, cwd: str) -> subprocess.Completed
 def _killpg(pgid, sig) -> None:
     if isinstance(pgid, int) and pgid > 1:
         try:
-            os.killpg(pgid, sig)
+            store.killpg(pgid, sig)
         except (ProcessLookupError, PermissionError):
             pass
 
@@ -1478,7 +1478,7 @@ def _end_starting(t: dict, since: float, wait: float = STOP_GRACE) -> bool:
 
 def _group_alive(pgid: int) -> bool:
     try:
-        os.killpg(pgid, 0)
+        store.killpg(pgid, 0)
         return True
     except (ProcessLookupError, PermissionError):
         return False
@@ -1557,7 +1557,7 @@ def follow(tid: str, seconds: float | None, say=print) -> bool:
 
 # Claude Code live in tmux (#1748's PR 5, 2026-12-03). A `claude -p` turn can't be joined while it
 # runs: `wb attach` waits for it or stops it. Where tmux is found and the user turned it on (`wb
-# chat live on`, chat.json `claude_host: "tmux"`; off by default, E19), a Claude conversation wb
+# server live on`, chat.json `claude_host: "tmux"`; off by default, E19), a Claude conversation wb
 # runs is an interactive `claude` in a detached tmux session of wb's own (`tmux -L wb`, never the
 # user's server; session `wb-<its first session id>`), so `wb attach` is `tmux attach` to the very
 # session, mid-turn. Never required: without tmux, or off, everything runs as before.
@@ -1598,7 +1598,7 @@ and reading files. \
 
 
 def live_on() -> bool:
-    """chat.json `claude_host` (`wb chat live on|off`, Settings' *Live Claude conversations*):
+    """chat.json `claude_host` (`wb server live on|off`, Settings' *Live Claude conversations*):
     "tmux" runs Claude's headless conversations in tmux where it is found, "print" never; unset,
     LIVE_DEFAULT."""
     conf = store.read_json(chat.config_path(), {})
@@ -2156,7 +2156,7 @@ def doctor_lines() -> list[tuple[bool, str]]:
 
 
 def tmux_line() -> tuple[bool | None, str] | None:
-    """wb doctor's on tmux (#1748's PR 5), only while a token dispatches to Claude Code or `wb chat
+    """wb doctor's on tmux (#1748's PR 5), only while a token dispatches to Claude Code or `wb server
     live` is on; never BAD, as tmux is never required: `ok` found and on, else a `--` note."""
     claude = any(r.get("dispatch") is True and (r.get("driver") or "claude") == "claude"
                  for r in chat.agent_tokens().values())
@@ -2173,7 +2173,7 @@ def tmux_line() -> tuple[bool | None, str] | None:
         return (True, f"{ver or 'tmux'}: Claude's headless conversations run live (wb attach joins them)") if exe \
             else (None, "tmux isn't on this PATH: Claude's headless conversations run as claude -p (wb attach "
                         "joins them between turns)")
-    return (None, f"{ver} found: wb chat live on runs Claude's headless conversations where wb attach joins them "
+    return (None, f"{ver} found: wb server live on runs Claude's headless conversations where wb attach joins them "
                   "mid-turn") if exe else None
 
 

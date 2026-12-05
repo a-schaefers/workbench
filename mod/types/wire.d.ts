@@ -144,7 +144,7 @@ export type ListenerClaim = {
 export type Listener = Omit<ListenerClaim, 'driver' | 'cwd'> & { cwd: string; driver?: Driver | null }
 /** chat/open.json: the user's messages without a receipt (#329), by id */
 export type ChatOpen = { messages?: Record<string, ChatMsg> }
-/** `wb chat url --json` (chat.ensure, #1283): the web app's link while up, why not otherwise */
+/** `wb server url --json` (chat.ensure, #1283): the web app's link while up, why not otherwise */
 export type ChatLink = { state: 'up' | 'started' | 'off' | 'blocked' | 'failed'; url?: string; why?: string }
 
 /** chat.open_tasks: the strip's and the task sheet's */

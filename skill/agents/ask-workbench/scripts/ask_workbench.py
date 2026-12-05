@@ -7,12 +7,12 @@ on the web chat) through the chat's API, and print the driver's replies.
 
 --repo names the project (an absolute path): the request goes to the driver's conversation in it
 (the most recently active of several), else to whichever session listens; --thread names one
-conversation, one this token opened or the user lent it (`wb chat token lend`). On stderr,
+conversation, one this token opened or the user lent it (`wb server token lend`). On stderr,
 "[to <conversation>]" or "[to whichever driver listens]" says where it went, and with a
 conversation the command that opens it in a terminal.
 
 Environment: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090) and WORKBENCH_TOKEN
-(this agent's token, from `wb chat token add <name>`), or WORKBENCH_TOKEN_FILE, a file holding it
+(this agent's token, from `wb server token add <name>`), or WORKBENCH_TOKEN_FILE, a file holding it
 (mode 0600: the token stays out of configs, argv and shell history); CLAUDE_WB_URL and
 CLAUDE_WB_TOKEN, their names before 2.2, still work. A token made `--as-user` (`wbu-`) speaks as
 the user: its requests are the user's own words. Standard library only.
@@ -50,7 +50,7 @@ WAIT_EACH = 300  # seconds one GET /api/wait may hold (the server's default)
 # update` or a restart of its unit; a proxy in front answers 502 to 504 meanwhile) is
 # asked again after a pause growing from RETRY_FIRST to RETRY_MOST seconds: it ended the client at
 # once with a bare error and no `--after` id (#1107, 2026-11-23). A chat cut longer than any
-# restart takes (OUTAGE_MOST seconds in a row: `wb chat off`, the machine asleep, a tunnel down)
+# restart takes (OUTAGE_MOST seconds in a row: `wb server off`, the machine asleep, a tunnel down)
 # ends it with exit 2 and the `--after` id, never a wait to the deadline (an hour by default:
 # the #1107 review, 2026-11-23)
 TRANSIENT = (502, 503, 504)
@@ -69,7 +69,7 @@ OUTAGE_MOST = 120.0
 # refused at once, though the reply could still come (#1697, 2026-12-03)
 QUIET_PAUSE = 5.0
 # with nobody listening no turn's end is recorded, so a reply is the answer once nobody has
-# listened for ALONE_GRACE after it: a listener that blinks out (`wb chat off`/on, the mod's
+# listened for ALONE_GRACE after it: a listener that blinks out (`wb server off`/on, the mod's
 # `wb events` child replaced) while its driver still works ended a follow at "On it" (#1697's
 # review, 2026-12-03); the MCP server's get_reply keeps the same grace
 ALONE_GRACE = 2 * QUIET_PAUSE

@@ -218,7 +218,10 @@ They cost money and send the user's material off the machine.
   service's own list; `command` makes one take, `{model}`, `{out}` and the kind's placeholders
   (`{prompt}`, `{width}`, `{height}`, `{seed}`, `{seconds}`, `{voice}`, `{lyrics}`), writing the file
   to `{out}` and failing with the service's own words. The adapter is yours to write from its how-to
-  or docs, beside services.json; never a key in it or in its output. `wb services refresh <name>`
+  or docs, beside services.json; never a key in it or in its output. wb hands the adapter the key
+  from the user's login shell when its own environment lacks it (the web app's runs under systemd or
+  launchd, which read no `~/.bashrc`); one set nowhere is `needs <KEY>: export it in your shell's
+  startup file`, for the user to do. `wb services refresh <name>`
   lists its models, and every one is then `<service>/<model>` in `wb image|audio|video --list`
   (online, paid, its price), refreshed daily by itself; `wb services` says what is wrong.
 - **A plan's web-only generations** (Claude Code only): some services give a plan's unlimited or

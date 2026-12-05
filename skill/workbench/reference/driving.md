@@ -71,10 +71,12 @@ any URL: allow it for the task, `--always` when the user wants it for every task
 
 ## The web chat
 While workbench mode is on in a session, the web chat is up: it is on by default, and only the user
-turns it off (`wb chat off`; change it only when they ask). Its link is on the pane's modeline, and
+turns it off (`wb server off`; change it only when they ask). `wb server` runs the web app (on, off,
+restart, its link and settings: `wb server restart` after an update that didn't restart it, and Settings
+has a Restart button), `wb chat` its messages. Its link is on the pane's modeline, and
 nothing else carries it. The terminal stays primary; the chat is a second lane, for while they're
 away, beside the web app's Settings and Stats (settings: SKILL.md, *Settings and the Studio are the user's*). They can reach you from their phone
-(a server on port 8090 (`wb chat on <port>` moves it) that listens on localhost only; from another device, through a tunnel or
+(a server on port 8090 (`wb server on <port>` moves it) that listens on localhost only; from another device, through a tunnel or
 proxy of their own pointed at `localhost:<port>`, the link's token still the key; set one up for them
 only when they ask, and add the name it passes to `~/.config/workbench/chat.json`'s `hosts`, or
 it is refused as `unknown_host`; no restart). Their message arrives as a prompt that is
@@ -251,7 +253,7 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
   the user's there too.
 - A turn a restart cut is quoted at the start of the next one: see what its tasks did (`wb status`)
   before you start them again.
-- Run live (the user's `wb chat live on`, with tmux): you are an interactive session in wb's own
+- Run live (the user's `wb server live on`, with tmux): you are an interactive session in wb's own
   tmux, each message delivered as the web chat's, and the user can join mid-turn (`wb attach`). The
   same rules hold; a tool outside them asks the user on the web app, and is refused when nobody
   answers in time, so don't reach for one. A restart's cut shows in your own history, not quoted.

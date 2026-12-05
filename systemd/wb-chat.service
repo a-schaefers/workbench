@@ -1,5 +1,5 @@
 [Unit]
-Description=workbench web chat (wb chat serve): reach Claude's /workbench session from the browser
+Description=workbench web app (wb server serve): reach Claude's /workbench session from the browser
 # No start limit: retrying is what brings the chat up when the port is briefly held. A start
 # limit gave up for good after five tries (the 0.90 review); the backoff below replaces it.
 StartLimitIntervalSec=0
@@ -14,7 +14,7 @@ StartLimitIntervalSec=0
 # PATH and WB_* variables it runs with into wb-chat.service.d/10-wb-setup.conf beside this link
 # (#1342, #1343), and runs again to refresh it; `systemctl --user edit wb-chat` (override.conf,
 # read after it) wins over it.
-ExecStart=%h/.local/bin/wb chat serve
+ExecStart=%h/.local/bin/wb server serve
 Restart=always
 # The delay grows from 10 s to 5 min (systemd 254+; older systemd ignores these two lines and
 # retries every 10 s). The chat never exits to be restarted: it re-execs itself in place to load
@@ -30,5 +30,5 @@ RestartPreventExitStatus=78
 
 [Install]
 # A user unit stops at the last logout unless the user lingers: loginctl enable-linger $USER
-# (wb chat on and wb doctor say so, #351, the audit of 1.4).
+# (wb server on and wb doctor say so, #351, the audit of 1.4).
 WantedBy=default.target
