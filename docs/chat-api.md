@@ -224,6 +224,10 @@ too (an unsupported method, a malformed request line):
 | 400 | `name_the_project` | a send naming no project from a token that may make them and reaches no one repository |
 | 409 | `cannot_create` | a new project git won't make (no git identity, or `wb init`'s refusal): nothing was made |
 | 409 | `no_thread` | a scoped token's project where no conversation can take its message now, nor does the listener work there: try later |
+| 404 | `no_thread` | `POST /api/interrupt`, `GET` or `POST /api/driver` with no such live conversation, none live in that project, or nothing listening |
+| 400 | `bad_model` | `POST /api/driver` with an empty model, one that isn't a string, over 200 characters, with control characters or spaces around it, or on OpenCode not `provider/id` |
+| 400 | `bad_effort` | `POST /api/driver` with an effort that isn't a string or a level the model doesn't take |
+| 400 | `no_effort` | `POST /api/driver` with an effort for a model that has no effort levels, or isn't known yet |
 | 403 | `new_chat_off` | `POST /api/thread/new` while Settings' New chat is off (the default) |
 | 400 | `unknown_project` | `POST /api/thread/new` naming a project Workbench doesn't know (*GET /api/thread/new*) |
 | 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local) |
@@ -346,7 +350,7 @@ The user's own token reads everything, as below.
 
 ## An MCP server
 
-`skill/agents/ask-workbench/scripts/mcp_server.py` puts the agent flow behind three MCP tools (five for a delegate's token),
+`skill/agents/ask-workbench/scripts/mcp_server.py` puts the agent flow behind four MCP tools (six for a delegate's token),
 for an agent or tool that speaks MCP. It is a stdio server (newline-delimited JSON-RPC), standard
 library only, started by the agent's MCP client. It reads the same `WORKBENCH_URL` and
 `WORKBENCH_TOKEN` as `ask_workbench.py`, from its environment (`CLAUDE_WB_URL` and
@@ -789,7 +793,7 @@ no_thread`. The answer is `200`:
   host refused reads as the model and effort the host runs instead, once the host says so (on
   OpenCode, too, a model picked in its `/models` since the setting: the pick stands). Once
   a setting is cleared, a Claude Code conversation (or a headless OpenCode one off its service)
-  reads as its own default, `null`, until its host reports a turn; a live OpenCode session keeps
+  reads as its own default, `null`, until its host reports a turn (an effort set meanwhile too); a live OpenCode session keeps
   the model it was switched to, so it reads as that.
 - `models`: each once, in this order: the current one (`source: "current"`), those set before in
   this project, newest first, at most 20 (`history`), the user's own list
@@ -816,7 +820,8 @@ anyone's message, never a reply a wait gets, pushed to no phone).
   alone.
 - `400 bad_model` for an empty model, one that isn't a string, one over 200 characters, or one with
   control characters or spaces around it (on OpenCode, one that isn't `provider/id`); `400` for a
-  body with neither field or another key.
+  body with neither field or another key, and `400` "name the conversation by repo or by thread, not
+  both" for both (on `GET` too).
 - The conversation's host applies it natively: the Claude Code mod on its main loop's steps, the
   OpenCode plugin as the session's model selection (the effort its variant; a model or variant
   OpenCode doesn't offer in that session's location is refused, never switched to). A conversation

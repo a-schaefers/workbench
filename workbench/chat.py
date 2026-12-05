@@ -4646,7 +4646,8 @@ def driver_setting(target: dict, doc: dict | None = None) -> dict:
     was = row.get("was")
     return {"model": _text(row.get("model")), "effort": _text(row.get("effort")),
             "ts": row.get("ts") if isinstance(row.get("ts"), (int, float)) else 0, "by": str(row.get("by") or ""),
-            **({"was": _ran(was)} if isinstance(was, dict) else {})}
+            **({"was": _ran(was)} if isinstance(was, dict) else {}),
+            **({"cleared": row["cleared"]} if isinstance(row.get("cleared"), (int, float)) else {})}
 
 
 def _ran(d: dict, set_ts=None, refused=None) -> dict:
@@ -4761,15 +4762,16 @@ def _driver_next(s: dict, ran: dict, reverts: bool) -> tuple[str | None, str | N
       third review, 2026-12-05).
     - ``reverts`` (Claude's turns, OpenCode's off the service: a cleared setting runs the session's
       own again) and the report is of a setting no longer in force (its `set_ts`, and no setting, or
-      one with no model made since a model call, `was`): its own default (None; a refusal's report
-      names the session's own), the effort only a setting's. A clear reported the cleared model as
-      what the next turn runs (the driver's third review, 2026-12-05). A live OpenCode session keeps
+      one with no model and a model cleared after it, `cleared`): its own default (None; a refusal's
+      report names the session's own), the effort only a setting's. A clear reported the cleared model
+      as what the next turn runs (the driver's third review, 2026-12-05); so did an effort set after a
+      clear, the row gone (its fourth, 2026-12-05). A live OpenCode session keeps
       a model switched on it, so its report stands.
     - Else the setting over the report; a model set but not yet run keeps no effort of the one before."""
     st = ran.get("set_ts")
     if s and _text(ran.get("refused")) and st == s.get("ts") and (not s.get("model") or ran["refused"] == s["model"]):
         return ran.get("model"), ran.get("effort")
-    if reverts and isinstance(st, (int, float)) and not s.get("model") and (not s or ("was" in s and st < s["ts"])):
+    if reverts and isinstance(st, (int, float)) and not s.get("model") and (not s or st < s.get("cleared", float("-inf"))):
         return ran.get("model") if ran.get("refused") else None, s.get("effort")
     moved = bool(s.get("model")) and not _ran_since(s, ran)
     return s.get("model") or ran.get("model"), s.get("effort") or (None if moved else ran.get("effort"))
@@ -4904,20 +4906,29 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
     with store.locked(chat_dir() / "driver.lock"):
         doc = driver_doc()
         bucket, k = ("threads", tid) if tid else ("sessions", key)
-        had = doc[bucket].get(k, {})
+        had, now = doc[bucket].get(k, {}), store.now()
         cur = {**{f: _text(had.get(f)) for f in ("model", "effort")},
-               **({"was": had["was"]} if isinstance(had.get("was"), dict) else {})}
+               **({"was": had["was"]} if isinstance(had.get("was"), dict) else {}),
+               **({"cleared": had["cleared"]} if isinstance(had.get("cleared"), (int, float)) else {})}
         if model is not None:
             # what the host reported as the model changed (`was`): a report that differs is of a turn
-            # run on this setting, whatever name the host gives the model (_ran_since)
+            # run on this setting, whatever name the host gives the model (_ran_since); a clear's time
+            # (`cleared`): a report of a step before it is of a model no longer set (_driver_next)
             cur = {"model": model or None, "effort": None,
-                   "was": {f: v for f, v in driver_ran(target, lst).items() if f in ("model", "effort")}}
+                   "was": {f: v for f, v in driver_ran(target, lst).items() if f in ("model", "effort")},
+                   **({} if model else {"cleared": now})}
+        elif not had:
+            # an effort alone on no row: a model cleared before it had popped the row (both null), and
+            # the report of a step on the cleared model read again as what runs next (the driver's
+            # fourth review, 2026-12-05). With no row a report of a setting is of one gone, so the
+            # row says so from now, as the clear's did; later efforts keep that time, not their own
+            cur["cleared"] = now
         if effort is not None:
             cur["effort"] = effort or None
         if cur["model"] is None and cur["effort"] is None:
             doc[bucket].pop(k, None)  # both the host's own again: nothing kept
         else:
-            doc[bucket][k] = {**cur, "ts": store.now(), "by": str(by)[:80]}
+            doc[bucket][k] = {**cur, "ts": now, "by": str(by)[:80]}
         store.write_json(path, doc)
         if model and repo:
             hist = store.read_json(hpath, None)
@@ -7478,7 +7489,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(200, interrupt(target, by))
 
     def _driver_target(self, repo, thread) -> dict:
-        """interrupt_target for this caller: an agent's only where its sends may go."""
+        """interrupt_target for this caller: an agent's only where its sends may go. Both named is
+        refused in the driver's words: interrupt_target's said "an interrupt", which the commander
+        showed as is to a client that only set a model (the driver's fourth review, 2026-12-05)."""
+        if repo is not None and thread is not None:
+            raise RouteRefused(400, "name the conversation by repo or by thread, not both")
         name = self.agent or self.delegate
         return interrupt_target(repo, thread, name, agent_tokens().get(name) if name else None)
 

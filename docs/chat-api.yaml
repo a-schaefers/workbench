@@ -995,7 +995,8 @@ paths:
         <m> · effort: <e>, from the next turn (by <token name or you>)". A Workbench before this route
         answers 404 not_found to a user's token and 403 agent_forbidden to an agent's. 400 bad_effort ("<level> is no effort level here: …"),
         no_effort ("<model> has no effort levels"), bad_model (empty, not a string, over 200
-        characters, control characters; on OpenCode not provider/id).
+        characters, control characters; on OpenCode not provider/id); 400 "name the conversation by
+        repo or by thread, not both" for both (GET's too).
       requestBody:
         required: true
         content:
@@ -1640,7 +1641,8 @@ components:
         what a conversation's next turn runs on; null fields are its host's own defaults, unknown here.
         A setting its host refused reads as the model and effort the host runs instead, once the host
         says so. Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
-        its service) reads as its own default, null, until its host reports a turn. On OpenCode a model
+        its service) reads as its own default, null, until its host reports a turn (an effort set
+        meanwhile too). On OpenCode a model
         picked in its /models since the setting stands and reads as refused likewise
       required: [tool, model, effort]
       properties:

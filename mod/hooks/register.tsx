@@ -2066,6 +2066,7 @@ const mem = {
   turnId: '', // that turn's id (turn.start, or turn.step for a module reloaded mid-turn): `wb chat interrupt` stops it
   turnStartedAt: 0, // and when it started (ms; 0 unknown, after a reload): an older Stop never stops it (stopForInterrupt)
   driverSet: null as DriverSetting | null, // chat/driver.json's model and effort for this conversation, as last read (readDriver)
+  driverConv: '', // the conversation that read was for (its thread, `key:<listener key>`, `?<session id>` unregistered)
   driverRan: null as DriverRan | null, // what the main loop's last step ran on: the listener claim's `driver` (driverStep)
   driverRefused: new Set<string>(), // set models the engine refused (`ts:model`): not tried again, said once
   // the setting the running turn started under, pinned at its first step (driverStep): a newer row
@@ -2135,6 +2136,7 @@ const mem = {
   thread: '', // this process's conversation as the web chat's thread (`wb chat thread`, #1702): '' none yet, or an older wb
   threadKey: '', // what it last registered ("<session id>|<events pid>"), '' while not in workbench mode
   threadRetry: 0, // a registration that failed (not an older wb's refusal) is tried again from this time
+  keeping: null as Promise<void> | null, // keepThread running: a turn's first step joins the poll's, never a second `wb chat thread`
   headless: '', // WB_HEADLESS: the thread of the conversation wb runs for an agent that this process hosts in tmux ('' the user's own); its tasks and runs only (#1815)
   forkTid: '', // a conversation wb's headless turn still wrote when this terminal took it (#1748): typing refused until it ends
   waitSaid: null as Waiting | null, // the wait the claim last said (listen): a change wakes the poll (#1355)
@@ -2264,7 +2266,10 @@ async function noteSession($: any): Promise<void> {
 const THREAD_SAID = /^((?:claude|opencode):[\w-]+) (?:open|alias|attach|same)$/
 const THREAD_RETRY_MS = 60_000
 const olderWb = (out: string) => /invalid choice: 'thread'/.test(out)
-async function keepThread($: any) {
+function keepThread($: any): Promise<void> {
+  return mem.keeping ??= keepThreadNow($).finally(() => { mem.keeping = null })
+}
+async function keepThreadNow($: any) {
   if (!mem.eventsPid || !mem.claudePid) return // no child yet, or between two: nothing to say
   const st = await read($, chat)
   const id = st.delegating && webOn(st) ? await $.session.id().catch(() => '') : ''
@@ -3859,18 +3864,27 @@ async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string
 // the session's own, and the claim says so (`refused`: the set model). The setting a turn runs
 // under is pinned at its first step (pinDriver). Workbench names no model: the user's setting is
 // passed as given.
-type DriverSetting = { model: string | null; effort: string | null; ts: number; key: string }
+type DriverSetting = { model: string | null; effort: string | null; ts: number; key: string; conv: string }
 type DriverRan = { tool: 'claude'; model: string; effort: string | null; set_ts?: number; refused?: string }
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']) // the engine's levels: a number a public build refuses
+// The driver's fourth review, 2026-12-05: after an in-process /resume, until the new conversation
+// registered (keepThread), mem.thread still named the last one, and its row was read for the new
+// one: a thread registered for another session id is no thread of this one's, its rows none.
+// `conv`: the conversation the read was for (pinDriver never pins a row read for another).
 async function readDriver($: any) {
   const got = await readJson<{ threads: Record<string, Row>; sessions: Record<string, Row> }>($, `${mem.root}/chat/driver.json`)
   const of = (rows: unknown, id: string) => rows && typeof rows === 'object' && id ? (rows as Record<string, Row>)[id] : undefined
-  const row = mem.thread ? of(got.threads, mem.thread) : of(got.sessions, (await read($, chat)).key)
+  const sid = mem.thread ? await $.session.id().catch(() => '') : ''
+  const other = !!sid && !mem.threadKey.startsWith(`${sid}|`)
+  const key = mem.thread ? '' : String((await read($, chat)).key ?? '')
+  const conv = other ? `?${sid}` : mem.thread || `key:${key}`
+  mem.driverConv = conv
+  const row = other ? undefined : mem.thread ? of(got.threads, mem.thread) : of(got.sessions, key)
   const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : null
   if (!row || typeof row !== 'object') { mem.driverSet = null; return }
   const effort = text(row.effort)
   const ts = Number(row.ts) || 0
-  mem.driverSet = { model: text(row.model), effort: effort && EFFORTS.has(effort) ? effort : null, ts, key: `${ts}:${text(row.model) ?? ''}` }
+  mem.driverSet = { model: text(row.model), effort: effort && EFFORTS.has(effort) ? effort : null, ts, key: `${ts}:${text(row.model) ?? ''}`, conv }
 }
 // What the main loop's step is sent, with the setting applied when it applies (a turn's own model
 // and effort until then), and the model it names in place of the engine's (null: the engine's).
@@ -3907,10 +3921,16 @@ function driverStep<E extends { turnId: string; model: string; effort?: unknown 
 // prompt.context hooks, this mod's `wb status` among them) replaced the one in force, and wb keeps
 // one row a conversation, so the turn ran on neither: the row read before the turn began is then
 // the turn's, as the page says (a newer one waits for the next turn).
-function pinDriver(turn: string) {
+// The driver's fourth review, 2026-12-05: that fallback brought back a row read for another
+// conversation (an in-process /resume, its first turn run on the last one's setting), and a clear
+// made just before the turn, not yet polled (wb drops the row: no time to compare). The row read
+// at the start is the turn's only when read for the same conversation and, with none read now,
+// when driver.json was written at or after the start (`writtenAt`, its mtime; 0 unknown: kept).
+function pinDriver(turn: string, writtenAt = 0) {
   const start = mem.turnStartedAt || mem.startedAt
   const before = (s: DriverSetting | null) => s && s.ts * 1000 < start ? s : null
-  const pre = mem.preTurn.turn === turn ? mem.preTurn.s : null
+  const was = mem.preTurn.turn === turn ? mem.preTurn.s : null
+  const pre = was && was.conv === mem.driverConv && (mem.driverSet || !writtenAt || writtenAt >= start) ? was : null
   mem.turnSet = { turn, s: before(mem.driverSet) ?? before(pre), reverted: false }
 }
 // Why a step on the set model failed before a chunk (the driver's second review, 2026-12-05: an
@@ -4938,8 +4958,18 @@ export const register: Register = (on, options) => {
     // a reloaded module's first step reads it too: its turn's setting, applied from the step on
     // (the driver review, 2026-12-05)
     if (e.index === 0 || unheard || mem.turnSet.turn !== e.turnId) {
+      // another conversation than the one registered (an in-process /resume, a `claude --resume`
+      // with a prompt: no session.start, the poll maybe 30 s off): registered first, once a change
+      // (the driver's fourth review, 2026-12-05)
+      const sid = await $.session.id().catch(() => '')
+      if (sid && !mem.threadKey.startsWith(`${sid}|`)) {
+        await noteSession($).catch(() => {})
+        await keepThread($).catch(() => {})
+      }
       await readDriver($).catch(() => {})
-      pinDriver(e.turnId) // the turn's setting, for all its steps
+      const writtenAt = mem.driverSet ? 0
+        : (await $.fs.stat(`${mem.root}/chat/driver.json`).catch(() => undefined))?.mtimeMs ?? 0
+      pinDriver(e.turnId, writtenAt) // the turn's setting, for all its steps
     }
     if (e.index === 0 || mem.turnModel.turn !== e.turnId) mem.turnModel = { turn: e.turnId, model: e.model }
     // what ran is said only from a response's usage: a step with none got no answer (the

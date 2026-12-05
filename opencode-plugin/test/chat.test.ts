@@ -1727,6 +1727,55 @@ test('a driver model or variant OpenCode doesn\'t list here is refused before an
   expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'new' } })
 })
 
+// ses_two registered here as a thread, not the listener, wb's record naming this server
+const secondThread = (w: ReturnType<typeof world>) => {
+  w.lane.threads.set('ses_two', 'on')
+  w.files['threads.jsonl'] += JSON.stringify({ kind: 'open', thread: 'opencode:ses_two', session: 'ses_two', pid: 4242, ts: 1 }) + '\n'
+  w.grow()
+}
+
+test('a turn of a registered thread that isn\'t the listener, begun with no typed prompt, is never switched mid-turn: its started event alone marks it (the driver\'s fourth review, 2026-12-05)', async () => {
+  // a message addressed() delivers to a background thread, or a turn a web delivery wakes, never
+  // passes through typed(): started() is its only mark, and nothing tested it (2026-12-05)
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  secondThread(w)
+  modelOf(w, 'ses_two', { providerID: 'p', id: 'm' })
+  await ev(w, 's2', 'execution.started', 'ses_two')
+  set('threads', 'opencode:ses_two', { model: 'p/big' })
+  await w.lane.poll()
+  expect(switched).toEqual([])                                           // the running turn keeps its model
+  await ev(w, 'x2', 'execution.succeeded', 'ses_two')
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_two', model: { providerID: 'p', id: 'big' } }])
+})
+
+test('a turn that ends while another conversation\'s setting is being applied takes its own setting then, never at the next poll (the driver\'s fourth review, 2026-12-05)', async () => {
+  // driver() returned at once while a pass ran: the end's call was lost, and the setting waited for
+  // the next poll, a turn late if the next turn began first (2026-12-05)
+  const { w, switched, set } = driverWorld()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  secondThread(w)
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  modelOf(w, 'ses_two', { providerID: 'p', id: 'm' })
+  await ev(w, 's', 'execution.started')
+  let release = () => {}
+  const gate = new Promise<void>(r => { release = r })
+  const sessions = w.lane.sessions!, switchModel = sessions.switchModel!
+  sessions.switchModel = async input => { if (input.sessionID === 'ses_two') await gate; return switchModel(input) }
+  set('threads', 'opencode:ses_root', { model: 'p/big' })
+  set('threads', 'opencode:ses_two', { model: 'p/big' })
+  const driving = w.lane.driver()                                        // ses_root skipped, mid-turn; ses_two's switch held
+  await flush()
+  await ev(w, 'x', 'execution.succeeded')                                // ses_root's turn ends during it
+  release()
+  await driving
+  await flush()
+  expect(switched.map(s => s.sessionID).sort()).toEqual(['ses_root', 'ses_two'])
+})
+
 test('a Stop made before the plugin wakes a parked message is the ended turn\'s and never stops the woken one; one made after the wake stops it (review round 14)', async () => {
   // a request made between the stopped turn's end and the wake read as newer than every known
   // start or end, and stopped the woken turn, its started event still queued (2026-12-05)

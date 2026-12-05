@@ -440,7 +440,8 @@ def _argv(t: dict, text: str, resumed: bool, model: str) -> tuple[list[str], dic
 # wb runs has no host to apply them, so its argv carries them. Claude Code: `--model` as given, the
 # effort as `--effort` where the installed claude's --help lists it, else CLAUDE_CODE_EFFORT_LEVEL
 # in the child's environment (an older claude reads that); OpenCode: `-m provider/id#variant`, the
-# effort its variant, on the model the turn would run on when only the effort is set.
+# effort its variant, on the model the turn would run on when only the effort is set (on the
+# service, the session's own: _service_turn).
 EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
 _HELP: dict = {}  # claude's path -> (its mtime, whether its --help lists --effort)
 
@@ -799,6 +800,17 @@ def asking(tid: str) -> bool:
     return running(tid) and isinstance(cur, dict) and bool(cur.get("asking"))
 
 
+def _session_model(sid: str) -> str:
+    """The `provider/id` session ``sid`` runs on now (session.get's `model`, its variant left out),
+    "" when the service doesn't say."""
+    try:
+        m = (_svc("session.get", sessionID=sid).get("data") or {}).get("model")
+    except ServiceError:
+        return ""
+    ok = isinstance(m, dict) and all(isinstance(m.get(k), str) and m[k] for k in ("providerID", "id"))
+    return f"{m['providerID']}/{m['id']}" if ok else ""
+
+
 def _session_exists(sid: str) -> bool:
     try:
         return (_svc("session.get", sessionID=sid).get("data") or {}).get("id") == sid
@@ -823,6 +835,12 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
     setting = chat.driver_setting({"thread": tid})
     # the model the session runs on now: the last turn's on the service, as a session keeps its own
     ran = next((r.get("model") for r in reversed(turns(tid)) if r.get("host") == "service" and r.get("model")), "")
+    if exists and setting.get("effort") and not setting.get("model"):
+        # an effort alone goes on the model the session runs now (the plugin's driverApply puts it on
+        # `prev`), never on the routes pin driver_args based it on: a session the user began on another
+        # model moved to the pin (the driver's fourth review, 2026-12-05); none known: no switch
+        base = _session_model(sid) or ran.partition("#")[0]
+        model = f"{base}#{setting['effort']}" if base else ""
     applied: dict = {}
     if exists:
         _svc("session.update", {"permissions": rules}, sessionID=sid)

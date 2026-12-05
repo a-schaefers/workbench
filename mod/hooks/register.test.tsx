@@ -9292,6 +9292,68 @@ test('driver: another conversation resumed in this process claims nothing of wha
   expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'medium' })
 })
 
+test('driver: the first turn of a conversation resumed in this process runs on its own setting, never the last one\'s, before any poll', async ($, on) => {
+  // the driver's fourth review, 2026-12-05: nothing registered the resumed conversation before its
+  // first step (no session.start, the poll up to 30 s off), and the turn ran on the last one's
+  // setting (still mem.thread's row, or the row read at turn.start), the claim saying so
+  const { clock, files, steps, line, sess } = await interruptSession($, on)
+  const old = clock.now() / 1000 - 5
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'opus', effort: 'high', ts: old },
+    'claude:sess-3': { model: 'haiku', effort: 'low', ts: old } }, sessions: {} })
+  await line()                                                        // read for sess-1, before its turn
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(10)
+  sess.id = 'sess-2'                                                  // /resume B: no setting of its own
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)
+  await driverStep($, 't2', 1)
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(10)
+  sess.id = 'sess-3'                                                  // /resume C: its own, older one
+  await $.turn.start({ text: '', turnId: 't3' })
+  await driverStep($, 't3', 0)
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }, MAIN, MAIN, { model: 'haiku', effort: 'low' }])
+  await $.turn.complete(endTurn('t3'))
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'haiku', effort: 'low', set_ts: old })
+})
+
+test('driver: a clear made just before a turn began, not yet polled, is in force for that turn; one made after its start waits', async ($, on) => {
+  // the driver's fourth review, 2026-12-05: wb drops a cleared row, so the turn fell back to the
+  // row read at its start and ran on the cleared setting: driver.json's mtime says when
+  const { clock, files, steps, line } = await interruptSession($, on)
+  const set = () => driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts: clock.now() / 1000 - 5 })
+  const clear = () => { files['/wb/chat/driver.json'] = JSON.stringify({ threads: {}, sessions: {} }); mtimes['/wb/chat/driver.json'] = clock.now() }
+  try {
+    set()
+    await line()                                                      // read before the turn
+    await clock.advance(1000)
+    clear()                                                           // its wake not yet polled
+    await clock.advance(200)
+    await $.turn.start({ text: '', turnId: 't1' })
+    await driverStep($, 't1', 0)
+    expect(steps).toEqual([MAIN])
+    await $.turn.complete(endTurn('t1'))
+    await clock.advance(3000)
+    set()
+    delete mtimes['/wb/chat/driver.json']
+    await line()
+    await clock.advance(1000)
+    await $.turn.start({ text: '', turnId: 't2' })
+    await clock.advance(200)                                          // the prompt.context hooks
+    clear()                                                           // after the start: the next turn's
+    await driverStep($, 't2', 0)
+    expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'high' })
+    await $.turn.complete(endTurn('t2'))
+    await clock.advance(3000)
+  } finally {
+    delete mtimes['/wb/chat/driver.json']
+  }
+})
+
 test('driver: a model set with no effort runs at its own default, not the level the session had for its model', async ($, on) => {
   // the driver review, 2026-12-05: a model change resets the effort (wb's driver_set), yet the step
   // kept the session's, and the claim said that one

@@ -314,6 +314,30 @@ class DriverApi(Served):
                                        **({"host": host} if host else {})}) + "\n")
             self.assertEqual(chat.driver_view({"thread": hl})["model"], want, (driver, host))
 
+    def test_an_effort_set_after_a_model_clear_reads_the_sessions_own_model_not_the_cleared_one(self):
+        # the driver's fourth review, 2026-12-05: the clear popped the row with its `was`, and an
+        # effort set before the next turn read the claim of a step on the cleared model again
+        tid = self.listening(model="fixture-own", effort="medium")
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "fixture-set"})
+        self.claim(model="fixture-set-1", effort="high", set_ts=chat.driver_setting({"thread": tid})["ts"])
+        run_wb("driver", "--thread", tid, "--model", "")
+        self.assertEqual(chat.driver_doc()["threads"], {})
+        code, got = self.call("POST", "/api/v1/driver", {"thread": tid, "effort": "low"})
+        self.assertEqual((code, got["driver"]), (200, {"tool": "claude", "model": None, "effort": "low"}))
+        self.assertEqual(self.said(tid)[-1], "Model: its own default · effort: low, from the next turn (by you)")
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude", "effort": "low"})
+        self.claim(model="fixture-own", effort="low", set_ts=chat.driver_setting({"thread": tid})["ts"])
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-own", "effort": "low"})
+
+    def test_a_driver_request_naming_both_repo_and_thread_is_refused_in_the_drivers_words(self):
+        # the driver's fourth review, 2026-12-05: it was refused as "an interrupt names repo or
+        # thread, not both", which the commander showed to a client that only set a model
+        tid = self.listening()
+        for code, got in (self.call("GET", f"/api/v1/driver?repo={self.app}&thread={tid}"),
+                          self.call("POST", "/api/v1/driver", {"repo": self.app, "thread": tid, "model": "m"})):
+            self.assertEqual((code, got["error"]), (400, "name the conversation by repo or by thread, not both"))
+        self.assertEqual(chat.driver_doc()["threads"], {})
+
     def test_an_opencode_beat_keeps_the_refused_model_beside_what_the_session_runs(self):
         # the driver's second review, 2026-12-05: write_beat dropped `refused`, so wb went on
         # reporting the model OpenCode had refused and reverted

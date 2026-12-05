@@ -333,6 +333,7 @@ export class ChatLane {
   // doesn't list is refused before any switch
   readonly catalogs: { dir?: string; list: ModelList }[] = []
   driving = false
+  driveAgain = false // a driver() call came while a pass ran: one more pass (driver())
   // chat/threads.jsonl's fold for the driver, read again only when the file's size moves: each
   // thread's host pid and state (chat.threads)
   threadHosts: { size: number; hosts: Map<string, { pid?: number; state: string }> } | undefined
@@ -790,32 +791,44 @@ export class ChatLane {
   // model, the next one runs on the setting. A setting with no model sets the effort on the
   // session's own model; neither set (null) leaves the session's own choice. What did run is the
   // heartbeat's (driver.ts: the selection, overlaid by the model each request went to).
+  // A call while a pass runs asks for another pass, run by that one before it lets go: a turn's end
+  // during another root's apply returned at once, and its setting waited for the next poll, a turn
+  // late if that turn's successor began first (the driver's fourth review, 2026-12-05).
   async driver() {
-    if (this.driving || !this.sessions?.switchModel) return
+    if (!this.sessions?.switchModel) return
+    if (this.driving) { this.driveAgain = true; return }
     this.driving = true
     try {
-      let file: Row = {}
-      try { file = JSON.parse(this.deps.read(this.path('driver.json')) ?? '{}') } catch { return }
-      const threads: Row = file?.threads && typeof file.threads === 'object' ? file.threads : {}
-      const keyed: Row = file?.sessions && typeof file.sessions === 'object' ? file.sessions : {}
-      const targets = new Map<string, Row>()
-      const byThread = new Set<string>()
-      for (const [root, state] of this.threads) {
-        const set = threads[`opencode:${root}`]
-        if (state === 'on' && set && typeof set === 'object') { targets.set(root, set); byThread.add(root) }
-      }
-      const claim = this.claim()
-      const set = keyed[this.listening]
-      // the listening root counts as a thread here only while wb's record names this server: a
-      // record another server took kept the key's setting from it, and wb wrote it under the key (the
-      // driver's second review, 2026-12-05)
-      const hosted = this.threads.get(this.listening) === 'on' && this.hostsThread(`opencode:${this.listening}`)
-      if (this.listening && !targets.has(this.listening) && !hosted &&
-        set && typeof set === 'object' && claim.pid === this.deps.pid && claim.session === this.listening) targets.set(this.listening, set)
-      for (const [root, s] of targets) await this.driverApply(root, s, byThread.has(root))
+      do {
+        this.driveAgain = false
+        await this.drivePass()
+      } while (this.driveAgain)
     } finally {
       this.driving = false
     }
+  }
+
+  // one pass of driver(): every conversation here and its setting
+  async drivePass() {
+    let file: Row = {}
+    try { file = JSON.parse(this.deps.read(this.path('driver.json')) ?? '{}') } catch { return }
+    const threads: Row = file?.threads && typeof file.threads === 'object' ? file.threads : {}
+    const keyed: Row = file?.sessions && typeof file.sessions === 'object' ? file.sessions : {}
+    const targets = new Map<string, Row>()
+    const byThread = new Set<string>()
+    for (const [root, state] of this.threads) {
+      const set = threads[`opencode:${root}`]
+      if (state === 'on' && set && typeof set === 'object') { targets.set(root, set); byThread.add(root) }
+    }
+    const claim = this.claim()
+    const set = keyed[this.listening]
+    // the listening root counts as a thread here only while wb's record names this server: a
+    // record another server took kept the key's setting from it, and wb wrote it under the key (the
+    // driver's second review, 2026-12-05)
+    const hosted = this.threads.get(this.listening) === 'on' && this.hostsThread(`opencode:${this.listening}`)
+    if (this.listening && !targets.has(this.listening) && !hosted &&
+      set && typeof set === 'object' && claim.pid === this.deps.pid && claim.session === this.listening) targets.set(this.listening, set)
+    for (const [root, s] of targets) await this.driverApply(root, s, byThread.has(root))
   }
 
   // ``byThread``: set for the root's thread, applied only while wb's record of it names this server:

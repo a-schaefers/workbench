@@ -1306,6 +1306,25 @@ class OpenCodeService(FakeDrivers):
         self.settled(tid, 3)
         self.assertEqual(len((self.svc / "switches.jsonl").read_text().splitlines()), 1)  # on it now: once
 
+    def test_an_effort_set_alone_goes_on_the_sessions_own_model_and_never_switches_it_to_the_pin(self):
+        # the driver's fourth review, 2026-12-05: an effort alone was put on the routes pin
+        # (driver_args' base), so a session the user had moved to another model went to the pin
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid, _ = self.opened(tok)
+        sid = tid.partition(":")[2]
+        self.settled(tid)
+        sessions = json.loads((self.svc / "sessions.json").read_text())
+        sessions[sid]["model"] = {"providerID": "deepx", "id": "users"}         # a /models pick in the TUI
+        (self.svc / "sessions.json").write_text(json.dumps(sessions))
+        ts = store.now()
+        store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {tid: {
+            "model": None, "effort": "high", "ts": ts, "by": "user"}}, "sessions": {}})
+        self.send({"text": "more", "thread": tid}, tok)
+        second = self.settled(tid, 2)[1]
+        switches = [json.loads(x) for x in (self.svc / "switches.jsonl").read_text().splitlines()]
+        self.assertEqual(switches, [{"session": sid, "model": {"providerID": "deepx", "id": "users", "variant": "high"}}])
+        self.assertEqual((second["model"], second["set_ts"]), ("deepx/users#high", ts))
+
     def test_an_ask_reads_waiting_and_an_aborted_turn_reads_interrupted(self):
         tok = chat.agent_add("hermes", dispatch="opencode")
         chat.set_answers(True)  # an ask under rules that ask waits (with answers off wb refuses it at once: #1710)
