@@ -2526,8 +2526,11 @@
         if (!draftKey)
             return true;
         const ok = saveFiles(draftKey, draft);
-        if (ok && strays) { // this tab's picks, wherever a refused move or a rehome left them: here alone now
-            const mine = new Set(draft.filter(d => picked.has(d.id)).map(d => d.id)), drop = new Set([...mine, ...out]), lists = [];
+        // this tab's picks, wherever a refused move or a rehome left them: here alone now, once this
+        // list holds them. The ids sent or removed go even when it doesn't: a shrink fits, and kept for
+        // a later save they were forgotten, the file back in the old list (the tenth review)
+        if (strays && (ok || out.length)) {
+            const mine = new Set(ok ? draft.filter(d => picked.has(d.id)).map(d => d.id) : []), drop = new Set([...mine, ...out]), lists = [];
             try {
                 for (let i = 0; i < localStorage.length; i++) {
                     const k = localStorage.key(i);
@@ -2546,7 +2549,8 @@
                 markLeft(k, ids);
                 all = saveFiles(k, l.filter(d => !drop.has(d.id))) && all;
             }
-            strays = !all;
+            if (ok)
+                strays = !all;
         }
         return ok;
     };
@@ -2564,7 +2568,8 @@
         const stored = fresh(load(GONE, []) || []), young = (g) => Date.now() - g.at < KEEP_MS;
         for (const keep of [stored, stored.filter(g => !g.key), stored.filter(g => !g.key && young(g))])
             if (putMarks([...keep, ...add].slice(-500)))
-                return;
+                return true;
+        return false;
     }
     function dropMarks(hit) {
         const stored = load(GONE, []) || [];
@@ -2859,12 +2864,17 @@
         armSend();
         pump();
     }
+    // A mark a full storage refused is tried again once the list is written without the file, in
+    // the room that shrink made: skipped, a tab that still held the file (its pick, in memory) wrote
+    // it back, and it went twice (the tenth review)
     function unpick(id) {
-        markGone([id]);
+        const marked = markGone([id]);
         picked.drop([id]);
         syncDraft();
         draft = draft.filter(d => d.id !== id);
         keepDraft([id]);
+        if (!marked)
+            markGone([id]);
         db.del(id);
         bytes.delete(id);
         drawTray();
@@ -3533,11 +3543,13 @@
         for (const d of mine)
             db.del(d.id);
         const out = [...ids, ...mine.map(d => d.id)], set = new Set(out);
-        markGone(out);
+        const marked = markGone(out);
         picked.drop(out);
         syncDraft();
         draft = draft.filter(d => !set.has(d.id));
         keepDraft(out);
+        if (!marked)
+            markGone(out); // as unpick's
         drawTray();
         armSend();
     }
