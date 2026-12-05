@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import * as core from '../../mod/hooks/core.ts'
 import { ChatLane, compactAsks, lane } from '../chat.ts'
-import { autoCeiling, AWAY_NOTE, blocksOf, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, ROUTES_NOTE, routesSaid, Upkeep,
+import { autoCeiling, AWAY_NOTE, blocksOf, EVENTS, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, ROUTES_NOTE, routesSaid, Upkeep,
   TASKS_NOTE, upkeep, WAKE_OFF_NOTE, WORKFLOWS_RULE, type Io, type UpkeepHost } from '../upkeep.ts'
 import { CLAUDE_CODE } from '../../mod/hooks/story.ts'
 
@@ -525,7 +525,7 @@ test('a conversation of the chat\'s reports its context, its agent and the prima
     const reports = () => w.ran.filter(r => r.args[0] === 'chat' && r.args[1] === 'thread')
     expect(reports().map(r => [r.args, r.session])).toEqual([[['chat', 'thread', '--usage',
       JSON.stringify({ context: { used: 25_000, limit: 100_000 }, limits: null }), '--mode', 'workbench',
-      '--modes', 'build,plan,workbench', '--pid', String(process.pid)], 's1']])
+      '--modes', 'build,plan,workbench', '--working', '0', '--pid', String(process.pid)], 's1']])
     await u.event({ type: 'session.agent.selected', data: { sessionID: 's1', agent: 'plan' } })
     expect(reports().at(-1)!.args.slice(4, 6)).toEqual(['--mode', 'plan'])
     u.setAgent(u.sess('s2'), 'workbench')                                       // no conversation of the chat's
@@ -536,14 +536,89 @@ test('a conversation of the chat\'s reports its context, its agent and the prima
   }
 })
 
-test('a client\'s instructions reach the next compaction of that session once', async () => {
+// the batch's first review, 2026-12-05: the first hook to run took them, so an automatic
+// compaction ahead of the one asked left it none, and one that never ran the hook (nothing to
+// compact, a held summary swapped in) left them for an unrelated compaction hours later
+test('a client\'s instructions reach every compaction of that session until the manual one asked ends or fails', async () => {
   const w = world({})
   const u = new Upkeep(core, entriesHost().host, w.io, HOME)
-  compactAsks().set('s1', 'keep the plan')
-  const system: { type: 'text'; text: string }[] = []
-  u.compaction({ sessionID: 's2', system })
-  expect(system).toEqual([])                                                    // another session's
-  u.compaction({ sessionID: 's1', system })
-  u.compaction({ sessionID: 's1', system })
-  expect(system).toEqual([{ type: 'text', text: 'keep the plan' }])
+  const hook = (sessionID: string) => {
+    const system: { type: 'text'; text: string }[] = []
+    u.compaction({ sessionID, system })
+    return system.map(p => p.text)
+  }
+  compactAsks().set('s1', { text: 'keep the plan', started: false })
+  try {
+    expect(hook('s2')).toEqual([])                                                       // another session's
+    expect(hook('s1')).toEqual(['keep the plan'])                                        // an automatic one ahead of it
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'auto' } })
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } }) // one begun before the ask
+    expect(hook('s1')).toEqual(['keep the plan'])
+    await u.event({ type: 'session.compaction.started', data: { sessionID: 's1', reason: 'manual' } })
+    expect(hook('s1')).toEqual(['keep the plan'])                                        // the one asked
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } })
+    expect(hook('s1')).toEqual([])
+    // nothing to compact: it fails without running the hook, and leaves nothing behind
+    compactAsks().set('s1', { text: 'keep the tests', started: false })
+    await u.event({ type: 'session.compaction.started', data: { sessionID: 's1', reason: 'manual' } })
+    await u.event({ type: 'session.compaction.failed', data: { sessionID: 's1', reason: 'manual',
+      error: { type: 'compaction.unavailable', message: 'Nothing to compact yet' } } })
+    expect(compactAsks().has('s1')).toBe(false)
+    expect(EVENTS.filter(t => t.startsWith('session.compaction.'))).toEqual(['session.compaction.started', 'session.compaction.ended', 'session.compaction.failed'])
+  } finally {
+    compactAsks().clear()
+  }
+})
+
+// the batch's first review, 2026-12-05: GET /api/activity said idle for a conversation whose
+// terminal ran a turn but didn't listen: its host now reports each turn's start and end
+test('a conversation of the chat\'s reports working at its turn\'s start and not at its end, once each change', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  try {
+    const u = new Upkeep(core, host, w.io, HOME)
+    const working = () => w.ran.filter(r => r.args[1] === 'thread').map(r => r.args[r.args.indexOf('--working') + 1])
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })     // no change: said once
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.failed', data: { sessionID: 's1' } })
+    expect(working()).toEqual(['1', '0', '1', '0'])
+    u.setAgent(u.sess('s2'), 'workbench')                                               // not the chat's: never
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's2' } })
+    expect(working().length).toBe(4)
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// the batch's first review, 2026-12-05: a compaction set the context to 0, and that 0 went out as
+// the meter (0%) until the next turn, though the summary and the fixed prompt fill it
+test('after a compaction a conversation\'s context is unknown until the next step measures it', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  try {
+    const u = new Upkeep(core, host, w.io, HOME)
+    const usage = () => w.ran.filter(r => r.args[1] === 'thread').map(r => JSON.parse(r.args[3] as string).context)
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 40_000 } } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 30_000 } } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    // each change once (a turn's start reports its working too, the context unchanged)
+    expect(usage().filter((c, i, all) => i === 0 || JSON.stringify(c) !== JSON.stringify(all[i - 1])))
+      .toEqual([{ used: 40_000, limit: 100_000 }, null, { used: 30_000, limit: 100_000 }])
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
 })

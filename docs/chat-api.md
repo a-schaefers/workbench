@@ -465,8 +465,11 @@ agent token's allow-list), and an A2A caller is an agent unless its token is a d
     reads it: `SUBMITTED` (not read yet), `WORKING` (its replies so far; the status's message
     says when it waits on the user's yes; a reply that has stood 10 s with no driver listening
     stays `WORKING`, its word `replied`, as the real answer can still come), `COMPLETED` (the turn
-    that took it ended; its replies are the `reply` artifact too), `FAILED` (unread past 6 hours)
-    or `CANCELED` (withdrawn). `metadata.workbench` has `status` (the MCP server's word), `listening`, `thread`, `routed` and `resume`.
+    that took it ended; its replies are the `reply` artifact too), `FAILED` (unread past 6 hours,
+    word `expired`; or its turn failed on the host, word `failed`: an error row, *Rows*, its line the
+    status's message) or `CANCELED` (withdrawn). An error row with `retry: "auto"` keeps it
+    `WORKING`, word `retrying`, until the real answer (never in the artifact). `metadata.workbench` has `status` (the MCP server's word), `listening`, `thread`, `routed` and `resume`,
+    and `error` (`{code, retry, resets_at}`) while the newest reply is an error row.
   - `SendStreamingMessage` (`message/stream`) is that send held as `GET /api/wait` holds:
     server-sent events, each a JSON-RPC answer, the task first, then a status update for each
     reply and each change of state, the last at its end (0.3's `final: true`). It closes after an
@@ -854,7 +857,7 @@ OpenCode plugin: the last step's tokens, the model's window and the session's ag
 never waits on a host and says nothing new until a turn has run. A compaction or a mode switch is
 asked of the conversation's host, which carries it out natively and answers within 5 seconds:
 `409 no_answer` when none does (a host older than these routes, or none; the request is
-withdrawn), `409 refused` with the host's reason, `409 not_here` for a conversation Workbench runs
+withdrawn, never carried out after), `409 refused` with the host's reason, `409 not_here` for a conversation Workbench runs
 headless (no terminal hosts it: it compacts by itself when its context fills). A Workbench from
 before these routes answers `404 not_found` to the user's or a delegate's token and `403
 agent_forbidden` to an agent's: read either as not supported.
@@ -865,14 +868,18 @@ summary must keep, a string of up to 2,000 characters, as typed after `/compact`
 string: `400 {"error": "instructions are what the summary must keep: text of up to 2,000
 characters", "code": "bad_instructions"}`. `applies: "now"`: the host is compacting it; `"next_turn"`: a turn runs, and it compacts
 once that turn ends (Claude Code compacts only between turns; OpenCode queues it behind the turn).
-`compacted: false` (`applies: "now"`): nothing to compact yet. The Claude Code mod compacts with
+`compacted: false` (`applies: "now"`): nothing to compact yet, said only by Claude Code; OpenCode
+answers `true` once the compaction is queued and finds out only when it runs that there was nothing
+to compact. The Claude Code mod compacts with
 its host's own call, the one `/compact` makes (Workbench's delegation summary rule still applies);
-the OpenCode plugin through `session.compact`, the instructions added to that compaction's prompt.
+the OpenCode plugin through `session.compact`, the instructions added to the prompt of each
+compaction until that one ends (a summary OpenCode made ahead of time and swaps in ignores them).
 
 #### `GET /api/usage`
 `200 {thread, context: {used, limit, percent}|null, limits: [{kind, percent, resets_at|null}]|null}`.
 `context`: the last request's input tokens (`used`) over the model's window (`limit`), `percent`
-0 to 100; `null` before its host reported a turn. `limits`: the rate-limit windows the last
+0 to 100; `null` before its host reported a turn, and on OpenCode from a compaction to the next
+turn's first request. `limits`: the rate-limit windows the last
 response reported, `kind` as the host names it (Claude Code says `five_hour`, `seven_day`, or a
 gateway's `spend_limit`: show it as given), `percent` used (past 100 on an exceeded spend limit),
 `resets_at` ISO 8601 or `null`; `null` off a subscription, on OpenCode, and with no report. The
@@ -884,7 +891,8 @@ stream says each change as `event: usage`.
 while idle. `waiting`: a dialog is up in its terminal, `tool` the tool asking and `what` what it
 asks (both `null` otherwise). `since`: when that state began, seconds since the epoch (as
 `waiting.since` in the state), `null` unknown. The listening conversation's comes from its host's claim; another's says `waiting` while
-a dialog's notice of its own is open and `working` while Workbench runs a turn in it, else `idle`.
+a dialog's notice of its own is open and `working` while Workbench runs a turn in it or its own
+terminal says a turn runs there, else `idle`.
 The stream says each change as `event: activity`.
 
 #### `GET /api/mode`
@@ -1000,8 +1008,8 @@ on → `{}`. A request whose Host is `localhost`, `127.*` or `::1` (a page on th
 records only that a page is in use, never away (#1374).
 `{away: true}` (2026-12-05): the user says they are away from the terminal now, from any Host, as a
 web message delivered says it; `{away: false}`: back at it, as typing there says it → `{away}`,
-what is now in effect. A Workbench before this treated `{away}` as the bare `{}` and answers `{}`:
-an answer without `away` means it wasn't recorded.
+what is now in effect. A Workbench before this answers `{away}` with `400 bad_request` (`active is
+{}`): read it as not supported (a `200` without `away`, as a fallback, means not recorded either).
 Away, the driver is told to answer in the chat rather than the terminal (for six hours, or while a
 task of its is open; typing in the terminal, or answering a dialog there, ends it too). The user's
 token or a delegate's; an agent's is `403 agent_forbidden` (`mark the user away`).
@@ -1306,8 +1314,11 @@ A **message** (`messages`, `replies`, `message`):
 - `event: usage`, `data: <GET /api/usage's answer>` and `event: activity`, `data: <GET
   /api/activity's answer>` (2026-12-05), for the same conversation as `event: driver`: each time it
   changes (its host's report after a turn; its state line), and on connect right after the first
-  `state`, to an agent's token too. Activity says `state: "idle"`, `line: ""` at a turn's end. None
-  of the three comes while the caller reaches no conversation.
+  `state`, to an agent's token too. Activity says `state: "idle"`, `line: ""` at a turn's end. When
+  the conversation they reported is no longer reached (its terminal quit, workbench mode left), each
+  comes once more for that `thread` with nothing in it: activity idle with `since: null`, usage's
+  `context` and `limits` `null`, the driver's `tool`, `model` and `effort` `null`. Then none comes
+  until the caller reaches a conversation again.
 - `: ping` (a comment) after 15 s with nothing to send.
 
 A patch comes when the thread, the listener or the driver's state changes, and when an open task's
@@ -1340,7 +1351,8 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   turn; an older Workbench answers `404 not_found`, or an agent's token `403 agent_forbidden`); `GET`
   and `POST /api/driver`, the stream's `event: driver` and `effort` on a `driver` (2026-12-05);
   `POST /api/compact`, `GET /api/usage`, `GET /api/activity`, `GET` and `POST /api/mode`, the
-  stream's `event: usage` and `event: activity`, and `POST /api/active {away}` (2026-12-05: an older
-  Workbench answers `404 not_found`, or an agent's token `403 agent_forbidden`); error rows, `kind:
+  stream's `event: usage` and `event: activity` (2026-12-05: an older Workbench answers `404
+  not_found`, or an agent's token `403 agent_forbidden`), and `POST /api/active {away}` (an older
+  Workbench answers `400 bad_request`, `active is {}`); error rows, `kind:
   "error"` with `code`, `retry` and `resets_at` (2026-12-05: an older Workbench posts nothing for a
   failed turn, and its waits run to their timeout).

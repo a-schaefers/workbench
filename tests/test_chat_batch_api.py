@@ -120,6 +120,28 @@ class ControlsApi(Served):
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--usage", "[1]")
 
+    def test_another_terminals_turn_reads_working_from_its_hosts_busy_report_while_that_host_lives(self):
+        # the batch's first review, 2026-12-05: a second terminal's conversation (not the listener)
+        # read idle for its whole turn: only the listener's claim and wb's headless turns said busy
+        self.listening()
+        other = self.live("s-lib", self.lib)
+        run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--working", "1")
+        code, got = self.call("GET", f"/api/v1/activity?repo={self.lib}")
+        began = got["since"]
+        self.assertEqual((code, got["thread"], got["state"], got["line"]),
+                         (200, other, "working", story.text("state.working", story.driver_of("claude"),
+                                                            where=chat._tilde(self.lib))))
+        self.assertIsInstance(began, float)
+        run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--working", "1")   # again: since kept
+        self.assertEqual(self.call("GET", f"/api/v1/activity?repo={self.lib}")[1]["since"], began)
+        run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--working", "0")
+        got = self.call("GET", f"/api/v1/activity?repo={self.lib}")[1]
+        self.assertEqual((got["state"], got["line"]), ("idle", ""))
+        self.assertGreaterEqual(got["since"], began)                             # idle since that turn's end
+        run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--working", "1")
+        with mock.patch.object(chat, "live_host", lambda t: False):            # its terminal is gone: no word of it
+            self.assertEqual(chat.activity_view({"thread": other})["state"], "idle")
+
     def test_a_compaction_is_answered_by_the_conversations_host_with_its_instructions(self):
         tid = self.listening()
         host = Host(self, "now")
@@ -216,6 +238,40 @@ class ControlsApi(Served):
         self.assertEqual(data("activity"), {"thread": tid, "state": "idle", "line": "", "tool": None, "what": None,
                                             "since": 1_800_000_002.0})
         self.assertEqual(data("usage"), {"thread": tid, "context": {"used": 10, "limit": 100, "percent": 10}, "limits": None})
+
+    def test_the_stream_says_once_that_the_conversation_it_reported_is_gone(self):
+        # the batch's first review, 2026-12-05: a terminal that quit mid-turn left a stream's last
+        # `event: activity` (working) and usage standing for good: nothing was sent once no
+        # conversation was reached
+        tid = self.listening()
+        f = chat.chat_dir() / "listener.json"
+        store.write_json(f, {**json.loads(f.read_text()), "busy": True, "since": 1_800_000_000.5,
+                             "usage": {"context": {"used": 10, "limit": 100}, "limits": None}})
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.addCleanup(s.close)
+        s.sendall((f"GET /api/v1/stream HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
+                   f"Authorization: Bearer {chat.token()}\r\n\r\n").encode())
+        got = b""
+        while b"event: activity" not in got:
+            got += s.recv(65536)
+        data = lambda kind: json.loads(got.split(f"event: {kind}\ndata: ".encode())[-1].split(b"\n", 1)[0])  # noqa: E731
+        self.assertEqual((data("activity")["state"], data("usage")["context"]["used"]), ("working", 10))
+        store.write_json(f, {})                                                   # workbench mode left mid-turn
+        end = time.monotonic() + 10
+        while got.count(b"event: activity") < 2 and time.monotonic() < end:
+            got += s.recv(65536)
+        time.sleep(1.5)                                                           # a wake or more later: no more of them
+        s.settimeout(0.5)
+        try:
+            while chunk := s.recv(65536):
+                got += chunk
+        except TimeoutError:
+            pass
+        self.assertEqual(data("activity"), {"thread": tid, "state": "idle", "line": "", "tool": None, "what": None,
+                                            "since": None})
+        self.assertEqual(data("usage"), {"thread": tid, "context": None, "limits": None})
+        self.assertEqual(data("driver"), {"thread": tid, "driver": {"tool": None, "model": None, "effort": None}})
+        self.assertEqual(got.count(b"event: activity"), 2)                       # once, not at every wake
 
     def test_post_active_away_marks_the_user_away_or_back_and_the_bare_form_keeps_its_meaning(self):
         self.assertEqual(self.call("POST", "/api/v1/active", {"away": True}), (200, {"away": True}))

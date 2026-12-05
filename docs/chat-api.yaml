@@ -82,7 +82,8 @@ paths:
         `connect`; never to an agent's token), `event: driver` with `{thread, driver: {tool, model,
         effort}}` (thread the conversation it resolved to) when the model or effort of the conversation the caller reaches with nothing named
         changes, `event: usage` (GET /usage's answer) and `event: activity` (GET /activity's) when
-        that conversation's change (each also right after the first state, on connect; to agents too), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
+        that conversation's change (each also right after the first state, on connect; to agents too;
+        once more for that thread with its fields null, activity idle, when it is no longer reached), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
         way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource.
       responses:
         "200":
@@ -813,8 +814,8 @@ paths:
       description: >-
         {} records a page in use, which marks the user away from the terminal while the chat is on,
         except from a localhost Host (#1374). {away: true} marks them away now, {away: false} back
-        (2026-12-05), answered {away}, what is now in effect; a Workbench before it answers {} (an answer
-        without away: not recorded).
+        (2026-12-05), answered {away}, what is now in effect; a Workbench before it answers {away} with
+        400 bad_request (active is {}): not supported.
       requestBody:
         required: true
         content:
@@ -1064,7 +1065,8 @@ paths:
         The conversation is chosen as POST /interrupt chooses it. Its host compacts it natively (the
         Claude Code mod between turns, the OpenCode plugin's session compaction queued behind a running
         turn), with instructions, what the summary must keep, when given. applies now: compacting;
-        next_turn: a turn runs, it compacts at its end. compacted false: nothing to compact yet. 409
+        next_turn: a turn runs, it compacts at its end. compacted false: nothing to compact yet (Claude
+        Code only: OpenCode answers true once it is queued). 409
         not_here for a conversation Workbench runs headless (it compacts by itself when full), refused
         with the host's why, no_answer when no host answered in 5 seconds (one older than this route,
         or none; the request is withdrawn). A Workbench before this route answers 404 not_found to a
@@ -1119,7 +1121,8 @@ paths:
       summary: How full a conversation's context is, and the account's rate limits.
       description: >-
         From what its host last reported (after each turn), never waiting on it: context from the
-        last request's tokens over the model's window, null with no report; limits the rate-limit
+        last request's tokens over the model's window, null with no report (on OpenCode, from a
+        compaction to the next turn's first request too); limits the rate-limit
         windows Claude Code names (kind as the host names it, five_hour, seven_day, a gateway's
         spend_limit), null off a subscription and on OpenCode. The conversation is chosen as POST
         /interrupt chooses it.
@@ -2071,8 +2074,8 @@ components:
           description: a host's own post (a turn's answer it posted, a mirror, an error row), never a reply the driver wrote
         kind:
           type: string
-          enum: [error]
-          description: "error: the turn that held the message failed on its host, nothing more comes of it (2026-12-05); a wait on it is done"
+          enum: [error, permission, plan, question, elicitation]
+          description: "on the driver's rows, error: the turn that held the message failed on its host, nothing more comes of it (2026-12-05); a wait on it is done. On a notice (from: notice), the dialog's kind: permission, plan, question or elicitation"
         code:
           type: string
           description: on an error row, the host's own word for the failure (Claude Code's StopFailure words; usage_limit for a full rate-limit window; OpenCode's errors read into the same words)

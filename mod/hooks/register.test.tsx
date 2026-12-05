@@ -8516,10 +8516,12 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   on('ui.toast', (_: any, e: any) => { toasts.push(String(e.text ?? '')); return { value: undefined } })
   on('session.id', () => ({ value: 'sess-1' }))
   const calls: string[][] = []
-  const failing = { reply: false, ran: false }                        // `wb chat reply` failing (a post to retry); ran: a wb without `chat thread --model`
-  on('process.run', (_: any, e: any) => {
+  // hold: `wb chat reply` answers only once it settles (a slow post)
+  const failing = { reply: false, ran: false, hold: null as Promise<void> | null } // `wb chat reply` failing (a post to retry); ran: a wb without `chat thread --model`
+  on('process.run', async (_: any, e: any) => {
     const a = e.argv.slice(1)
     calls.push(a)
+    if (failing.hold && a[0] === 'chat' && a[1] === 'reply') await failing.hold
     if (failing.ran && a[0] === 'chat' && a[1] === 'thread' && a.includes('--model'))
       return { value: { exitCode: 2, stdout: '', stderr: 'wb: error: unrecognized arguments: --model x --effort' } }
     if (a[0] === 'chat' && a[1] === 'thread') {
@@ -9503,6 +9505,75 @@ test('controls: a compaction asked while idle is answered nothing with no contex
   await $.turn.complete(endTurn('t1'))
   await line()                                                        // a poll after the turn: the compaction it waited for
   expect(compactions).toEqual(['keep the plan', undefined])
+})
+
+test("controls: a turn's end is the claim's since at once, while its answer still posts, never the turn before's end (the batch's first review, 2026-12-05)", async ($, on) => {
+  // the end was read only after the answer's post (up to 15 s), and the poll that post's write
+  // woke claimed idle since the last turn's end, perhaps hours old: every stream's activity said so
+  const { clock, files, asked, failing, line } = await interruptSession($, on)
+  const claim = () => JSON.parse(files['/wb/chat/listener.json'])
+  const before = claim().since                                        // t0's end
+  expect(before).toBeGreaterThan(0)
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'hermes', role: 'agent', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await clock.advance(60_000)
+  let posted = () => {}
+  failing.hold = new Promise<void>(r => { posted = r })
+  const ended = clock.now()
+  const done = $.turn.complete({ ...endTurn('t1'), answer: 'Fine.' })
+  await line()                                                        // the post's write wakes the watcher: a poll mid-post
+  expect(claim().busy).toBe(false)
+  expect(claim().since).toBe(ended / 1000)
+  posted()
+  await done
+  await clock.advance(3000)
+  expect(claim().since).toBe(ended / 1000)                            // the post's end moves it no further
+})
+
+test("controls: a request older than wb's 5 s wait is never carried out, wb having told its asker no_answer; a fresh one is (the batch's first review, 2026-12-05)", async ($, on) => {
+  // the mod acted on requests up to 30 s old: a compaction wb had withdrawn, its client told
+  // no_answer, ran all the same
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 40_000, window: 200_000, percent: 0 } } }))
+  const compactions: (string | undefined)[] = []
+  on('session.compact', (_: any, e: any) => { compactions.push(e.instructions); return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } })
+  const { clock, files, calls, line } = await interruptSession($, on)
+  const ask = async (id: string, age: number) => {
+    files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id, kind: 'compact', ts: clock.now() / 1000 - age, thread: T1,
+      session: null, pid: null, by: 'web' }] })
+    await line()
+    await clock.advance(10)
+  }
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'control')
+  await ask('old', 4)                                                 // past the wait: withdrawn by wb
+  expect(answers()).toEqual([])
+  expect(compactions).toEqual([])
+  await ask('fresh', 2)
+  expect(answers()).toEqual([['chat', 'control', 'fresh', 'now']])
+  expect(compactions.length).toBe(1)
+})
+
+test("controls: a conversation that doesn't listen says working at its turn's start and idle at its end with wb chat thread --working, once a change, never a call per poll (the batch's first review, 2026-12-05)", async ($, on) => {
+  // GET /api/activity read a second terminal's turn idle throughout: only the listener's claim said busy
+  const { clock, files, calls, line, asked } = await interruptSession($, on)
+  const another = async () => {                                       // another session's fresh claim stands: this one stands by
+    files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+    await line()
+  }
+  const said = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--working'))
+  const working = () => said().map(a => a[a.indexOf('--working') + 1])
+  await another()
+  await another()
+  expect(working()).toEqual(['0'])
+  expect(said()[0].slice(said()[0].indexOf('--thread'), said()[0].indexOf('--thread') + 2)).toEqual(THREAD)
+  await $.turn.start({ text: asked.at(-1) ?? '', turnId: 't1' })
+  await another()
+  await another()
+  expect(working()).toEqual(['0', '1'])
+  await $.turn.complete(endTurn('t1'))
+  await another()
+  await another()
+  expect(working()).toEqual(['0', '1', '0'])
 })
 
 // A turn that failed tells its senders (2026-12-05): the 5-hour limit left an agent's messages owed

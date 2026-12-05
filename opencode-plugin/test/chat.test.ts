@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
-  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS,
+  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, CONTROL_STALE_S, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS,
   SOURCE, WEB_NOTE,
   WorkbenchChat, chat, chatPrompt, chatTui, compactAsks, errorCode, inboxId, replyTool, type Run,
 } from '../chat.ts'
@@ -1618,7 +1618,7 @@ test('a compaction asked of the listening session is queued behind its turn, its
   await flush()
   expect(compacted).toEqual([{ sessionID: 'ses_root', delivery: 'queue' }])
   expect(controls()).toEqual(['chat control cccccccccccccc01 now @ses_root'])
-  expect(compactAsks().get('ses_root')).toBe('keep the plan')
+  expect(compactAsks().get('ses_root')).toEqual({ text: 'keep the plan', started: false })
   compactAsks().delete('ses_root')
   await ev(w, 's', 'execution.started')
   ask('cccccccccccccc02', { kind: 'compact' })
@@ -1629,6 +1629,28 @@ test('a compaction asked of the listening session is queued behind its turn, its
   await w.lane.poll()
   await flush()
   expect(controls().length).toBe(2)
+})
+
+// the batch's first review, 2026-12-05: a request read at 4.5 s was carried out after wb's 5 s
+// wait had withdrawn it and told the client no host answered
+test('a control past CONTROL_STALE_S is never carried out: wb has stopped waiting for its answer', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  const switched: unknown[] = []
+  w.lane.sessions!.switchAgent = async input => { switched.push(input) }
+  const controls = () => w.calls.filter(c => c.args[1] === 'control').map(c => c.args.slice(2).join(' '))
+  w.files['control.json'] = JSON.stringify({ requests: [
+    { ...rq(w, 'eeeeeeeeeeeeee01', { session: 'ses_root' }, CONTROL_STALE_S * 1000 + 500), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  expect(switched).toEqual([])
+  expect(controls()).toEqual([])
+  w.files['control.json'] = JSON.stringify({ requests: [
+    { ...rq(w, 'eeeeeeeeeeeeee02', { session: 'ses_root' }, CONTROL_STALE_S * 1000 - 500), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  expect(controls()).toEqual(['eeeeeeeeeeeeee02 switched'])
 })
 
 test('a mode asked of the session switches its agent, and a server that can\'t is refused with its why', async () => {
@@ -1659,12 +1681,15 @@ test('a failed execution posts an error row in Claude Code\'s words to each send
   await w.lane.event({ id: 's', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
   await w.lane.poll()
   for (const id of [u, a]) await w.lane.event({ id: `d${id}`, type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(id) } })
+  // OpenCode 2.4's SessionError (the batch's first review, 2026-12-05): its own type, and the
+  // provider's wait as retryAfterMs, the row's reset
   await w.lane.event({ id: 'x', type: 'session.execution.failed', data: { sessionID: 'ses_root',
-    error: { name: 'APIError', data: { message: 'You exceeded your current quota,\n  check your plan', statusCode: 429 } } } })
+    error: { type: 'provider.quota', message: 'You exceeded your current quota,\n  check your plan', status: 429, retryAfterMs: 60_000 } } })
   const posts = w.said().filter(s => s.startsWith('chat reply'))
+  const resets = String(Math.round(w.now() / 1000) + 60)
   expect(posts).toEqual([
-    `chat reply --error usage_limit --text=You exceeded your current quota, check your plan --retry manual --to=${u}`,
-    `chat reply --error usage_limit --text=You exceeded your current quota, check your plan --retry manual --to=${a}`])
+    `chat reply --error usage_limit --text=You exceeded your current quota, check your plan --retry manual --resets-at ${resets} --to=${u}`,
+    `chat reply --error usage_limit --text=You exceeded your current quota, check your plan --retry manual --resets-at ${resets} --to=${a}`])
   expect(w.lane.owed.size).toBe(0)
   await w.lane.event({ id: 's2', type: 'session.execution.started', data: { sessionID: 'ses_root' } })
   await w.lane.event({ id: 't', type: 'session.text.ended', data: { sessionID: 'ses_root', assistantMessageID: 'm', text: 'Done.' } })
@@ -1672,15 +1697,44 @@ test('a failed execution posts an error row in Claude Code\'s words to each send
   expect(w.said().filter(s => s.startsWith('chat reply')).length).toBe(2)   // settled: nothing more
 })
 
+// the batch's first review, 2026-12-05: OpenCode 2.4 sends `{type, message, status?,
+// retryAfterMs?}` (schema/src/session-error.ts), never 1.x's `{name, data: {statusCode}}`, and every
+// failure read `unknown`
 test('OpenCode\'s errors read in Claude Code\'s words', () => {
+  const code = (e: unknown) => errorCode(e).code
   expect([
-    errorCode({ name: 'APIError', data: { message: 'slow down', statusCode: 429 } }).code,
-    errorCode({ name: 'APIError', data: { message: 'Overloaded', statusCode: 529 } }).code,
-    errorCode({ name: 'APIError', data: { message: 'bad gateway', statusCode: 502 } }).code,
-    errorCode({ name: 'ProviderAuthError', data: { providerID: 'p', message: 'no key' } }).code,
-    errorCode({ name: 'APIError', data: { statusCode: 402 } }).code,
-    errorCode({ name: 'MessageOutputLengthError', data: {} }).code,
-    errorCode('who knows').code,
-  ]).toEqual(['rate_limit', 'overloaded', 'server_error', 'authentication_failed', 'billing_error', 'max_output_tokens', 'unknown'])
-  expect(errorCode({ name: 'APIError', data: { statusCode: 500 } }).text).toBe("OpenCode couldn't finish the turn (server_error).")
+    code({ type: 'provider.rate-limit', message: 'slow down' }),                           // a stream's: no status
+    code({ type: 'provider.rate-limit', message: 'slow down', status: 429 }),
+    code({ type: 'provider.quota', message: 'quota exceeded', status: 429 }),
+    code({ type: 'provider.free-limit', message: 'Free usage limit reached.' }),
+    code({ type: 'provider.go-limit', message: 'OpenCode Go usage limit reached.' }),
+    code({ type: 'provider.budget-limit', message: 'Workspace usage limit reached.' }),
+    code({ type: 'provider.model-budget-limit', message: 'spend limit' }),
+    code({ type: 'provider.chatgpt-limit', message: 'ChatGPT usage limit reached.' }),
+    code({ type: 'provider.chatgpt-workspace-limit', message: 'admin set it' }),
+    code({ type: 'provider.quota', message: 'Your credit balance is too low', status: 400 }),
+    code({ type: 'provider.quota', message: 'pay up', status: 402 }),
+    code({ type: 'provider.auth', message: 'no key' }),                                    // Integration.AuthorizationError: no status
+    code({ type: 'output-limit', message: 'still truncated' }),
+    code({ type: 'provider.internal', message: 'oops', status: 500 }),
+    code({ type: 'provider.internal', message: 'Overloaded', status: 529 }),
+    code({ type: 'provider.invalid-request', message: 'bad', status: 400 }),
+    code({ type: 'provider.no-route', message: 'no such model' }),
+    code({ type: 'provider.transport', message: 'bad gateway', status: 502 }),             // by its status
+    code({ type: 'provider.timeout', message: 'timed out' }),
+    code({ type: 'unknown', message: 'who knows' }),
+  ]).toEqual(['rate_limit', 'rate_limit', 'usage_limit', 'usage_limit', 'usage_limit', 'usage_limit', 'usage_limit',
+    'usage_limit', 'usage_limit', 'billing_error', 'billing_error', 'authentication_failed', 'max_output_tokens',
+    'server_error', 'overloaded', 'invalid_request', 'model_not_found', 'server_error', 'unknown', 'unknown'])
+  // an older OpenCode's shape still read by its status and name
+  expect([
+    code({ name: 'APIError', data: { message: 'slow down', statusCode: 429 } }),
+    code({ name: 'ProviderAuthError', data: { providerID: 'p', message: 'no key' } }),
+    code({ name: 'MessageOutputLengthError', data: {} }),
+    code('who knows'),
+  ]).toEqual(['rate_limit', 'authentication_failed', 'max_output_tokens', 'unknown'])
+  expect(errorCode({ type: 'provider.internal', message: '', status: 500 }).text).toBe("OpenCode couldn't finish the turn (server_error).")
+  expect(errorCode({ type: 'provider.rate-limit', message: 'wait', retryAfterMs: 30_000 }, 1_800_000_000_000).resetsAt).toBe(1_800_000_030)
+  expect(errorCode({ type: 'provider.rate-limit', message: 'wait' }).resetsAt).toBeUndefined()
+  expect(errorCode({ type: 'provider.auth', message: 'no key', retryAfterMs: 30_000 }).resetsAt).toBeUndefined()
 })

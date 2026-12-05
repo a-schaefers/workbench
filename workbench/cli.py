@@ -10620,7 +10620,7 @@ def chat_thread(a) -> None:
     driver = "opencode" if oc and not a.session else "claude"
     session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     pid = a.pid or (int(os.environ["CLAUDE_PID"]) if os.environ.get("CLAUDE_PID", "").isdigit() else 0)
-    if a.usage is not None or a.mode is not None or a.modes is not None:
+    if a.usage is not None or a.mode is not None or a.modes is not None or a.working is not None:
         return chat_thread_report(a, session, pid)
     if a.model is not None or a.effort is not None or a.set_ts is not None:
         return chat_thread_ran(a, session, pid)
@@ -10661,11 +10661,12 @@ def chat_thread_ran(a, session: str, pid: int) -> None:
 
 
 def chat_thread_report(a, session: str, pid: int) -> None:
-    """`wb chat thread --usage JSON --mode M --modes A,B [--thread T]` (2026-12-05): a host's report
-    of its conversation (``T``, else the one ``session`` names on the roster, else that session's
-    listener key) for GET /api/usage and /api/mode (chat.host_report): its context and rate limits,
-    its permission mode or agent, the modes it can switch to. `--pid` a process this wb runs under,
-    as a registration's; prints `<thread or session> reported`."""
+    """`wb chat thread --usage JSON --mode M --modes A,B --working 0|1 [--thread T]` (2026-12-05): a
+    host's report of its conversation (``T``, else the one ``session`` names on the roster, else that
+    session's listener key) for GET /api/usage, /api/mode and /api/activity (chat.host_report): its
+    context and rate limits, its permission mode or agent, the modes it can switch to, whether a
+    turn runs (a terminal that isn't the listener: the batch's first review, 2026-12-05). `--pid` a
+    process this wb runs under, as a registration's; prints `<thread or session> reported`."""
     if not pid or pid not in store._lineage():
         die(f"wb chat thread: --pid {pid or '?'} isn't a process this wb runs under")
     tid = a.thread or store.thread_of(session)
@@ -10676,7 +10677,8 @@ def chat_thread_report(a, session: str, pid: int) -> None:
     try:
         usage = json.loads(a.usage) if a.usage is not None else None
         modes = [m for m in a.modes.split(",") if m] if a.modes is not None else None
-        chat.host_report(tid or None, None if tid else session, usage=usage, mode=a.mode or None, modes=modes)
+        chat.host_report(tid or None, None if tid else session, usage=usage, mode=a.mode or None, modes=modes,
+                         busy=None if a.working is None else a.working == "1")
     except ValueError as e:
         die(f"wb chat thread: {e}")
     print(f"{tid or session} reported")
@@ -14111,6 +14113,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--usage", help=argparse.SUPPRESS)
     s.add_argument("--mode", help=argparse.SUPPRESS)
     s.add_argument("--modes", help=argparse.SUPPRESS)
+    s.add_argument("--working", choices=("0", "1"), help=argparse.SUPPRESS)  # thread: a turn runs there (activity)
     s.add_argument("--why", help=argparse.SUPPRESS)  # control: the host's reason for a refusal
     # reply: a turn that failed on the host (2026-12-05): an error row to each sender
     s.add_argument("--error", metavar="CODE", help="reply: the hosts': the turn failed, CODE the host's own word for "

@@ -50,6 +50,12 @@ export const RUN_MS = 15_000          // a wb call's limit
 // `wb chat interrupt` (chat/interrupt.json): a request older than this is the page's past, never
 // acted on; a session this server stopped skips its partial answer only at an end this soon after
 export const INTERRUPT_STALE_S = 30
+// A conversation's control (chat/control.json) older than this is never acted on: wb's asker waits
+// chat.CONTROL_WAIT (5 s), then withdraws it and answers 409 no_answer, so one carried out later
+// leaves a mode switched or a compaction run that the client was told no host answered, and its
+// retry runs a second (the batch's first review, 2026-12-05). 3 s leaves the act and the
+// `wb chat control` answer 2 s inside that wait.
+export const CONTROL_STALE_S = 3
 export const INTERRUPT_END_MS = 60_000
 export const SOURCE = 'workbench.chat' // the metadata our own prompts carry: never the user typing
 // A prompt with no metadata comes from a TUI or from `opencode run` alike (a script's, a hook's),
@@ -755,9 +761,11 @@ export class ChatLane {
   // A conversation's controls (chat/control.json, `{requests: [{id, kind, ts, thread, session, pid,
   // by, instructions?, mode?}]}`, 2026-12-05): POST /api/compact and /api/mode asked of the
   // conversation here, matched as an interrupt's request (stopTarget, the pid this server's), each
-  // id once, none older than INTERRUPT_STALE_S, answered with `wb chat control <id> <verdict>`
+  // id once, none older than CONTROL_STALE_S, answered with `wb chat control <id> <verdict>`
   // (wb waits 5 s). A compaction is queued behind a running turn (`delivery: queue`: `next_turn`),
   // else runs now; its instructions go to the compaction's prompt (upkeep.ts's hook, compactAsks).
+  // It answers `now` once OpenCode queued it: OpenCode finds out only when it runs that there is
+  // nothing to compact (compaction.unavailable), never `nothing`.
   // A mode is the session's agent: switched for the next prompt. Leaving the Workbench agent stands
   // the conversation by for the chat (selected(), #1695) until the user types there on it again.
   async control() {
@@ -768,7 +776,7 @@ export class ChatLane {
       if (!req || typeof req !== 'object') continue
       const id = typeof req.id === 'string' ? req.id : ''
       if (!id || this.controls.has(id) || typeof req.ts !== 'number') continue
-      if (this.deps.now() - req.ts * 1000 > INTERRUPT_STALE_S * 1000) continue
+      if (this.deps.now() - req.ts * 1000 > CONTROL_STALE_S * 1000) continue
       if (req.pid != null && req.pid !== this.deps.pid) continue
       const root = this.stopTarget(req)
       if (!root) continue
@@ -785,7 +793,7 @@ export class ChatLane {
       if (!this.sessions?.compact) return answer('refused', "this OpenCode can't compact a session from a plugin")
       const busy = this.executing.has(root) || (root === this.listening && this.busy)
       const text = typeof req.instructions === 'string' ? req.instructions.trim() : ''
-      if (text) compactAsks().set(root, text)
+      if (text) compactAsks().set(root, { text, started: false })
       try {
         await this.sessions.compact({ sessionID: root, delivery: 'queue' })
       } catch (e) {
@@ -1080,8 +1088,8 @@ export class ChatLane {
 
   // A turn that failed tells its senders (2026-12-05; the mod's failedAtTurnEnd): the debts it held
   // that its text doesn't answer get an error row each sender, `wb chat reply --error CODE --text
-  // LINE --retry manual --to ID…` (OpenCode has given up its own retries by then), CODE OpenCode's
-  // error in Claude Code's words (errorCode). Told, they leave ``debts``: no turn answer follows
+  // LINE --retry manual [--resets-at S] --to ID…` (OpenCode has given up its own retries by then),
+  // CODE OpenCode's error in Claude Code's words (errorCode), S when it said how long to wait. Told, they leave ``debts``: no turn answer follows
   async failed(sid: string, failure: unknown, debts: Set<string>, t?: Turn) {
     if (t && t.parts.join('').trim()) return // it said something: that is its answer
     const due = new Map<string, string[]>()
@@ -1091,10 +1099,10 @@ export class ChatLane {
       due.set(o.sender, [...due.get(o.sender) ?? [], id])
     }
     if (!due.size) return
-    const { code, text } = errorCode(failure)
+    const { code, text, resetsAt } = errorCode(failure, this.deps.now())
     for (const ids of due.values()) {
       const { ok } = await this.deps.run(['chat', 'reply', '--error', code, `--text=${text}`, '--retry', 'manual',
-        ...ids.map(id => `--to=${id}`)], { session: sid })
+        ...(resetsAt ? ['--resets-at', String(resetsAt)] : []), ...ids.map(id => `--to=${id}`)], { session: sid })
       if (ok) for (const id of ids) { this.owed.delete(id); debts.delete(id) }
     }
   }
@@ -1311,36 +1319,64 @@ export function shownHere(sid: string): boolean {
   return s ? s.lane.shownAt.has(sid) : true
 }
 
-// OpenCode's error (`{name, data: {message, statusCode?}}`, a message, or a string) in the words of
-// Claude Code's StopFailure, as an error row says it (2026-12-05; wb's headless.opencode_error the
-// same): 429 rate_limit, usage_limit when it says a quota ran out; 529 or overloaded; other 5xx
-// server_error; 401, 403, ProviderAuthError authentication_failed; 402 billing_error;
-// MessageOutputLengthError max_output_tokens; else unknown. `text`: its message, one line, 500 at most
+// OpenCode's error in the words of Claude Code's StopFailure, as an error row says it (2026-12-05;
+// wb's headless.opencode_error the same). OpenCode 2.4 sends `{type, message, status?, response?,
+// retryAfterMs?}` (schema/src/session-error.ts, built by core/src/session/to-session-error.ts), its
+// `type` the classification: the batch's first review (2026-12-05) found every 2.4 failure read as
+// `unknown`, this keyed on 1.x's `{name, data: {statusCode}}`, which 2.4 never sends. By type:
+// provider.rate-limit rate_limit; provider.quota and the plans' limits (free, go, budget,
+// model-budget, chatgpt, chatgpt-workspace) usage_limit, billing_error when it is a 402 or says
+// credit or billing; provider.auth authentication_failed; output-limit max_output_tokens;
+// provider.internal server_error (overloaded at 529 or saying so); provider.invalid-request
+// invalid_request; provider.no-route model_not_found. Any other type (transport, timeout, a tool's)
+// or an older OpenCode's shape by status: 429 rate_limit (usage_limit when it says a quota ran
+// out), 529 or overloaded, other 5xx server_error, 401/403 (or ProviderAuthError)
+// authentication_failed, 402 billing_error, MessageOutputLengthError max_output_tokens; else
+// unknown. `text`: its message, one line, 500 at most; `resetsAt`: a rate or usage limit's epoch
+// seconds, ``now`` (ms) plus its retryAfterMs, when given
 const QUOTA_WORDS = ['quota', 'insufficient', 'exceeded your', 'usage limit', 'credits']
-export function errorCode(err: unknown): { code: string; text: string } {
+const LIMIT_TYPES = new Set(['provider.quota', 'provider.free-limit', 'provider.go-limit', 'provider.budget-limit',
+  'provider.model-budget-limit', 'provider.chatgpt-limit', 'provider.chatgpt-workspace-limit'])
+export function errorCode(err: unknown, now = Date.now()): { code: string; text: string; resetsAt?: number } {
   const e = (err && typeof err === 'object' ? err : { message: String(err ?? '') }) as Row
   const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Row
   const name = String(e.name ?? '')
-  const status = [data.statusCode, e.statusCode, e.status].find(v => Number.isInteger(v)) as number | undefined ?? 0
-  const message = String(data.message ?? e.message ?? '').replace(/\s+/g, ' ').trim()
+  const type = typeof e.type === 'string' ? e.type : ''
+  const status = [e.status, data.statusCode, e.statusCode].find(v => Number.isInteger(v)) as number | undefined ?? 0
+  const message = String(e.message ?? data.message ?? '').replace(/\s+/g, ' ').trim()
   const low = message.toLowerCase()
   const quota = QUOTA_WORDS.some(w => low.includes(w))
-  const code = name === 'ProviderAuthError' || status === 401 || status === 403 ? 'authentication_failed'
-    : name === 'MessageOutputLengthError' ? 'max_output_tokens'
+  const overloaded = status === 529 || low.includes('overloaded')
+  const code = type === 'provider.rate-limit' ? (quota ? 'usage_limit' : 'rate_limit')
+    : LIMIT_TYPES.has(type) ? (status === 402 || /credit|billing/.test(low) ? 'billing_error' : 'usage_limit')
+    : type === 'provider.auth' || name === 'ProviderAuthError' || status === 401 || status === 403 ? 'authentication_failed'
+    : type === 'output-limit' || name === 'MessageOutputLengthError' ? 'max_output_tokens'
+    : type === 'provider.internal' ? (overloaded ? 'overloaded' : 'server_error')
+    : type === 'provider.invalid-request' ? 'invalid_request'
+    : type === 'provider.no-route' ? 'model_not_found'
     : status === 402 ? 'billing_error'
     : status === 429 ? (quota ? 'usage_limit' : 'rate_limit')
-    : status === 529 || low.includes('overloaded') ? 'overloaded'
+    : overloaded ? 'overloaded'
     : status >= 500 && status < 600 ? 'server_error'
     : quota ? 'usage_limit' : 'unknown'
-  return { code, text: (message || `OpenCode couldn't finish the turn (${code}).`).slice(0, 500) }
+  const wait = e.retryAfterMs
+  const resetsAt = (code === 'rate_limit' || code === 'usage_limit') && Number.isInteger(wait) && (wait as number) >= 0
+    ? Math.round((now + (wait as number)) / 1000) : undefined
+  return { code, text: (message || `OpenCode couldn't finish the turn (${code}).`).slice(0, 500), ...(resetsAt ? { resetsAt } : {}) }
 }
 
 // Instructions a client gave a compaction (POST /api/compact), by session, for upkeep.ts's
-// `compaction` hook to add to that compaction's prompt once (OpenCode's session.compact takes none)
+// `compaction` hook to add to the prompt of each compaction of that session (OpenCode's
+// session.compact takes none) until the manual one queued for them ends or fails: `started` once
+// its session.compaction.started (`reason: manual`) came. Never taken by the first hook to run: an
+// automatic compaction ahead of it took them and the one asked got none, and one that never ran
+// the hook (nothing to compact, a held precomputed summary swapped in) left them for an unrelated
+// compaction hours later (the batch's first review, 2026-12-05)
+export interface CompactAsk { text: string; started: boolean }
 const COMPACT_ASKS = '__workbenchCompactAsks'
-export function compactAsks(): Map<string, string> {
+export function compactAsks(): Map<string, CompactAsk> {
   const g = globalThis as Record<string, unknown>
-  return (g[COMPACT_ASKS] ??= new Map<string, string>()) as Map<string, string>
+  return (g[COMPACT_ASKS] ??= new Map<string, CompactAsk>()) as Map<string, CompactAsk>
 }
 
 // Whether the chat lane here hosts ``sid`` as one of its conversations (ChatLane.hosts); false with no lane

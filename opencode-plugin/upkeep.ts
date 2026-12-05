@@ -285,10 +285,12 @@ export interface Sess {
   tasksText: string
   chain: Promise<void>         // its refreshes, in order
   reported?: string            // the usage and mode last reported for it (report), once a change
+  measured?: boolean           // a step's prompt read since it began or last compacted: `tokens` is its context
 }
 
 export const EVENTS = ['session.agent.selected', 'session.execution.started', 'session.execution.succeeded',
-  'session.execution.failed', 'session.execution.interrupted', 'session.step.ended', 'session.compaction.ended']
+  'session.execution.failed', 'session.execution.interrupted', 'session.step.ended', 'session.compaction.started',
+  'session.compaction.ended', 'session.compaction.failed']
 
 export class Upkeep {
   readonly sessions = new Map<string, Sess>()
@@ -441,12 +443,10 @@ export class Upkeep {
   // in our own boundary compaction, which follows the last task closing as often as not (the
   // mod's compactAtBoundary always passes KEEP_ON_COMPACT; #1315 review)
   compaction(input: { sessionID: string; system: { type: 'text'; text: string }[] }): void {
-    // what a client asked this compaction's summary to keep (POST /api/compact, 2026-12-05), once
+    // what a client asked the summary to keep (POST /api/compact, 2026-12-05): every compaction
+    // of the session until the one asked ends (event: compactAsks)
     const asked = compactAsks().get(input.sessionID)
-    if (asked) {
-      compactAsks().delete(input.sessionID)
-      input.system.push({ type: 'text', text: asked })
-    }
+    if (asked) input.system.push({ type: 'text', text: asked.text })
     const s = this.sessions.get(input.sessionID)
     if (!s?.delegated) return
     if (!s.keepNext && !openTasks(this.k, this.io, this.home, input.sessionID).length) return
@@ -471,19 +471,23 @@ export class Upkeep {
 
   // A conversation's controls (2026-12-05): GET /api/usage and /api/mode answer from what this
   // reports for a conversation of the chat's here (chat.ts chatHosts): its context (the last
-  // step's prompt over the model's input window; OpenCode has no rate limits to say), its agent
-  // (the mode) and the primary agents it can switch to, through `wb chat thread --usage --mode
-  // --modes` as the session, once each change, after each turn and each agent switch.
+  // step's prompt over the model's input window, null from a compaction to the next step: the
+  // summary's size is unknown till then, and 0 read as an empty context (the batch's first review,
+  // 2026-12-05); OpenCode has no rate limits to say), its agent
+  // (the mode) and the primary agents it can switch to, and whether a turn runs (GET /api/activity's
+  // `working` for a conversation that isn't the listener's: the batch's first review, 2026-12-05),
+  // through `wb chat thread --usage --mode --modes --working` as the session, once each change, at
+  // each turn's start and end and each agent switch.
   async report(sessionID: string, s: Sess): Promise<void> {
     if (!chatHosts(sessionID)) return
     const window = await this.window(s.model)
-    const usage = { context: window > 0 ? { used: s.tokens, limit: window } : null, limits: null }
+    const usage = { context: window > 0 && s.measured ? { used: s.tokens, limit: window } : null, limits: null }
     const modes = await this.primaryAgents()
-    const key = JSON.stringify([usage, s.agent, modes])
+    const key = JSON.stringify([usage, s.agent, modes, s.busy])
     if (key === s.reported) return
     s.reported = key
     await this.io.run(['chat', 'thread', '--usage', JSON.stringify(usage), ...(s.agent ? ['--mode', s.agent] : []),
-      ...(modes.length ? ['--modes', modes.join(',')] : []), '--pid', String(process.pid)], { session: sessionID })
+      ...(modes.length ? ['--modes', modes.join(',')] : []), '--working', s.busy ? '1' : '0', '--pid', String(process.pid)], { session: sessionID })
   }
 
   // OpenCode's primary agents (`mode` primary or all, not hidden), read at most once a minute;
@@ -549,6 +553,11 @@ export class Upkeep {
   // One event from OpenCode's stream, for a session this server's hooks have named
   async event(ev: { type: string; data?: any }): Promise<void> {
     const sid = String(ev.data?.sessionID ?? '')
+    // a client's compaction instructions (compactAsks) last until the manual compaction queued
+    // after them ends or fails, whatever this server knows of the session
+    const ask = ev.type.startsWith('session.compaction.') && ev.data?.reason === 'manual' ? compactAsks().get(sid) : undefined
+    if (ask && ev.type === 'session.compaction.started') ask.started = true
+    else if (ask?.started) compactAsks().delete(sid)
     // a switch to the Workbench agent names a session too: its blocks are there before its first request
     if (ev.type === 'session.agent.selected' && ev.data?.agent === AGENT && sid && !this.sessions.has(sid)) await this.learn(sid)
     const s = this.sessions.get(sid)
@@ -558,9 +567,9 @@ export class Upkeep {
         if (this.setAgent(s, String(ev.data?.agent ?? '')) || !s.put) await this.refresh(sid)
         await this.report(sid, s).catch(() => {})
         return
-      case 'session.execution.started': s.busy = true; return
-      case 'session.step.ended': s.tokens = promptTokens(ev.data?.tokens); s.floor ??= s.tokens; return
-      case 'session.compaction.ended': s.tokens = 0; s.floor = undefined; s.keepNext = false; return
+      case 'session.execution.started': s.busy = true; return this.report(sid, s).catch(() => {})
+      case 'session.step.ended': s.tokens = promptTokens(ev.data?.tokens); s.floor ??= s.tokens; s.measured = true; return
+      case 'session.compaction.ended': s.tokens = 0; s.floor = undefined; s.keepNext = false; s.measured = false; return
       case 'session.execution.succeeded':
       case 'session.execution.failed':
       case 'session.execution.interrupted':

@@ -2075,6 +2075,7 @@ const mem = {
   mode: '', // the permission mode the main loop's classic hooks last named ('' none seen yet)
   hostSaid: '', // the roster report of usage and mode last made (`<thread>|<usage>|<mode>`): once a change (reportHost)
   hostOff: false, // wb has no `chat thread --usage`: not asked again this load
+  workingOff: false, // wb has no `chat thread --working`: usage and mode still reported, not that
   controlSeen: new Set<string>(), // chat/control.json requests this load acted on: each once
   compactDue: null as { instructions: string } | null, // a compaction asked for mid-turn: run once the turn is over
   compacting: false, // that compaction under way
@@ -3997,24 +3998,37 @@ function noteMode($: any, e: { permission_mode?: unknown; agent_id?: unknown }) 
   mem.mode = m
   void reportHost($)
 }
+// A conversation that doesn't listen reports its usage, mode and whether a turn runs (`--working
+// 1|0`: GET /api/activity read a second terminal's turn idle throughout, the batch's first review,
+// 2026-12-05) with `wb chat thread`, once a change: a turn's start and end, never every poll
 async function reportHost($: any) {
-  if (mem.hostOff || mem.listening || !mem.thread || !mem.claudePid || (!mem.usage && !mem.mode)) return
+  if (mem.hostOff || mem.listening || !mem.thread || !mem.claudePid) return
   const usage = mem.usage ? JSON.stringify(mem.usage) : ''
-  const key = `${mem.thread}|${usage}|${mem.mode}`
+  const working = mem.workingOff ? '' : mem.busy ? '1' : '0'
+  if (!usage && !mem.mode && !working) return
+  const key = `${mem.thread}|${usage}|${mem.mode}|${working}`
   if (key === mem.hostSaid) return
   mem.hostSaid = key
   const r = await runWb($, ['chat', 'thread', ...(usage ? ['--usage', usage] : []), ...(mem.mode ? ['--mode', mem.mode] : []),
+    ...(working ? ['--working', working] : []),
     '--thread', mem.thread, '--session', mem.threadKey.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
-  if (!r.ok && RAN_UNKNOWN.test(r.out)) mem.hostOff = true
+  if (!r.ok && RAN_UNKNOWN.test(r.out)) {
+    // a wb before --working refuses the call whole: the rest again without it, at the next poll
+    if (working && r.out.includes('--working')) { mem.workingOff = true; mem.hostSaid = '' }
+    else mem.hostOff = true
+  }
 }
 // chat/control.json (`{requests: [{id, kind, ts, thread, session, pid, by, instructions?}]}`), read
 // as interrupt.json is (its target alone acts: the thread, else the listener key; `pid` this Claude
-// Code's; each id once; none older than CONTROL_STALE_S). A compaction while idle: `nothing` with no
+// Code's; each id once; none older than CONTROL_STALE_S, under wb's 5 s wait). A compaction while idle: `nothing` with no
 // context yet, else `now` and `$.session.compact`; mid-turn `next_turn`, run once the turn is over
 // (compactDue, the poll's), as the engine compacts only between turns. wb waits 5 s on `wb chat
 // control <id> <verdict>`.
 type ControlRequest = { id: string; kind: string; ts: number; thread: string | null; session: string | null; pid: number | null; instructions?: string }
-const CONTROL_STALE_S = 30
+// under chat.CONTROL_WAIT (5 s), with room to answer: at 30 a request wb had already withdrawn as
+// 409 no_answer was still carried out, a compaction the client was told never came (the batch's
+// first review, 2026-12-05); the OpenCode plugin's is 3 s too
+const CONTROL_STALE_S = 3
 async function readControl($: any) {
   const got = await readJson<{ requests: Partial<ControlRequest>[] }>($, `${mem.root}/chat/control.json`)
   const reqs = Array.isArray(got.requests) ? got.requests : []
@@ -5036,6 +5050,7 @@ export const register: Register = (on, options) => {
       mem.stepAt = 0 // no step of this turn yet: its start once the clock answers
       mem.submitted = false
       chatTurnStart($)
+      void reportHost($) // another terminal's turn: working, said at once (not listening: no claim says it)
       void poll($) // the chat page shows "working" now
       const at = await $.clock.now()
       if (mem.turnId === e.turnId) {
@@ -5121,6 +5136,12 @@ export const register: Register = (on, options) => {
       // (not busy from here): only these are this turn's to post, drop or settle (the sixth review)
       const owedIds = [...mem.chatOwed.keys()]
       mem.busy = false
+      // idle since now, read at once: the answer's post below takes up to 15 s, and a poll it wakes
+      // wrote the last turn's end as the claim's since (the batch's first review, 2026-12-05).
+      // Until the clock answers, no since at all, as a turn's start does
+      mem.turnEndedAt = Infinity
+      void $.clock.now().then((at: number) => { if (!mem.busy && mem.turnEndedAt === Infinity) mem.turnEndedAt = at }, () => {})
+      void reportHost($) // idle, at once: the poll below waits on the answer's post
       mem.skillTurn = false
       if (mem.chatQueued.size) void readQueued($)
       // the turn's answer to an owed web message goes first, then the turn-end record: raced, an
@@ -5139,7 +5160,7 @@ export const register: Register = (on, options) => {
       void chatTurnEnd($, owed, e)
       await owed
       mem.sawTurn = true
-      mem.turnEndedAt = await $.clock.now()
+      if (mem.turnEndedAt === Infinity) mem.turnEndedAt = await $.clock.now() // the clock never answered above
       void poll($) // held wakes and chat messages go now, not at the next tick
     }
     return next(e)

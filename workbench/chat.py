@@ -4996,7 +4996,7 @@ def listening_driver(lst: dict) -> dict:
 #   behind a running turn, `session.switchAgent`) and answers with `wb chat control <id> <verdict>`;
 #   the asker waits up to CONTROL_WAIT. No answer is 409 `no_answer`, the request withdrawn: a host
 #   from before them, or none. A conversation wb runs headless has no host to ask: 409 `not_here`.
-HOSTS_FILE = "hosts.json"      # {threads: {<tid>: {usage?, mode?, modes?, ts}}, sessions: {<key>: …}}
+HOSTS_FILE = "hosts.json"      # {threads: {<tid>: {usage?, mode?, modes?, busy?, since?, ts}}, sessions: {<key>: …}}
 CONTROL_FILE = "control.json"  # {requests: [{id, kind, ts, thread, session, pid, by, instructions?, mode?}]}
 CONTROLS = "controls.jsonl"    # the hosts' answers: {id, verdict, ts, why?}
 CONTROL_FOR = 30               # seconds a request is live for a host to take
@@ -5043,10 +5043,11 @@ def usage_of(u) -> dict | None:
 
 
 def host_report(tid: str | None, key: str | None, **fields) -> dict:
-    """A host's report of its conversation (`wb chat thread --usage J --mode M --modes L`):
-    ``fields`` (`usage`, `mode`, `modes`; None: not said) merged into HOSTS_FILE's row for thread
-    ``tid``, else listener key ``key``, under hosts.lock, written only on a change (every write wakes
-    the streams). The row after it. ValueError for a field of another shape."""
+    """A host's report of its conversation (`wb chat thread --usage J --mode M --modes L --working
+    0|1`): ``fields`` (`usage`, `mode`, `modes`, `busy`; None: not said) merged into HOSTS_FILE's
+    row for thread ``tid``, else listener key ``key``, under hosts.lock, written only on a change
+    (every write wakes the streams); `since`, when `busy` last changed. The row after it. ValueError
+    for a field of another shape."""
     if not (tid or key):
         raise ValueError("a thread or a session")
     row: dict = {}
@@ -5063,10 +5064,16 @@ def host_report(tid: str | None, key: str | None, **fields) -> dict:
         if not (isinstance(modes, list) and all(isinstance(m, str) and 0 < len(m) <= MODE_MAX for m in modes)):
             raise ValueError("modes is a list of names")
         row["modes"] = list(dict.fromkeys(modes))[:50]
+    if fields.get("busy") is not None:
+        if not isinstance(fields["busy"], bool):
+            raise ValueError("busy is true or false")
+        row["busy"] = fields["busy"]
     bucket, k = ("threads", tid) if tid else ("sessions", key)
     with store.locked(chat_dir() / "hosts.lock"):
         doc = hosts_doc()
         was = doc[bucket].get(k) or {}
+        if "busy" in row and (bool(was.get("busy")) != row["busy"] or _num(was.get("since")) is None):
+            row["since"] = round(store.now(), 3)  # GET /api/activity's `since`, as the listener claim's
         new = {**{f: v for f, v in was.items() if f != "ts"}, **row}
         if new != {f: v for f, v in was.items() if f != "ts"}:
             doc[bucket][k] = {**new, "ts": store.now()}
@@ -5127,7 +5134,8 @@ def activity_view(target: dict, lst: dict | None = None) -> dict:
     """GET /api/activity's answer for ``target``: `{thread, state: idle|working|waiting, line,
     tool, what, since}`, in the page's state line's words (driver_state; `line` "" while idle). The
     listening conversation's from its claim (`busy`, `waiting`, `since`); another's from its dialog's
-    open notice (waiting) or a turn wb runs in it (working)."""
+    open notice (waiting), a turn wb runs in it, or its live host's report (HOSTS_FILE `busy`,
+    `since`: working)."""
     lst = listener() if lst is None else lst
     tid = target.get("thread")
     out = {"thread": tid, "state": "idle", "line": "", "tool": None, "what": None, "since": None}
@@ -5152,9 +5160,17 @@ def activity_view(target: dict, lst: dict | None = None) -> dict:
         what = story.text(f"wait.{notice['kind']}", driver, tool=tool)
         return {**out, "state": "waiting", "line": story.text("state.waiting", driver, what=what),
                 "tool": notice.get("tool") or None, "what": notice.get("what") or None, "since": _num(notice.get("ts"))}
+    where = _tilde(_where(t)) or "its directory"
     if (began := headless.turn_began(tid)) is not None or headless.running(tid):
-        where = _tilde(_where(t)) or "its directory"
         return {**out, "state": "working", "line": story.text("state.working", driver, where=where), "since": began}
+    # a terminal that hosts it and isn't the listener (#1702's second session; the batch's first
+    # review, 2026-12-05: it read idle for its whole turn): its host's report, while that host lives
+    rep = hosts_doc()["threads"].get(tid) or {}
+    if "busy" in rep and live_host(t):
+        if rep["busy"]:
+            return {**out, "state": "working", "line": story.text("state.working", driver, where=where),
+                    "since": _num(rep.get("since"))}
+        return {**out, "since": _num(rep.get("since"))}
     ends = [float(r["end"]) for r in headless.turns(tid) if _num(r.get("end")) is not None]
     return {**out, "since": max(ends) if ends else None}
 
@@ -6621,11 +6637,13 @@ def may_name(tid, name: str | None, rec: dict | None) -> bool:
 def a2a_task(rid, caller: str, history: int | None = None) -> dict | None:
     """Request ``rid`` as an A2A 1.0 Task for ``caller`` ("user", a delegate too, or an agent's
     name), or None when it is no request in the caller's view: its state (SUBMITTED unread, WORKING,
-    COMPLETED once the turn that took it ended, FAILED expired unread, CANCELED withdrawn; a reply
+    COMPLETED once the turn that took it ended, FAILED expired unread or its turn failed (an error
+    row, WORKING "retrying" while its host runs it again), CANCELED withdrawn; a reply
     that has stood A2A_ALONE with nobody listening stays WORKING, its word "replied"), the newest
     reply (or what it waits on) as the status's message, the request and its replies as the
     history (the newest ``history`` of them), the replies as the `reply` artifact once complete,
-    and metadata.workbench `{status (the MCP server's word), listening, thread, routed, resume}`."""
+    and metadata.workbench `{status (the MCP server's word), listening, thread, routed, resume,
+    error? (the error row's code, retry, resets_at)}`."""
     if not (isinstance(rid, str) and 0 < len(rid) <= 64):
         return None
     got = wait_state(rid, caller)
@@ -6652,11 +6670,19 @@ def a2a_task(rid, caller: str, history: int | None = None) -> dict | None:
     lst = listener()
     ctx = req.get("thread") if isinstance(req.get("thread"), str) and req.get("thread") else A2A_CONTEXT
     note = None
+    err = mine[-1] if mine and mine[-1].get("kind") == "error" else None  # its newest reply: a failed turn's
     if req.get("withdrawn"):
         state, word, note = "TASK_STATE_CANCELED", "withdrawn", "Withdrawn before any conversation took it."
     elif got.get("expired") or req.get("expired"):
         state, word = "TASK_STATE_FAILED", "expired"
         note = "It waited unread past 6 hours and was never passed on: send it again if it still matters."
+    elif err and not retried(err):
+        # its turn failed on the host (an error row, `retry: manual`): it read COMPLETED, the error
+        # as its reply, once the turn's end was recorded, else WORKING until that session's next
+        # turn, hours behind a usage limit (the batch's first review, 2026-12-05)
+        state, word = "TASK_STATE_FAILED", "failed"
+    elif err:  # the host runs it again by itself: its real answer is still to come
+        state, word = "TASK_STATE_WORKING", "retrying"
     elif done:
         state, word = "TASK_STATE_COMPLETED", "done"
     elif mine and lst is None and store.now() - float(mine[-1].get("ts") or 0) >= A2A_ALONE:
@@ -6680,9 +6706,12 @@ def a2a_task(rid, caller: str, history: int | None = None) -> dict | None:
         hist = hist[-history:] if history > 0 else []
     return {"id": rid, "contextId": ctx, "status": status, **({"history": hist} if hist else {}),
             **({"artifacts": [{"artifactId": f"{rid}-reply", "name": "reply",
-                               "parts": [{"text": "\n\n".join(str(r.get("text") or "") for r in mine)}]}]}
+                               "parts": [{"text": "\n\n".join(str(r.get("text") or "") for r in mine
+                                                                if r.get("kind") != "error")}]}]}  # a retried failure's no reply
                if state == "TASK_STATE_COMPLETED" and mine else {}),
-            "metadata": {"workbench": {"status": word, "listening": lst is not None, **route_view(req)}}}
+            "metadata": {"workbench": {"status": word, "listening": lst is not None, **route_view(req),
+                                       **({"error": {k: err.get(k) for k in ("code", "retry", "resets_at")}}
+                                          if err else {})}}}
 
 
 def a2a_inbound(msg) -> tuple[str, str, str | None, dict]:
@@ -7546,6 +7575,11 @@ class Handler(BaseHTTPRequestHandler):
                         event = (event or "") + f"event: changed\ndata: {json.dumps({'topics': moved})}\n\n"
                     # driver, usage, activity (2026-12-05): each on connect, then when it changed
                     for kind, now_v in self._stream_controls().items():
+                        if now_v is None and ctl.get(kind) is not None:
+                            # the conversation it reported is no longer reached (its terminal quit
+                            # mid-turn, workbench mode left): said once, or a client kept "working"
+                            # and its old usage for good (the batch's first review, 2026-12-05)
+                            now_v = self._control_gone(kind, ctl[kind])
                         if now_v is not None and (first or now_v != ctl.get(kind)):
                             event = (event or "") + f"event: {kind}\ndata: {json.dumps(now_v)}\n\n"
                         if now_v is not None:
@@ -7903,6 +7937,16 @@ class Handler(BaseHTTPRequestHandler):
         lst = listener()
         return {"driver": self._stream_driver(target), "usage": usage_view(target, lst),
                 "activity": activity_view(target, lst)}
+
+    @staticmethod
+    def _control_gone(kind: str, last: dict) -> dict:
+        """The stream's closing ``kind`` event once the conversation of ``last`` (the one it sent)
+        is no longer reached: that thread, nothing running on it, no usage, idle."""
+        tid = last.get("thread")
+        return {"driver": {"thread": tid, "driver": {"tool": None, "model": None, "effort": None}},
+                "usage": {"thread": tid, "context": None, "limits": None},
+                "activity": {"thread": tid, "state": "idle", "line": "", "tool": None, "what": None,
+                             "since": None}}[kind]
 
     def _control_target(self, q: dict, what: str) -> dict | None:
         """interrupt_target for a GET's `?repo=` or `?thread=` or neither; None when refused (answered)."""
