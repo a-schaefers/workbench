@@ -33,7 +33,10 @@ tags:
   - name: agent
     description: what an agent token may call (each with an agent's view of its own conversation)
   - name: user
-    description: the user's token only; an agent token gets 403 agent_forbidden
+    description: >-
+      the user's token only; an agent token gets 403 agent_forbidden (the allow-list is checked
+      before any route, so an older Workbench answers an agent's token 403 agent_forbidden for a
+      route it lacks, and any other token 404 not_found)
 paths:
   /api/v1/health:
     get:
@@ -77,7 +80,7 @@ paths:
         with what changed (`messages` as `{put, drop}`, every other field whole), `event: changed`
         with `{topics}`, the web app's views whose data changed (`settings`, `studio`, `stats`,
         `connect`; never to an agent's token), `event: driver` with `{thread, driver: {tool, model,
-        effort}}` when the model or effort of the conversation the caller reaches with nothing named
+        effort}}` (thread the conversation it resolved to) when the model or effort of the conversation the caller reaches with nothing named
         changes (never on the first event; to agents too), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
         way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource.
       responses:
@@ -889,9 +892,11 @@ paths:
       responses:
         "200":
           description: >-
-            stopped (its messages answered as interrupted), nothing stopped (nothing running, done as
-            the Stop came, or its host couldn't stop it), or no answer from its host within 5 seconds
-            (answered false: a busy host may still stop it and reply later)
+            stopped true (answered true): the turn was stopped and the messages it owed got the
+            Interrupted reply. stopped false, answered true: nothing was stopped (nothing ran, it
+            finished as the Stop came, or its host refused). answered false: no host confirmed within
+            5 seconds; one may still stop it, and reply, up to 120 seconds after the request
+            (INTERRUPT_ANSWER_FOR)
           content:
             application/json:
               schema:
@@ -904,6 +909,7 @@ paths:
                     type: boolean
                   thread:
                     type: [string, "null"]
+                    description: the conversation the request resolved to; null for a listening session with none on the roster yet
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -946,6 +952,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
+                    description: the conversation the request resolved to; null for a listening session with none on the roster yet
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   models:
@@ -1018,6 +1025,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
+                    description: the conversation the request resolved to; null for a listening session with none on the roster yet
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   applies:
@@ -1664,6 +1672,25 @@ components:
           type: integer
         busy:
           type: boolean
+        waiting:
+          type: object
+          description: >-
+            while its host has a dialog up in its terminal (the oldest one up 2 seconds or more):
+            what it waits on. Gone once answered. To an agent's token too
+          required: [kind, tool, since]
+          properties:
+            kind:
+              type: string
+              enum: [permission, question, plan, elicitation, consent]
+            tool:
+              type: string
+              description: the tool or form it is for
+            since:
+              type: number
+              description: when it came up, epoch seconds
+            what:
+              type: string
+              description: what a permission would run, or a form's title (up to 1,500 characters)
         driver:
           $ref: "#/components/schemas/Driver"
     Upload:
@@ -1954,7 +1981,7 @@ components:
           description: the listener's claim is its own (an unaddressed message goes to it); never on a gone one
         muted:
           type: boolean
-          description: muted on the page (POST /thread): no push for its news
+          description: "muted on the page (POST /thread): no push for its news"
         headless:
           type: boolean
           description: a headless conversation wb runs for a token that may dispatch (workbench 2.6.3, #1710)

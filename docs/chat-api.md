@@ -125,6 +125,11 @@ runs the new scripts.
       `/api/withdraw`, `start a conversation` for `GET
       /api/thread/new`). An endpoint added later is the user's alone unless this list
       names it.
+    - Because the allow-list is checked before any route, a Workbench older than a route answers
+      an agent's token `403 agent_forbidden` (`agent tokens can't use <path>`) for it, where it
+      answers any other token `404 not_found`. A client reads either as "this Workbench is older
+      than the route" (`wb update`), never as a bad token: `POST /api/interrupt` (and `GET`,
+      `POST /api/driver`) came in 2026-12, so an older server refuses them so.
     - It never answers for the user: a prompt, a form, a consent or a Settings change is
       `403 {"error": "agent tokens can't answer for the user: …", "code": "agent_forbidden"}`,
       checked apart from the allow-list. Today that is `POST /api/settings`, `POST /api/thread/new`
@@ -332,7 +337,9 @@ An agent's token reads only its own conversation:
   attach only its own uploads.
 - **403:** every path outside the allow-list (*Base URL and auth*): `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/task`, the admin endpoints (`/api/settings`, `/api/stats`,
   `/api/top`), and the user's `POST`s (`/api/transcribe/<id>` among them).
-- **`/api/health`** and the `listener` are as for the user.
+- **`/api/health`** and the `listener` (in `/api/state`, `/api/wait`, `/api/send` and
+  `/api/stream`) are as for the user, its `waiting` included (*GET
+  /api/state*): an agent sees that the driver waits on a dialog in its terminal, and for what.
 
 The user's own token reads everything, as below.
 
@@ -492,8 +499,15 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
 - `messages`: the thread's last 200 rows (*Rows*), each of the user's and agents' with
   `received` (the driver's receipt, or null) and `expired: true` once unread past `expire`. A notice
   (a dialog waiting in the terminal) is left out once it settles.
-- `listener`: the listening session `{session, cwd, pid, start, machine?, parent?, busy, driver}`,
-  or null (`driver`: *The driver*). Claude Code's claim: `pid` its `wb events` process, `parent`
+- `listener`: the listening session `{session, cwd, pid, start, machine?, parent?, busy, waiting?,
+  driver}`, or null (`driver`: *The driver*). `waiting`, while its host has a dialog up in its
+  terminal (the oldest one up 2 seconds or more; one answered sooner never shows): `{kind:
+  "permission"|"question"|"plan"|"elicitation"|"consent", tool, since, what?}`, `tool` the tool or
+  form it is for, `since` when it came up (epoch seconds), `what` what a permission would run or a
+  form's title (up to 1,500 characters). Gone once the dialog is answered. It is the fact the
+  `driver` state line below is made from. The same `listener` comes in `/api/wait`, `/api/send` and
+  `/api/stream` (`/api/health` has none), to an agent's token too: an agent can see that the driver
+  waits on the user in its terminal, though never the user's answer. Claude Code's claim: `pid` its `wb events` process, `parent`
   its Claude Code. OpenCode's: `{session: "<OpenCode session id>", tool: "opencode", cwd, pid,
   start, machine, busy, driver}`, `pid` and `start` the OpenCode server's whose plugin delivers
   the messages into that session, no `parent`; it listens while that server runs and no
@@ -725,15 +739,17 @@ headless one; always inside its repositories (`403 out_of_scope`; a
 token scoped to several names one with `repo`, else `400`).
 
 The answer is `200 {stopped, answered, thread}`:
-- `stopped: true`: a turn was running and is stopped. The messages it owed get one reply,
+- `thread`: the conversation the request resolved to (by `repo`, `thread` or neither), `null` for a
+  listening session with none on the roster yet.
+- `stopped: true` (and `answered: true`): a turn was running and is stopped. The messages it owed get one reply,
   "Interrupted: the turn was stopped before it answered." (`auto`, `re` naming them), so none stays
   owed and a wait on one ends with that reply. A message that arrived behind the turn waits for the
   next one.
 - `stopped: false, answered: true`: nothing was stopped: nothing was running, the turn finished
   as the Stop came, or its host couldn't stop it.
-- `answered: false`: the conversation's host didn't answer within 5 seconds. One busy may still
-  stop the turn and post the Interrupted reply later (up to 2 minutes); one from before this route
-  never will.
+- `answered: false` (and `stopped: false`): no host confirmed within 5 seconds. One busy may
+  still stop the turn and post the Interrupted reply later, up to 120 seconds after the request
+  (`INTERRUPT_ANSWER_FOR`); past that, or from a host older than this route, nothing will.
 
 The conversation's host stops its own turn: the Claude Code mod through its host's turn abort,
 the OpenCode plugin through `session.interrupt`. Nothing is typed into a terminal, so no prompt
@@ -759,7 +775,9 @@ no_thread`. The answer is `200`:
  "free_text": true}
 ```
 
-- `thread`: the conversation's id, `null` for a listening session with none on the roster yet.
+- `thread`: the conversation the request resolved to (by `repo`, `thread` or neither, as above),
+  `null` for a listening session with none on the roster yet (its setting is then kept by that
+  session).
 - `driver`: what its next turn runs on. `model` and `effort` are the setting where one is set,
   else what its host last reported running, else `null` (a model set but not run yet has no
   effort of the model before it: its own default, `null`, unless one is set; once the host reports
@@ -777,7 +795,8 @@ Sets a conversation's model or effort from its next turn. JSON body: `{repo}`, `
 neither (as `GET /api/driver`), with `model`, `effort` or both (a client may send one per request,
 as the Emacs commander does). Accepted while a turn runs: the running turn keeps its model, the
 next runs on the setting. The answer is `200 {thread, driver: {tool, model, effort}, applies:
-"next_turn"}`, and the conversation gets a row saying so: `Model: <m> · effort: <e>, from the next
+"next_turn"}` (`thread` the conversation the request resolved to, as `GET /api/driver`'s; `driver`
+what its next turn runs on now), and the conversation gets a row saying so: `Model: <m> · effort: <e>, from the next
 turn (by <the token's name, or "you">)` (`auto` and `note: "driver"`: a note, never an answer to
 anyone's message, never a reply a wait gets, pushed to no phone).
 
@@ -1168,7 +1187,8 @@ A **message** (`messages`, `replies`, `message`):
   token made), after that moment's patch. Read that view's endpoint again (`/api/settings`,
   `/api/settings?group=studio`, `/api/stats`, `/api/connect`). Never on the first event, which a
   client follows by reading what it shows, and never to an agent's token. A client may ignore it.
-- `event: driver`, `data: {"thread": <id or null>, "driver": {"tool", "model", "effort"}}`: the
+- `event: driver`, `data: {"thread": <id or null>, "driver": {"tool", "model", "effort"}}`
+  (`thread` the conversation it resolved to, as `GET /api/driver`'s with nothing named): the
   model and effort of the conversation this caller reaches with nothing named (its token's one
   repository's, else the listening one's) changed: a setting (`POST /api/driver`), or what its host
   reports running. Never on the first event (`GET /api/driver` and the state's `listener` say it),
