@@ -2541,30 +2541,19 @@ async function run(engine: string, device?: string) {
     // picking tab may still be storing its bytes, and after a reload this tab's own files read as
     // another's (`picked` was memory), so one whose bytes were gone waited for a connection
     // before it said so. This tab's picks outlive its reload now (sessionStorage): one check, refused
-    const lost = (r: any) => r.request().method() === 'PUT' ? r.abort() : r.continue()
     let checks = 0, id = ''
     const logs: string[] = [], note = (m: any) => logs.push(m.type() + ': ' + m.text())
     const count = (r: any) => { if (id && r.method() === 'GET' && r.url().includes('/api/upload/' + encodeURIComponent(id))) checks++ }
-    await page.route('**/api/upload/**', lost)  // never uploaded, through the reload too
     try {
       while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
-      await page.setInputFiles('#pick', { name: 'bytes-lost.txt', mimeType: 'text/plain', buffer: Buffer.from('lost') })
-      // in the tray, never uploaded (the route): 'up' or 'retry', as WebKit's aborted XHR may never
-      // report an error before its stall timer
-      await until(async () => (await page.locator('#tray .att:not(.done):not(.refused)', { hasText: 'bytes-lost.txt' }).count()) === 1)
-      id = await page.evaluate(async () => {  // its bytes since gone from this device
-        const d = JSON.parse(localStorage.getItem('wb-chat-files') || '[]').find((x: { name: string }) => x.name === 'bytes-lost.txt')
-        // the app's own put first (WebKit commits it later than Chromium: deleted before it, the
-        // bytes came back and the upload stalled on the route), then the delete, then none there
-        const op = (mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest) => new Promise<any>((ok, bad) => {
-          const o = indexedDB.open('wb-chat')
-          o.onerror = () => bad(o.error)
-          o.onsuccess = () => { const tx = o.result.transaction('files', mode), r = f(tx.objectStore('files')); tx.oncomplete = () => { o.result.close(); ok(r.result) }; tx.onerror = () => bad(tx.error) }
-        })
-        for (let i = 0; i < 100 && await op('readonly', s => s.get(d.id)) === undefined; i++) await new Promise(r => setTimeout(r, 100))
-        await op('readwrite', s => s.delete(d.id))
-        if (await op('readonly', s => s.get(d.id)) !== undefined) throw new Error('its bytes still stored')
-        return d.id as string
+      // the state itself, set up by hand: this tab's pick, in the list, never uploaded, its bytes
+      // nowhere. An upload stopped by a route instead went through in WebKit (its XHR PUT isn't
+      // intercepted), so the file was done before the reload
+      id = await page.evaluate(() => {
+        const id = crypto.randomUUID(), p = JSON.parse(sessionStorage.getItem('wb-chat-picked') || '{}')
+        localStorage.setItem('wb-chat-files', JSON.stringify([{ id, name: 'bytes-lost.txt', size: 4, type: 'text/plain', mod: 1, state: 'up', at: Date.now() }]))
+        sessionStorage.setItem('wb-chat-picked', JSON.stringify({ tab: p.tab, ids: [...(p.ids || []), id] }))
+        return id
       })
       const back = page.url()
       await page.goto('about:blank')  // the old page gone first: every check counted is the new one's
@@ -2581,7 +2570,6 @@ async function run(engine: string, device?: string) {
       if (checks !== 1) throw new Error(`refused after ${checks} checks, not 1`)
     } finally {
       page.off('request', count); page.off('console', note)
-      await page.unroute('**/api/upload/**', lost).catch(() => {})
       while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
     }
   })
