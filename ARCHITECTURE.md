@@ -9438,7 +9438,28 @@ is kept only while that conversation can take a message (listed and live, `trayT
 server's state, each time that set changes, every other conversation's list joins All's
 (`rehome`): `picked` is one tab's memory, so after a reload, or from a tab since closed, the files
 picked in Alpha's view sat under Alpha's key once the list went, read by no view, and Alpha's
-message went without them (the second #1793 review). A file removed (✕, `unpick`) or sent (`clearTray`) is marked in `wb-chat-files-gone` (`GONE`, `{id, at}`, kept a day, at most 500; `markGone`; an unsent message taken back with Edit unmarks its files). Before each change (`setChip`, `addFiles`, `unpick`, `clearTray`) and on each storage event of its list or `GONE`, a tab merges (`syncDraft`). The stored list is the truth for other tabs' files. The tab keeps its own picks (`picked`) that the read lacks, because that read can be older than the tab's own write, and writes them back. A file marked gone leaves every tab, and a chip already `done` is never set back. Without the merge, an upload finishing in one tab saved its older list over a file just picked in another, which left the tray (the #1793 check's flake, 2026-12-04). Without the marks, a tab with an older list wrote back a file another tab had removed or sent, which then went out with the next message (the review of the fix, 2026-12-05). A file another tab picked under `ELSEWHERE_MS` (30 s) ago (`at`, the pick's time, never sent), whose bytes aren't stored here yet, is tried again. It was refused at once while the picking tab still wrote them. Any other file without bytes is refused at once; counting tries instead made a reloaded tab's own file wait for a connection three times. Bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
+message went without them (the second #1793 review). A file removed (✕, `unpick`) or sent (`clearTray`) is marked in `wb-chat-files-gone` (`GONE`, `{id, at}`, kept a day, at most 500; `markGone`; an unsent message taken back with Edit unmarks its files).
+
+`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab alone and survives its reload. An id leaves `picked` when its file leaves the tray (unpick, clearTray, `GONE`).
+
+A tab merges its tray with the stored list (`syncDraft`) at these points:
+- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo`;
+- on each storage event of its list or `GONE`;
+- on a `pageshow` back from the bfcache.
+
+The stored list is the truth for other tabs' files. A tab keeps its own picks the read lacks, because the read can be older than its own write, and writes them back. A file marked gone leaves every tab. A chip this tab finished (`done`, or `refused` here) is never set back. A file this tab picked and still holds the bytes of keeps uploading, whatever refusal another tab without them stored.
+
+Why each rule exists:
+- Without the merge, an upload finishing in one tab saved its older list over a file just picked in another, and the file left the tray (the #1793 check's flake, 2026-12-04).
+- Without the marks, a tab with an older list wrote back a file another tab had removed or sent, and the file went with the next message (the review of the fix, 2026-12-05).
+- With `picked` in memory only, two problems followed (the second review). A reload made a tab's own files read as another's. And after an Edit in another tab, two tabs claimed one file, and a conversation switch left it in two trays.
+
+Bytes missing:
+- A file another tab picked under `ELSEWHERE_MS` (30 s) ago (`at`, the pick's time, never sent), whose bytes aren't stored here yet, is tried again. It was refused at once while the picking tab still wrote them.
+- This tab's own file without bytes, after a reload too, is refused at once, after one check.
+- So is any other file without bytes.
+
+Bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
 at a time (XHR; `STALL_MS` 30 s without progress retries the same id), after a `GET` asking whether the
 computer has it, given up after `POST_MS` (one that never answered held `pump` and `flush`, #1390); edit restores the files, the
 `about` (`setAbout`, #843) and the words before the box's (#958); thumbnails load near view

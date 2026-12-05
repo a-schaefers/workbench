@@ -2468,7 +2468,33 @@
         }
         catch { } };
     let draftKey = '', draft = [];
-    const picked = new Set(); // the ids this tab put in a tray (picked, or an unsent message's taken back)
+    // the ids this tab put in a tray (picked, or an unsent message's taken back), in sessionStorage:
+    // this tab's alone, and kept across its reload. In memory only, a reload emptied it, so this
+    // tab's own file whose bytes were gone read as another tab's, waited for (the second review of
+    // #1793's flake fix, 2026-12-05). An id leaves it when its file leaves the tray (unpick,
+    // clearTray, GONE): kept, a tab that sent a file still claimed it after another tab took the
+    // message back with Edit, and a conversation switch left it in two trays (the same review)
+    const PICKED = 'wb-chat-picked';
+    const picked = (() => {
+        let have = [];
+        try {
+            have = JSON.parse(sessionStorage.getItem(PICKED) || '[]');
+        }
+        catch { }
+        const set = new Set(Array.isArray(have) ? have.filter(x => typeof x === 'string') : []);
+        const keep = () => { try {
+            sessionStorage.setItem(PICKED, JSON.stringify([...set]));
+        }
+        catch { } };
+        return {
+            has: (id) => set.has(id),
+            add: (id) => { set.add(id); keep(); },
+            drop: (ids) => { let n = 0; for (const id of ids)
+                if (set.delete(id))
+                    n++; if (n)
+                keep(); },
+        };
+    })();
     const keepDraft = () => { if (draftKey)
         saveFiles(draftKey, draft); };
     // The ids a tab removed (✕) or sent, for every tab: GONE, {id, at}, a day's worth. Without them
@@ -2492,8 +2518,10 @@
             catch { }
     }
     // Before each change and on each storage event: the stored list, with this tab's own picks the
-    // read lacks (one older than this tab's write) unless another tab removed or sent them, and a
-    // done chip never undone. An upload that finished in one tab saved its older list over a file
+    // read lacks (one older than this tab's write) unless another tab removed or sent them. A chip
+    // this tab finished (done, or refused here: a storage too full to save the refusal had it
+    // uploaded again) is never set back; and a file this tab picked and still holds the bytes of
+    // keeps uploading whatever refusal another tab without them stored (the second review). An upload that finished in one tab saved its older list over a file
     // just picked in another, and that file left the tray (the #1793 browser check's flake, seen
     // three times, 2026-12-04). True when it kept one of this tab's the stored list lacks: it is
     // written back then.
@@ -2501,9 +2529,18 @@
         if (!draftKey)
             return false;
         const stored = loadFiles(draftKey), gone = goneIds();
+        picked.drop([...gone]);
         const next = stored.filter(x => !gone.has(x.id)).map(x => {
             const mine = draft.find(d => d.id === x.id);
-            return mine && mine.state === 'done' && x.state !== 'done' ? { ...x, state: 'done' } : x;
+            if (!mine || x.state === 'done')
+                return x;
+            if (mine.state === 'done')
+                return mine;
+            if (mine.state === 'refused')
+                return x.state === 'refused' ? x : mine;
+            if (x.state === 'refused' && picked.has(x.id) && bytes.has(x.id))
+                return mine; // up or retry here, the bytes in hand
+            return x;
         });
         const kept = draft.filter(d => picked.has(d.id) && !gone.has(d.id) && !next.some(x => x.id === d.id));
         draft = [...next, ...kept];
@@ -2548,7 +2585,7 @@
     function trayTo() {
         if (live)
             rehome();
-        const k = filesKey(), was = draftKey, mine = draft.filter(d => picked.has(d.id));
+        const gone = goneIds(), k = filesKey(), was = draftKey, mine = draft.filter(d => picked.has(d.id) && !gone.has(d.id));
         if (k === was)
             return;
         draftKey = k;
@@ -2738,6 +2775,7 @@
     }
     function unpick(id) {
         markGone([id]);
+        picked.drop([id]);
         syncDraft();
         draft = draft.filter(d => d.id !== id);
         keepDraft();
@@ -2954,14 +2992,12 @@
                 addFiles([...e.dataTransfer.files]);
         }
     });
-    addEventListener('storage', e => {
-        if (!draftKey || (e.key !== draftKey && e.key !== GONE && e.key !== null))
-            return;
-        if (syncDraft())
-            keepDraft(); // this tab's own pick the other's older list lacked goes back in
-        drawTray();
-        armSend();
-    });
+    const resync = () => { if (syncDraft())
+        keepDraft(); drawTray(); armSend(); }; // a write-back: this tab's own pick the other's older list lacked
+    addEventListener('storage', e => { if (draftKey && (e.key === draftKey || e.key === GONE || e.key === null))
+        resync(); });
+    addEventListener('pageshow', e => { if (draftKey && e.persisted)
+        resync(); }); // back from the bfcache: storage events missed
     // ---- dictation (#1203): a voice clip in, its words in the box ----
     // The mic shows only while the computer has a listener (the state's `dictate`). In a secure
     // context (https, or localhost) it records with MediaRecorder: a tap starts, a tap stops; over
@@ -3311,6 +3347,8 @@
     }
     const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
     function send(to) {
+        syncDraft();
+        drawTray(); // a tab that missed a storage event (back from the bfcache) never sends what another sent or removed
         const text = input.value.trim();
         const files = sendable().map(({ id, name, size, type }) => ({ id, name, size, type }));
         if ((!text && !files.length) || !keyed() || held)
@@ -3406,7 +3444,9 @@
         for (const d of draft)
             if (!ids.has(d.id) && d.state === 'refused')
                 db.del(d.id);
-        markGone([...ids, ...draft.filter(d => d.state === 'refused').map(d => d.id)]);
+        const out = [...ids, ...draft.filter(d => d.state === 'refused').map(d => d.id)];
+        markGone(out);
+        picked.drop(out);
         syncDraft();
         draft = draft.filter(d => !ids.has(d.id) && d.state !== 'refused');
         keepDraft();

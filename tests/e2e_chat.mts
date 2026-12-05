@@ -2485,41 +2485,50 @@ async function run(engine: string, device?: string) {
       if (!older) throw new Error('no shared list')
       await page.click('#tray .att .x')
       for (const p of [page, two]) await until(async () => (await p.locator('#tray .att').count()) === 0)
+      await page.evaluate(() => {  // the page's own handler runs first (added first): once this resolves, it has seen the write
+        (window as any).e2eLate = new Promise(ok => addEventListener('storage', e => { if (e.key === 'wb-chat-files' && e.newValue) ok(true) }))
+      })
       await two.evaluate((v: string) => localStorage.setItem('wb-chat-files', v), older)  // the late writer, its list from before
+      await page.evaluate(() => (window as any).e2eLate)
       await until(async () => (await page.evaluate(() => localStorage.getItem('wb-chat-files'))) === null)
         .catch(async () => { throw new Error('the older list stayed: ' + await page.locator('#tray .att').count() + ' chips') })
-      for (const p of [page, two]) if ((await p.locator('#tray .att').count()) !== 0) throw new Error('the removed file came back')
+      if ((await page.locator('#tray .att').count()) !== 0) throw new Error('the removed file came back')
     } finally {
       if (!two.isClosed()) await two.close()
     }
   })
-  await check("after a reload, a file whose bytes are gone says so at once, never 'waiting for the connection' (#1793)", async () => {
-    // the review of #1793's flake fix (2026-12-05): another tab's file was tried again ELSEWHERE_TRIES
-    // times, and after a reload every file reads as another tab's (`picked` is memory), so a tab's
-    // own file whose bytes were gone waited for a connection 3 times before it said so. Only a
-    // file picked under ELSEWHERE_MS ago is waited for now
+  await check("after a reload, a tab's own file whose bytes are gone says so at once, never 'waiting for the connection' (#1793)", async () => {
+    // the reviews of #1793's flake fix (2026-12-05): another tab's file is tried again while the
+    // picking tab may still be storing its bytes, and after a reload this tab's own files read as
+    // another's (`picked` was memory), so one whose bytes were gone waited for a connection
+    // before it said so. This tab's picks outlive its reload now (sessionStorage): one check, refused
     const lost = (r: any) => r.request().method() === 'PUT' ? r.abort() : r.continue()
-    await page.route('**/api/upload/**', lost)
+    let checks = 0, id = ''
+    const count = (r: any) => { if (id && r.method() === 'GET' && r.url().includes('/api/upload/' + encodeURIComponent(id))) checks++ }
+    await page.route('**/api/upload/**', lost)  // never uploaded, through the reload too
     try {
       await page.setInputFiles('#pick', { name: 'bytes-lost.txt', mimeType: 'text/plain', buffer: Buffer.from('lost') })
       await until(async () => (await page.locator('#tray .att.retry').count()) === 1)
-      await page.evaluate(async () => {  // picked a minute ago, its bytes since gone from this device
-        const k = 'wb-chat-files', list = JSON.parse(localStorage.getItem(k) || '[]')
-        for (const d of list) d.at = Date.now() - 60000
-        localStorage.setItem(k, JSON.stringify(list))
+      id = await page.evaluate(async () => {  // its bytes since gone from this device
+        const list = JSON.parse(localStorage.getItem('wb-chat-files') || '[]')
         await new Promise<void>((ok, bad) => {
           const o = indexedDB.open('wb-chat')
           o.onerror = () => bad(o.error)
           o.onsuccess = () => { const tx = o.result.transaction('files', 'readwrite'); for (const d of list) tx.objectStore('files').delete(d.id); tx.oncomplete = () => { o.result.close(); ok() }; tx.onerror = () => bad(tx.error) }
         })
+        return list[0].id as string
       })
-      await page.unroute('**/api/upload/**', lost)
-      await page.reload()
-      await until(async () => (await page.locator('#tray .att.refused').count()) === 1, 2500)
+      const back = page.url()
+      await page.goto('about:blank')  // the old page gone first: every check counted is the new one's
+      page.on('request', count)
+      await page.goto(back)  // a reload of this tab: its sessionStorage stays
+      await until(async () => (await page.locator('#tray .att.refused').count()) === 1)
         .catch(async () => { throw new Error('tray: ' + await page.locator('#tray .att').first().textContent()) })
       const said = await page.locator('#tray .att.refused').textContent() || ''
       if (!said.includes('no longer on this device')) throw new Error('refused as: ' + said)
+      if (checks !== 1) throw new Error(`refused after ${checks} checks, not 1`)
     } finally {
+      page.off('request', count)
       await page.unroute('**/api/upload/**', lost).catch(() => {})
       while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
     }
