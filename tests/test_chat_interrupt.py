@@ -6,7 +6,9 @@ headless conversation wb runs is ended by headless.kill. The debts a host droppe
 chat.INTERRUPTED, and a turn end, so none stays owed and an agent's wait ends. The Emacs commander's C-c C-c
 reads `{stopped}`, and an unknown conversation's 404 `no_thread`, never the bare `not_found` it
 takes for a Workbench with no interrupt."""
+import contextlib
 import http.client
+import io
 import json
 import os
 import subprocess
@@ -91,6 +93,35 @@ class Interrupt(Served):
         self.post({"thread": tid})
         self.assertEqual([(r["text"], r.get("re")) for r in self.said(tid)],
                          [("two tasks run", None), (chat.INTERRUPTED, [other])])  # hermes's still owed
+
+    def test_a_late_reply_to_an_interrupted_message_is_refused_and_it_is_owed_nowhere(self):
+        # the owner's report, 2026-12-05: an interrupted request resumed on the next message, and
+        # the orchestrator ran `wb chat reply --to <the stopped message>` after "Interrupted"
+        tid = self.live("s-app", self.app)
+        mid, other = self.taken(tid, "play some music"), self.taken(tid, "and the queue?")
+        self.host("stopped", [], to=[mid])
+        self.post({"thread": tid})
+        refusal = f"wb chat reply: {chat.REPLY_STOPPED.format(id=mid)}"
+        self.assertEqual(refusal, f"wb chat reply: message {mid} was stopped by an interrupt; it is cancelled, "
+                                  "not owed (answer only if it was asked again)")
+        rows = len(self.said(tid))
+        for extra in ((), ("--turn-answer",)):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ex:
+                run_wb("chat", "reply", "--to", mid, "--text", "Playing it now", "--thread", tid, *extra)
+            self.assertNotEqual(ex.exception.code, 0)
+            self.assertEqual(err.getvalue().strip(), refusal)
+        self.assertEqual(len(self.said(tid)), rows)                              # nothing written
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):                                    # the other id still goes
+            run_wb("chat", "reply", "--to", mid, "--to", other, "--text", "The queue is empty", "--thread", tid)
+        self.assertEqual(err.getvalue().strip(), refusal)
+        self.assertEqual([(r["text"], r["re"]) for r in self.said(tid)][-1], ("The queue is empty", [other]))
+        # and never listed as owed: the Interrupted reply names it
+        self.assertEqual(chat.interrupted([mid, other, "user"]), [mid])
+        self.assertNotIn(mid, [o["id"] for o in chat.owed_list(tid)])
+        self.assertEqual(chat.owed([mid], "s-app"), [])
+        self.assertEqual(headless._owed(tid, [chat.inbound_at(mid)], 0), [])
 
     def test_only_the_debts_the_host_dropped_are_answered_never_one_it_keeps_for_the_next_turn(self):
         # its review: wb's own id set answered a message the mod kept for the next turn, whose

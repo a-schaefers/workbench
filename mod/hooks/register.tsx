@@ -70,7 +70,7 @@ const SCOUT_NOTE =
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { WbChat, WbLine, WbLive, WbPane, WbSaid, WbTask } from '../types'
+import type { WbChat, WbLine, WbLive, WbPane, WbSaid, WbStopped, WbTask } from '../types'
 import type { ChatOpen, ListenerClaim, ModelsJson as WbModels, NoticeRow, RouteJson as WbRoutes, SettingsHelp, StatusFile, TaskFile } from '../types/wire.js'
 import { cells, COLUMNS, FACE, MOUTH, ROWS } from './apprentice'
 import type { Pose } from './apprentice'
@@ -80,7 +80,7 @@ import { modeline } from './modeline'
 import { keywords, onlyToggles } from './keywords'
 import { FLOW_NOTE, flowCommands, flowDescription, flowHint, type FlowCommand } from './flows'
 import { sameWait, waitingFact } from './waiting'
-import { addressedTo, lateNote } from './deliver'
+import { addressedTo, lateNote, stoppedNote } from './deliver'
 import { CLAUDE_CODE as SAY } from './story'
 import type { Waiting } from './waiting'
 import type { Link } from './modeline'
@@ -159,6 +159,10 @@ const pane = atom({ plugin: 'workbench', key: 'pane' } as const,
 // one alone. An atom, so a module reload (which runs session.start again with `mem` empty) can't
 // play it again; /workbench again and a bring-back from the strip find it set.
 const splashed = atom({ plugin: 'workbench', key: 'splash' } as const, false, { shape: 'splash-1' })
+// The conversations a `wb chat interrupt` stopped a turn of, and the messages wb answered
+// "Interrupted" for it: the next prompt of that conversation carries stoppedNote (noteStopped,
+// stoppedContext). An atom, so a reload between the stop and that prompt keeps it.
+const stoppedState = atom({ plugin: 'workbench', key: 'stopped' } as const, [] as WbStopped[], { shape: 'stopped-1' })
 const STRIP_HINT = 'minimized · restore: click, or Ctrl+X Tab then Enter'
 // The web app's link, looked up at session start and every CHAT_CHECK_MS (`wb chat url --json`,
 // which starts the app if it isn't up), and again CHAT_RECHECK_MS after a start or a failure
@@ -2068,6 +2072,8 @@ const mem = {
   stepAt: 0, // when that turn's latest main-loop step began, else its start (ms; 0 unknown: a reload, none unseen): a message given after it never reached the model (owedStopped)
   interruptSeen: new Set<string>(), // wb chat interrupt requests this load acted on: each once
   stop: null as Stop | null, // the stop of that turn in progress, and the requests waiting on it (readInterrupt)
+  stoppedAny: false, // the `stopped` atom holds a conversation still to tell (takeStopped reads it only then)
+  stoppedPending: null as Pending | null, // a stopped turn's end still deciding its debts: its line so far (takeStopped)
   queued: [] as string[], // turns for Claude that a command asked for
   deepcodeRule: '', // `wb deepmode --rule`, read at the first deepcode (deepcodeRule)
   queuedRetryAt: 0, // a queued turn the engine dropped is tried again from then
@@ -3167,8 +3173,10 @@ async function checkUpdate($: any) {
 // after its agents were already stopped (the 2026-11-16 audit).
 async function sendQueued($: any, text: string) {
   mem.submitted = true
-  const r = await $.prompt.submit({ text }).catch((err: unknown) => ({ drop: String(err) }))
+  const told = await stoppedText($, text)
+  const r = await $.prompt.submit({ text: told.text }).catch((err: unknown) => ({ drop: String(err) }))
   if (!r?.drop) return
+  await stoppedBack($, told.took)
   mem.submitted = false // dropped: no turn of its own comes
   mem.queued.unshift(text)
   mem.queuedRetryAt = (await $.clock.now()) + REWAKE_MS
@@ -3561,8 +3569,10 @@ async function listen($: any, now: number) {
       void sendWeb($, id, text, 'queued', st.key, agentOf(m) ? 'into' : 'now')
       mem.chatOwed.set(id, { at: now, grace: 1, answer: '', agent: agentOf(m) })
     } else if (mem.busy) {
-      const r = await $.session.send({ to: { sessionId: await $.session.id() }, text: `${text}\n\n${agentOf(m) ? AGENT_NOTE : WEB_NOTE}` })
+      const told = await stoppedText($, `${text}\n\n${agentOf(m) ? AGENT_NOTE : WEB_NOTE}`)
+      const r = await $.session.send({ to: { sessionId: await $.session.id() }, text: told.text })
         .catch(() => ({ isDelivered: false }))
+      if (!r?.isDelivered) await stoppedBack($, told.took)
       // when it went in, not the poll's start: a step that began meanwhile never had it, and read
       // by the poll's time it was named for "Interrupted" (wb chat interrupt's fourteenth review,
       // 2026-12-05); a reply settles it from then on, which is as true
@@ -3623,8 +3633,10 @@ async function unread($: any, dir: string): Promise<Row[]> {
 // `read`: what a `queued` receipt becomes once the running turn ends (readQueued).
 async function sendWeb($: any, id: string, text: string, how: string, by: string, read = 'now') {
   mem.submitted = true
-  const r = await $.prompt.submit({ text, asUser: true }).catch((err: unknown) => ({ drop: String(err) }))
+  const told = await stoppedText($, text)
+  const r = await $.prompt.submit({ text: told.text, asUser: true }).catch((err: unknown) => ({ drop: String(err) }))
   if (r?.drop) {
+    await stoppedBack($, told.took)
     mem.submitted = false
     mem.chatSent.delete(id)
     mem.chatOwed.delete(id) // not given to Claude: nothing owed yet
@@ -3777,9 +3789,90 @@ async function stopForInterrupt($: any, id: string, ts: number) {
 // before the turn-end record, for an agent's wait ends on that record: first, it ended with no
 // reply (wb chat interrupt's review, 2026-12-05). Every rid's answer carries the dropped ids, wb
 // replying once: on the first alone, a refused or late first answer lost them (the second review).
-async function turnEndStopped($: any, stop: Stop, owedIds: string[], unseen: ReadonlySet<string>) {
+async function turnEndStopped($: any, stop: Stop, owedIds: string[], unseen: ReadonlySet<string>, pend: Pending | null) {
   const dropped = await owedStopped($, owedIds, unseen)
+  if (pend && mem.stoppedPending === pend) mem.stoppedPending = null
+  if (pend && !pend.taken) await noteStopped($, await pend.session, dropped) // the exact ids, for the next prompt
   for (const rid of stop.rids) await answerInterrupt($, rid, 'stopped', dropped)
+}
+
+// The stopped turn's conversation is told so with its next prompt (the owner's report,
+// 2026-12-05: an interrupted request resumed on the next message): Claude Code's Escape writes
+// "[Request interrupted by user]" into the conversation, `$.turn.abort` nothing, so the next
+// message's turn read the request unfinished, carried it out and replied to the stopped message
+// after its sender was told "Interrupted". The mod has no way to write such a row itself; the
+// prompt.submit hook hands stoppedNote to the model as a typed prompt's context, and the mod's own
+// prompts (a web or agent message, a wake, a queued turn: its hook never hears them, and a plugin's
+// submit takes no context) carry it after their text (stoppedText), whose opening is an API. Once,
+// and only in the conversation (session id) the stop was in.
+// Said only with ids: a turn with no message wb answered "Interrupted" had no sender told so.
+// The end decides its debts after awaits (owedStopped reads the chat), and a prompt given meanwhile
+// (a message the poll hands the next turn) must neither wait for it, as it once would have behind a
+// slow read, nor miss the line: the end leaves its likely ids at once (`Pending`, the debts with no
+// grace or answer held: owedStopped drops those unless a reply settled one), which such a prompt takes.
+type Pending = { session: Promise<string>; ids: string[]; taken: boolean }
+const STOPPED_KEEP = 8 // conversations kept waiting for their next prompt (a /clear leaves one behind)
+async function noteStopped($: any, session: string, ids: string[]) {
+  if (!session || !ids.length) return
+  mem.stoppedAny = true
+  await update($, stoppedState, (list: WbStopped[]) => {
+    const had = list.find(s => s.session === session)
+    const rest = list.filter(s => s.session !== session)
+    return [...rest, { session, ids: [...new Set([...(had?.ids ?? []), ...ids])] }].slice(-STOPPED_KEEP)
+  }).catch(() => {})
+}
+// What the prompt.submit hook passes on: the prompt with stoppedNote first in its context when
+// its conversation's turn was stopped, and the record taken (put back by the caller on a drop).
+// A meta prompt (the engine's own, unseen as typed) or a slash command's (a /clear never reaches
+// the model) leaves it for the next one.
+async function stoppedContext($: any, e: any): Promise<{ e: any; took?: WbStopped }> {
+  if (e.isMeta || e.command) return { e }
+  const took = await takeStopped($)
+  return took ? { e: { ...e, context: [stoppedNote(took.ids), ...(e.context ?? [])] }, took } : { e }
+}
+// The mod's own prompt ``text`` with stoppedNote after it, and the record taken (stoppedBack when
+// the prompt doesn't enter)
+async function stoppedText($: any, text: string): Promise<{ text: string; took?: WbStopped }> {
+  const took = await takeStopped($)
+  return took ? { text: `${text}\n\n${stoppedNote(took.ids)}`, took } : { text }
+}
+// This conversation's record, taken: undefined when its last turn wasn't stopped
+async function takeStopped($: any): Promise<WbStopped | undefined> {
+  const pend = mem.stoppedPending
+  // nothing stopped (nearly always): no wait at all, every prompt goes through here
+  if (!mem.stoppedAny && !pend) return undefined
+  const session = await $.session.id().catch(() => '')
+  const was = pend ? await pend.session : ''
+  if (pend && !pend.taken && mem.stoppedPending === pend && session && session === was) { // checked after the awaits: once
+    pend.taken = true
+    mem.stoppedPending = null
+    return { session, ids: pend.ids }
+  }
+  if (!mem.stoppedAny) return undefined
+  if (!session) return undefined
+  let took: WbStopped | undefined
+  await update($, stoppedState, (list: WbStopped[]) => {
+    took = list.find(s => s.session === session)
+    const rest = took ? list.filter(s => s !== took) : list
+    mem.stoppedAny = rest.length > 0
+    return rest
+  }).catch(() => {})
+  return took?.ids.length ? took : undefined
+}
+// The stopped turn's likely dropped debts (as owedStopped will judge them, before its read of the
+// replies), left for a prompt given before it decides; null when there are none
+function stoppedPending($: any, owedIds: string[], unseen: ReadonlySet<string>): Pending | null {
+  const ids = owedIds.filter(id => {
+    const o = mem.chatOwed.get(id)
+    return !!o && !unseen.has(id) && !(o.grace > 0) && !o.answer
+  })
+  if (!ids.length) return null
+  const pend: Pending = { session: $.session.id().catch(() => ''), ids, taken: false }
+  mem.stoppedPending = pend
+  return pend
+}
+async function stoppedBack($: any, took: WbStopped | undefined) {
+  if (took) await noteStopped($, took.session, took.ids)
 }
 // A turn this mod stopped for a request (2026-12-05) posts no partial answer as the owed reply: wb
 // posts one "Interrupted" reply to the messages that turn had taken, so their debts go, and their
@@ -4123,8 +4216,10 @@ async function release($: any, name: string, prev: number, ts: number, run = fal
 // Into the running turn, as a message typed mid-turn would be (`listen` does the same for the web
 // chat): whether the engine took it.
 async function intoTurn($: any, text: string): Promise<boolean> {
-  const r = await $.session.send({ to: { sessionId: await $.session.id() }, text: `${await awayToo($, text)}\n\n${MIDTURN_NOTE}` })
+  const told = await stoppedText($, `${await awayToo($, text)}\n\n${MIDTURN_NOTE}`)
+  const r = await $.session.send({ to: { sessionId: await $.session.id() }, text: told.text })
     .catch(() => ({ isDelivered: false }))
+  if (!r?.isDelivered) await stoppedBack($, told.took)
   return !!r?.isDelivered
 }
 
@@ -4140,8 +4235,10 @@ async function asking($: any, name: string, id: string): Promise<boolean> {
 // since, and rewake tries again after a minute.
 async function wake($: any, name: string, text: string, prev: number, ts: number, run = false) {
   mem.submitted = true
-  const r = await $.prompt.submit({ text: await awayToo($, text) }).catch((err: unknown) => ({ drop: String(err) }))
+  const told = await stoppedText($, await awayToo($, text))
+  const r = await $.prompt.submit({ text: told.text }).catch((err: unknown) => ({ drop: String(err) }))
   if (!r?.drop) return
+  await stoppedBack($, told.took)
   mem.submitted = false
   mem.dropped.set(name, await $.clock.now())
   await release($, name, prev, ts, run)
@@ -4454,6 +4551,7 @@ export const register: Register = (on, options) => {
     mem.headless = await headlessThread($) // before the first look at whose tasks are whose (#1815)
     mem.ids = new Set(await read($, sessions))
     mem.said = mem.said ?? await read($, saidState) // a reload: what this conversation was told stands (#697)
+    mem.stoppedAny ||= ((await read($, stoppedState).catch(() => [])) as WbStopped[]).length > 0 // a reload: a stop still to tell
     await noteSession($)
     if ((await read($, chat)).delegating) {
       // a reload in the mode (/workbench-update, an option change, /reload-plugins): mem.delegated
@@ -4623,9 +4721,16 @@ export const register: Register = (on, options) => {
   })
 
   // Typed in the terminal: the user is back, so answers go here again
-  on('prompt.submit', async ($, e, next) => {
+  on('prompt.submit', async ($, e0, next0) => {
+    // a stopped turn's conversation is told so with this prompt, once (stoppedContext)
+    const { e, took } = await stoppedContext($, e0)
+    const next = async (ev: typeof e0) => {
+      const r = await next0(ev)
+      if (r.drop !== undefined) await stoppedBack($, took)
+      return r
+    }
     const typed = byUser(e) && !e.text.startsWith(WEB) && !e.text.startsWith(AGENT) && !e.text.startsWith('[workbench]')
-    if (typed && !e.command && await forkHeld($)) return { drop: FORK_DROP } // #1748: refused, never held
+    if (typed && !e.command && await forkHeld($)) { await stoppedBack($, took); return { drop: FORK_DROP } } // #1748: refused, never held
     if (typed) {
       await back($)
       userOwedClear() // back at the terminal: an answer there reaches them (#767), never an agent (#1273)
@@ -4635,7 +4740,7 @@ export const register: Register = (on, options) => {
     const kw = keywords(e.text)
     if (kw.deepmode !== null) {
       const said = await setDeepmode($, kw.deepmode)
-      if (onlyToggles(e.text)) return { drop: said } // nothing else in it for Claude: no turn
+      if (onlyToggles(e.text)) { await stoppedBack($, took); return { drop: said } } // nothing else in it for Claude: no turn
     }
     if (!kw.deepcode) return next(e)
     return next({ ...e, context: [...(e.context ?? []), await deepcodeRule($)] })
@@ -4820,7 +4925,10 @@ export const register: Register = (on, options) => {
       // agent's wait could end on the record before the answer was in the thread (#1352). The
       // record takes its ids and start size at once, before a next turn's start replaces them, and
       // the end waits on the post alone, as it did, not on the record's stat
-      const owed = dialogs.catch(() => {}).then(() => stopped ? turnEndStopped($, stop!, owedIds, unseen)
+      // the stopped turn's line, with no await since its debts were taken (Pending): the session
+      // asked now, as a /clear right after it is another conversation
+      const pend = stopped ? stoppedPending($, owedIds, unseen) : null
+      const owed = dialogs.catch(() => {}).then(() => stopped ? turnEndStopped($, stop!, owedIds, unseen, pend)
         : owedAtTurnEnd($, String(e.answer ?? ''), owedIds)).catch(() => {})
       if (stop && !stopped) void owed.then(async () => { for (const rid of stop.rids) await answerInterrupt($, rid, 'idle') })
       void chatTurnEnd($, owed, e)

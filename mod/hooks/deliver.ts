@@ -24,3 +24,18 @@ export function lateNote(ts: unknown, now: number): string {
   const min = Math.floor(age / 60_000)
   return min < 120 ? `(sent ${min} minutes ago) ` : `(sent ${Math.floor(min / 60)} hours ago) `
 }
+
+// A turn `wb chat interrupt` stopped (the owner's report, 2026-12-05: an interrupted request
+// resumed on the next message). Claude Code's own Escape writes "[Request interrupted by user]"
+// into the conversation and the model drops the request; the hosts' turn abort records nothing,
+// so the next message's turn read the unfinished request, carried it out and replied to the
+// stopped message after its sender had been told "Interrupted". Both hosts give the conversation
+// this line once, with its next prompt: the mod in a typed prompt's context or after its own
+// prompt's text (register.tsx, the `stopped` atom), the OpenCode plugin as a steer that doesn't
+// resume (chat.ts's `ended`). Word for
+// word: the Emacs commander's orchestrator CLAUDE.md quotes it (ARCHITECTURE.md, *Couplings*).
+/** the line a conversation's next prompt carries after an interrupt stopped its turn, which had messages ``ids`` */
+export function stoppedNote(ids: readonly string[]): string {
+  return `[workbench] Your last turn was stopped by an interrupt (message ${ids.join(', ')}). That request is ` +
+    'cancelled and its sender was told "Interrupted": don\'t continue or redo it unless asked again.'
+}

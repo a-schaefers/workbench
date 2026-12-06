@@ -879,6 +879,36 @@ test('wb chat interrupt stops the listening session\'s turn once, never resuming
   expect(w.said().some(s => s.startsWith('chat reply'))).toBe(false)
 })
 
+// the owner's report, 2026-12-05: an interrupted request resumed on the next message. The stop
+// recorded nothing in the conversation (Escape writes "[Request interrupted by user]"), so the next
+// message's turn read the request unfinished, carried it out and replied to the stopped message.
+test('wb chat interrupt tells the stopped session alone, once, with a steer its next prompt publishes, before wb\'s answer', async () => {
+  const id = '1800000000000-abc123'
+  const w = await busyTurn(id)
+  const notes: Record<string, unknown>[] = []
+  w.lane.sessions!.synthetic = async input => { notes.push({ ...input, after: w.said().filter(c => c.startsWith('chat interrupt')).length }); return {} }
+  hostStop(w)
+  stopReqs(w, rq(w, 'aaaaaaaaaaaaaaa1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  await ev(w, 'y', 'execution.interrupted', 'ses_two', { reason: 'user' })   // another session's own Escape: not ours to tell
+  expect(notes).toEqual([])
+  await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  expect(notes).toEqual([{
+    sessionID: 'ses_root',
+    text: `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is cancelled and its ` +
+      'sender was told "Interrupted": don\'t continue or redo it unless asked again.',
+    description: 'Workbench: the last turn was stopped', metadata: { source: SOURCE, interrupted: [id] },
+    delivery: 'steer', resume: false, after: 0,                           // no turn of its own; ahead of wb's answer
+  }])
+  // the next turn, which read it, and its end: never said again
+  await ev(w, 's2', 'execution.started')
+  await ev(w, 'x2', 'execution.succeeded')
+  await ev(w, 's3', 'execution.started')
+  await ev(w, 'x3', 'execution.interrupted', 'ses_root', { reason: 'user' })  // the user's Escape, no Stop of wb's
+  expect(notes.length).toBe(1)
+})
+
 test('wb chat interrupt for an idle session answers idle once OpenCode says nothing ran, and keeps no stop', async () => {
   const w = world()
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })

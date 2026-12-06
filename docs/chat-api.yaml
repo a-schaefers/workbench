@@ -887,7 +887,8 @@ paths:
       responses:
         "200":
           description: >-
-            stopped (its messages answered as interrupted), nothing stopped (nothing running, done as
+            stopped (its messages answered as interrupted, the model told with its next prompt that the
+            request is cancelled, and a later reply to one refused), nothing stopped (nothing running, done as
             the Stop came, or its host couldn't stop it), or no answer from its host within 5 seconds
             (answered false: a busy host may still stop it and reply later)
           content:

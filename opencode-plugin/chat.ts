@@ -26,7 +26,7 @@ import { findWb, NAMESPACE_DESCRIPTION, wbEnv, wbHome } from './wb.ts'
 import { AGENT } from './agent.ts'
 import type { ChatMsg, ChatOpen, ListenerClaim } from '../mod/types/wire.d.ts'
 import { sameWait, waitingFact, type Waiting } from '../mod/hooks/waiting.ts'
-import { addressedTo, lateNote } from '../mod/hooks/deliver.ts'
+import { addressedTo, lateNote, stoppedNote } from '../mod/hooks/deliver.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { opencodeApi, tail, WebAnswers, type PermissionReplies } from './answers.ts'
 
@@ -113,6 +113,10 @@ export interface ChatSessions {
   // active execution was stopped, resolved once accepted (the turn's end event follows). Optional:
   // an older server lacks it, and then a request is answered by nobody here
   interrupt?(input: { sessionID: string; resume?: boolean }): Promise<{ interrupted: boolean }>
+  // client `SessionSyntheticInput` (notices.ts's): a steer with `resume: false` is published with
+  // the session's next prompt and starts no turn of its own; the stopped turn's line (stoppedNote)
+  synthetic?(input: { sessionID: string; text: string; description?: string; metadata?: Row
+    delivery?: 'steer' | 'queue'; resume?: boolean }): Promise<unknown>
 }
 export interface ChatContext {
   readonly options: ServerContext['options']
@@ -855,6 +859,7 @@ export class ChatLane {
     if (stop) {
       const dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
       for (const id of dropped) { this.owed.delete(id); debts.delete(id) }
+      await this.stoppedNote(sid, dropped)
       await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
       await this.wakeParked(sid)
     }
@@ -862,6 +867,22 @@ export class ChatLane {
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)
+  }
+
+  // The stopped session is told so with its next prompt (the owner's report, 2026-12-05: an
+  // interrupted request resumed on the next message): Claude Code's Escape writes "[Request
+  // interrupted by user]" into the conversation, `session.interrupt` nothing, so the next message's
+  // turn read the request unfinished, carried it out and replied to the stopped message after its
+  // sender was told "Interrupted". OpenCode can record it itself: a synthetic steer that doesn't
+  // resume goes into that session alone and is published with its next prompt (typed in the TUI, a
+  // web message, a wake), once, kept by OpenCode across a reload of this plugin. Before wb's
+  // answer, whose reply an agent may follow with its next message at once, and before wakeParked,
+  // whose turn must read it. Only with ids: a turn with no message wb answered "Interrupted" had no
+  // sender told so. The words are deliver.ts's, the mod's too.
+  async stoppedNote(sid: string, ids: string[]) {
+    if (!ids.length || !this.sessions?.synthetic) return
+    await this.sessions.synthetic({ sessionID: sid, text: stoppedNote(ids), description: 'Workbench: the last turn was stopped',
+      metadata: { source: SOURCE, interrupted: ids }, delivery: 'steer', resume: false }).catch(() => undefined)
   }
 
   // A stopped session's web messages still parked in OpenCode's inbox (the stop's `resume: false`

@@ -8514,7 +8514,8 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   })
   chatOn(files)
   on('ui.toast', () => ({ value: undefined }))
-  on('session.id', () => ({ value: 'sess-1' }))
+  const sid = { value: 'sess-1' }                                     // the conversation (a /clear or a resume moves it)
+  on('session.id', () => ({ value: sid.value }))
   const calls: string[][] = []
   const failing = { reply: false }                                    // `wb chat reply` failing (a post to retry)
   on('process.run', (_: any, e: any) => {
@@ -8548,7 +8549,8 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
   })
   const asked: string[] = []
-  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  const told: (readonly string[])[] = []                              // each entered prompt's context
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); told.push(e.context ?? []); return { text: e.text, context: e.context } })
   on('tool.call', () => ({ result: { stdout: '' }, text: '' }))
   await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
   await $.turn.start({ text: '', turnId: 't0' })
@@ -8569,7 +8571,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   const aborts = (turnId: string, answer = '') => $.turn.complete({ ...endTurn(turnId), answer, isAborted: true, reason: 'aborted' })
   const key = JSON.parse(files['/wb/chat/listener.json']).session as string
   const line = async () => { wake(); await clock.advance(10) }       // a watcher's line: a poll
-  return { clock, files, calls, aborted, asked, request, requests, answers, aborts, key, failing, line, into }
+  return { clock, files, calls, aborted, asked, told, sid, request, requests, answers, aborts, key, failing, line, into }
 }
 const T1 = 'claude:sess-1'
 const THREAD = ['--thread', T1]
@@ -8686,6 +8688,45 @@ test('wb chat interrupt: the stopped turn\'s messages go to wb\'s Interrupted re
   expect(posted()).toEqual([])
 })
 
+// the owner's report, 2026-12-05: an interrupted request resumed on the next message. The abort
+// wrote nothing into the conversation (Escape writes "[Request interrupted by user]"), so the next
+// message's turn read the request unfinished, carried it out and replied to the stopped message.
+test('wb chat interrupt: the stopped conversation\'s next prompt carries the interrupt line once, typed or delivered, and another conversation\'s never', async ($, on) => {
+  const { clock, files, asked, told, sid, requests, answers, aborts } = await interruptSession($, on, 'hold')
+  const note = (id: string) => `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is ` +
+    'cancelled and its sender was told "Interrupted": don\'t continue or redo it unless asked again.'
+  const composer = { kind: 'composer' }
+  // a web message's turn, stopped: wb answers it "Interrupted"
+  const stopped = async (id: string, text: string, ts: number, turn: string, rid: string) => {
+    files['/wb/chat/messages.jsonl'] = (files['/wb/chat/messages.jsonl'] ?? '') + JSON.stringify({ id, ts, from: 'user', text }) + '\n'
+    await clock.advance(31_000)
+    expect(asked.at(-1)).toMatch(new RegExp(`^\\[web chat\\] ${text}`))
+    await $.turn.start({ text: asked.at(-1)!, turnId: turn })
+    await requests({ id: rid, thread: T1 })
+    await aborts(turn, 'Playing')
+    await clock.advance(3000)
+    expect(answers().at(-1)).toEqual(['chat', 'interrupt', rid, 'stopped', '--to', id, ...THREAD])
+  }
+  await stopped('m1', 'play some music', 1_800_000_040, 't1', 'i1')
+  expect(asked.at(-1)).not.toContain('[workbench] Your last turn')    // the request itself: no line
+  sid.value = 'sess-2'                                                // a /clear: another conversation
+  await $.prompt.submit({ text: 'unrelated', origin: composer } as any)
+  expect(told.at(-1)).toEqual([])
+  sid.value = 'sess-1'                                                // back in the stopped one: typed, as context
+  await $.prompt.submit({ text: 'Hello', origin: composer } as any)
+  expect(told.at(-1)).toEqual([note('m1')])
+  await $.prompt.submit({ text: 'and now?', origin: composer } as any)  // once
+  expect(told.at(-1)).toEqual([])
+  // the next message delivered after a stop carries it after its text, whose opening stays the API
+  await stopped('m2', 'queue more', 1_800_000_090, 't2', 'i2')
+  files['/wb/chat/messages.jsonl'] += JSON.stringify({ id: 'm3', ts: 1_800_000_130, from: 'user', text: 'Hello again' }) + '\n'
+  await clock.advance(31_000)
+  expect(asked.at(-1)).toMatch(/^\[web chat\] Hello again/)
+  expect(asked.at(-1)!.endsWith(`\n\n${note('m2')}`)).toBe(true)
+  await $.prompt.submit({ text: 'and now?', origin: composer } as any)
+  expect(told.at(-1)).toEqual([])
+})
+
 test('wb chat interrupt: a message Claude answered in the stopped turn with a reply naming no id is not named for wb\'s Interrupted reply', async ($, on) => {
   // the fourth review, 2026-12-05: `wb chat reply --to user` settles a debt at a turn's end
   // (owedAtTurnEnd), but the stopped path never looked, and wb called the answered message Interrupted
@@ -8724,6 +8765,10 @@ async function debtDuringTurnEnd($: any, on: any, stopped: boolean) {
   open(msg('m1', 1_800_000_040), msg('m2', clock.now() / 1000))       // a message for the next turn, meanwhile
   await line()
   expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  // given before the stopped end decided its debts, never held behind it, and still told the request
+  // was cancelled (the owner's report, 2026-12-05: an interrupted request resumed on the next message)
+  if (stopped) expect(asked.find(a => a.includes('Status m2'))).toContain('stopped by an interrupt (message m1)')
+  else expect(asked.find(a => a.includes('Status m2'))).not.toContain('stopped by an interrupt')
   delete statHeld['/wb/chat/messages.jsonl']
   release()
   await ended
