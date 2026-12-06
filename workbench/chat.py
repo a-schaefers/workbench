@@ -4647,8 +4647,10 @@ CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DRIVER_SAID = "Model: {model}{effort}, from the next turn (by {by})"
 # 409 `not_registered`: the conversation a request resolved to listens but has no thread on the
 # roster yet, so there is no row a host reads for it (the driver's fourteenth review, 2026-12-05)
-DRIVER_NOT_REGISTERED = ("that conversation isn't on the roster yet (it registers at its first prompt or a few "
-                         "seconds after it starts): set it again once it has")
+# It says when a conversation registers: one outside workbench mode or with the chat off never does,
+# and "set it again once it has" sent it to retry forever (the driver's fifteenth review, 2026-12-05)
+DRIVER_NOT_REGISTERED = ("that conversation isn't on Workbench's roster: one registers when it runs in workbench "
+                         "mode with the web chat on (at its first prompt, or a few seconds after it starts): set it then")
 
 
 def driver_doc() -> dict:
@@ -4802,20 +4804,28 @@ def driver_view(target: dict, lst: dict | None = None, doc: dict | None = None) 
     reads as the session's own where its host goes back to it (_driver_next)."""
     lst = listener() if lst is None else lst
     s, ran, tool = driver_setting(target, doc, lst), driver_ran(target, lst), driver_tool(target, lst)
-    model, effort = _driver_next(s, ran, _reverts(target, tool, ran, doc))
+    model, effort = _driver_next(s, ran, _reverts(target, tool, ran, doc, lst))
     return {"tool": tool, "model": model, "effort": effort}
 
 
-def _reverts(target: dict, tool: str, ran: dict, doc: dict | None = None) -> bool:
+def _reverts(target: dict, tool: str, ran: dict, doc: dict | None = None, lst: dict | None = None) -> bool:
     """_driver_next's ``reverts`` for ``target``: a Claude conversation's, or OpenCode's off the
     service (its report's `reverts`). For one not on the roster yet (a target by listener key, no
-    setting read for it) only while the setting its host's report names (`set_ts`) is no thread's
-    row now, cleared: a mod whose `wb events` restarted runs its thread's setting on, and GET said
-    its own default (the driver's fourteenth review, 2026-12-05)."""
+    setting read for it) only once the setting is cleared: a mod whose `wb events` restarted runs
+    its thread's setting on, and GET said its own default (the driver's fourteenth review,
+    2026-12-05). Cleared is the listener's own thread (its process alive) having no row, so a row
+    replaced since the report reads as the host's report, never its own default (the driver's
+    fifteenth review, 2026-12-05); with no such thread, no row holding the report's `set_ts`."""
     if target.get("thread"):
         return tool == "claude" or bool(ran.get("reverts"))
-    st, rows = ran.get("set_ts"), (driver_doc() if doc is None else doc)["threads"].values()
-    return tool == "claude" and not any(r.get("ts") == st for r in rows)
+    if tool != "claude":
+        return False
+    doc, lst = (driver_doc() if doc is None else doc), (listener() if lst is None else lst)
+    own = next((x for x in threads() if _listens_in(x, lst) and x.get("state") == "on"
+                and _alive(x.get("pid"), x.get("start"))), None)
+    if own is not None:
+        return _set_row(doc, own["thread"]) is None
+    return not any(r.get("ts") == ran.get("set_ts") for r in doc["threads"].values())
 
 
 def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> str | None:
@@ -4834,7 +4844,7 @@ def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> st
         new = {"model": s.get("model"), **({"cleared": s["cleared"]} if "cleared" in s else {})}
     else:
         new = {"model": None, "cleared": inf}  # an effort alone on no row: driver_set stamps the clear's time
-    on = _driver_next({**new, "effort": "-", "ts": inf}, ran, _reverts(target, tool, ran))[0]
+    on = _driver_next({**new, "effort": "-", "ts": inf}, ran, _reverts(target, tool, ran, None, lst))[0]
     if on is None and ran.get("reverts"):
         from . import headless
         on = headless.opencode_model() or None

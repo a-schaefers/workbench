@@ -506,6 +506,33 @@ class DriverApi(Served):
         self.assertEqual(self.call("GET", "/api/v1/driver")[1]["driver"]["model"], None)
         self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude"})
 
+    def test_while_a_mods_events_restart_a_setting_replaced_since_its_step_is_never_read_as_its_own_default(self):
+        # the driver's fifteenth review, 2026-12-05: the claim names the row its last step ran (ts 5),
+        # a POST by thread replaced it (ts 10), then `wb events` restarted: no row holds ts 5, and GET
+        # and health said the session's own default while the mod runs the replaced row's model
+        claude, old = self.proc(), subprocess.Popen(["sleep", "300"])
+        tid = chat.thread_register("claude", "s-app", claude, events=old.pid, cwd=self.app)[0]
+        old.kill()
+        old.wait()
+        store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {tid: {
+            "model": "fixture-b", "effort": None, "ts": 10, "by": "user"}}})
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": "key-1", "pid": self.proc(), "parent": claude, "cwd": self.app, "ts": store.now(),
+            "driver": {"tool": "claude", "model": "fixture-a-1", "effort": "high", "set_ts": 5}})
+        self.assertEqual(chat.interrupt_target(), {"thread": None, "session": "key-1"})
+        code, got = self.call("GET", "/api/v1/driver")
+        self.assertEqual((code, got["thread"], got["driver"]["model"]), (200, None, "fixture-a-1"))
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"]["model"], "fixture-a-1")
+        chat.driver_set({"thread": tid}, model="")                              # now cleared
+        self.assertEqual(self.call("GET", "/api/v1/driver")[1]["driver"]["model"], None)
+
+    def test_the_not_registered_line_says_when_a_conversation_registers(self):
+        # the driver's fifteenth review, 2026-12-05: outside workbench mode or with the chat off a
+        # conversation never registers, and "set it again once it has" sent it to retry forever
+        line = chat.DRIVER_NOT_REGISTERED
+        self.assertIn("workbench mode with the web chat on", line)
+        self.assertNotIn("once it has", line)
+
     def test_an_older_files_listener_key_rows_are_never_read(self):
         # the driver's fourteenth review, 2026-12-05: driver.json's `sessions` is gone; one an older wb
         # wrote is ignored, never read as a conversation's setting, and goes at the next write

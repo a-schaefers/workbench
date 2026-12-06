@@ -566,8 +566,14 @@ export class ChatLane {
     const made = !was && prev && prev !== root
       ? (await this.sessions?.get({ sessionID: root }).catch(() => undefined))?.time?.created : undefined
     const follows = typeof made === 'number' && this.deps.now() - made < FOLLOWS_MS ? ['--follows', prev] : []
-    const { ok } = await this.deps.run(['chat', 'thread', '--pid', String(this.deps.pid), ...follows], { session: root })
-    this.threads.set(root, ok ? 'on' : 'refused')
+    const { ok, out } = await this.deps.run(['chat', 'thread', '--pid', String(this.deps.pid), ...follows], { session: root })
+    // refused for good only by a wb without the action, as the mod's olderWb: one that failed
+    // otherwise (a timeout under load) is tried again at the next typed prompt, or the conversation
+    // never registered and every driver setting for it was 409 not_registered (the driver's
+    // fifteenth review, 2026-12-05)
+    if (ok) this.threads.set(root, 'on')
+    else if (/invalid choice: 'thread'/.test(out)) this.threads.set(root, 'refused')
+    else this.threads.delete(root)
   }
 
   // Whether wb runs ``sid`` for an agent: chat/headless/index.json names it (#1748)
