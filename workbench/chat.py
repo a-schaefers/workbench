@@ -4365,6 +4365,28 @@ INTERRUPT_WAIT = 5.0                  # seconds the asker waits for the host's a
 INTERRUPT_KEEP = 20                   # requests kept at once
 INTERRUPT_VERDICTS = ("stopped", "idle")
 INTERRUPTED = "Interrupted: the turn was stopped before it answered."
+# The line a stopped conversation's next turn carries (the owner's report, 2026-12-05: an
+# interrupted request resumed on the next message): mod/hooks/deliver.ts's STOPPED_TOLD,
+# STOPPED_ACKED and STOPPED_BARE word for word (tests/test_chat_interrupt.py reads them there), for
+# headless.py's own turns; the hosts say deliver.ts's. `<ids>`: the messages. TOLD for those this
+# reply answered, ACKED for those the turn had replied to before the stop (the stop note's first
+# review, 2026-12-05); BARE for a turn with neither (a carry-on turn's empty batch: its third review).
+STOPPED_TOLD = ('[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled '
+                'and its sender was told "Interrupted": don\'t continue or redo it unless asked again.')
+STOPPED_ACKED = ("[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled: "
+                 "don't continue or redo it unless asked again.")
+STOPPED_BARE = "[workbench] Your last turn was stopped by an interrupt. That request is cancelled: don't continue or redo it unless asked again."
+
+
+def stopped_note(told=(), acked=()) -> str:
+    """deliver.ts's stoppedNote: the line(s) for ``told`` and ``acked`` ids, STOPPED_BARE for
+    neither (a stopped turn is always told)."""
+    return "\n".join(t.replace("<ids>", ", ".join(ids)) for t, ids in ((STOPPED_TOLD, list(told)),
+                                                                       (STOPPED_ACKED, list(acked))) if ids) or STOPPED_BARE
+
+
+# `wb chat reply`'s refusal of a message an interrupt settled (`interrupted`), one line per id
+REPLY_STOPPED = "message {id} was stopped by an interrupt; it is cancelled, not owed (answer only if it was asked again)"
 
 
 def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict | None = None) -> dict:
@@ -4532,6 +4554,32 @@ def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict
     finally:
         _requests(lambda reqs: [r for r in reqs if r["id"] != rid and not r.get("asked")])
     return {"stopped": bool(got) and got.get("verdict") == "stopped", "answered": bool(got), "thread": tid}
+
+
+def interrupted(ids) -> list[str]:
+    """Which of messages ``ids`` an interrupt settled: an `auto` row of Claude's naming it (`re`)
+    that opens with INTERRUPTED (interrupt_answered's for a host's stopped turn, headless.kill's for
+    one wb ran). `wb chat reply` refuses them: the stopped request is cancelled, not owed (the
+    owner's report, 2026-12-05: the next message's turn carried it out and replied to it). Never
+    one a task records (`chat`) that owed_list still counts (open, or closed under MESSAGE_EXPIRE):
+    the stopped turn had started that task, which runs on and is owed its outcome, and its notice
+    says to reply (the stop note's first review, 2026-12-05)."""
+    want = [i for i in dict.fromkeys(ids or ()) if isinstance(i, str) and i != "user"]
+    now = store.now()
+    held = {i for t in store.all_tasks() if isinstance(t.spec.get("chat"), list)
+            and (t.status.get("phase") not in store.CLOSED
+                 or now - float(t.status.get("updated_at") or 0) <= MESSAGE_EXPIRE)
+            for i in t.spec["chat"]}
+    want = [i for i in want if i not in held]
+    if not want:
+        return []
+    rows = store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
+    # a quiet thread's past the tail: its own rows (thread_rows, by the index)
+    tids = {m.get("thread") for i in want if (m := inbound_at(i)) and isinstance(m.get("thread"), str)}
+    rows = [*rows, *(r for tid in tids for r in thread_rows(tid, 1000))]
+    hit = {i for r in rows if isinstance(r, dict) and r.get("from") == "claude" and r.get("auto")
+           and str(r.get("text") or "").startswith(INTERRUPTED) for i in (r.get("re") or [])}
+    return [i for i in want if i in hit]
 
 
 def interrupt_answer(rid: str) -> dict | None:

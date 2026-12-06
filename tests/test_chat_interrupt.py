@@ -6,9 +6,12 @@ headless conversation wb runs is ended by headless.kill. The debts a host droppe
 chat.INTERRUPTED, and a turn end, so none stays owed and an agent's wait ends. The Emacs commander's C-c C-c
 reads `{stopped}`, and an unknown conversation's 404 `no_thread`, never the bare `not_found` it
 takes for a Workbench with no interrupt."""
+import contextlib
 import http.client
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -91,6 +94,169 @@ class Interrupt(Served):
         self.post({"thread": tid})
         self.assertEqual([(r["text"], r.get("re")) for r in self.said(tid)],
                          [("two tasks run", None), (chat.INTERRUPTED, [other])])  # hermes's still owed
+
+    def test_a_late_reply_to_an_interrupted_message_is_refused_and_it_is_owed_nowhere(self):
+        # the owner's report, 2026-12-05: an interrupted request resumed on the next message, and
+        # the orchestrator ran `wb chat reply --to <the stopped message>` after "Interrupted"
+        tid = self.live("s-app", self.app)
+        mid, other = self.taken(tid, "play some music"), self.taken(tid, "and the queue?")
+        self.host("stopped", [], to=[mid])
+        self.post({"thread": tid})
+        refusal = f"wb chat reply: {chat.REPLY_STOPPED.format(id=mid)}"
+        self.assertEqual(refusal, f"wb chat reply: message {mid} was stopped by an interrupt; it is cancelled, "
+                                  "not owed (answer only if it was asked again)")
+        rows = len(self.said(tid))
+        for extra in ((), ("--turn-answer",)):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ex:
+                run_wb("chat", "reply", "--to", mid, "--text", "Playing it now", "--thread", tid, *extra)
+            self.assertNotEqual(ex.exception.code, 0)
+            self.assertEqual(err.getvalue().strip(), refusal)
+        self.assertEqual(len(self.said(tid)), rows)                              # nothing written
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):                                    # the other id still goes
+            run_wb("chat", "reply", "--to", mid, "--to", other, "--text", "The queue is empty", "--thread", tid)
+        self.assertEqual(err.getvalue().strip(), refusal)
+        self.assertEqual([(r["text"], r["re"]) for r in self.said(tid)][-1], ("The queue is empty", [other]))
+        # and never listed as owed: the Interrupted reply names it
+        self.assertEqual(chat.interrupted([mid, other, "user"]), [mid])
+        self.assertNotIn(mid, [o["id"] for o in chat.owed_list(tid)])
+        self.assertEqual(chat.owed([mid], "s-app"), [])
+        self.assertEqual(headless._owed(tid, [chat.inbound_at(mid)], 0), [])
+
+    def test_a_message_a_task_the_stopped_turn_started_still_holds_takes_its_reply(self):
+        # the stop note's first review, 2026-12-05: the task runs on and its notice says to reply
+        # to the message, which owed_list still lists: the refusal sent that reply nowhere
+        tid = self.live("s-app", self.app)
+        mid = self.taken(tid, "refactor the parser")
+        self.host("stopped", [], to=[mid])
+        self.post({"thread": tid})
+        self.assertEqual(chat.interrupted([mid]), [mid])
+        t = store.Task("t-parser")
+        t.dir.mkdir(parents=True)
+        store.write_json(t.dir / "task.json", {"name": "t-parser", "created_at": store.now(), "repo": self.app,
+                                               "cwd": self.app, "session": "s-app", "chat": [mid]})
+        t.set_status(phase="running", round=1)
+        self.assertEqual(chat.interrupted([mid]), [])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            run_wb("chat", "reply", "--to", mid, "--text", "The parser is refactored", "--thread", tid)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual([(r["text"], r["re"]) for r in self.said(tid)][-1], ("The parser is refactored", [mid]))
+
+    def test_the_stopped_lines_python_copy_is_the_hosts_word_for_word(self):
+        # the stop note's first review, 2026-12-05: headless turns say what the mod and the plugin
+        # say (mod/hooks/deliver.ts), so one wording is pinned in both places
+        ts = (Path(__file__).resolve().parents[1] / "mod" / "hooks" / "deliver.ts").read_text()
+        for name in ("STOPPED_TOLD", "STOPPED_ACKED", "STOPPED_BARE"):
+            got = re.search(rf"export const {name} = `([^`]*)`", ts)
+            self.assertIsNotNone(got, name)
+            self.assertEqual(getattr(chat, name), got.group(1), name)
+        self.assertEqual(chat.stopped_note(["m1", "m2"]), chat.STOPPED_TOLD.replace("<ids>", "m1, m2"))
+        self.assertEqual(chat.stopped_note(["m1"], ["m2"]), chat.STOPPED_TOLD.replace("<ids>", "m1") + "\n"
+                         + chat.STOPPED_ACKED.replace("<ids>", "m2"))
+        self.assertEqual(chat.stopped_note(), chat.STOPPED_BARE)               # the stop note's third review
+
+    def test_a_headless_turn_an_interrupt_stopped_puts_the_line_first_in_the_next_turns_prompt_once(self):
+        # the stop note's first review, 2026-12-05: the next turn resumes the -p session, whose
+        # transcript holds the request unfinished, and nothing told it the request was cancelled
+        tid = self.live("s-app", self.app)
+        d = headless.thread_dir(tid)
+        d.mkdir(parents=True, exist_ok=True)
+        began = store.now() - 5
+        mid, acked = self.taken(tid, "play some music"), self.taken(tid, "and the queue?")
+        chat.reply("Looking at the queue", to=[acked], thread=tid)
+        store.write_json(d / "turn.json", {"pid": os.getpid(), "ts": began, "turn_ts": began, "ids": [mid, acked]})
+        with mock.patch.object(headless, "_live", return_value=True), \
+                mock.patch.object(chat, "_alive", return_value=False), mock.patch.object(headless, "start"), \
+                mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid):
+            self.assertIs(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now()), True)
+        self.assertEqual([(r["text"], r.get("re")) for r in self.said(tid)][-1], (chat.INTERRUPTED, [mid]))
+        self.assertEqual({k: v for k, v in store.read_json(d / headless.STOPPED_FILE).items() if k != "ts"},
+                         {"told": [mid], "acked": [acked]})
+        note = chat.stopped_note([mid], [acked])
+        self.assertIn('its sender was told "Interrupted"', note.splitlines()[0])
+        self.assertNotIn("told", note.splitlines()[1])
+        prompts = []
+        def argv(t, p, resumed, model):
+            prompts.append(p)
+            return ["claude"], {}
+        t = chat.thread_record(tid)
+        with mock.patch.object(headless, "unavailable", return_value=None), \
+                mock.patch.object(headless, "_argv", argv), \
+                mock.patch.object(headless, "_run", return_value=subprocess.CompletedProcess([], 1, "", "a test")):
+            for text in ("what's next?", "and then?"):
+                m = chat.send(text, "user", thread=tid)
+                headless.turn(t, [chat.inbound_at(m["id"])])
+        # first, ahead of a first turn's opening too: a stopped first turn wrote no session (the stop
+        # note's third review, 2026-12-05)
+        self.assertTrue(prompts[0].startswith(f"{note}\n\nA headless workbench conversation in "), prompts[0][:200])
+        self.assertNotIn("stopped by an interrupt", prompts[1])                 # once
+        self.assertFalse((d / headless.STOPPED_FILE).exists())
+        self.assertTrue(headless.prompt(t, [], False, stopped={"told": [mid]}).startswith(chat.stopped_note([mid])))
+
+    def test_a_headless_stops_line_waits_for_a_turn_that_can_run_and_a_stopped_turn_with_no_message_gets_the_bare_line(self):
+        # the stop note's third review, 2026-12-05: stopped.json was unlinked before the turn knew it
+        # could run, so a turn with no driver lost the line for good; and a carry-on turn (no message
+        # in its batch) was stopped with no line at all, and resumed on the next message
+        tid = self.live("s-app", self.app)
+        d = headless.thread_dir(tid)
+        d.mkdir(parents=True, exist_ok=True)
+        began = store.now() - 5
+        store.write_json(d / "turn.json", {"pid": os.getpid(), "ts": began, "turn_ts": began, "ids": []})
+        with mock.patch.object(headless, "_live", return_value=True), \
+                mock.patch.object(chat, "_alive", return_value=False), mock.patch.object(headless, "start"), \
+                mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid):
+            self.assertIs(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now()), True)
+        self.assertEqual({k: v for k, v in store.read_json(d / headless.STOPPED_FILE).items() if k != "ts"},
+                         {"told": [], "acked": []})
+        prompts = []
+        def argv(t, p, resumed, model):
+            prompts.append(p)
+            return ["claude"], {}
+        t = chat.thread_record(tid)
+        with mock.patch.object(headless, "_argv", argv), \
+                mock.patch.object(headless, "_run", return_value=subprocess.CompletedProcess([], 1, "", "a test")):
+            for why in ("claude is not on PATH", ""):
+                with mock.patch.object(headless, "unavailable", return_value=why):
+                    m = chat.send(f"go on {why or 'now'}", "user", thread=tid)
+                    headless.turn(t, [chat.inbound_at(m["id"])])
+                self.assertEqual((d / headless.STOPPED_FILE).exists(), bool(why))  # kept until a prompt goes
+        self.assertEqual(len(prompts), 1)
+        self.assertTrue(prompts[0].startswith(f"{chat.STOPPED_BARE}\n\n"), prompts[0][:200])
+
+    def test_a_headless_stop_whose_next_turn_runs_in_a_terminal_never_tells_a_later_wb_turn(self):
+        # the stop note's second review, 2026-12-05: turn() alone reads stopped.json, so a stop of a
+        # conversation stood by for a terminal, or one a terminal took after the stop, left the line
+        # for wb's next -p turn, days and many terminal turns later
+        tid = self.live("s-app", self.app)
+        d = headless.thread_dir(tid)
+        d.mkdir(parents=True, exist_ok=True)
+        def stopped(wbs: bool) -> str:
+            began = store.now() - 5
+            mid = self.taken(tid, "play some music")
+            store.write_json(d / "turn.json", {"pid": os.getpid(), "ts": began, "turn_ts": began, "ids": [mid]})
+            with mock.patch.object(headless, "_live", return_value=True), \
+                    mock.patch.object(chat, "_alive", return_value=False), mock.patch.object(headless, "start"), \
+                    mock.patch.object(chat, "dispatched", lambda t: wbs and bool(t) and t.get("thread") == tid):
+                self.assertIs(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now()), True)
+            return mid
+        stopped(False)                                                          # stood by: a terminal's next
+        self.assertFalse((d / headless.STOPPED_FILE).exists())
+        stopped(True)
+        self.assertTrue((d / headless.STOPPED_FILE).exists())
+        time.sleep(0.01)
+        chat.thread_register("claude", "s-app", self.proc(), events=self.proc(), cwd=self.app)  # a terminal took it
+        prompts = []
+        def argv(t, p, resumed, model):
+            prompts.append(p)
+            return ["claude"], {}
+        with mock.patch.object(headless, "unavailable", return_value=None), mock.patch.object(headless, "_argv", argv), \
+                mock.patch.object(headless, "_run", return_value=subprocess.CompletedProcess([], 1, "", "a test")):
+            m = chat.send("what's next?", "user", thread=tid)
+            headless.turn(chat.thread_record(tid), [chat.inbound_at(m["id"])])
+        self.assertNotIn("stopped by an interrupt", prompts[0])
+        self.assertFalse((d / headless.STOPPED_FILE).exists())
 
     def test_only_the_debts_the_host_dropped_are_answered_never_one_it_keeps_for_the_next_turn(self):
         # its review: wb's own id set answered a message the mod kept for the next turn, whose

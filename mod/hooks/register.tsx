@@ -80,7 +80,7 @@ import { modeline } from './modeline'
 import { keywords, onlyToggles } from './keywords'
 import { FLOW_NOTE, flowCommands, flowDescription, flowHint, type FlowCommand } from './flows'
 import { sameWait, waitingFact } from './waiting'
-import { addressedTo, lateNote } from './deliver'
+import { addressedTo, lateNote, stoppedNote } from './deliver'
 import { CLAUDE_CODE as SAY } from './story'
 import type { Waiting } from './waiting'
 import type { Link } from './modeline'
@@ -3659,7 +3659,14 @@ type Owed = { at: number; grace: number; answer: string; agent: string }
 const ANSWER_ARGV = 16_000
 // The user's debts only: the user back at the terminal is answered there, never an agent (#1273)
 function userOwedClear() {
-  for (const [id, o] of [...mem.chatOwed]) if (!o.agent) mem.chatOwed.delete(id)
+  const read: string[] = [] // the stopped turn's, which its model had read (owedStopped's rule)
+  for (const [id, o] of [...mem.chatOwed]) {
+    if (o.agent) continue
+    if (!(o.grace > 0) && !o.answer && !(mem.stepAt && o.at > mem.stepAt)) read.push(id)
+    mem.chatOwed.delete(id)
+  }
+  // typed while a stop is under way: those messages' line (the stop note's first review, 2026-12-05)
+  if (stopping() && read.length) mem.stop!.settled = [...(mem.stop!.settled ?? []), ...read]
 }
 // Claude's rows in the chat's tail, for whether a debt is settled (owedAtTurnEnd, owedStopped)
 async function claudeReplies($: any): Promise<Row[]> {
@@ -3722,7 +3729,9 @@ async function owedAtTurnEnd($: any, answer: string, owedIds: string[]) {
 // in mem.thread after another resumed the conversation, aborted its own unrelated turn (wb chat
 // interrupt's second review, 2026-12-05).
 type InterruptRequest = { id: string; ts: number; thread: string | null; session: string | null; pid: number | null; by: string }
-type Stop = { turn: string; rids: string[] }
+// ``settled``: the user's debts a prompt typed while the stop was under way settled (userOwedClear),
+// the model had read them: wb tells those senders nothing, so the line says only that they are cancelled
+type Stop = { turn: string; rids: string[]; settled?: string[] }
 const INTERRUPT_STALE_S = 30
 async function readInterrupt($: any) {
   const got = await readJson<{ requests: Partial<InterruptRequest>[] }>($, `${mem.root}/chat/interrupt.json`)
@@ -3778,8 +3787,31 @@ async function stopForInterrupt($: any, id: string, ts: number) {
 // reply (wb chat interrupt's review, 2026-12-05). Every rid's answer carries the dropped ids, wb
 // replying once: on the first alone, a refused or late first answer lost them (the second review).
 async function turnEndStopped($: any, stop: Stop, owedIds: string[], unseen: ReadonlySet<string>) {
-  const dropped = await owedStopped($, owedIds, unseen)
+  const { dropped, acked } = await owedStopped($, owedIds, unseen)
+  await sayStopped($, dropped, [...new Set([...acked, ...(stop.settled ?? [])])].filter(id => !dropped.includes(id)))
   for (const rid of stop.rids) await answerInterrupt($, rid, 'stopped', dropped)
+}
+
+// The stopped turn's conversation is told so (the owner's report, 2026-12-05: an interrupted
+// request resumed on the next message): Claude Code's Escape writes "[Request interrupted by user]"
+// into the conversation, `$.turn.abort` nothing, so the next message's turn read the request
+// unfinished, carried it out and replied to the stopped message after its sender was told
+// "Interrupted". So the stop's end, once the turn ended stopped, appends stoppedNote as a row the
+// model reads, as sayRules does: a `user` row waits for the next request of the main loop, so the
+// first request of whatever turn comes next carries it (a prompt typed or a message sent during
+// the abort, one queued before it, a wake, a task's notice), once, in that conversation, kept
+// across a restart; a turn that ended on its own gets none. Prompts carrying it, or a send into
+// the next turn at its start, missed that turn's first request or told a turn that had answered
+// (the stop note's second review, 2026-12-05). Before wb's answer, whose reply an agent may follow
+// with its next message at once. ``told``: the messages wb answers "Interrupted" (STOPPED_TOLD);
+// ``acked``: those the turn had replied to already ("On it") or the user settled at the terminal,
+// whose sender wb tells nothing (STOPPED_ACKED; those resumed too: the first review). Refused (an
+// older Claude Code, a policy), a turn of its own, as sayRules's.
+async function sayStopped($: any, told: string[], acked: string[]) {
+  const text = stoppedNote(told, acked) // no id (a prompt typed at the terminal, a wake): the bare line
+  const r = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
+    .catch((err: unknown) => ({ deny: String(err) }))
+  if (r?.deny) mem.queued.push(`${text}\n\nNothing to do now; reply in one line.`)
 }
 // A turn this mod stopped for a request (2026-12-05) posts no partial answer as the owed reply: wb
 // posts one "Interrupted" reply to the messages that turn had taken, so their debts go, and their
@@ -3798,8 +3830,9 @@ async function turnEndStopped($: any, stop: Stop, owedIds: string[], unseen: Rea
 // none was to it; and dated from the stop's end, no reply the stopped turn wrote settles it at the
 // next turn's end either (a `wb chat reply --to user` written after it went in did, and its answer
 // was never posted: the fourteenth review, 2026-12-05).
-async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string>): Promise<string[]> {
+async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string>): Promise<{ dropped: string[]; acked: string[] }> {
   const dropped: string[] = []
+  const acked: string[] = [] // the turn's own messages it replied to before the stop (the line's STOPPED_ACKED)
   const endAt = unseen.size ? await $.clock.now() : 0
   const replied = owedIds.length ? await claudeReplies($) : []
   for (const id of owedIds) {
@@ -3808,14 +3841,16 @@ async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string
     if (unseen.has(id)) { // the next turn's, as unseenAtStop made it
       o.grace = Math.max(0, o.grace - 1)
       o.at = Math.max(o.at, endAt)
-    } else if (settledBy(replied, id, o)) mem.chatOwed.delete(id)
-    else if (o.grace > 0) o.grace--
+    } else if (settledBy(replied, id, o)) {
+      if (!(o.grace > 0) && !o.answer) acked.push(id)
+      mem.chatOwed.delete(id)
+    } else if (o.grace > 0) o.grace--
     else if (!o.answer) {
       mem.chatOwed.delete(id)
       dropped.push(id)
     }
   }
-  return dropped
+  return { dropped, acked }
 }
 
 // The stopped turn's debts its model never read (given after its last step began, no answer
