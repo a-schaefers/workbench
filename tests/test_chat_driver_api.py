@@ -765,6 +765,7 @@ class DriverApi(Served):
         done = subprocess.CompletedProcess([], 0, "", "")
         with mock.patch.dict(os.environ, {headless.EFFORT_ENV: "low"}), \
                 mock.patch.object(headless, "_claude_has_effort", return_value=True), \
+                mock.patch.object(headless, "unavailable", return_value=""), \
                 mock.patch.object(headless, "_run", return_value=done) as run:
             row = headless.turn(t, [{"id": "m-eff", "from": "user", "text": "status?"}])
         argv, child = run.call_args.args[1], run.call_args.args[2]
@@ -815,6 +816,7 @@ class DriverApi(Served):
             return out
         done = subprocess.CompletedProcess([], 0, "", "")
         with mock.patch.object(headless, "driver_args", side_effect=args_then_post), \
+                mock.patch.object(headless, "unavailable", return_value=""), \
                 mock.patch.object(headless, "_run", return_value=done) as run:
             row = headless.turn(t, [{"id": "m-two", "from": "user", "text": "status?"}])
         argv = run.call_args.args[1]
