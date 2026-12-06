@@ -8,7 +8,8 @@ API and config as ask_workbench.py, for an agent that speaks MCP (#1138, #1366).
 Tools: ask_workbench(text, repo?, thread?) sends one request and returns its id at once (and
 the conversation it went to); get_reply(id) returns
 the driver's replies to it, which driver answered, and where it stands (done, still working,
-waiting on the user's yes, replied with no driver listening, queued, expired), and get_reply(thread)
+waiting on the user's yes, replied with no driver listening, queued, expired, failed or retrying
+on the host), and get_reply(thread)
 where a conversation Workbench runs for this token stands (`thread_state`, its name before, still
 answers); list_requests() lists this agent's requests. With a token that speaks as the user (`wb
 server token add <name> --as-user`, `wbu-`): ask_workbench(new: true, repo, driver?) starts a new
@@ -101,7 +102,9 @@ TOOLS = [
          "The driver's replies to a request (its id from ask_workbench), which driver answered, "
          "and where it stands: done, still working, waiting on the user's yes (paused on the "
          "human, not stuck), replied (a reply came with no driver listening, so no turn's end "
-         "is recorded), queued (not read yet, no driver listening) or expired; `listening` "
+         "is recorded), queued (not read yet, no driver listening), expired, failed (its turn "
+         "failed on the host, a usage limit or an outage: send it again, after `resets_at` if "
+         "given) or retrying (the host runs it again by itself: wait); `listening` "
          "says whether a driver listens now (a request it took can still be answered without "
          "one). Holds up to `wait` seconds for news. A done request can get a later report when "
          "the driver handed the work to its own agents: its reply says so, and get_reply then "
@@ -402,9 +405,12 @@ def _messages() -> dict:
 
 
 def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
-    """Where request ``rid`` stands: {id, status, listening, driver, replies: [{id, text, driver}]}.
-    The status is "done", "waiting on the user", "replied", "queued", "expired" or "still
-    working"; `driver` names who answered (the newest reply's writer, else the driver listening
+    """Where request ``rid`` stands: {id, status, listening, driver, replies: [{id, text, driver,
+    and an error row's kind, code, retry, resets_at}], error?: {code, retry, resets_at, text}}.
+    The status is "done", "waiting on the user", "replied", "queued", "expired", "failed" (its
+    newest reply an error row, `retry: manual`: its turn failed on the host and nothing more comes
+    of it), "retrying" (one with `retry: auto`: the host runs it again, and the hold waits on for
+    its real answer) or "still working"; `driver` names who answered (the newest reply's writer, else the driver listening
     now; "" when the chat doesn't say, as one before 2.2); `listening`, whether a driver listens
     now. With none, a request read already is "still working", not "queued": the session that took
     it, or a later one, can still reply (`wb chat reply --to`), and the hold looks again for it;
@@ -427,6 +433,13 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
     def where(got: dict) -> str:
         if got.get("expired"):
             return "expired"
+        # an error row (2026-12-05): the chat's wait answers it done, and it read "done", its
+        # code, retry and reset dropped, so the agent took a failed turn for an answer and never
+        # sent it again (the batch's sixth review, 2026-12-05). Its newest reply decides, as A2A's
+        # task does (chat.a2a_task): failed, or retrying until the host's own run answers
+        last = next((r for r in reversed(rows) if rid in (r.get("re") or [])), None)
+        if last is not None and last.get("kind") == "error":
+            return "retrying" if last.get("retry") == "auto" else "failed"
         # the wait answers for the agent's whole conversation: its replies can be other requests',
         # and its `done` is for the newest of them (else for this request: a turn that took it
         # has ended). A reply is for the requests its `re` names
@@ -472,13 +485,15 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
     deadline = time.monotonic() + wait
     # when it was last seen replied (a reply in hand, nobody listening): final past ALONE_GRACE
     quiet = time.monotonic() if status == "replied" else None
-    while (status in ("still working", "queued") or status == "replied"
+    while (status in ("still working", "queued", "retrying") or status == "replied"
            and time.monotonic() - quiet < ALONE_GRACE) and (left := deadline - time.monotonic()) >= 1:
         # the wait's `done` is for the newest row it is after. With no reply of this request's
         # among them, that is another request's reply, whose turn may have ended already: the
         # wait answered at once, over and over (3,105 waits in 2 s, the #1138 review), so then it
         # holds for a new reply instead. With one, a turn ended after the newest ends this too
-        ours = not rows or any(rid in (r.get("re") or []) for r in rows)
+        # retrying: the error row's turn has ended, so `done` after it answers at once: hold for
+        # the host's own run's reply instead
+        ours = (not rows or any(rid in (r.get("re") or []) for r in rows)) and status != "retrying"
         got = _wait(rows[-1]["id"] if rows else rid, left, "done" if ours else "reply")
         new = got.get("replies") or []
         rows += new
@@ -489,7 +504,7 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
             quiet = None
         elif quiet is None or any(rid in (r.get("re") or []) for r in new):
             quiet = time.monotonic()  # a new reply with nobody listening: the grace starts again
-        if status not in ("still working", "queued", "replied"):
+        if status not in ("still working", "queued", "replied", "retrying"):
             break
         if not heard and not got.get("expired"):
             # nobody listens: the chat answered at once, and its reply (or, past one, its
@@ -503,9 +518,15 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
     mine = [r for r in rows if rid in (r.get("re") or [])]
     by = next((w for r in reversed(mine) if (w := client.who(r.get("driver")))), "") \
         or (client.who(listening) if mine else "")
+    err = mine[-1] if mine and mine[-1].get("kind") == "error" else None
     return {"id": rid, "status": status, "listening": heard, "driver": by,
-            "replies": [{"id": r.get("id"), "text": r.get("text", ""), "driver": client.who(r.get("driver"))}
-                        for r in mine]}
+            "replies": [{"id": r.get("id"), "text": r.get("text", ""), "driver": client.who(r.get("driver")),
+                         **{k: r[k] for k in ERROR_FIELDS if k in r}} for r in mine],
+            **({"error": {k: err.get(k) for k in ("code", "retry", "resets_at", "text")}} if err else {})}
+
+
+# an error row's fields passed through in get_reply's replies (docs/chat-api.md, *Rows*)
+ERROR_FIELDS = ("kind", "code", "retry", "resets_at")
 
 
 NEXT = {
@@ -519,6 +540,10 @@ NEXT = {
     "expired": "It waited unread past 6 hours and will never be passed on: ask again if it "
                "still matters.",
     "still working": "The driver is still at work on it: call get_reply again.",
+    # an error row's (the batch's sixth review, 2026-12-05): run_tool puts the host's words first
+    "failed": "Nothing more comes of it: send the request again (ask_workbench, a new request).",
+    "retrying": "Don't send it again: the host runs it again by itself, and its real answer comes "
+                "as a new reply. Call get_reply again later.",
     "replied": "No driver is listening now, so no turn's end is recorded: the reply is the answer. "
                "If it says the work was handed on, a later report comes: call get_reply again later.",
 }
@@ -671,7 +696,10 @@ def run_tool(name: str, args: dict) -> tuple[str, dict]:
             wait = WAIT_DEFAULT
         got = reply(str(args.get("id", "")).strip(), max(0.0, min(wait, WAIT_MOST)))
         parts = [f"request {got['id']}: {got['status']}" + (f", answered by {got['driver']}" if got["driver"] else "")]
-        parts += [f"[reply {r['id']}]\n{r['text']}" for r in got["replies"]]
+        parts += [f"[reply {r['id']}" + (", the host's error" if r.get("kind") == "error" else "")
+                  + f"]\n{r['text']}" for r in got["replies"]]
+        if got.get("error"):  # the turn failed on the host: its code, then when to send again
+            parts.append(f"[{client.failed({**got['error'], 'text': ''})}]")
         parts.append(NEXT[got["status"]])
         if got["status"] == "still working" and not got["listening"]:
             parts.append(ALONE)

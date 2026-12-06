@@ -2461,6 +2461,49 @@ test('a compaction asked while the session runs by its own record, unseen by the
   expect(w.calls.filter(c => c.args[1] === 'control').map(c => c.args.slice(2).join(' '))).toEqual(['mmmmmmmmmmmmmm01 next_turn'])
 })
 
+// the batch's sixth review, 2026-12-05: the merged running() reads equal times as running unless the
+// feed saw that execution start and end then, and the mode and the compaction never passed the feed's
+// record, so after an empty wake a mode waited for the next real turn (which ran on the old agent)
+// and an idle session's compaction was answered next_turn
+test('after an empty wake, its start and end in one millisecond, a mode switches at once and a compaction is answered now; equal times the feed never saw start keep the mode waiting', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')
+  w.mine()
+  const switched: string[] = []
+  w.lane.sessions!.switchAgent = async input => { switched.push(input.agent) }
+  w.lane.sessions!.compact = async () => {}
+  const at = (id: string, type: string, created: number) =>
+    w.lane.event({ id, type: `session.${type}`, created, data: { sessionID: 'ses_root' } })
+  const controls = () => w.calls.filter(c => c.args[1] === 'control').map(c => c.args.slice(2).join(' '))
+  const ask = (id: string, req: Record<string, unknown>) => {
+    w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, id, { session: 'ses_root' }), ...req }] })
+  }
+  // equal times, no start seen then: a successor stamped in its predecessor's millisecond, so it waits
+  w.sessions.ses_root!.time = { busy: 3_000, idle: 3_000 }
+  ask('nnnnnnnnnnnnnn01', { kind: 'mode', mode: 'build' })
+  await w.lane.poll()
+  await flush()
+  expect(switched).toEqual([])
+  expect(w.lane.modePending.get('ses_root')).toBe('build')
+  w.lane.modePending.delete('ses_root')
+  // an empty wake: the feed hands over its start and its end, both at 4000
+  w.sessions.ses_root!.time = { busy: 4_000, idle: 3_000 }
+  await at('s1', 'execution.started', 4_000)
+  w.sessions.ses_root!.time = { busy: 4_000, idle: 4_000 }
+  await at('x1', 'execution.succeeded', 4_000)
+  await flush()
+  ask('nnnnnnnnnnnnnn02', { kind: 'mode', mode: 'plan' })
+  await w.lane.poll()
+  await flush()
+  expect(switched).toEqual(['plan'])
+  expect(w.lane.modePending.has('ses_root')).toBe(false)
+  ask('nnnnnnnnnnnnnn03', { kind: 'compact' })
+  await w.lane.poll()
+  await flush()
+  expect(controls().at(-1)).toBe('nnnnnnnnnnnnnn03 now')
+})
+
 // A turn that failed tells its senders (2026-12-05): the usage limit left an agent's messages owed
 // for good, the turn's answer empty
 test('a failed execution posts an error row in Claude Code\'s words to each sender it held, and no turn answer after', async () => {

@@ -33,7 +33,9 @@ with and which driver answered ("[answered by OpenCode (<its model>)]", when the
 Exit status: 0 when the driver's turn is done (with no driver listening: a reply, then 10 s with
 none), 1 on an error or the timeout (still at work: wait again with --after), 2 when no driver is
 listening to a new request, the message expired unread, or the chat stays unreachable, 3 when the
-token is refused. Only a new request needs a listener: --after, and a wait whose driver goes away,
+token is refused, 4 when its turn failed on the host (an error row: a usage or rate limit, an
+outage), which won't run it again: send it again, after the reset stderr names. One the host runs
+again by itself (`retry: auto`) is waited on to its real answer. Only a new request needs a listener: --after, and a wait whose driver goes away,
 wait on. A send or a wait the server cuts (it restarts on an update) is asked again for up to two
 minutes; a send carries an Idempotency-Key, so it never lands twice. A send still unreachable then exits 2 naming its key: it may have landed, and the
 same request again with --key K is answered with that message if it did, never sent twice.
@@ -384,6 +386,26 @@ def state(tid: str) -> int:
     return 0
 
 
+# An error row (`kind: "error"`, 2026-12-05): the turn that held the message failed on its host,
+# and the chat's wait answers it `done`. It was printed as the reply and the client exited 0, so a
+# script took a failed turn for an answer and never sent it again (the batch's sixth review,
+# 2026-12-05): `retry: manual` exits FAILED, `auto` waits on for the host's own run's answer
+FAILED = 4
+
+
+def failed(r: dict) -> str:
+    """An error row in words: its code, the host's line, and what to do (send it again, after
+    `resets_at` when given; for `retry: auto`, wait: the host runs it again by itself)."""
+    when = r.get("resets_at")
+    after = (" after " + time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(when))
+             if isinstance(when, (int, float)) and not isinstance(when, bool) else "")
+    line = " ".join(str(r.get("text") or "").split())
+    head = f"its turn failed on the host ({r.get('code') or 'unknown'})" + (f": {line}" if line else "")
+    if r.get("retry") == "auto":
+        return f"{head}; the host runs it again by itself{after}: its real answer is still to come"
+    return f"{head}; nothing more comes of it: send it again{after}"
+
+
 def follow(after: str, until: str, deadline: float) -> int:
     """Print the driver's replies after ``after`` until the turn is done (``until`` "reply": first
     a new reply, for a later report), and which driver answered, once and again when it changes."""
@@ -421,7 +443,15 @@ def follow(after: str, until: str, deadline: float) -> int:
             return _say(f"{got.get('error')}: message {last}", 2)
         if code != 200:
             return _say(got.get("error") or f"HTTP {code}", 1)
+        broke = None  # the newest row an error row: its turn failed on the host
         for r in got.get("replies") or []:
+            if r.get("kind") == "error":  # the host's line, never the driver's report: stderr
+                broke, last = r, r["id"]
+                # `auto`: its wait ended, but the host's own run answers later, a new reply
+                until = "reply" if r.get("retry") == "auto" else until
+                print(f"[{failed(r)}]\n[reply {last}]", file=sys.stderr, flush=True)
+                continue
+            broke = None
             # the reply's own writer (#1366), else the session listening now (an older reply)
             if (by := who(r.get("driver")) or who((got.get("listener") or {}).get("driver"))) and by != said:
                 said = by
@@ -430,6 +460,8 @@ def follow(after: str, until: str, deadline: float) -> int:
             print(flush=True)
             last, until = r["id"], "done"
             print(f"[reply {last}]", file=sys.stderr, flush=True)
+        if broke is not None and broke.get("retry") != "auto":
+            return _say("send the request again: a new ask_workbench.py \"<request>\"", FAILED)
         if got.get("waiting_on_user") and not paused:  # a dialog or a question for the user
             paused = True
             print("[waiting on the user: the driver is paused on their answer]", file=sys.stderr, flush=True)
@@ -439,7 +471,9 @@ def follow(after: str, until: str, deadline: float) -> int:
         if got.get("listener") is not None:
             alone, quiet = False, None
             continue
-        if got.get("replies"):
+        if broke is not None:  # `retry: auto`: an "On it" before it is no answer, the host's run is
+            quiet = None
+        if got.get("replies") and broke is None:
             # nobody listens, so no turn's end is recorded (a driver records it only while it
             # listens): a reply is the answer, and a later one comes with --after (#1697), once
             # nobody has listened for ALONE_GRACE (a listener back meanwhile goes on to `done`)

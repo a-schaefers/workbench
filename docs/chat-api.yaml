@@ -1067,7 +1067,8 @@ paths:
       description: >-
         The conversation is chosen as POST /interrupt chooses it. Its host compacts it natively (the
         Claude Code mod between turns, the OpenCode plugin's session compaction queued behind a running
-        turn), with instructions, what the summary must keep, when given. applies now: compacting;
+        turn), with instructions, what the summary must keep, when given. applies now: compacting (Claude
+        Code, finding then a turn it hadn't seen running, once that turn ends);
         next_turn: a turn runs, it compacts at its end. compacted false: nothing to compact yet (Claude
         Code only: OpenCode answers true as it takes the request, before it compacts; nothing to compact,
         or a compaction it then refuses, is seen only in its terminal). 409

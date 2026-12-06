@@ -392,6 +392,11 @@ is said so, nothing sent). It listens on nothing but stdio. It refuses a `WORKBE
     the answer (a later report can still come, as with `done`).
   - `queued`: not read yet, and no session listens.
   - `expired`: unread past 6 hours, never passed on (the chat's `410 expired`).
+  - `failed`: its newest reply is an error row (*Rows*, `kind: "error"`) with `retry: "manual"`:
+    its turn failed on the host and nothing more comes of it: send it again, after `resets_at` if
+    given. `retrying`: one with `retry: "auto"`: the host runs it again by itself, and the hold
+    waits on for its real answer. Its replies carry the row's `kind`, `code`, `retry` and
+    `resets_at`, and `error` (`{code, retry, resets_at, text}`) is there while it is the newest.
 
   It holds up to `wait` seconds (default 20, at most 300) for the turn to end. `listening` says
   whether a session listens now: with none, a request already read is `still working` (its reply
@@ -640,7 +645,9 @@ A long poll for the driver's replies after the message `after` (a message's or a
 - `ask_workbench.py --after <id>` needs no listener: with `listener: null` it says so once and asks
   again every 5 seconds until a reply (then, still with nobody listening 10 seconds on, exit 0),
   `410 expired`, another error above (a `404` for an id it can't see, at once) or its `--timeout`
-  (#1697).
+  (#1697). An error row is never its report: it prints the host's line and code on stderr and
+  exits 4 (`retry: "manual"`: send it again), or waits on for the host's own run's answer
+  (`auto`).
 
 ### `POST /api/send`
 JSON body, `Content-Type: application/json` (else 415 `json only`), at most 32 KB (else 413 `too
@@ -893,7 +900,7 @@ agent_forbidden` to an agent's: read either as not supported.
 `{repo|thread, instructions?}` → `200 {thread, compacted, applies}`. `instructions`: what the
 summary must keep, a string of up to 2,000 characters, as typed after `/compact`; longer, or not a
 string: `400 {"error": "instructions are what the summary must keep: text of up to 2,000
-characters", "code": "bad_instructions"}`. `applies: "now"`: the host is compacting it; `"next_turn"`: a turn runs, and it compacts
+characters", "code": "bad_instructions"}`. `applies: "now"`: the host is compacting it (Claude Code, finding then a turn it hadn't seen running, compacts once that turn ends); `"next_turn"`: a turn runs, and it compacts
 once that turn ends (Claude Code compacts only between turns; OpenCode queues it behind the turn).
 `compacted: false` (`applies: "now"`): nothing to compact yet, said only by Claude Code. OpenCode
 answers `true` as it takes the request and starts the compaction only once Workbench has that

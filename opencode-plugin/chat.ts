@@ -928,8 +928,10 @@ export class ChatLane {
       if (info?.revert) return answer('refused', 'an undo is staged in its terminal: redo it, or send a prompt there, first')
       // OpenCode's own record too, as modeApply reads it: a successor it started by itself, its started
       // event behind a slow ended(), was answered `now` and compacted after that turn (the batch's
-      // fifth review, 2026-12-05)
-      const busy = running(info) || this.executing.has(root) || (root === this.listening && this.busy)
+      // fifth review, 2026-12-05); with the lane's feed record, as driver() reads it: an empty wake's
+      // equal times read as running for good, and an idle session's compaction was answered
+      // `next_turn` (the batch's sixth review, 2026-12-05)
+      const busy = running(info, this.startedAt.get(root), this.endedAt.get(root)) || this.executing.has(root) || (root === this.listening && this.busy)
       if (!(await answer(busy ? 'next_turn' : 'now'))) return false
       const text = typeof req.instructions === 'string' ? req.instructions.trim() : ''
       if (text) compactAsks().set(root, { text, started: false })
@@ -973,7 +975,10 @@ export class ChatLane {
   async modeApply(root: string, agent: string) {
     if (!this.sessions?.switchAgent) return
     const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
-    if (running(info)) { this.modePending.set(root, agent); return }
+    // the feed's record too, as driver() passes it: without it an empty wake's equal times read as
+    // running for good, and the switch waited for the next real turn, which ran on the old agent
+    // (the batch's sixth review, 2026-12-05)
+    if (running(info, this.startedAt.get(root), this.endedAt.get(root))) { this.modePending.set(root, agent); return }
     const was = this.chatAgent.get(root)
     if (agent === AGENT) this.chatAgent.delete(root)
     else this.chatAgent.set(root, agent)
