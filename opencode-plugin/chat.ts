@@ -169,7 +169,7 @@ export interface OcEvent { readonly id?: string; readonly type: string; readonly
 export const EVENTS = [
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed',
   'session.execution.interrupted', 'session.inbox.delivered', 'session.inbox.cancelled',
-  'session.text.ended', 'session.step.started', 'session.revert.staged', 'session.revert.cleared', 'session.revert.committed',
+  'session.text.ended', 'session.step.started', 'session.step.ended', 'session.revert.staged', 'session.revert.cleared', 'session.revert.committed',
   'session.agent.selected', 'session.model.selected', 'permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled',
 ]
 
@@ -872,13 +872,16 @@ export class ChatLane {
   // while idle, else at the running turn's end (modePending). The conversation stays the chat's
   // on the agent it switched to (chatAgent): its messages go in and its turns' answers are posted as
   // ever; only a switch made in the terminal stands it by (selected(), #1695). Each root's mode
-  // requests go one after another (modeChains).
+  // requests go one after another (modeChains), and a pending one is read as its switch runs
+  // (modeDue), never when it was queued: the turn ending while a newer request waited for wb's
+  // answer queued the older agent behind it, and the session ended on that one, the client told
+  // the newer (the batch's fifth review, 2026-12-05).
   async control() {
-    // a mode still pending for a session no longer running (its end's switch missed): switched now
-    for (const [root, agent] of [...this.modePending]) {
-      if (this.executing.has(root) || (root === this.listening && this.busy)) continue
-      this.modePending.delete(root)
-      void this.modeChain(root, () => this.modeApply(root, agent))
+    // a mode still pending for a session no longer running (its end's switch missed): switched now;
+    // a root whose chain runs is left to it and the next poll
+    for (const root of [...this.modePending.keys()]) {
+      if (this.executing.has(root) || (root === this.listening && this.busy) || this.modeChains.has(root)) continue
+      void this.modeChain(root, () => this.modeDue(root))
     }
     let file: Row = {}
     try { file = JSON.parse(this.deps.read(this.path('control.json')) ?? '{}') } catch { return }
@@ -915,7 +918,10 @@ export class ChatLane {
       if (!this.sessions?.compact) return answer('refused', "this OpenCode can't compact a session from a plugin")
       const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
       if (info?.revert) return answer('refused', 'an undo is staged in its terminal: redo it, or send a prompt there, first')
-      const busy = this.executing.has(root) || (root === this.listening && this.busy)
+      // OpenCode's own record too, as modeApply reads it: a successor it started by itself, its started
+      // event behind a slow ended(), was answered `now` and compacted after that turn (the batch's
+      // fifth review, 2026-12-05)
+      const busy = running(info) || this.executing.has(root) || (root === this.listening && this.busy)
       if (!(await answer(busy ? 'next_turn' : 'now'))) return false
       const text = typeof req.instructions === 'string' ? req.instructions.trim() : ''
       if (text) compactAsks().set(root, { text, started: false })
@@ -931,12 +937,20 @@ export class ChatLane {
       const agent = typeof req.mode === 'string' ? req.mode : ''
       if (!agent || !this.sessions?.switchAgent) return answer('refused', "this OpenCode can't switch a session's agent from a plugin")
       if (!(await answer('switched'))) return false
-      if (this.executing.has(root) || (root === this.listening && this.busy)) { this.modePending.set(root, agent); return true }
-      this.modePending.delete(root)
-      await this.modeApply(root, agent)
+      this.modePending.set(root, agent) // the newest request, whichever switch runs last applies it
+      if (this.executing.has(root) || (root === this.listening && this.busy)) return true
+      await this.modeDue(root)
       return true
     }
     return answer('refused', `no ${String(req.kind).slice(0, 40)} here`)
+  }
+
+  // ``root``'s pending mode, read now, switched (on its modeChain)
+  async modeDue(root: string) {
+    const agent = this.modePending.get(root)
+    if (agent === undefined) return
+    this.modePending.delete(root)
+    return this.modeApply(root, agent)
   }
 
   // ``root`` switched to ``agent``, the chat's own switch: chatAgent and its mark set before the
@@ -1307,9 +1321,14 @@ export class ChatLane {
   }
 
   // A step began (`session.step.started`, published at its first output, or as it fails: core
-  // runner/publish-llm-event.ts `startAssistant`): the turn's text so far was an earlier step's
-  step(sid: string) {
+  // runner/publish-llm-event.ts `startAssistant`), or one ended on tool calls (`session.step.ended`,
+  // any `finish` but stop or length): the turn's text so far was that earlier step's. The end
+  // marks it too: an auto compaction that fails before the next step (runner/llm.ts) publishes no
+  // step.started, and the preamble went as the answer with no error row (the batch's fifth
+  // review, 2026-12-05)
+  step(sid: string, finish?: unknown) {
     const t = this.turns.get(sid)
+    if (finish === 'stop' || finish === 'length') return
     if (t && t.parts.length) t.stepAfter = true
   }
 
@@ -1335,11 +1354,7 @@ export class ChatLane {
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
     void this.driver().catch(() => undefined) // a setting made during the turn, before the next begins
-    const mode = sid ? this.modePending.get(sid) : undefined // a mode asked during it, the same
-    if (mode !== undefined) {
-      this.modePending.delete(sid)
-      void this.modeChain(sid, () => this.modeApply(sid, mode))
-    }
+    if (sid && this.modePending.has(sid)) void this.modeChain(sid, () => this.modeDue(sid)) // a mode asked during it, the same
     // the turn and its debts taken before any await: several feeds hand events over at once, and
     // a message delivered into this session meanwhile went into this turn, given its partial text
     // and its turn-end record (review round 4, 2026-12-05); it waits for its own turn
@@ -1531,6 +1546,7 @@ export class ChatLane {
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
       case 'session.text.ended': return this.text(sid, String(d.assistantMessageID ?? ''), String(d.text ?? ''))
       case 'session.step.started': return this.step(sid)
+      case 'session.step.ended': return this.step(sid, String(d.finish ?? ''))
       case 'session.agent.selected': return this.selected(sid, String(d.agent ?? ''))
       case 'session.model.selected': return this.modelSelected(sid, d.model as ModelRef | undefined, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.revert.staged': if (sid === this.listening) this.reverting = true; return

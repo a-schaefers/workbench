@@ -2344,6 +2344,88 @@ test('a turn that fails a step after its text posts the error rows, never that e
   expect(w.lane.owed.has(c)).toBe(true)
 })
 
+// the batch's fifth review, 2026-12-05: the turn's end queued the pending agent it read then, behind a
+// newer mode still waiting for wb's answer, so the older switch ran last and the session ended on it,
+// the client told the newer
+test('a mode asked while an older one waits for the turn\'s end wins, even when the turn ends during its answer', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  const switched: string[] = []
+  w.lane.sessions!.switchAgent = async ({ sessionID, agent }) => { switched.push(agent); w.sessions[sessionID]!.agent = agent }
+  const ask = (id: string, mode: string) => {
+    w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, id, { session: 'ses_root' }), kind: 'mode', mode }] })
+  }
+  ask('llllllllllllll01', 'plan')
+  await w.lane.poll()
+  await flush()
+  expect(w.lane.modePending.get('ses_root')).toBe('plan')
+  // build's answer is slow: the turn ends while wb takes it, and a poll comes meanwhile
+  const deps = w.lane.deps as { run: Run }, run = deps.run
+  let release = () => {}
+  const held = new Promise<void>(r => { release = r })
+  deps.run = async (args, opts) => { if (args[1] === 'control' && args[2] === 'llllllllllllll02') await held; return run(args, opts) }
+  ask('llllllllllllll02', 'build')
+  await w.lane.poll()
+  await flush()
+  await ev(w, 'x1', 'execution.succeeded')
+  await w.lane.poll()
+  await flush()
+  release()
+  for (let i = 0; i < 10; i++) await flush()
+  deps.run = run
+  await w.lane.poll()
+  for (let i = 0; i < 5; i++) await flush()
+  expect(switched).toEqual(['build'])
+  expect([w.sessions.ses_root!.agent, w.lane.chatAgent.get('ses_root'), w.lane.modePending.has('ses_root')]).toEqual(['build', 'build', false])
+})
+
+// the batch's fifth review, 2026-12-05: an auto compaction that fails before the next step
+// (OpenCode's runner/llm.ts) publishes no step.started, so the preamble of the step that ended on
+// its tool calls went as the turn's answer and no error row went
+test('a turn whose step ended on tool calls and then failed before the next step posts the error rows, never that step\'s text', async () => {
+  const a = '1800000000001-bbbbbb'
+  const w = world({ 'open.json': waiting({ id: a, ts: 1_800_000_001, from: 'hermes', role: 'agent', text: 'fix the tests' }) })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  await ev(w, 's', 'execution.started')
+  await w.lane.poll()
+  await w.lane.event({ id: 'd', type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(a) } })
+  await ev(w, 'p1', 'step.started', 'ses_root', { assistantMessageID: 'm1' })
+  await ev(w, 't1', 'text.ended', 'ses_root', { assistantMessageID: 'm1', text: "I'll run the tests first." })
+  await ev(w, 'e1', 'step.ended', 'ses_root', { assistantMessageID: 'm1', finish: 'tool-calls' })
+  await ev(w, 'c1', 'compaction.started', 'ses_root', { reason: 'auto' })
+  await ev(w, 'c2', 'compaction.failed', 'ses_root', { reason: 'auto', error: { type: 'provider.quota', message: 'quota exceeded' } })
+  await ev(w, 'x', 'execution.failed', 'ses_root', { error: { type: 'provider.quota', message: 'quota exceeded', status: 429 } })
+  expect(w.said().filter(s => s.startsWith('chat reply'))).toEqual([`chat reply --error usage_limit --text=quota exceeded --retry manual --to=${a}`])
+  // a step that ended on its own (stop) said the answer: it stays the answer
+  const b = '1800000000002-cccccc'
+  w.files['open.json'] = waiting({ id: b, ts: 1_800_000_002, from: 'hermes', role: 'agent', text: 'and now?' })
+  await ev(w, 's2', 'execution.started')
+  await w.lane.poll()
+  await w.lane.event({ id: 'd2', type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(b) } })
+  await ev(w, 'p2', 'step.started', 'ses_root', { assistantMessageID: 'm2' })
+  await ev(w, 't2', 'text.ended', 'ses_root', { assistantMessageID: 'm2', text: 'Nothing left.' })
+  await ev(w, 'e2', 'step.ended', 'ses_root', { assistantMessageID: 'm2', finish: 'stop' })
+  await ev(w, 'x2', 'execution.failed', 'ses_root', { error: { type: 'provider.quota', message: 'quota exceeded', status: 429 } })
+  expect(w.said().filter(s => s.startsWith('chat reply')).slice(1)).toEqual([`chat reply --turn-answer --if-owed --text=Nothing left. --to=${b}`])
+})
+
+// the batch's fifth review, 2026-12-05: a running execution OpenCode started by itself, its started
+// event not yet handled, was answered `now` though the compaction waited behind it
+test('a compaction asked while the session runs by its own record, unseen by the feed, is answered next_turn', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')
+  w.mine()
+  w.lane.sessions!.compact = async () => {}
+  w.sessions.ses_root!.time = { busy: w.now(), idle: w.now() - 5_000 }
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'mmmmmmmmmmmmmm01', { session: 'ses_root' }), kind: 'compact' }] })
+  await w.lane.poll()
+  await flush()
+  expect(w.calls.filter(c => c.args[1] === 'control').map(c => c.args.slice(2).join(' '))).toEqual(['mmmmmmmmmmmmmm01 next_turn'])
+})
+
 // A turn that failed tells its senders (2026-12-05): the usage limit left an agent's messages owed
 // for good, the turn's answer empty
 test('a failed execution posts an error row in Claude Code\'s words to each sender it held, and no turn answer after', async () => {

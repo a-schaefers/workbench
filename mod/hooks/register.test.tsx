@@ -10133,6 +10133,31 @@ test('failed turns: a message given into the turn after its last step began is n
   expect(errors()).toHaveLength(1)
 })
 
+// The batch's fifth review, 2026-12-05: reloaded mid-turn, the mod knew the turn from its step alone
+// (turnId set, busy not), so a StopFailure read as "no turn running" told every debt at once: a
+// message given after that step got the failure, ran as the next turn all the same, and that
+// turn's answer was never posted
+test('failed turns: a turn known only from its step after a reload keeps its failure for its end, and the next turn answers a message given after the step', async ($, on) => {
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, line, into } = await interruptSession($, on)
+  into.delivers = true
+  for await (const _ of $.turn.step({ turnId: 't1', index: 3, model: 'm', messageCount: 5 })) { /* no turn.start heard */ }
+  await clock.advance(1000)
+  await messageTo(files, line, 'm2')                                  // after the step began
+  await $.classic.StopFailure({ error: 'overloaded' } as any)        // that step's request died
+  await clock.advance(10)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  expect(errors()).toEqual([])                                        // not told at once
+  await $.turn.complete({ ...endTurn('t1'), answer: '', reason: 'error' } as any)
+  await clock.advance(3000)
+  expect(errors()).toEqual([])                                        // nor at the end: it was in no request
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(errors()).toEqual([])
+})
+
 // A turn that failed tells its senders (2026-12-05): the 5-hour limit left an agent's messages owed
 // for good, the turn's answer empty
 test('failed turns: one ended at the usage limit posts an error row to the agent whose message it held, its window and reset in the line; one refused with no turn running tells its debts at once', async ($, on) => {

@@ -5148,12 +5148,15 @@ export const register: Register = (on, options) => {
     return next(e)
   })
   // a turn that failed on the host (2026-12-05): kept for its end's error rows; with no turn
-  // running (refused before it began), every debt is told now
+  // running (refused before it began), every debt is told now. A turn this load knows only from
+  // its step (reloaded mid-turn: turnId set, busy not yet) is a running turn too: told at once, a
+  // message queued behind it got the failure, ran as the next turn all the same, and its answer
+  // went nowhere (the batch's fifth review, 2026-12-05)
   on('classic.StopFailure', async ($, e, next) => {
     const f = e as any
     if (!f.agent_id) {
       const failure = { error: String(f.error ?? 'unknown'), details: String(f.error_details ?? '') }
-      if (mem.busy) mem.turnFailure = failure
+      if (mem.busy || mem.turnId) mem.turnFailure = failure
       else void failedAtTurnEnd($, failure, [...mem.chatOwed.keys()], true).catch(() => {})
     }
     return next(e)

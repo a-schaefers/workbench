@@ -11216,7 +11216,7 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   (`ChatLane.chatAgent`, set before the call, its event may come first; `chatSwitches`, its own
   switches whose events haven't come, so two requests in one poll never read the first's as a
   terminal's; none for the agent the session is on, which OpenCode publishes nothing for, and whose
-  mark took a terminal's switch back to it for the chat's: the fourth review; and a root's mode requests one after another, `modeChains`: the third review): on it the conversation stays
+  mark took a terminal's switch back to it for the chat's: the fourth review; and a root's mode requests one after another, `modeChains`: the third review, the pending one read as its switch runs, `modeDue`, never when queued: a turn ending while a newer request waited for wb's answer queued the older agent behind it, and the session ended on that one: the fifth review): on it the conversation stays
   the chat's as on the Workbench agent (`reaches`: no standby, the claim kept, `addressed()` delivers,
   the turn's answer posted as any turn's), and the user typing there on it keeps it so; a switch made
   in the terminal forgets it, and one to another agent stands the conversation by as ever
@@ -11228,7 +11228,8 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   The mod runs `$.session.compact` (the person's /compact) while idle (`nothing`, `compacted: false`,
   with no context yet), and mid-turn answers `next_turn` and compacts once the turn is over
   (`compactDue`, its poll; a refusal other than a turn begun meanwhile is not retried). The plugin
-  answers `now` (`next_turn` behind a running turn) and, once wb took it, calls `session.compact` with
+  answers `now` (`next_turn` behind a running turn, by the session's own record too, `running()`: a
+  successor OpenCode started by itself was answered `now`, the batch's fifth review) and, once wb took it, calls `session.compact` with
   `delivery: "queue"`, never `nothing` (OpenCode finds nothing to compact only when it runs:
   `compaction.unavailable`; a refusal then is the user's warning); a session with an undo staged
   (`revert`) is refused: OpenCode's compact commits it first, and /redo could never bring the turn
@@ -11298,13 +11299,16 @@ fails on its host posts an error row to each sender of the messages it held:
   `grace`, waits for its own turn), `retry manual`, and drops them. One given into the turn after
   its last step began was in no request: `unseenAtStop` hands it and its turn-end record to the next
   turn, which Claude Code runs for it, as after a Stop (told the failure, its agent resent it: the
-  batch's fourth review, 2026-12-05). A StopFailure with no turn running
+  batch's fourth review, 2026-12-05). A turn known only from its `turn.step` (the module reloaded
+  mid-turn: `turnId` set, `busy` not yet) is a running turn too (the batch's fifth review,
+  2026-12-05). A StopFailure with no turn running
   (refused before it began) tells every debt at once. `failedCode` adds the full window's kind and
   reset to the line.
 - **OpenCode** (the plugin): `session.execution.failed` hands its `error` to `ended`, whose `failed`
   posts the error rows for the debts the turn held, unless the failing step said something (its
   answer); an earlier step's text (a preamble before a tool call: a `session.step.started` came after
-  it, `Turn.stepAfter`) is no answer and is dropped (it settled an agent's debt with the turn's usage
+  it, or a `session.step.ended` whose `finish` isn't `stop` or `length`, as an auto compaction that
+  fails before the next step publishes no step.started: the fifth review; `Turn.stepAfter`) is no answer and is dropped (it settled an agent's debt with the turn's usage
   limit unsaid: the batch's fourth review, 2026-12-05); no turn answer follows. OpenCode has spent its own retries by then: `manual`.
 - **Headless** (`headless.py`): a turn that failed on its host (`outcome: error`, not `unattended`)
   posts its reply (`Workbench couldn't run the turn: <why>.`) as an error row, `code` from claude -p's
@@ -11313,8 +11317,10 @@ fails on its host posts an error row to each sender of the messages it held:
   or on the service the last message's `error`, `service_outcome`; a limit's `retryAfterMs` as
   `resets_at`), else `unknown`; one stopped in OpenCode (`interrupted`) or ended by `unattended: fail`
   is no host's error and posts its plain reply (the batch's first review, 2026-12-05); `why` is an API error's own line over the result's `subtype` (which said `success`).
-- **The web app** draws the row with its error line (`error-tag`, `host-error`), the reset time when
-  given; the Connect page's prompt tells a client to show it and stop waiting.
+- **The web app** draws the row with its error line (`error-tag`; `host-error`, the bubble's red edge,
+  set where `draw()` sets the row's classes, since one added in `makeRow` was wiped on the first
+  draw), the reset when given (`resetWhen`: the time of day when it is today's, else its weekday,
+  date and time, as a seven-day limit's: the batch's fifth review, 2026-12-05); the Connect page's prompt tells a client to show it and stop waiting.
 
 ### The admin table (settings.py)
 
@@ -14299,7 +14305,7 @@ model and effort*) and `messages.jsonl`'s size.
   location; each setup adds its session API, its `prompt` and `execute.before` hooks and its event
   feed, and events are taken once by id (`seen`). Setup registers the tool and the hooks only; the
   poll (`POLL_MS` 2 s, a file read) and the event feed (`EVENTS`: `session.execution.*`,
-  `session.inbox.delivered`/`cancelled`, `session.text.ended`, `session.step.started` (a failed turn's
+  `session.inbox.delivered`/`cancelled`, `session.text.ended`, `session.step.started`/`ended` (a failed turn's
   text an earlier step's, `ChatLane.step`), `session.revert.*`,
   `session.agent.selected`, `session.model.selected` (the driver's setting left, `modelSelected`), `permission.asked`/`replied`, `form.created`/`replied`/`cancelled`) start once a session here
   listens (`activate`), so wb's own `--standalone` servers, which remove the plugin anyway

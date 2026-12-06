@@ -7,8 +7,11 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
+import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -342,3 +345,37 @@ class Command(Base):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             run_wb("chat", "lang", "de")
         self.assertEqual(self.conf().read_text(), "[1]")
+
+
+class ErrorRow(unittest.TestCase):
+    """A turn that failed on its host, as the page draws it (the batch's fifth review, 2026-12-05)."""
+
+    APP = ROOT / "workbench" / "chat_static" / "app.js"
+
+    def test_an_error_rows_host_error_class_is_drawn_with_its_other_classes_so_no_draw_wipes_it(self):
+        # makeRow's classList.add was wiped by draw()'s className on the first draw: the
+        # `.row.host-error .bubble` border never showed
+        js = self.APP.read_text()
+        line = next(x for x in js.splitlines() if "el.className = `row " in x)
+        self.assertIn("${w.m.kind === 'error' ? ' host-error' : ''}", line)
+        self.assertIn(".row.host-error .bubble", (self.APP.parent / "app.css").read_text())
+
+    def test_an_error_rows_reset_on_another_day_says_its_day_and_one_today_its_time_alone(self):
+        # a seven-day limit four days out read "the limit resets at 3:10 PM", today's to the user
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("no node")
+        js = self.APP.read_text()
+        clock = re.search(r"^\s*const clock = .*$", js, re.M).group(0)
+        when = re.search(r"^(\s*)function resetWhen\(ts\) \{\n.*?^\1\}$", js, re.M | re.S).group(0)
+        prog = ("const i18nLocales = () => ['en-US'];" + clock + "\n" + when + "\n"
+                "const now = Math.floor(Date.now() / 1000), later = now + 4 * 86400;"
+                "console.log(JSON.stringify({today: resetWhen(now), clockToday: clock(now), later: resetWhen(later),"
+                " clockLater: clock(later), day: new Date(later * 1000).toLocaleDateString('en-US', {weekday: 'short', day: 'numeric'})}))")
+        got = json.loads(subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True,
+                                        env={**os.environ, "TZ": "UTC"}).stdout)
+        self.assertEqual(got["today"], got["clockToday"])
+        self.assertNotEqual(got["later"], got["clockLater"])
+        self.assertTrue(got["later"].endswith(got["clockLater"]), got)
+        for part in got["day"].split():                                  # its weekday and its date
+            self.assertIn(part, got["later"])

@@ -346,6 +346,13 @@
     if (d.toDateString() === y.toDateString()) return t('Yesterday')
     return d.toLocaleDateString(i18nLocales(), { weekday: 'long', month: 'short', day: 'numeric' })
   }
+  // an error row's reset: a bare time of day read as today's, and a seven-day limit four days out
+  // said "resets at 3:10 PM" (the batch's fifth review, 2026-12-05), so one on another day says it
+  function resetWhen(ts: number) {
+    const d = new Date(ts * 1000)
+    if (d.toDateString() === new Date().toDateString()) return clock(ts)
+    return d.toLocaleString(i18nLocales(), { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+  }
   // navigator.clipboard exists only in a secure context: over plain http through a tunnel's
   // address it is undefined and every copy said "copy failed" (#745). There a selected textarea
   // and execCommand('copy') still work, inside the tap's user gesture.
@@ -1166,7 +1173,7 @@
       }
       if (w.m) {
         if (el.getAttribute('aria-label') !== rowName(w.m)) { el.setAttribute('role', 'group'); el.setAttribute('aria-label', rowName(w.m)) }
-        el.className = `row ${w.m.role === 'agent' ? 'agent' : w.m.from}${w.m.from === 'claude' && !forUser(w.m) && !w.m.mirror ? ' to-agent' : ''}${w.m.mirror ? ' mirrored' : ''}${w.same ? ' same' : ''}${w.m.local ? ' pending' : ''}${w.m.error ? ' failed' : ''}`
+        el.className = `row ${w.m.role === 'agent' ? 'agent' : w.m.from}${w.m.from === 'claude' && !forUser(w.m) && !w.m.mirror ? ' to-agent' : ''}${w.m.mirror ? ' mirrored' : ''}${w.same ? ' same' : ''}${w.m.local ? ' pending' : ''}${w.m.error ? ' failed' : ''}${w.m.kind === 'error' ? ' host-error' : ''}`
         // a row's line made anew only when it says something new: one made on every update was
         // read out again and took the focus from its buttons (#1408, #1409)
         const meta = metaFor(w.m), was = el.querySelector<HTMLElement>('.meta')!, key = meta.textContent + '\n' + (w.m.text || '')
@@ -1371,10 +1378,11 @@
     const row = document.createElement('div')
     const b = document.createElement('div'); b.className = 'bubble'
     if (m.about) row.append(span('about-tag', aboutTag(m.about)))
-    // a turn that failed on its host (2026-12-05): said as an error, with when its limit resets
+    // a turn that failed on its host (2026-12-05): said as an error, with when its limit resets.
+    // Its class, host-error, is draw()'s: one added here was wiped by draw()'s className on the
+    // first draw, and the red border never showed (the batch's fifth review, 2026-12-05)
     if (m.kind === 'error') {
-      row.classList.add('host-error')
-      const resets = m.resets_at ? clock(m.resets_at) : ''
+      const resets = m.resets_at ? resetWhen(m.resets_at) : ''
       row.append(span('error-tag', resets ? t('The turn failed ({code}); the limit resets at {time}.', { code: m.code || 'unknown', time: resets })
         : m.retry === 'auto' ? t('The turn failed ({code}); it will run again by itself.', { code: m.code || 'unknown' })
         : t('The turn failed ({code}): send it again.', { code: m.code || 'unknown' })))
