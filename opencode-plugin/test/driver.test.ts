@@ -88,6 +88,33 @@ test('a change to the sessions a TUI shows now beats at once, and no change wait
   }
 })
 
+test('a setting refused or picked over beats at once, never BEAT_MS later (the driver\'s fifth review, 2026-12-05)', async () => {
+  // wb hears a refusal only from the beat: a typo'd model read as the next turn's for up to 30 s
+  const g = globalThis as Record<string, unknown>
+  const driverSet = new Map<string, { ts: number; model: string; refused?: string }>()
+  const lane = { shownAt: new Map<string, number>(), onScreen: () => false, driverSet }
+  g.__workbenchChatLane = { lane, users: 1, apis: [], feeds: [] }
+  const host: DriverHost = {
+    options: {}, rpc: { register: async () => ({ dispose: async () => {} }) },
+    session: { list: async () => ({ data: [{ id: 'ses_a', model: { providerID: 'p', id: 'm' } }] }) as never },
+  }
+  const wb = fakeWb()
+  const stop = await startDriver(host, wb.run, 32)
+  try {
+    const rows = () => wb.calls.filter(c => c.args.join(' ') === 'driver beat').map(c => JSON.parse(c.input!).sessions.ses_a)
+    await new Promise<void>((r) => setTimeout(() => r(), SHOWN_CHECK_MS + 400))
+    expect(rows()).toEqual([{ model: 'p/m' }])                             // the first beat
+    driverSet.set('ses_a', { ts: 7, model: 'p/m', refused: 'p/typo' })
+    await new Promise<void>((r) => setTimeout(() => r(), SHOWN_CHECK_MS + 400))
+    expect(rows()).toEqual([{ model: 'p/m' }, { model: 'p/m', set_ts: 7, refused: 'p/typo' }])
+    await new Promise<void>((r) => setTimeout(() => r(), SHOWN_CHECK_MS + 400))
+    expect(rows().length).toBe(2)                                          // nothing changed: no wb call
+  } finally {
+    await stop()
+    delete g.__workbenchChatLane
+  }
+})
+
 test('a beat holds every session listed, its last primary request over its selection', () => {
   const used = new Map<string, Used>([['s2', { model: 'ollama/big', used: 99 }]])
   const beat = beatOf(42, '/db', 7, [
@@ -96,7 +123,7 @@ test('a beat holds every session listed, its last primary request over its selec
     { id: 's3' },
   ], used)
   expect(beat).toEqual({ pid: 42, store: '/db', ts: 7, sessions: {
-    s1: { model: 'deepinfra/ds', variant: 'high', dir: '/r1' },
+    s1: { model: 'deepinfra/ds', variant: 'high', effort: 'high', dir: '/r1' }, // effort: the variant, wb's word (driver.json, health)
     // the agent's own model, which the session's selection never shows; its variant isn't kept
     s2: { model: 'ollama/big', dir: '/r2', used: 99 },
     s3: {},
@@ -310,5 +337,57 @@ test('the driver RPC hands wb the TUI\'s selection, which no beat has before the
 test('OpenCode\'s `default` variant is the model\'s own: a beat names none', () => {
   const beat = beatOf(1, undefined, 0, [{ id: 's1', model: { providerID: 'p', id: 'm', variant: 'default' } },
     { id: 's2', model: { providerID: 'p', id: 'm', variant: 'high' } }], new Map())
-  expect(beat.sessions).toEqual({ s1: { model: 'p/m' }, s2: { model: 'p/m', variant: 'high' } })
+  expect(beat.sessions).toEqual({ s1: { model: 'p/m' }, s2: { model: 'p/m', variant: 'high', effort: 'high' } })
+})
+
+test('a beat names the effort, the variant again, from the request that ran over the selection (the driver setting, 2026-12-05)', () => {
+  const used = new Map<string, Used>([['s1', { model: 'p/n', variant: 'low', used: 5 }], ['s2', { model: 'p/n', used: 6 }]])
+  const beat = beatOf(1, undefined, 0, [{ id: 's1', model: { providerID: 'p', id: 'm', variant: 'high' } },
+    { id: 's2', model: { providerID: 'p', id: 'm', variant: 'high' } }], used)
+  expect(beat.sessions).toEqual({ s1: { model: 'p/n', variant: 'low', effort: 'low', used: 5 }, s2: { model: 'p/n', used: 6 } })
+})
+
+test('a beat says set_ts, the driver setting\'s ts, while the session still runs the model and variant it named; none on its own choice', () => {
+  const applied = new Map([
+    ['s1', { ts: 1800000001.5, model: 'p/big', variant: 'high' }],
+    ['s2', { ts: 1800000002, model: 'p/big', variant: 'high' }],   // a /models pick since: p/other
+    ['s3', { ts: 1800000003, model: 'p/m' }],                      // its effort changed since
+  ])
+  const used = new Map<string, Used>([['s2', { model: 'p/other', used: 9 }]])
+  const beat = beatOf(1, undefined, 0, [
+    { id: 's1', model: { providerID: 'p', id: 'big', variant: 'high' } },
+    { id: 's2', model: { providerID: 'p', id: 'big', variant: 'high' } },
+    { id: 's3', model: { providerID: 'p', id: 'm', variant: 'low' } },
+    { id: 's4', model: { providerID: 'p', id: 'm' } },              // no setting
+  ], used, [], applied)
+  expect(beat.sessions.s1?.set_ts).toBe(1800000001.5)
+  expect(beat.sessions.s2?.set_ts).toBeUndefined()
+  expect(beat.sessions.s3?.set_ts).toBeUndefined()
+  expect(beat.sessions.s4?.set_ts).toBeUndefined()
+})
+
+test('a setting OpenCode refused is in the beat as its set_ts and refused beside what the session runs instead (the driver\'s second review, 2026-12-05)', () => {
+  // wb kept saying the refused model was what the next turn ran on, the host back on its own (2026-12-05)
+  const applied = new Map([['s1', { ts: 1800000004, model: 'p/m', refused: 'p/gone' }], ['s2', { ts: 1800000005, model: '', refused: 'p/x' }]])
+  const used = new Map<string, Used>([['s1', { model: 'p/m', variant: 'high', used: 9 }]])
+  const beat = beatOf(1, undefined, 0, [{ id: 's1', model: { providerID: 'p', id: 'm' } }, { id: 's2', model: { providerID: 'p', id: 'own' } }], used, [], applied)
+  expect(beat.sessions.s1).toEqual({ model: 'p/m', variant: 'high', effort: 'high', used: 9, set_ts: 1800000004, refused: 'p/gone' })
+  expect(beat.sessions.s2).toEqual({ model: 'p/own', set_ts: 1800000005, refused: 'p/x' })
+})
+
+test('the beat wb gets carries the chat lane\'s applied driver settings as set_ts', async () => {
+  const g = globalThis as Record<string, unknown>
+  const lane = { shownAt: new Map(), onScreen: () => false, driverSet: new Map([['s1', { ts: 1800000007, model: 'p/big' }]]) }
+  g.__workbenchChatLane = { lane, users: 1, apis: [], feeds: [] }
+  try {
+    const wb = fakeWb()
+    const host: DriverHost = {
+      options: {}, rpc: { register: async () => ({ dispose: async () => {} }) },
+      session: { list: async () => ({ data: [{ id: 's1', model: { providerID: 'p', id: 'big' }, time: { updated: 0 } }] }) as never },
+    }
+    await beatOnce(host, wb.run, new Map(), 4242)
+    expect(JSON.parse(wb.calls[0]!.input!).sessions.s1).toEqual({ model: 'p/big', set_ts: 1800000007 })
+  } finally {
+    delete g.__workbenchChatLane
+  }
 })

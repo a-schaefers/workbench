@@ -4,12 +4,23 @@ on the web chat) through the chat's API, and print the driver's replies.
 
     ask_workbench.py "<request>" [--repo PATH | --thread ID] [--file F]... [--timeout S] [--key K]
     ask_workbench.py --after <message or reply id> [--timeout S]     # wait for a later report
+    ask_workbench.py --driver [--repo PATH | --thread ID]            # the model and effort, the choices
+    ask_workbench.py --model M --effort E [--repo PATH | --thread ID]  # set either, from the next turn
 
 --repo names the project (an absolute path): the request goes to the driver's conversation in it
 (the most recently active of several), else to whichever session listens; --thread names one
 conversation, one this token opened or the user lent it (`wb server token lend`). On stderr,
 "[to <conversation>]" or "[to whichever driver listens]" says where it went, and with a
 conversation the command that opens it in a terminal.
+
+--driver prints the model and reasoning effort the conversation's next turn runs on (Claude Code
+or OpenCode), then the models offered and the effort levels; --model and --effort (one or both)
+set them from its next turn, a turn running now going on as it began. Any model id the driver
+takes is accepted, listed or not; a new model drops an effort set before it unless --effort names
+one: under Claude Code it then runs at the session's own level (/effort) where there is one, else at
+the model's default; on OpenCode, at the model's default variant. With --repo or --thread, that
+conversation's; else, for a token scoped to one project, that project's (one scoped to several
+names one), else the one listening.
 
 Environment: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090) and WORKBENCH_TOKEN
 (this agent's token, from `wb server token add <name>`), or WORKBENCH_TOKEN_FILE, a file holding it
@@ -86,7 +97,10 @@ _open = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Stay).open
 
 
 class Refused(Exception):
-    """The token was refused (401, 403)."""
+    """The token was refused (401, 403); ``code``, the chat's (`bad_token`, `not_yours`, …)."""
+    def __init__(self, text: str, code: str = ""):
+        super().__init__(text)
+        self.code = code
 
 
 class Unreachable(RuntimeError):
@@ -222,7 +236,7 @@ def _request(method: str, path: str, body=None, headers=None, timeout: float = 3
         except ValueError:
             got = {}
         if e.code in (401, 403):
-            raise Refused(got.get("error") or f"HTTP {e.code}") from None
+            raise Refused(got.get("error") or f"HTTP {e.code}", str(got.get("code") or "")) from None
         return e.code, got
 
 
@@ -284,6 +298,93 @@ def went(sent: dict) -> str:
     where = f"[to {sent['thread']}{how}" + (f"; open it with: {sent['resume']}]" if sent.get("resume") else "]")
     # a conversation wb runs for this token (#1748): one sentence to relay to the user as written
     return where + (f"\n[say: {sent['say']}]" if sent.get("say") else "")
+
+
+# The orchestrator's model and effort (2026-12-05; the owner: integrations other than his own
+# must be able to set them): GET /api/driver says what a conversation's next turn runs on and the
+# choices, POST sets either from that next turn. A model's `source` in the choices, in words
+DRIVER_SOURCES = {"current": "now", "history": "set before", "list": "your list", "catalog": "OpenCode's"}
+# what an older Workbench answers a route it doesn't serve: 404 not_found, or to an agent's token
+# 403 "agent tokens can't use /api/driver" (its allow-list is older than the route). It names the
+# path after rewriting /api/v1/ to /api/ (chat.Handler._versioned), so the MCP server's /api/v1/
+# call is refused as /api/driver; a 2.0 chat, with no /api/v1/ at all, says /api/v1/driver. Both
+# mean "update": the MCP server said "the token was refused" (the review, 2026-12-05)
+OLD_REFUSALS = ("agent tokens can't use /api/driver", "agent tokens can't use /api/v1/driver")
+# a 403 that refuses the conversation, not the token: one not lent to it (`not_yours`) or outside
+# its repositories (`out_of_scope`). Said as "the token was refused" (exit 3), it sent an agent to
+# ask the user for a new token over a conversation simply out of its reach (the driver's
+# twenty-third review, 2026-12-06)
+REACH = ("not_yours", "out_of_scope")
+NO_DRIVER = ("this Workbench can't set the orchestrator's model and effort (it is older than this "
+             "client): the user updates it with `wb update`. Nothing was changed")
+
+
+def driver_line(got: dict) -> str:
+    """A driver answer ({thread, driver: {tool, model, effort}}) in words: "Claude Code in
+    <thread>: model M, effort E"; a null model is the driver's own default, a null effort its own
+    level: under Claude Code the session's (/effort) where it has one, else the model's default; on
+    OpenCode the model's default variant (the driver's seventh review,
+    2026-12-05: "its default effort" read as the model's default, which a session's level overrides)."""
+    d = got.get("driver") if isinstance(got.get("driver"), dict) else {}
+    name = DRIVERS.get(d.get("tool"), "The orchestrator")
+    where = f" in {got['thread']}" if got.get("thread") else ""
+    model = f"model {d['model']}" if d.get("model") else "its default model"
+    # OpenCode's null is the model's default variant: its host switches with none (the driver's tenth
+    # review, 2026-12-05: "the session's own effort" read as keeping the variant it had)
+    effort = f"effort {d['effort']}" if d.get("effort") else \
+        "its default variant" if d.get("tool") == "opencode" else "the session's own effort"
+    return f"{name}{where}: {model}, {effort}"
+
+
+def driver_choices(got: dict) -> list[str]:
+    """GET /api/driver's choices in words: the models offered (each with where it came from) and
+    the effort levels."""
+    ids = [f"{m['id']} ({DRIVER_SOURCES.get(m.get('source'), m.get('source') or 'listed')})"
+           for m in got.get("models") or [] if isinstance(m, dict) and m.get("id")]
+    any_id = "; any other id it takes works too" if got.get("free_text") else ""
+    efforts = got.get("efforts")
+    return [f"models: {', '.join(ids) or 'none listed'}{any_id}",
+            "efforts: " + (", ".join(map(str, efforts)) if efforts else "none for this model")]
+
+
+def driver_call(place: dict, model=None, effort=None, api: str = "/api") -> tuple[int, dict]:
+    """GET (neither ``model`` nor ``effort``) or POST ``api``/driver for the conversation ``place``
+    names ({repo} or {thread}, else a scoped token's one project, else the one listening); (status, JSON), NO_DRIVER's 404 for an
+    older Workbench's refusal of the route, the 403 itself for a conversation out of the token's
+    reach (REACH); Refused for the token's own refusal."""
+    path = f"{api}/driver"
+    try:
+        if model is None and effort is None:
+            return call("GET", path + ("?" + urlencode(place) if place else ""))
+        body = {**place, **({"model": model} if model is not None else {}),
+                **({"effort": effort} if effort is not None else {})}
+        return call("POST", path, body)
+    except Refused as e:
+        if str(e).startswith(OLD_REFUSALS):
+            return 404, {"error": NO_DRIVER, "code": "not_found"}
+        if e.code in REACH:
+            return 403, {"error": str(e), "code": e.code}
+        raise
+
+
+def driver(place: dict, model=None, effort=None) -> int:
+    """`--driver` (show) or `--model`/`--effort` (set from the next turn): the line on stdout,
+    the choices after it when shown. Exit 2 for no conversation there (404 `no_thread`), one not
+    on the roster yet (409 `not_registered`: set it again once it is) or one out of the token's
+    reach (403 `not_yours`: not lent to it; `out_of_scope`: outside its repositories), 1 for a
+    choice refused (400: `bad_effort`, `no_effort`, …) or an older Workbench; the token itself
+    refused raises Refused (main's exit 3)."""
+    code, got = driver_call(place, model, effort)
+    if code == 404 and got.get("code") == "not_found":
+        return _say(NO_DRIVER, 1)
+    if code in (403, 404) or got.get("code") == "not_registered":
+        return _say(str(got.get("error") or "no conversation there"), 2)
+    if code != 200:
+        return _say(str(got.get("error") or f"HTTP {code}"), 1)
+    print(driver_line(got) + (", from the next turn" if got.get("applies") == "next_turn" else ""))
+    if model is None and effort is None:
+        print("\n".join(driver_choices(got)))
+    return 0
 
 
 def state(tid: str) -> int:
@@ -385,7 +486,25 @@ def main(argv=None) -> int:
                    "again with it lands at most once")
     p.add_argument("--state", metavar="ID", help="send nothing: where the conversation wb runs for this token "
                    "stands, and the sentence to relay to the user")
+    p.add_argument("--driver", action="store_true", help="send nothing: the model and effort the conversation's "
+                   "next turn runs on, and the choices")
+    p.add_argument("--model", metavar="M", help="send nothing: set the model the conversation's next turn runs on")
+    p.add_argument("--effort", metavar="E", help="send nothing: set its reasoning effort (the levels --driver lists)")
     a = p.parse_args(argv)
+    if a.driver or a.model is not None or a.effort is not None:
+        if a.request or a.after or a.state or a.file or a.key:
+            p.error("--driver, --model and --effort go alone, with --repo or --thread")
+        if a.driver and (a.model is not None or a.effort is not None):
+            p.error("--driver shows; --model and --effort set: one or the other")
+        if a.repo and a.thread:
+            p.error("--repo or --thread, one of them")
+        place = {"repo": os.path.abspath(os.path.expanduser(a.repo))} if a.repo else {"thread": a.thread} if a.thread else {}
+        try:
+            return driver(place, a.model, a.effort)
+        except Refused as e:
+            return _say(f"the token was refused: {e}", 3)
+        except (OSError, RuntimeError, ValueError) as e:
+            return _say(str(e), 1)
     if a.state:
         if a.request or a.after:
             p.error("--state goes alone")

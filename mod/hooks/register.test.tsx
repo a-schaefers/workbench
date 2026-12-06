@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, askText, ASK_SENT, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
+import { stepFailure, attemptSetModel, modelGone, CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, askText, ASK_SENT, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -8500,7 +8500,8 @@ test('#1706: wb chat url --json\'s mirror is read only when it says true, and a 
 // main loop's turn with $.turn.abort and answers `wb chat interrupt <id> stopped|idle`. A session in
 // workbench mode with its thread registered (claude:sess-1). `abort`: how the host's abort answers
 // (refuse: it rejects; hold: it never settles, the turn left to end as it will).
-async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold' = 'ok') {
+// `threaded`: false, an older wb that names no thread (the listener key keys a driver setting).
+async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold' = 'ok', threaded = true) {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}
   fakeTasks(on, files, [], true, [], false)
@@ -8513,16 +8514,23 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     }
   })
   chatOn(files)
-  on('ui.toast', () => ({ value: undefined }))
-  const sid = { value: 'sess-1' }                                     // the conversation (a /clear or a resume moves it)
-  on('session.id', () => ({ value: sid.value }))
+  const toasts: string[] = []
+  on('ui.toast', (_: any, e: any) => { toasts.push(String(e.text ?? '')); return { value: undefined } })
+  const sess = { id: 'sess-1' }                                       // a /resume in this process moves it
+  // the conversation (a /clear or a resume moves it): the same id as `sess`, by the stop note's name
+  const sid = { get value() { return sess.id }, set value(v: string) { sess.id = v } }
+  on('session.id', () => ({ value: sess.id }))
   const calls: string[][] = []
-  const failing = { reply: false }                                    // `wb chat reply` failing (a post to retry)
+  const failing = { reply: false, ran: false }                        // `wb chat reply` failing (a post to retry); ran: a wb without `chat thread --model`
   on('process.run', (_: any, e: any) => {
     const a = e.argv.slice(1)
     calls.push(a)
+    if (failing.ran && a[0] === 'chat' && a[1] === 'thread' && a.includes('--model'))
+      return { value: { exitCode: 2, stdout: '', stderr: 'wb: error: unrecognized arguments: --model x --effort' } }
     if (a[0] === 'chat' && a[1] === 'thread') {
-      return { value: { exitCode: 0, stdout: a.includes('--standby') ? 'claude:sess-1 standby\n' : 'claude:sess-1 open\n', stderr: '' } }
+      if (!threaded) return { value: { exitCode: 2, stdout: '', stderr: "wb chat: argument action: invalid choice: 'thread'" } }
+      const said = a.includes('--standby') ? 'claude:sess-1 standby' : `claude:${a[a.indexOf('--session') + 1]} ${sess.id === 'sess-1' ? 'open' : 'attach'}`
+      return { value: { exitCode: 0, stdout: `${said}\n`, stderr: '' } }
     }
     if (failing.reply && a[0] === 'chat' && a[1] === 'reply') return { value: { exitCode: 1, stdout: '', stderr: 'wb chat: the server is down' } }
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
@@ -8545,8 +8553,31 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     if (abort === 'hold') return new Promise(() => {})
     return { value: undefined }
   })
+  // the engine's steps: what each was sent (model, effort); a model named `refused-*` fails before it
+  // streams, by an error that says neither the model nor another cause (the kit skips a test hook
+  // that throws: its bottom's "no implementation for turn.step" comes up); one named `noreply-*` gets no response, its result as the
+  // types say a failed request resolves. The API answers an alias with its full id (usage.model);
+  // one named `policy-*`, or `best`, is answered by the session's own (the engine's policy kept its
+  // model, or its alias resolved to it: the driver's sixth and eighth reviews, 2026-12-05). The kit
+  // takes no engine chunk from a test's hook (it pulled none): the engine's own failures are
+  // attemptSetModel's tests. One named
+  // `gone-*` gets no response too, and the engine's probe of it (`$.model.complete`, `probes`) says
+  // `model_not_found`; of a `noreply-*` one, a rate limit (the driver's seventh review, 2026-12-05)
+  const steps: { model: string; effort?: unknown; agentId?: string }[] = []
   on('turn.step', async function* (_: any, e: any) {
-    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
+    steps.push({ model: e.model, effort: e.effort, ...(e.agentId ? { agentId: e.agentId } : {}) })
+    if (String(e.model).startsWith('refused-')) throw new Error(`model ${e.model} not found`)
+    if (/^(noreply|gone)-/.test(String(e.model))) return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
+    yield { kind: 'text', index: 0, text: 'ok' }
+    const usage = { model: e.model === 'opus' ? 'claude-opus-test-1' : String(e.model).startsWith('policy-') || e.model === 'best' ? MAIN.model : e.model }
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage }
+  })
+  const probes: string[] = []
+  const zero = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+  on('model.complete', (_: any, e: any) => {
+    probes.push(String(e.model))
+    const gone = String(e.model).startsWith('gone-')
+    return { value: { isAnswered: false, reason: 'api-error', status: gone ? 404 : 429, error: gone ? 'model_not_found' : 'rate_limit', usage: zero } }
   })
   const asked: string[] = []
   const told: (readonly string[])[] = []                              // each entered prompt's context
@@ -8579,7 +8610,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   const aborts = (turnId: string, answer = '') => $.turn.complete({ ...endTurn(turnId), answer, isAborted: true, reason: 'aborted' })
   const key = JSON.parse(files['/wb/chat/listener.json']).session as string
   const line = async () => { wake(); await clock.advance(10) }       // a watcher's line: a poll
-  return { clock, files, calls, aborted, asked, told, sid, request, requests, answers, aborts, key, failing, line, into, append }
+  return { clock, files, calls, aborted, asked, told, sid, request, requests, answers, aborts, key, failing, line, steps, toasts, into, sess, probes, append }
 }
 const T1 = 'claude:sess-1'
 const THREAD = ['--thread', T1]
@@ -9147,6 +9178,1066 @@ test('wb chat interrupt: a dialog the stopped turn left at the terminal is settl
   await $.turn.complete({ ...endTurn('t2'), isAborted: true, reason: 'aborted' })  // the terminal's own Esc
   await clock.advance(3000)
   expect(JSON.parse(files['/wb/chat/away.json']).at).toBe(0)
+})
+
+// The driver's model and effort (2026-12-05): chat/driver.json, as wb writes it, holds this
+// conversation's setting; the main loop's steps carry it from the turn after it was set, and the
+// listener claim says what ran
+const MAIN = { model: 'default-model', effort: 'medium' as const }
+// the step's chunks as they leave the chain (what the engine shows and records)
+async function driverStep($: any, turnId: string, index = 0, agentId?: string, engine: Record<string, unknown> = {}) {
+  const s = $.turn.step({ turnId, index, messageCount: 3, ...MAIN, ...engine, ...(agentId ? { agentId } : {}) })
+  const out: any[] = []
+  for await (const c of s) out.push(c)
+  return out
+}
+function driverSet(files: Record<string, string>, where: 'threads' | 'sessions', id: string, row: Record<string, unknown>) {
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: {}, sessions: {}, [where]: { [id]: { by: 'you', ...row } } })
+}
+const claimed = (files: Record<string, string>) => JSON.parse(files['/wb/chat/listener.json']).driver
+
+test('driver: a model and effort set before a turn ride its main-loop steps, never a subagent\'s, and the claim says what ran', async ($, on) => {
+  const { clock, files, steps, key, calls } = await interruptSession($, on)
+  expect(claimed(files)).toBeUndefined()                               // nothing ran yet: nothing said
+  // the thread's own: another conversation's never, nor an older file's listener key row
+  const ts = clock.now() / 1000 - 5
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'opus', effort: 'high', ts, by: 'you' },
+    'claude:sess-other': { model: 'haiku', effort: 'low', ts: 1, by: 'you' } }, sessions: { [key]: { model: 'sonnet', effort: 'low', ts: 1 } } })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await driverStep($, 't1', 1)                                         // a rewrite lasts one step: every step carries it
+  await driverStep($, 't1', 2, 'agent-1')
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }, { ...MAIN, agentId: 'agent-1' }])
+  await clock.advance(31_000)
+  // the model the API says answered, and the setting it ran under
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  expect(calls.filter(a => a.includes('--model'))).toEqual([])          // the listener: its claim says it, no roster report
+})
+
+test('driver: a setting made while a turn runs waits for the next turn', async ($, on) => {
+  const { clock, files, steps } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await clock.advance(2000)
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'max', ts: clock.now() / 1000 })
+  await driverStep($, 't1', 0)
+  await driverStep($, 't1', 1)
+  expect(steps).toEqual([MAIN, MAIN])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)
+  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'max' })
+  await clock.advance(3000)                                           // the claim's poll settles
+})
+
+test('driver: a null field is the engine\'s own, an effort that is no level is ignored, and a cleared setting stops applying', async ($, on) => {
+  const { clock, files, steps } = await interruptSession($, on)
+  // a turn each: a turn's setting is pinned once (the driver's thirteenth review, 2026-12-05)
+  const turn = async (id: string, row: Record<string, unknown>) => {
+    driverSet(files, 'threads', T1, { ...row, ts: clock.now() / 1000 - 5 })
+    await clock.advance(1000)
+    await $.turn.start({ text: '', turnId: id })
+    await driverStep($, id, 0)
+    await $.turn.complete(endTurn(id))
+    await clock.advance(3000)
+    return steps.at(-1)
+  }
+  expect(await turn('t1', { model: null, effort: 'low' })).toEqual({ model: 'default-model', effort: 'low' })
+  // a model alone: the step's level (driverStep)
+  expect(await turn('t2', { model: 'opus', effort: 'ludicrous' })).toEqual({ model: 'opus', effort: 'medium' })
+  expect(await turn('t3', { model: null, effort: null })).toEqual(MAIN)              // neither set: the engine's own
+})
+
+test('driver: a retried first step keeps the setting the turn pinned at its first attempt (the driver\'s thirteenth review, 2026-12-05)', async ($, on) => {
+  // the engine's retry of step 0 on its fallback re-pinned from the row read before the turn began:
+  // a setting replaced before the turn came back halfway through it
+  const { clock, files, steps } = await interruptSession($, on)
+  driverSet(files, 'threads', T1, { model: null, effort: 'low', ts: clock.now() / 1000 - 5 })
+  await clock.advance(3000)                                           // polled: in force
+  driverSet(files, 'threads', T1, { model: null, effort: 'max', ts: clock.now() / 1000 - 1 })  // just before the turn
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  driverSet(files, 'threads', T1, { model: null, effort: 'high', ts: clock.now() / 1000 + 10 })  // during it
+  await driverStep($, 't1', 0)                                        // the same step again
+  await driverStep($, 't1', 1)
+  expect(steps.map(x => x.effort)).toEqual(['max', 'max', 'max'])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
+test('driver: a mod reads only its thread\'s row, never a listener key\'s, and after a clear claims the session\'s own with no set_ts (the driver\'s fourteenth review, 2026-12-05)', async ($, on) => {
+  // a row kept by listener key reached the next conversation of the process and ran in a mod no
+  // longer listening; a clear's tombstone was claimed as the setting run (set_ts), and wb read the
+  // session's own model as no longer in force: GET and health said null
+  const { clock, files, steps, key } = await interruptSession($, on)
+  const now = clock.now() / 1000
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'haiku', effort: 'low', ts: now - 50 } },
+    sessions: { [key]: { model: 'opus', effort: 'xhigh', ts: now - 5 } } })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  expect(steps.at(-1)).toEqual({ model: 'haiku', effort: 'low' })
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(31_000)
+  expect(claimed(files).set_ts).toBe(now - 50)
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: {} })     // cleared: wb drops the row
+  mtimes['/wb/chat/driver.json'] = clock.now()
+  try {
+    await clock.advance(3000)
+    await $.turn.start({ text: '', turnId: 't2' })
+    await driverStep($, 't2', 0)
+    expect(steps.at(-1)).toEqual(MAIN)
+    await $.turn.complete(endTurn('t2'))
+    await clock.advance(31_000)
+    expect(claimed(files)).toEqual({ tool: 'claude', ...MAIN })                     // no set_ts: wb reads the model it names
+  } finally {
+    delete mtimes['/wb/chat/driver.json']
+  }
+})
+
+test('driver: with no thread registered, no setting applies, a listener key\'s row included (the driver\'s fourteenth review, 2026-12-05)', async ($, on) => {
+  const { clock, files, steps, key } = await interruptSession($, on, 'ok', false)
+  expect(key).toBeTruthy()
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'haiku', effort: 'low', ts: 1 } },
+    sessions: { [key]: { model: 'opus', effort: 'xhigh', ts: clock.now() / 1000 - 5 } } })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  expect(steps.at(-1)).toEqual(MAIN)
+  await clock.advance(3000)                                           // the claim's poll settles
+})
+
+test('driver: a set model whose step fails by an error that says neither the model nor another cause goes up untouched, the setting kept and nothing said', async ($, on) => {
+  // the driver's seventh review, 2026-12-05 (the coordinator's ruling): only the model itself being
+  // the problem sends a step again on the session's own; such an error ran it twice, moved the rest
+  // of the turn and blamed the model in a toast
+  const { clock, files, steps, toasts, probes } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'refused-model', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  const threw = await driverStep($, 't1', 0).then(() => '', (err: any) => String(err?.message ?? err))
+  expect(threw).toContain('no implementation for turn.step')         // the kit's bottom, in place of the hook's throw
+  await driverStep($, 't1', 1).catch(() => {})                        // the next step tries the setting again
+  expect(steps).toEqual([{ model: 'refused-model', effort: 'high' }, { model: 'refused-model', effort: 'high' }])
+  expect(toasts.filter(t => t.includes('refused-model'))).toEqual([])
+  expect(probes).toEqual([])                                          // a thrown error: stepFailure's alone
+  await clock.advance(31_000)
+  expect(claimed(files)).toBeUndefined()                              // nothing answered: nothing said
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
+test('driver: a set model that gets no response for a cause other than the model (a rate limit) goes up as the engine gave it: never sent again, nothing said, the next step and turn still on it', async ($, on) => {
+  // the driver review, 2026-12-05: a failed request resolves (stopReason and usage null), and the
+  // claim named the model that never answered. The driver's seventh review, 2026-12-05 (the
+  // coordinator's ruling): every such failure was sent again on the session's own, a rate limit
+  // or an overload twice, the toast blaming the model, the rest of the turn moved and two in a row
+  // reported refused: only the engine's `model_not_found` for the set model sends it again
+  const { clock, files, steps, toasts, probes } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't0b' })
+  await driverStep($, 't0b', 0, undefined, { model: 'noreply-own' })  // the session's own, no setting: nothing said
+  await $.turn.complete(endTurn('t0b'))
+  await clock.advance(31_000)
+  expect(claimed(files)).toBeUndefined()
+  expect(probes).toEqual([])                                          // no set model: never asked about
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'noreply-model', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await driverStep($, 't1', 1)
+  expect(steps.slice(1)).toEqual([{ model: 'noreply-model', effort: 'high' }, { model: 'noreply-model', effort: 'high' }])
+  expect(probes).toEqual(['noreply-model', 'noreply-model'])          // the engine asked, said a rate limit
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)
+  expect(steps.slice(3)).toEqual([{ model: 'noreply-model', effort: 'high' }])
+  expect(toasts.filter(t => t.includes('noreply-model'))).toEqual([])
+  await clock.advance(31_000)
+  expect(claimed(files)).toBeUndefined()                              // never refused, never said to have run
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
+})
+
+test('driver: a set model the engine says is not found runs the step again on the session\'s own, said once, reported refused at once, and not tried again this load', async ($, on) => {
+  // the driver's seventh review, 2026-12-05: the model itself the problem, in the engine's own word
+  // (its probe's `model_not_found`: the step's chunks are opaque), is the one failure run again
+  const { clock, files, steps, toasts, probes } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'gone-model', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await driverStep($, 't1', 1)
+  expect(steps).toEqual([{ model: 'gone-model', effort: 'high' }, { model: 'default-model', effort: 'high' },
+    { model: 'default-model', effort: 'high' }])
+  expect(probes).toEqual(['gone-model'])
+  expect(toasts.filter(t => t.includes('refused the model gone-model') && t.includes('(not found)'))).toHaveLength(1)
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'high', set_ts: ts, refused: 'gone-model' })
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
+test('driver: a refusal stands until the next setting, an effort set alone too, which tries the set model again (the driver\'s ninth review, 2026-12-05)', async ($, on) => {
+  // one rule on every host: wb alone kept a refusal past an effort change (driver.json's
+  // `model_ts`) while the hosts tried the model again; the next POST tries it again, everywhere
+  const { clock, files, steps, toasts, probes, line } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'gone-model', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't2' })                      // the same setting: not tried again
+  await driverStep($, 't2', 0)
+  expect(steps.at(-1)).toEqual({ model: 'default-model', effort: 'high' })
+  expect(probes).toEqual(['gone-model'])
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
+  const ts2 = clock.now() / 1000
+  driverSet(files, 'threads', T1, { model: 'gone-model', effort: 'low', ts: ts2 }) // an effort set alone
+  await line()
+  await clock.advance(31_000)
+  await $.turn.start({ text: '', turnId: 't3' })
+  await driverStep($, 't3', 0)
+  expect(steps.slice(-2)).toEqual([{ model: 'gone-model', effort: 'low' }, { model: 'default-model', effort: 'low' }])
+  expect(probes).toEqual(['gone-model', 'gone-model'])
+  expect(toasts.filter(t => t.includes('refused the model gone-model'))).toHaveLength(2)
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'low', set_ts: ts2, refused: 'gone-model' })
+  await $.turn.complete(endTurn('t3'))
+  await clock.advance(3000)
+})
+
+test('driver: a model the user picks at the terminal after a setting applied stands, the claim saying the setting refused with its set_ts, a typed /effort level too, and a new setting applies again (the driver\'s twenty-first review, 2026-12-06)', async ($, on) => {
+  // the mod rewrote every step back to the set model until a clear or the next POST, while the
+  // OpenCode plugin lets a /models pick stand
+  on('classic.PostModelSwitch', () => ({}))
+  on('command.run', { command: 'effort' }, () => ({ text: 'Set effort level' }))
+  const { clock, files, steps, line } = await interruptSession($, on)
+  const pick = (source: string, to: string) => $.classic.PostModelSwitch({ hook_event_name: 'PostModelSwitch', from_model: MAIN.model,
+    to_model: to, requested_model: to, source, context_tokens: 0, prompt_cache_warm: false, cache_ttl: '5m',
+    estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
+  const turn = async (id: string, engine: Record<string, unknown> = {}) => {
+    await $.turn.start({ text: '', turnId: id })
+    await driverStep($, id, 0, undefined, engine)
+    await $.turn.complete(endTurn(id))
+    await clock.advance(3000)
+    return steps.at(-1)
+  }
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('auto', 'fallback-model')                                 // the engine's own move decides nothing
+  await pick('resume', 'fallback-model')
+  expect(await turn('t2')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('command', 'picked-model')                                // /model at the terminal
+  expect(await turn('t3', { model: 'picked-model' })).toEqual({ model: 'picked-model', effort: 'high' })
+  expect(await turn('t4', { model: 'picked-model' })).toEqual({ model: 'picked-model', effort: 'high' })  // it stands
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  // a new setting is a new word: it applies again, until a typed /effort level picks over its effort
+  const ts2 = clock.now() / 1000
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: ts2 })
+  await line()
+  await clock.advance(31_000)
+  expect(await turn('t5', { model: 'picked-model' })).toEqual({ model: 'opus', effort: 'low' })
+  await $.command.run({ command: 'effort', args: 'max', origin: { kind: 'composer' } } as any)
+  expect(await turn('t6', { model: 'picked-model', effort: 'max' })).toEqual({ model: 'opus', effort: 'max' })
+  await clock.advance(31_000)
+  expect(claimed(files)).toMatchObject({ tool: 'claude', model: 'claude-opus-test-1', set_ts: ts2 })
+  expect(claimed(files).refused).toBeUndefined()
+})
+
+// The driver's twenty-second review, 2026-12-06: a terminal pick waited for the next answered step
+// to be claimed, was lost when Claude Code restarted (an atom, the process's alone), and a typo'd
+// `/effort` counted as a pick
+// the store's picks, `driverPicked:<thread>` keys
+const picks = (kept: Record<string, unknown>) => Object.fromEntries(Object.entries(kept).filter(([k]) => k.startsWith('driverPicked')))
+async function pickSession($: any, on: any, kept: Record<string, unknown>) {
+  on('store.get', (_: any, e: any) => ({ value: kept[e.key] }))
+  on('store.set', (_: any, e: any) => { kept[e.key] = e.value; return { value: undefined } })
+  on('store.delete', (_: any, e: any) => { delete kept[e.key]; return { value: undefined } })
+  on('classic.PostModelSwitch', () => ({}))
+  on('command.run', { command: 'effort' }, (_: any, e: any) =>
+    ({ text: /^(low|medium|high|max|auto)$/.test(String(e.args)) ? 'Set effort level' : 'Invalid effort level' }))
+  const got = await interruptSession($, on)
+  const pick = (source: string, to: string, requested = to) => $.classic.PostModelSwitch({ hook_event_name: 'PostModelSwitch',
+    from_model: MAIN.model, to_model: to, requested_model: requested, source, context_tokens: 0, prompt_cache_warm: false,
+    cache_ttl: '5m', estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
+  const effort = (args: string) => $.command.run({ command: 'effort', args, origin: { kind: 'composer' } } as any)
+  const turn = async (id: string, engine: Record<string, unknown> = {}) => {
+    await $.turn.start({ text: '', turnId: id })
+    await driverStep($, id, 0, undefined, engine)
+    await $.turn.complete(endTurn(id))
+    await got.clock.advance(3000)
+    return got.steps.at(-1)
+  }
+  return { ...got, pick, effort, turn }
+}
+
+test('driver: a model picked or a level typed at the terminal is claimed at once, before any step, as the next turn runs it (the driver\'s twenty-second review, 2026-12-06)', async ($, on) => {
+  // the claim changed only at an answered step: GET, `event: driver` and the Connect card named the
+  // set model until the next prompt, while OpenCode's beat says a /models pick at once
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick, effort, turn } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  await pick('command', 'picked-model')                                // no step since
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  await effort('max')
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'max', set_ts: ts, refused: 'opus' })
+  expect(kept[`driverPicked:${T1}`]).toEqual([`model|${ts}:opus`, `effort|${ts}:opus`])  // kept beyond the process
+  await pick('command', 'claude-opus-test-1', 'opus')                 // the setting's own again: it applies again
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'max', set_ts: ts })
+  expect(await turn('t2', { model: 'claude-opus-test-1', effort: 'max' })).toEqual({ model: 'opus', effort: 'max' })
+})
+
+test('driver: a terminal pick outlives a Claude Code restart, kept in the store by thread, and a new setting prunes it (the driver\'s twenty-second review, 2026-12-06)', async ($, on) => {
+  // the pick lived in a $.state atom: after `claude --resume` the new process rewrote every step
+  // back to the set model over the model the user had picked
+  const ts = 1_800_000_000 - 5                                        // interruptSession's clock, less 5 s
+  const kept: Record<string, unknown> = { [`driverPicked:${T1}`]: [`model|${ts}:opus`], 'driverPicked:claude:sess-old': ['model|1:haiku'] }
+  on('session.model', () => ({ value: 'picked-model' }))              // the resume restored the pick
+  const { clock, files, turn } = await pickSession($, on, kept)      // a fresh process: the last one's store
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(31_000)                                          // the first poll reads it
+  // claimed as the load reads the setting, before any turn: GET and the Connect card say the pick
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  expect(await turn('t1', { model: 'picked-model' })).toEqual({ model: 'picked-model', effort: 'high' })
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  const ts2 = clock.now() / 1000
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: ts2 })  // a new word: it applies, the pick pruned
+  await clock.advance(31_000)
+  expect(picks(kept)).toEqual({ 'driverPicked:claude:sess-old': ['model|1:haiku'] })  // the thread's key gone, another's untouched
+  expect(await turn('t2', { model: 'picked-model' })).toEqual({ model: 'opus', effort: 'low' })
+})
+
+test('driver: a typed /effort the engine doesn\'t take leaves the setting\'s effort applied (the driver\'s twenty-second review, 2026-12-06)', async ($, on) => {
+  // `/effort hgih` (the engine refuses it, the session's level unchanged) was recorded as picked
+  // over, and the commander's effort stopped applying until a new POST
+  const kept: Record<string, unknown> = {}
+  const { clock, files, effort, turn } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await effort('bogus')                                                // no level at all
+  await effort('xhigh')                                                // a level this engine answers as invalid
+  expect(await turn('t2')).toEqual({ model: 'opus', effort: 'high' })
+  expect(picks(kept)).toEqual({})
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  await effort('auto')                                                 // the engine's reset word: the model's own level
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: null, set_ts: ts })
+  expect(await turn('t3')).toEqual({ model: 'opus', effort: MAIN.effort })
+})
+
+// The driver's twenty-fourth review, 2026-12-06: settings told apart by object, so a pick while a
+// turn runs (the turn's pinned copy and readDriver's fresh one share a key) changed the copy only
+test('driver: a model picked while a turn runs over the setting in force is claimed at once, not at the next turn (the driver\'s twenty-fourth review, 2026-12-06)', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)                                         // the turn pins the setting
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  await pick('command', 'picked-model')                                // mid-turn, its last step done
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  expect(kept[`driverPicked:${T1}`]).toEqual([`model|${ts}:opus`])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)                                            // the turn's end settles before the file's
+})
+
+// The driver's twenty-third review, 2026-12-06: the picks' one store map, a map held across a
+// prune, and a prune between a turn's start and its first step
+test('driver: two terminals share one store, and one\'s save or prune leaves the other\'s thread\'s pick in place (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {
+  // one `driverPicked` map for every thread, read once a load and written back whole: a terminal's
+  // save put its stale copy back over a pick another had saved since, lost at that one's next resume
+  const kept: Record<string, unknown> = {}
+  on('store.keys', () => ({ value: Object.keys(kept) }))
+  const { clock, files, pick } = await pickSession($, on, kept)       // this terminal hosts T1, its picks read
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(31_000)
+  kept['driverPicked:claude:sess-2'] = ['model|1:haiku']              // the other terminal's pick, saved since
+  await pick('command', 'picked-model')                                // this one's save
+  expect(picks(kept)).toEqual({ [`driverPicked:${T1}`]: [`model|${ts}:opus`], 'driverPicked:claude:sess-2': ['model|1:haiku'] })
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: clock.now() / 1000 })
+  await clock.advance(31_000)                                          // and its prune
+  expect(picks(kept)).toEqual({ 'driverPicked:claude:sess-2': ['model|1:haiku'] })
+})
+
+test('driver: a pick made while its own read prunes the last one is kept (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {
+  // driverPick held the picks' map from before its readDriver; the prune's save swapped in a new
+  // one, and the pick went into the old map, dropped: the claim said the pick, the turn the set model
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick, turn } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('command', 'picked-model')
+  const ts2 = clock.now() / 1000
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: ts2 })  // the commander's effort, not yet read
+  await pick('command', 'picked-model')                                // its read prunes `model|<ts>`, then picks over the new row
+  expect(picks(kept)).toEqual({ [`driverPicked:${T1}`]: [`model|${ts2}:opus`] })
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'low', set_ts: ts2, refused: 'opus' })
+  expect(await turn('t2', { model: 'picked-model' })).toEqual({ model: 'picked-model', effort: 'low' })
+})
+
+test('driver: a pick over the setting a turn began under survives a read between its start and its first step (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {
+  // a row written while the prompt hooks ran pruned the pick over the setting pinDriver then pinned
+  // (the turn's), and the turn ran on the set model: neither the pick nor the new row
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick, turn, steps, line } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('command', 'picked-model')
+  await $.turn.start({ text: '', turnId: 't2' })
+  await clock.advance(1000)
+  driverSet(files, 'threads', T1, { model: 'haiku', effort: 'high', ts: clock.now() / 1000 })  // the commander's, after the start
+  await line()                                                         // a poll reads it before the first step
+  await driverStep($, 't2', 0, undefined, { model: 'picked-model' })
+  expect(steps.at(-1)).toEqual({ model: 'picked-model', effort: 'high' })  // the turn's setting, picked over
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(31_000)
+  expect(picks(kept)).toEqual({})                                      // that turn over: pruned
+  expect(await turn('t3', { model: 'picked-model' })).toEqual({ model: 'haiku', effort: 'high' })
+})
+
+test('driver: a setting changed or cleared while a turn runs leaves that turn on the setting it began with', async ($, on) => {
+  // the driver's second review, 2026-12-05: each poll's read replaced the setting, and the rest of
+  // the running turn went to the session's own model and effort, neither the old setting nor the new
+  const { clock, files, steps, line } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await clock.advance(1000)
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: clock.now() / 1000 })  // an effort-only change, mid-turn
+  await line()                                                        // the write wakes the poll
+  await clock.advance(31_000)
+  await driverStep($, 't1', 1)
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)                                         // the next turn: the new one
+  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'low' })
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: {}, sessions: {} })  // cleared mid-turn
+  await line()
+  await clock.advance(31_000)
+  await driverStep($, 't2', 1)
+  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'low' })
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't3' })
+  await driverStep($, 't3', 0)
+  expect(steps.at(-1)).toEqual(MAIN)
+  await $.turn.complete(endTurn('t3'))
+  await clock.advance(3000)
+})
+
+test('driver: a setting changed or cleared between a turn\'s start and its first step leaves that turn on the setting in force when it began', async ($, on) => {
+  // the driver's third review, 2026-12-05: the first step read the newer row (wb keeps one a
+  // conversation), found it made after the turn's start and pinned none, so the turn ran on the
+  // session's own model and effort, neither the old setting nor the new
+  const { clock, files, steps, line } = await interruptSession($, on)
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts: clock.now() / 1000 - 5 })
+  await line()                                                        // the poll reads it before the turn
+  await clock.advance(31_000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await clock.advance(500)                                            // the prompt.context hooks
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: clock.now() / 1000 })
+  await driverStep($, 't1', 0)
+  await driverStep($, 't1', 1)
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await clock.advance(500)
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: {}, sessions: {} })  // cleared before t2's first step
+  await driverStep($, 't2', 0)
+  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'low' })      // the next turn: the newer one, still in force at its start
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't3' })
+  await driverStep($, 't3', 0)
+  expect(steps.at(-1)).toEqual(MAIN)                                  // and the clear from the turn after
+  await $.turn.complete(endTurn('t3'))
+  await clock.advance(3000)
+})
+
+test('driver: only an error that says the model is the problem refuses it for the load; one that says another goes up untouched', () => {
+  // the driver's second review, 2026-12-05: an expired login or a prompt too long, failing before a
+  // chunk, was taken for a refusal of the set model, run again on the session's, and the valid
+  // setting stayed off until someone wrote a new one (the kit can't throw an engine's error: the
+  // classifier is checked alone, the turn's handling of one that says neither just above)
+  const err = (message: string, status?: number) => Object.assign(new Error(message), status ? { status } : {})
+  expect(stepFailure(err('not_found_error: model: claude-nope', 404))).toBe('model')
+  expect(stepFailure(err('invalid_request_error: model: claude-nope', 400))).toBe('model')
+  expect(stepFailure(err('model claude-nope not found'))).toBe('model')
+  expect(stepFailure(err('prompt is too long: 210000 tokens > 200000 maximum', 400))).toBe('other')
+  expect(stepFailure(err('Your credit balance is too low to access the Anthropic API', 400))).toBe('other')
+  expect(stepFailure(err('OAuth token has expired', 401))).toBe('other')
+  expect(stepFailure(err('Your organization has been disabled', 403))).toBe('other')
+  expect(stepFailure(err('rate limit reached for model claude-opus', 429))).toBe('other')
+  expect(stepFailure(err('request too large', 413))).toBe('other')
+  expect(stepFailure(err('authentication failed for model access'))).toBe('other')
+  expect(stepFailure(err('a request with a bad image', 400))).toBe('other')
+  expect(stepFailure(err('no implementation for turn.step'))).toBe('unknown')
+  // the driver's fifth review, 2026-12-05: the engine's own fallback after overloads named a model,
+  // refused the setting for the load and never ran: it goes up, the engine's to take
+  expect(stepFailure(err('Model fallback triggered: opus -> sonnet'))).toBe('other')
+})
+
+test('driver: a session that is not the listener reports a set model the engine says is not found as refused, with the setting\'s ts', async ($, on) => {
+  // the driver's second review, 2026-12-05 (its shared rule): wb reports the host's report, not the
+  // setting, when it names the set model refused with the setting's ts. The driver's seventh review,
+  // 2026-12-05: refused on the engine's own `model_not_found`, at once; no other failure is one
+  const { clock, files, calls } = await interruptSession($, on)
+  const other = () => { files['/wb/chat/listener.json'] = JSON.stringify({ session: 'claude-other|1', ts: clock.now() / 1000 }) }
+  const report = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--model')).at(-1)
+  other()
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'gone-model', effort: 'high', ts })
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  other()
+  await clock.advance(3000)
+  expect(report()).toEqual(['chat', 'thread', '--model', 'default-model', '--effort', 'high', '--set-ts', String(ts),
+    '--refused', 'gone-model', '--thread', T1, '--session', 'sess-1', '--pid', '9000'])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
+test('driver: another conversation resumed in this process claims nothing of what the last one ran on', async ($, on) => {
+  // the driver's second review, 2026-12-05: after an in-process /resume of a registered
+  // conversation, the claim kept the old one's model and set_ts until the new one's first answer
+  const { clock, files, sess } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  sess.id = 'sess-2'                                                  // /resume: a conversation wb knows
+  await clock.advance(31_000)
+  await clock.advance(31_000)
+  expect(claimed(files)).toBeUndefined()
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)                                         // its own setting: none
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'medium' })
+})
+
+test('driver: the first turn of a conversation resumed in this process runs on its own setting, never the last one\'s, before any poll', async ($, on) => {
+  // the driver's fourth review, 2026-12-05: nothing registered the resumed conversation before its
+  // first step (no session.start, the poll up to 30 s off), and the turn ran on the last one's
+  // setting (still mem.thread's row, or the row read at turn.start), the claim saying so
+  const { clock, files, steps, line, sess } = await interruptSession($, on)
+  const old = clock.now() / 1000 - 5
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'opus', effort: 'high', ts: old },
+    'claude:sess-3': { model: 'haiku', effort: 'low', ts: old } }, sessions: {} })
+  await line()                                                        // read for sess-1, before its turn
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(10)
+  sess.id = 'sess-2'                                                  // /resume B: no setting of its own
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)
+  await driverStep($, 't2', 1)
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(10)
+  sess.id = 'sess-3'                                                  // /resume C: its own, older one
+  await $.turn.start({ text: '', turnId: 't3' })
+  await driverStep($, 't3', 0)
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }, MAIN, MAIN, { model: 'haiku', effort: 'low' }])
+  await $.turn.complete(endTurn('t3'))
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'haiku', effort: 'low', set_ts: old })
+})
+
+test('driver: a clear made just before a turn began, not yet polled, is in force for that turn; one made after its start waits', async ($, on) => {
+  // the driver's fourth review, 2026-12-05: wb drops a cleared row, so the turn fell back to the
+  // row read at its start and ran on the cleared setting: driver.json's mtime says when
+  const { clock, files, steps, line } = await interruptSession($, on)
+  const set = () => driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts: clock.now() / 1000 - 5 })
+  const clear = () => { files['/wb/chat/driver.json'] = JSON.stringify({ threads: {}, sessions: {} }); mtimes['/wb/chat/driver.json'] = clock.now() }
+  try {
+    set()
+    await line()                                                      // read before the turn
+    await clock.advance(1000)
+    clear()                                                           // its wake not yet polled
+    await clock.advance(200)
+    await $.turn.start({ text: '', turnId: 't1' })
+    await driverStep($, 't1', 0)
+    expect(steps).toEqual([MAIN])
+    await $.turn.complete(endTurn('t1'))
+    await clock.advance(3000)
+    set()
+    delete mtimes['/wb/chat/driver.json']
+    await line()
+    await clock.advance(1000)
+    await $.turn.start({ text: '', turnId: 't2' })
+    await clock.advance(200)                                          // the prompt.context hooks
+    clear()                                                           // after the start: the next turn's
+    await driverStep($, 't2', 0)
+    expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'high' })
+    await $.turn.complete(endTurn('t2'))
+    await clock.advance(3000)
+  } finally {
+    delete mtimes['/wb/chat/driver.json']
+  }
+})
+
+test('driver: a model set with no effort keeps the level the step carried, and the claim names it only where the session\'s level is known, else null, its own', async ($, on) => {
+  // the driver's sixth review, 2026-12-05: the step went without its effort for the model's own
+  // default, but the engine takes a hook's effort only when it names another level and works the
+  // request's out again from the session's (/effort, CLAUDE_CODE_EFFORT_LEVEL). The driver's seventh
+  // review, 2026-12-05: with no level of the session's, the step's is the old model's default while
+  // the new model's ran, and the claim said the old one's: it names the step's level only where
+  // CLAUDE_CODE_EFFORT_LEVEL is a level, else null
+  const { clock, files, steps } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: null, ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  expect(steps).toEqual([{ model: 'opus', effort: 'medium' }])
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: null, set_ts: ts })
+  try {
+    engine.env = { CLAUDE_CODE_EFFORT_LEVEL: 'Medium' }               // the session's level, every model's
+    await driverStep($, 't1', 1)
+    await clock.advance(31_000)
+    expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'medium', set_ts: ts })
+    engine.env = { CLAUDE_CODE_EFFORT_LEVEL: 'auto' }                 // no level: the model's default
+    await driverStep($, 't1', 2)
+    await clock.advance(31_000)
+    expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: null, set_ts: ts })
+  } finally {
+    engine.env = undefined
+  }
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  // a turn each: its setting is pinned once (the driver's thirteenth review, 2026-12-05)
+  driverSet(files, 'threads', T1, { model: 'default-model', effort: null, ts: 1 })  // made before the turn
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)                                         // the session's own model: its own level stays
+  expect(steps.at(-1)).toEqual(MAIN)
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
+  driverSet(files, 'threads', T1, { model: 'gone-model', effort: null, ts: 2 })
+  await $.turn.start({ text: '', turnId: 't3' })
+  await driverStep($, 't3', 0)                                         // refused: the session's model at its own level again
+  expect(steps.slice(-2)).toEqual([{ model: 'gone-model', effort: 'medium' }, MAIN])
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: MAIN.model, effort: 'medium', set_ts: 2, refused: 'gone-model' })
+  await $.turn.complete(endTurn('t3'))
+  await clock.advance(3000)
+})
+
+test('driver: a model set with an effort equal to the step\'s own claims that effort only where the session\'s level is known, else null, its own', async ($, on) => {
+  // the driver's eighth review, 2026-12-05: the engine drops a hook's effort equal to the step's own
+  // and runs the new model at the session's level or its own default, but the claim said the set one
+  const { clock, files, steps } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: MAIN.effort, ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  expect(steps).toEqual([{ model: 'opus', effort: 'medium' }])
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: null, set_ts: ts })
+  try {
+    engine.env = { CLAUDE_CODE_EFFORT_LEVEL: 'medium' }               // the session's level, every model's
+    await driverStep($, 't1', 1)
+    await clock.advance(31_000)
+    expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'medium', set_ts: ts })
+  } finally {
+    engine.env = undefined
+  }
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
+// a step's stream as the engine's bottom gives it: chunks, maybe an error, then its result
+function engineStream(chunks: any[], result: any, fail?: Error) {
+  const it = (async function* () { for (const c of chunks) yield c; if (fail) throw fail })()
+  return Object.assign(it, { result: Promise.resolve(result) })
+}
+const NO_RESPONSE = { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: null, usage: null }
+
+// what attemptSetModel passes on, returns or throws, and whether it asked the engine about the model
+async function drainAttempt(stream: any, notFound: boolean, aborted = false) {
+  const out: any[] = []
+  let asked = 0, got: any, threw = ''
+  const g = attemptSetModel(stream, () => aborted, async () => { asked++; return notFound })
+  try {
+    for (let n = await g.next(); ; n = await g.next()) { if (n.done) { got = n.value; break } out.push(n.value) }
+  } catch (err) { threw = String((err as any)?.message ?? err) }
+  return { out, got, threw, asked }
+}
+// a rate limit as the engine yields it: two retry markers, then its API error message, all opaque
+const RETRIED = [{ kind: 'engine', ref: 1 }, { kind: 'engine', ref: 2 }, { kind: 'engine', ref: 3 }]
+
+test('driver: a set model the engine fails as it really does (engine chunks, then no response) never reads as answered', async () => {
+  // the driver's sixth review, 2026-12-05: the engine yields a failed request's retry markers and
+  // API error message (a typo'd model's 404) as engine chunks and resolves with no response; any
+  // chunk counted as an answer, so the set model was reported run on every turn and never left
+  const { got, asked } = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }, { kind: 'engine', ref: 2 }], NO_RESPONSE), true)
+  expect([got, asked]).toEqual([{ gone: 'not found' }, 1])
+})
+
+test('driver: a set model answered after engine chunks passes them on in order, before its text', async () => {
+  // the driver's sixth review, 2026-12-05: engine chunks are never lost or reordered
+  const done = { ...NO_RESPONSE, answer: 'ok', stopReason: 'end_turn', usage: { model: 'm' } }
+  const { out, got, asked } = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }, { kind: 'text', index: 0, text: 'ok' },
+    { kind: 'engine', ref: 2 }, { kind: 'stop', stopReason: 'end_turn', usage: null }], done), true)
+  expect(out.map(c => c.ref ?? c.kind)).toEqual([1, 'text', 2, 'stop'])
+  expect([got, asked]).toEqual([{ r: done, gone: null }, 0])
+})
+
+test('driver: the engine\'s fallback error after retry markers on the set model is no abort: it goes up after its markers, judged as an error', async () => {
+  // the driver's sixth review, 2026-12-05: a retry marker counted as an answer, the fallback error
+  // read as an abort (tm.failed false), and the fallback step went back to the overloaded set model
+  const { out, threw, asked } = await drainAttempt(engineStream([{ kind: 'engine', ref: 7 }], NO_RESPONSE,
+    new Error('Model fallback triggered: set-model -> fallback-model')), true)
+  expect([out, asked]).toEqual([[{ kind: 'engine', ref: 7 }], 0])
+  expect(threw).toContain('fallback triggered')
+  expect(stepFailure(new Error(threw))).toBe('other')                          // up, the engine's fallback kept
+})
+
+test('driver: a set model\'s retry markers go up as they come, while the engine is still retrying, never held to the step\'s end', async () => {
+  // the driver's eighth review, 2026-12-05: the engine's chunks were held until the response began
+  // or the step ended, so a 429's "Retrying in Ns" markers all came up minutes later at once
+  let release!: () => void
+  const later = new Promise<void>(res => { release = res })
+  const it = (async function* () { yield { kind: 'engine', ref: 1 }; await later; yield { kind: 'engine', ref: 2 } })()
+  const g = attemptSetModel(Object.assign(it, { result: Promise.resolve(NO_RESPONSE) }), () => false, async () => false)
+  const first = await Promise.race([g.next(), new Promise(res => setTimeout(() => res('held'), 50))])
+  expect(first).toEqual({ done: false, value: { kind: 'engine', ref: 1 } })   // the retry still going
+  release()
+  expect(await g.next()).toEqual({ done: false, value: { kind: 'engine', ref: 2 } })
+  expect(await g.next()).toEqual({ done: true, value: { r: NO_RESPONSE, gone: null } })
+})
+
+test('driver: a set model\'s failure the engine yields for another cause (retry markers, its error message, no response) goes up in order with its result untouched', async () => {
+  // the driver's seventh review, 2026-12-05 (the coordinator's ruling): such a failure was dropped and
+  // sent again on the session's own, its retry markers hidden for the whole cycle, every rate limit,
+  // overload, expired login or prompt too long run twice
+  const { out, got, threw, asked } = await drainAttempt(engineStream(RETRIED, NO_RESPONSE), false)
+  expect(out).toEqual(RETRIED)
+  expect(got).toEqual({ r: NO_RESPONSE, gone: null })
+  expect([threw, asked]).toEqual(['', 1])
+})
+
+test('driver: a set model the engine says is not found has its failed attempt shown as it came, and the step runs again', async () => {
+  // the driver's seventh review, 2026-12-05: the one failure run again on the session's own. The
+  // driver's eighth review, 2026-12-05: its engine chunks went up as they came, none held for it
+  const { out, got, threw } = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }], NO_RESPONSE), true)
+  expect([out, got, threw]).toEqual([[{ kind: 'engine', ref: 1 }], { gone: 'not found' }, ''])
+})
+
+test('driver: a set model\'s thrown failure goes up after its chunks unless it names the model, and an answer or an abort is never asked about', async () => {
+  // the driver's seventh review, 2026-12-05: a thrown error is stepFailure's to sort, the chunks
+  // before it never lost; only `model` runs the step again
+  const limit = await drainAttempt(engineStream(RETRIED, NO_RESPONSE, Object.assign(new Error('rate limit reached'), { status: 429 })), true)
+  expect([limit.out, limit.threw, limit.asked]).toEqual([RETRIED, 'rate limit reached', 0])
+  const odd = await drainAttempt(engineStream([], NO_RESPONSE, new Error('no implementation for turn.step')), true)
+  expect([odd.threw, odd.asked]).toEqual(['no implementation for turn.step', 0])
+  const gone = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }], NO_RESPONSE, Object.assign(new Error('not_found_error: model: x'), { status: 404 })), false)
+  expect([gone.out, gone.got, gone.threw]).toEqual([[{ kind: 'engine', ref: 1 }], { gone: 'not_found_error: model: x' }, ''])
+  const done = { ...NO_RESPONSE, answer: 'ok', stopReason: 'end_turn', usage: { model: 'm' } }
+  const answered = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }, { kind: 'text', index: 0, text: 'ok' }], done), true)
+  expect([answered.out.length, answered.got, answered.asked]).toEqual([2, { r: done, gone: null }, 0])
+  const stopped = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }], NO_RESPONSE), true, true)
+  expect([stopped.out, stopped.got, stopped.asked]).toEqual([[{ kind: 'engine', ref: 1 }], { r: NO_RESPONSE, gone: null }, 0])
+})
+
+test('driver: the engine is asked whether a set model is gone only after a quick failure, and only its model_not_found (or a 404) says so', async () => {
+  // the driver's seventh review, 2026-12-05: a failure past PROBE_WITHIN_MS was retried (a rate limit,
+  // an overload), which a missing model never is: not asked about, so no second retry cycle
+  const asked: any[] = []
+  const fake = (answer: any) => ({ clock: { now: async () => 50_000 },
+    model: { complete: async (req: any) => { asked.push(req); if (answer instanceof Error) throw answer; return answer } } })
+  const fail = (status: number, error: string) => ({ isAnswered: false, reason: 'api-error', status, error })
+  expect(await modelGone(fake(fail(404, 'model_not_found')), 'gone', 50_000 - 10_001)).toBe(false)
+  expect(asked).toEqual([])
+  expect(await modelGone(fake(fail(404, 'model_not_found')), 'gone', 45_000)).toBe(true)
+  expect(asked[0]).toMatchObject({ model: 'gone', maxTokens: 1, timeoutMs: 10_000 })
+  expect(await modelGone(fake(fail(400, 'model_not_found')), 'gone', 45_000)).toBe(true)
+  expect(await modelGone(fake(fail(429, 'rate_limit')), 'busy', 45_000)).toBe(false)
+  expect(await modelGone(fake(fail(401, 'authentication_failed')), 'm', 45_000)).toBe(false)
+  expect(await modelGone(fake({ isAnswered: true, text: '', usage: {} }), 'm', 45_000)).toBe(false)
+  expect(await modelGone(fake({ isAnswered: false, reason: 'aborted' }), 'm', 45_000)).toBe(false)
+  // a rejection is no answer about the model (an engine without the call: its words name "model")
+  expect(await modelGone(fake(new Error('no implementation for model.complete')), 'm', 45_000)).toBe(false)
+})
+
+test('driver: a set model answered by the session\'s own (an alias the engine resolves to it, a model its policy keeps off) is never reported refused, nor toasted', async ($, on) => {
+  // the driver's eighth review, 2026-12-05: `best` resolved by the engine to the session's model was
+  // read as the policy keeping it off: reported refused, with a toast blaming the policy. Only the
+  // engine's model_not_found or a thrown `model` failure refuses; what ran is the answering id
+  const { clock, files, steps, toasts } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'best', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  driverSet(files, 'threads', T1, { model: 'policy-model', effort: 'high', ts: ts + 1 })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)
+  await driverStep($, 't2', 1)
+  expect(steps).toEqual([{ model: 'best', effort: 'high' }, { model: 'policy-model', effort: 'high' }, { model: 'policy-model', effort: 'high' }])
+  expect(toasts.filter(t => /best|policy-model/.test(t))).toEqual([])
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'high', set_ts: ts + 1 })
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
+})
+
+test('driver: a session on a full id with the alias it contains set is answered by that id, never reported refused', async ($, on) => {
+  // the driver's sixth review, 2026-12-05 (the coordinator): `opus` set on a session running the
+  // full id that answers to it is the same model, so the policy check must not read it as kept off
+  const { clock, files, steps, toasts } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0, undefined, { model: 'claude-opus-test-1' })
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }])
+  expect(toasts.filter(t => t.includes('not the model opus'))).toEqual([])
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
+test('driver: a step the engine moved to its fallback model after a step that got no answer keeps it, with the set effort', async ($, on) => {
+  // the driver review, 2026-12-05: the setting rewrote the fallback back to the model that had failed
+  const { clock, files, steps } = await interruptSession($, on)
+  driverSet(files, 'threads', T1, { model: 'noreply-set', effort: 'high', ts: clock.now() / 1000 - 5 })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0, undefined, { model: 'noreply-set' })         // the engine's own model is the set one: no answer
+  await driverStep($, 't1', 0, undefined, { model: 'fallback-model', effort: 'low' })  // its retry on its fallback
+  await driverStep($, 't1', 1, undefined, { model: 'fallback-model', effort: 'low' })
+  expect(steps).toEqual([{ model: 'noreply-set', effort: 'high' }, { model: 'fallback-model', effort: 'high' },
+    { model: 'fallback-model', effort: 'high' }])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
+test('driver: a step the engine names another model for after an answered step (opusplan leaving plan mode) still runs on the set model', async ($, on) => {
+  // the driver's fifth review, 2026-12-05: the engine names the model afresh for every step
+  // (opusplan: its plan model in plan mode, the resting one after the plan's approval or past 200k
+  // tokens), and any change from the turn's first step was taken for its fallback, the rest of the
+  // turn sent to the engine's model, the switch halfway the page promises never to make
+  const { clock, files, steps } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0, undefined, { model: 'plan-model' })
+  await driverStep($, 't1', 1, undefined, { model: 'plan-model' })
+  await driverStep($, 't1', 2)                                         // the plan approved: the resting model
+  await driverStep($, 't1', 3)
+  expect(steps).toEqual(Array(4).fill({ model: 'opus', effort: 'high' }))
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
+test('driver: after a real reload mid-turn, the first step waits for the thread to register again and the rest of the turn rides the setting', async ($, on) => {
+  // the driver's fifth review, 2026-12-05: a reload empties the module's memory (a fresh module
+  // here, the chat atom kept); a step landing before the ears' hello and the thread's registration
+  // read the listener key's bucket, found no row, and pinned none for the rest of the turn: the
+  // steps before the reload on the setting, those after on the session's own
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  chatOn(files)
+  seeded(on, { chat: ['chat-5', { key: 'k1', delegating: true, link: { state: 'checking' } }] })  // it outlives the reload
+  let hello = () => {}
+  const helloSaid = new Promise<void>(r => { hello = r })
+  on('process.spawn', async function* () {                             // `wb events`, slow to say hello
+    await helloSaid
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+  })
+  on('session.id', () => ({ value: 'sess-1' }))
+  on('process.run', (_: any, e: any) => ({ value: e.argv[1] === 'chat' && e.argv[2] === 'thread'
+    ? { exitCode: 0, stdout: 'claude:sess-1 open\n', stderr: '' } : { exitCode: 0, stdout: '', stderr: '' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  const steps: { model: string; effort?: unknown }[] = []
+  on('turn.step', async function* (_: any, e: any) {
+    steps.push({ model: e.model, effort: e.effort })
+    yield { kind: 'text', index: 0, text: 'ok' }
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: { model: e.model } }
+  })
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts: clock.now() / 1000 - 60 })  // set before the reload
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  const first = driverStep($, 't7', 2)                                 // no turn.start heard, no hello yet
+  await clock.advance(500)
+  hello()
+  await clock.advance(1000)
+  await first
+  await driverStep($, 't7', 3)
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }])
+})
+
+test('driver: a fresh load\'s first turn begun before the ears\' hello waits for the thread and rides the setting from its first step', async ($, on) => {
+  // the driver's tenth review, 2026-12-05: `claude --resume <id> "go on"` heard turn.start, so the
+  // first step skipped the wait; keepThread did nothing before the hello, the listener key's bucket
+  // had no row, and the whole first turn ran on the session's own model and effort
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  chatOn(files)
+  seeded(on, { chat: ['chat-5', { key: 'k1', delegating: true, link: { state: 'checking' } }] })
+  let hello = () => {}
+  const helloSaid = new Promise<void>(r => { hello = r })
+  on('process.spawn', async function* () {                             // `wb events`, slow to say hello
+    await helloSaid
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+  })
+  on('session.id', () => ({ value: 'sess-1' }))
+  on('process.run', (_: any, e: any) => ({ value: e.argv[1] === 'chat' && e.argv[2] === 'thread'
+    ? { exitCode: 0, stdout: 'claude:sess-1 open\n', stderr: '' } : { exitCode: 0, stdout: '', stderr: '' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  const steps: { model: string; effort?: unknown }[] = []
+  on('turn.step', async function* (_: any, e: any) {
+    steps.push({ model: e.model, effort: e.effort })
+    yield { kind: 'text', index: 0, text: 'ok' }
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: { model: e.model } }
+  })
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts: clock.now() / 1000 - 3600 })  // made long before
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'go on', turnId: 't1' })                  // heard, before the hello
+  const first = driverStep($, 't1', 0)
+  await clock.advance(500)
+  hello()
+  await clock.advance(1000)
+  await first
+  await driverStep($, 't1', 1)
+  await driverStep($, 't1', 2)
+  expect(steps).toEqual(Array(3).fill({ model: 'opus', effort: 'high' }))
+})
+
+test('driver: after a reload mid-turn, a setting older than the load rides the rest of the turn, one made after it waits', async ($, on) => {
+  // the driver review, 2026-12-05: the reloaded module heard no turn.start, applied nothing, and the
+  // rest of the turn went back to the session's model
+  const { clock, files, steps } = await interruptSession($, on)
+  await clock.advance(1000)
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })  // a reload, mid-turn
+  // made before the load, its poll not yet run: the turn's first step this load sees reads it
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts: clock.now() / 1000 - 1 })
+  await driverStep($, 't7', 2)                                         // no turn.start heard for it
+  await driverStep($, 't7', 3)
+  expect(steps).toEqual([{ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }])
+  await $.turn.complete(endTurn('t7'))
+  await clock.advance(1000)
+  driverSet(files, 'threads', T1, { model: 'haiku', effort: 'low', ts: clock.now() / 1000 })
+  await driverStep($, 't8', 1)                                         // unheard too, and set after the load
+  expect(steps.at(-1)).toEqual(MAIN)
+  await $.turn.complete(endTurn('t8'))
+  await clock.advance(3000)
+})
+
+test('driver: a session that is not the listener reports what ran to the roster once a change, with no setting\'s ts when none ran', async ($, on) => {
+  // 2026-12-05: the listener claim's `driver` is the listener's alone; another conversation's
+  // header said nothing of what it ran on
+  const { clock, files, calls, failing } = await interruptSession($, on)
+  const other = () => { files['/wb/chat/listener.json'] = JSON.stringify({ session: 'claude-other|1', ts: clock.now() / 1000 }) }
+  const reports = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--model'))
+  other()                                                              // another session listens
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)                                         // no setting: the session's own
+  other()
+  await clock.advance(3000)
+  expect(reports()).toEqual([['chat', 'thread', '--model', 'default-model', '--effort', 'medium', '--thread', T1, '--session', 'sess-1', '--pid', '9000']])
+  expect(JSON.parse(files['/wb/chat/listener.json']).session).toBe('claude-other|1')  // its claim left alone
+  await driverStep($, 't1', 1)                                         // the same: not said again
+  other()
+  await clock.advance(3000)
+  expect(reports()).toHaveLength(1)
+  await $.turn.complete(endTurn('t1'))
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: null, ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)
+  other()
+  await clock.advance(3000)
+  // a model set alone, the session's level unknown here: none, its own (the driver's seventh review, 2026-12-05)
+  expect(reports().at(-1)).toEqual(['chat', 'thread', '--model', 'claude-opus-test-1', '--effort', '', '--set-ts', String(ts),
+    '--thread', T1, '--session', 'sess-1', '--pid', '9000'])
+  await $.turn.complete(endTurn('t2'))
+  driverSet(files, 'threads', T1, { model: 'opus', effort: null, ts: ts + 0.5 })  // set again, the same: a new setting all the same
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't2b' })
+  await driverStep($, 't2b', 0)
+  other()
+  await clock.advance(3000)
+  expect(reports().at(-1)?.slice(6, 8)).toEqual(['--set-ts', String(ts + 0.5)])
+  await $.turn.complete(endTurn('t2b'))
+  // an older wb refuses the flags: asked once, never again this load
+  failing.ran = true
+  driverSet(files, 'threads', T1, { model: 'haiku', effort: 'low', ts: ts + 1 })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't3' })
+  await driverStep($, 't3', 0)
+  other()
+  await clock.advance(3000)
+  expect(reports()).toHaveLength(4)
+  driverSet(files, 'threads', T1, { model: null, effort: null, ts: ts + 2 })
+  await $.turn.complete(endTurn('t3'))
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't4' })
+  await driverStep($, 't4', 0)                                         // what ran changed: still not asked
+  other()
+  await clock.advance(3000)
+  expect(reports()).toHaveLength(4)
+  await $.turn.complete(endTurn('t4'))
+  await clock.advance(3000)
 })
 
 // --- Asking first (#1720, the owner, 2026-12-03: Workbench is never more annoying than a default

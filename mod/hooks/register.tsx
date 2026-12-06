@@ -2061,10 +2061,30 @@ const mem = {
   deadPids: new Set<string>(), // Claude Code processes tasks recorded that are gone (pid@start): final (mine)
   pidAt: new Map<string, number>(), // when a live one was last checked (noteClaude)
   person: false, // someone can be at this session (not a bare `claude -p` or SDK run)
+  personKnown: false, // session.start has said whether (convKnown waits on it)
   started: false, // the ears and timers run
   busy: false, // Claude's main loop is mid-turn: a wake would queue and arrive stale
   turnId: '', // that turn's id (turn.start, or turn.step for a module reloaded mid-turn): `wb chat interrupt` stops it
   turnStartedAt: 0, // and when it started (ms; 0 unknown, after a reload): an older Stop never stops it (stopForInterrupt)
+  driverSet: null as DriverSetting | null, // chat/driver.json's model and effort for this conversation, as last read (readDriver)
+  driverConv: '', // the conversation that read was for (its thread, `?<session id>` unregistered, '' none)
+  driverRan: null as DriverRan | null, // what the main loop's last step ran on: the listener claim's `driver` (driverStep)
+  driverRefused: new Set<string>(), // set models the engine refused (`ts:model`): not tried again, said once
+  pickLoadClaimed: '', // the setting whose stored pick this load has claimed before any step (pickLoadClaim)
+  driverPicked: new Map<string, Set<string>>(), // what the user picked over at the terminal, by thread (`model|<key>`, `effort|<key>`): $.store's `driverPicked:<thread>`, each read once a load (pickedLoad)
+  // the setting the running turn started under, pinned at its first step (driverStep): a newer row
+  // waits for the next turn
+  turnSet: { turn: '', s: null as DriverSetting | null },
+  // the setting last read when that turn began (turn.start, before its awaits): the one in force,
+  // when a newer row replaced it before the turn's first step (pinDriver)
+  preTurn: { turn: '', s: null as DriverSetting | null },
+  listening: false, // this session wrote the listener claim at its last look (listen): the claim carries `driver`
+  ranSaid: '', // the roster report last made (`<thread>|<what ran>`): made once a change (reportRan)
+  ranOff: false, // wb has no `chat thread --model`: not asked again this load
+  // the model the engine named on that turn's latest main-loop step; `failed`: that step got no
+  // answer (it threw or resolved with none); `fell`: a model the engine named after such a step,
+  // its fallback (driverStep)
+  turnModel: { turn: '', model: '', failed: false, fell: '' },
   stepAt: 0, // when that turn's latest main-loop step began, else its start (ms; 0 unknown: a reload, none unseen): a message given after it never reached the model (owedStopped)
   interruptSeen: new Set<string>(), // wb chat interrupt requests this load acted on: each once
   stop: null as Stop | null, // the stop of that turn in progress, and the requests waiting on it (readInterrupt)
@@ -2121,6 +2141,7 @@ const mem = {
   thread: '', // this process's conversation as the web chat's thread (`wb chat thread`, #1702): '' none yet, or an older wb
   threadKey: '', // what it last registered ("<session id>|<events pid>"), '' while not in workbench mode
   threadRetry: 0, // a registration that failed (not an older wb's refusal) is tried again from this time
+  keeping: null as Promise<void> | null, // keepThread running: a turn's first step joins the poll's, never a second `wb chat thread`
   headless: '', // WB_HEADLESS: the thread of the conversation wb runs for an agent that this process hosts in tmux ('' the user's own); its tasks and runs only (#1815)
   forkTid: '', // a conversation wb's headless turn still wrote when this terminal took it (#1748): typing refused until it ends
   waitSaid: null as Waiting | null, // the wait the claim last said (listen): a change wakes the poll (#1355)
@@ -2250,7 +2271,10 @@ async function noteSession($: any): Promise<void> {
 const THREAD_SAID = /^((?:claude|opencode):[\w-]+) (?:open|alias|attach|same)$/
 const THREAD_RETRY_MS = 60_000
 const olderWb = (out: string) => /invalid choice: 'thread'/.test(out)
-async function keepThread($: any) {
+function keepThread($: any): Promise<void> {
+  return mem.keeping ??= keepThreadNow($).finally(() => { mem.keeping = null })
+}
+async function keepThreadNow($: any) {
   if (!mem.eventsPid || !mem.claudePid) return // no child yet, or between two: nothing to say
   const st = await read($, chat)
   const id = st.delegating && webOn(st) ? await $.session.id().catch(() => '') : ''
@@ -2269,7 +2293,16 @@ async function keepThread($: any) {
   mem.threadKey = key
   // stood by, the thread is no longer this session's: kept, a Stop for it aborted this session's
   // later turn (wb chat interrupt's second review, 2026-12-05)
-  mem.thread = key && said ? said[1] : ''
+  const thread = key && said ? said[1] : ''
+  // another conversation (an in-process /resume of a registered one): what the last one ran on
+  // is no report of this one's (the driver's second review, 2026-12-05: its model and set_ts were
+  // claimed for the new one until its first answered step); /clear is the same thread, kept
+  if (thread !== mem.thread) {
+    mem.driverRan = null
+    mem.ranSaid = ''
+    mem.turnModel = { turn: '', model: '', failed: false, fell: '' }
+  }
+  mem.thread = thread
   // the fork guard (#1748): wb's headless turn still writes the conversation this terminal took
   const fork = key && r.ok ? r.out.split('\n').find(l => l.startsWith(FORK_SAID)) : undefined
   if (fork && said) {
@@ -2791,6 +2824,7 @@ async function poll($: any) {
   try {
     await noteSession($)
     await keepThread($)
+    await readDriver($) // the model and effort set for this conversation (2026-12-05)
     await readInterrupt($) // the web chat's Stop, in or out of workbench mode: its target alone acts (2026-12-05)
     const now = await $.clock.now()
     const list = await scan($, mem.root, now)
@@ -2838,6 +2872,7 @@ async function poll($: any) {
     await deliver($, now)
     await rewake($, now, list)
     await listen($, now)
+    await reportRan($)
     await readSwitch($)
     await readDeep($)
     await settingsTurns($, now)
@@ -3461,6 +3496,7 @@ async function listen($: any, now: number) {
   const st = await read($, chat)
   const waiting = waitingFact(upHere(), now) // the dialog the page says Claude waits on (#1355)
   mem.waitSaid = waiting // said, or not this session's to say: either way the tick needn't poll again for it
+  mem.listening = false
   if (!st.delegating || !webOn(st)) return
   const dir = `${mem.root}/chat`
   if (!mem.eventsPid) return // the chat knows a listener by its live `wb events` process
@@ -3468,6 +3504,7 @@ async function listen($: any, now: number) {
   const theirs = claim.session && claim.session !== st.key
   // another session listens: this one stands by, but for the user's answers to its own rows (#1096)
   const standby = await claimStands($, claim, st.key, now)
+  mem.listening = !standby
   if (!standby) {
     if (!(await $.fs.exists(dir))) await runWb($, ['chat', 'log']) // wb makes the directory
     // parent: this Claude Code process, so `wb chat reply` threads onto this session's messages only
@@ -3475,7 +3512,8 @@ async function listen($: any, now: number) {
     // one was answering, pushed to no phone (#1129, 2026-11-23)
     const body = JSON.stringify({ session: st.key, cwd: mem.cwd, pid: mem.eventsPid,
       ...(mem.eventsStart ? { start: mem.eventsStart } : {}), ...(mem.machine ? { machine: mem.machine } : {}),
-      ...(mem.claudePid ? { parent: mem.claudePid } : {}), busy: mem.busy, ...(waiting ? { waiting } : {}) })
+      ...(mem.claudePid ? { parent: mem.claudePid } : {}), busy: mem.busy, ...(waiting ? { waiting } : {}),
+      ...(mem.driverRan ? { driver: mem.driverRan } : {}) }) // what the last step ran on (driverRan, 2026-12-05)
     if (body !== mem.listenerBody || theirs || claim.session !== st.key) { // only on change: a write is an event
       mem.listenerBody = body
       await $.fs.write(`${dir}/listener.json`, body)
@@ -3851,6 +3889,366 @@ async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string
     }
   }
   return { dropped, acked }
+}
+
+// The driver's model and effort (2026-12-05): set from any client through wb (`wb driver`, POST
+// /api/driver), kept per registered conversation in chat/driver.json (`{threads: {<tid>: {model,
+// effort, ts, by}}}`; a clear drops the row), this conversation's row read, and applied here,
+// natively, by rewriting the main loop's steps (`turn.step`'s model and effort; a rewrite lasts one
+// step, so every step). From the turn after it was set: one set while a turn runs waits for the
+// next turn.start, as the page says ("from the next turn"), never switching a turn halfway. A null
+// field is the engine's own: the session's model; its effort, or the set model's own default when
+// only a model is set. A step the engine moved to its fallback keeps it. What ran is reported as the listener
+// claim's `driver: {tool: "claude", model, effort}`, the model the API says answered, for the page's
+// header and health. A model the engine refuses is said once and not tried again; the step runs on
+// the session's own, and the claim says so (`refused`: the set model). The setting a turn runs
+// under is pinned at its first step (pinDriver). Workbench names no model: the user's setting is
+// passed as given.
+type DriverSetting = { model: string | null; effort: string | null; ts: number; key: string; conv: string }
+type DriverRan = { tool: 'claude'; model: string; effort: string | null; set_ts?: number; refused?: string }
+const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']) // the engine's levels: a number a public build refuses
+const EFFORT_TYPED = new Set([...EFFORTS, 'auto']) // what a typed /effort sets: a level, or `auto` (the model's own)
+const EFFORT_REFUSED = /invalid|usage:/i // Claude Code's answer to a level it doesn't take ("Invalid effort level")
+// The driver's twenty-first review, 2026-12-06: a model the user picked at the terminal (/model,
+// the picker) after a setting applied was rewritten back to the set model at every step until a
+// clear or the next POST, while the OpenCode plugin let a /models pick stand. A pick (PostModelSwitch
+// `command` or `picker`; never `auto`, `resume` or `sdk`) and a typed `/effort <level>` (command.run)
+// now decide against the setting in force when they came, its model or its effort (`model|<key>`,
+// `effort|<key>`): driverStep sends the step without it, and the claim says `refused: <the set
+// model>` with the setting's `set_ts`, as for a refused model. The setting's model picked again
+// applies again; a new setting (a new `ts`, a new key) applies again.
+// The driver's twenty-second review, 2026-12-06: the pick lived in a `$.state` atom, the process's
+// alone, so after `claude --resume` the set model overrode the user's pick again. It is kept in
+// `$.store`, each thread's keys only for its settings in force (pickedPrune drops the rest once a
+// read shows the setting changed).
+// The driver's twenty-third review, 2026-12-06: one `driverPicked` map for every thread, read once a
+// load and written back whole, let one terminal's save put back its stale copy over another's pick
+// (the store is one file for every Claude Code process), lost at that one's next `claude --resume`.
+// Each thread has its own key, `driverPicked:<thread>` (['model|<key>', …]), read and written only
+// by the session that hosts it, deleted once its picks are pruned: nothing rewrites another's.
+// mem.driverPicked is this load's copy by thread, each Set changed in place (a caller holding one
+// across an await sees the prune and the pick alike)
+const PICKED_STORE = 'driverPicked'
+const pickedKey = (conv: string) => `${PICKED_STORE}:${conv}`
+async function pickedLoad($: any, conv: string): Promise<Set<string>> {
+  const had = mem.driverPicked.get(conv)
+  if (had) return had
+  const got: unknown = await $.store.get(pickedKey(conv)).catch(() => undefined)
+  const mine = mem.driverPicked.get(conv) ?? new Set(Array.isArray(got) ? got.filter((x): x is string => typeof x === 'string') : [])
+  mem.driverPicked.set(conv, mine)
+  return mine
+}
+// thread `conv`'s picks into its own key, the key deleted when none is left (no store: this load's alone)
+async function pickedSave($: any, conv: string) {
+  const mine = mem.driverPicked.get(conv)
+  await (mine?.size ? $.store.set(pickedKey(conv), [...mine]) : $.store.delete(pickedKey(conv))).catch(() => {})
+}
+// thread `conv`'s picks over settings no longer in force (`keys`, the settings' keys) dropped
+async function pickedPrune($: any, conv: string, keys: ReadonlySet<string>) {
+  const mine = mem.driverPicked.get(conv)
+  if (!mine) return
+  const stale = [...mine].filter(k => !keys.has(k.slice(k.indexOf('|') + 1)))
+  if (!stale.length) return
+  for (const k of stale) mine.delete(k)
+  await pickedSave($, conv)
+}
+// The settings a pick at the terminal decides against: the running turn's and the newest row made
+// before the pick (a row made after it is a new word, applied again). `kind` what was picked, `to`
+// the model or level picked, `same` whether it is the setting's own (picked again: the setting
+// applies again). Each thread's picks taken after readDriver, which may have pruned them (the
+// driver's twenty-third review, 2026-12-06: a map taken before it, then replaced by the prune's
+// save, took the pick and was dropped). Settings told apart by conversation and key, never by
+// object: readDriver builds a new one for the row the running turn pinned, so a pick mid-turn over
+// the setting in force changed the turn's copy, not `next`, and was never claimed at once (the
+// driver's twenty-fourth review)
+async function driverPick($: any, kind: 'model' | 'effort', to: string, same: (s: DriverSetting) => boolean) {
+  await readDriver($).catch(() => {})
+  const now = await $.clock.now()
+  const next = mem.driverSet && mem.driverSet.ts * 1000 <= now ? mem.driverSet : null
+  const ins = [mem.turnSet.turn && mem.turnSet.turn === mem.turnId ? mem.turnSet.s : null, next]
+  const id = (s: DriverSetting) => `${s.conv}|${s.key}`
+  const changed = new Map<string, DriverSetting>()
+  for (const s of ins) {
+    if (!s || !s.conv || !(kind === 'model' ? s.model : s.effort)) continue
+    const picked = await pickedLoad($, s.conv)
+    const k = `${kind}|${s.key}`
+    if (same(s) ? picked.delete(k) : !picked.has(k) && !!picked.add(k)) changed.set(id(s), s)
+  }
+  for (const conv of new Set([...changed.values()].map(s => s.conv))) await pickedSave($, conv)
+  if (next && changed.has(id(next))) await pickClaim($, next, kind, to)
+}
+// What the claim says at once after a pick over the setting the next turn runs (the driver's
+// twenty-second review, 2026-12-06): the claim changed only at an answered step, so GET, `event:
+// driver` and the Connect card named the set model as what the next turn runs until the user's
+// next prompt, while OpenCode's beat says a /models pick at once. Worked out as driverStep will:
+// the model picked (or, for an effort, the one the next step goes on), the setting's effort where it
+// still applies (else the level typed, `auto` the model's own: null), and `refused` as driverStep's
+async function pickClaim($: any, s: DriverSetting, kind: 'model' | 'effort', to: string) {
+  const picked = mem.driverPicked.get(s.conv)
+  const off = mem.driverRefused.has(s.key) || !!picked?.has(`model|${s.key}`)
+  const effortOff = !!picked?.has(`effort|${s.key}`)
+  const last = mem.driverRan
+  const model = kind === 'model' ? to
+    : s.model && !off ? (last && last.set_ts === s.ts && !last.refused ? last.model : s.model)
+    : last?.model || String((await $.session.model().catch(() => '')) ?? '')
+  if (!model) return
+  const effort = s.effort && !effortOff ? s.effort : kind === 'effort' ? (EFFORTS.has(to) ? to : null) : last?.effort ?? null
+  const refused = s.model && off ? s.model : !s.model && s.effort && effortOff ? model : null
+  driverRan($, model, effort, s.ts, refused)
+}
+// The driver's fourth review, 2026-12-05: after an in-process /resume, until the new conversation
+// registered (keepThread), mem.thread still named the last one, and its row was read for the new
+// one: a thread registered for another session id is no thread of this one's, its rows none.
+// `conv`: the conversation the read was for (pinDriver never pins a row read for another).
+// The driver's fourteenth review, 2026-12-05: a setting lives only on a registered conversation's
+// row (`threads[mem.thread]`); no thread, no setting. The listener key's bucket (`sessions`) is gone:
+// read beside the thread's, its row reached the next conversation of this process, came back from
+// under a clear's tombstone a day later, and ran in a mod no longer listening, which wb didn't read.
+// An older file's `sessions` is never read.
+async function readDriver($: any) {
+  const got = await readJson<{ threads: Record<string, Row> }>($, `${mem.root}/chat/driver.json`)
+  const sid = mem.thread ? await $.session.id().catch(() => '') : ''
+  const other = !!sid && !mem.threadKey.startsWith(`${sid}|`)
+  const conv = other ? `?${sid}` : mem.thread
+  mem.driverConv = conv
+  if (conv && !other) await pickedLoad($, conv) // driverStep reads it, with no await
+  const rows = got?.threads && typeof got.threads === 'object' ? got.threads : {}
+  const row = other || !mem.thread ? undefined : rows[mem.thread]
+  const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : null
+  if (!row || typeof row !== 'object') mem.driverSet = null
+  else {
+    const effort = text(row.effort)
+    const at = Number(row.ts) || 0
+    mem.driverSet = { model: text(row.model), effort: effort && EFFORTS.has(effort) ? effort : null, ts: at, key: `${at}:${text(row.model) ?? ''}`, conv }
+  }
+  // a pick stands only over the settings in force: the thread's newest row, the running turn's and,
+  // between a turn's start and its first step, the one it began under (the driver's twenty-third
+  // review, 2026-12-06: a row written in that window pruned the pick over the setting pinDriver then
+  // pinned, and the turn ran on the set model, neither the pick nor the new row) (a file torn or
+  // missing says nothing: kept)
+  if (conv && !other && got?.threads && typeof got.threads === 'object') {
+    const ours = (s: DriverSetting | null) => s?.conv === conv ? s.key : null
+    const turn = mem.turnSet.turn && mem.turnSet.turn === mem.turnId ? ours(mem.turnSet.s) : null
+    const coming = mem.turnId && mem.turnSet.turn !== mem.turnId && mem.preTurn.turn === mem.turnId ? ours(mem.preTurn.s) : null
+    await pickedPrune($, conv, new Set([mem.driverSet?.key, turn, coming].filter((k): k is string => !!k)))
+  }
+  await pickLoadClaim($)
+}
+// A pick kept from the last process claimed once its thread's setting is read, before any step
+// (the driver's twenty-second review, 2026-12-06: after `claude --resume` GET, `event: driver` and
+// the Connect card named the set model until the first step answered): the model the session runs
+// now (the pick, restored by the resume) for a model picked over, else the setting's model or the
+// session's for an effort; once a load per setting, and never over a step's own claim
+async function pickLoadClaim($: any) {
+  const s = mem.driverSet
+  if (!s || mem.driverRan || mem.pickLoadClaimed === s.key) return
+  const picked = mem.driverPicked.get(s.conv)
+  const model = !!s.model && !!picked?.has(`model|${s.key}`)
+  if (!model && !(s.effort && picked?.has(`effort|${s.key}`))) return
+  mem.pickLoadClaimed = s.key
+  const now = model ? String((await $.session.model().catch(() => '')) ?? '') : ''
+  await pickClaim($, s, model ? 'model' : 'effort', now)
+}
+// Whether the conversation a step's setting is read for is known: session.start has run (its
+// start time, whether a person is there) and, where a thread will be registered (workbench mode,
+// the chat on, a person: keepThreadNow), it has been, or failed to be. The driver's fifth review,
+// 2026-12-05: a reload empties `mem`, and a step landing before the ears' hello and the thread's
+// registration (1-3 s) read the listener key's bucket, found no row, and pinned none for the rest
+// of the turn, the steps before the reload on the setting, those after on the session's own. A
+// turn's first step this load hears waits for it, at most DRIVER_READY_MS (then reads as before).
+const DRIVER_READY_MS = 5000
+const DRIVER_READY_TICK = 100
+async function convKnown($: any) {
+  const until = (await $.clock.now()) + DRIVER_READY_MS
+  for (;;) {
+    if (mem.startedAt && mem.personKnown) {
+      const st = await read($, chat)
+      if (!(mem.person && st.delegating && webOn(st)) || mem.threadKey) return
+      if (mem.eventsPid) await keepThread($).catch(() => {})
+      if (mem.threadKey) return
+    }
+    if (await $.clock.now() >= until) return
+    try { await $.clock.sleep(DRIVER_READY_TICK) } catch { return } // no clock to wait on
+  }
+}
+// What the main loop's step is sent, with the setting applied when it applies (a turn's own model
+// and effort until then), and the model it names in place of the engine's (null: the engine's).
+// The driver review's findings, 2026-12-05:
+// - a turn whose start this load never heard (a reload mid-turn) had the setting from its start
+//   if it is older than the load (mem.startedAt, session.start's): a turn-start of 0 applied
+//   none, and the rest of the turn went back to the session's model, the halfway switch the page
+//   promises never to make
+// - a later step naming another model than the turn's first is the engine's own move (its
+//   fallback after overloads, a retry on a fallback): that choice stands, only the effort applies;
+//   rewritten back, the step went to the model that had just failed
+// - a model set with no effort: the step goes with its own effort. The driver's sixth review,
+//   2026-12-05: it was left out for the model's own default, but the engine takes a hook's effort
+//   only when it names another level, and works the request's out again from the session's level
+//   (/effort, CLAUDE_CODE_EFFORT_LEVEL, a turn's own), the new model's default only where it has
+//   none: the claim said effort null while the session's level ran. The driver's seventh review,
+//   2026-12-05: the step's level is the old model's default where the session has none, and the
+//   claim said it while the new model's default ran. The claim names the step's level only where
+//   the session's level is known (CLAUDE_CODE_EFFORT_LEVEL, the one this process can read), else
+//   null, its own: the session's level where it has one, else the model's default (`claimed`)
+// The driver's second review, 2026-12-05: every step read the newest row (each poll's readDriver),
+// so a setting changed or cleared mid-turn sent the rest of the turn to the session's own model
+// and effort, neither the old setting nor the new: the turn's setting is pinned at its first step
+// (pinDriver), and driverStep reads only that.
+// The driver's fifth review, 2026-12-05:
+// - the engine names the model afresh for every step (opusplan: its plan model in plan mode, the
+//   resting one once the plan is approved or past 200k tokens), and any change from the turn's
+//   first step was read as its fallback, the rest of the turn sent to the engine's model: the
+//   switch halfway the page promises never to make. A changed model is the fallback only right
+//   after a step that got no answer (`mem.turnModel.failed`: the engine's fallback follows a failed
+//   request), and only steps naming that model keep it (`fell`)
+// `ts`: the setting's, when it is in force for the step (null: none), the claim's `set_ts`;
+// `refused`: the set model the step was sent without, the engine having refused it (the claim's).
+// `known`: the step's own level is the one the sent model runs at (none was set with a model the
+// step was moved to): the claim may name it. The driver's eighth review, 2026-12-05: a set effort
+// equal to the step's own is one the engine drops as no change (it takes a hook's effort only when
+// it names another level), the new model run at the session's level or its own default: unknown
+function driverStep<E extends { turnId: string; model: string; effort?: unknown }>(e: E): { sent: E; model: string | null; ts: number | null; refused: string | null; known: boolean } {
+  const s = mem.turnSet.turn === e.turnId ? mem.turnSet.s : null
+  if (!s) return { sent: e, model: null, ts: null, refused: null, known: true } // none, or set during this turn: the next one's
+  const fallback = mem.turnModel.turn === e.turnId && !!mem.turnModel.fell && e.model === mem.turnModel.fell
+  const wanted = !!s.model && !fallback && s.model !== e.model
+  // refused by the engine, or picked over at the terminal (driverPick, the twenty-first review)
+  const picked = mem.driverPicked.get(s.conv)
+  const off = mem.driverRefused.has(s.key) || !!picked?.has(`model|${s.key}`)
+  const model = wanted && !off ? s.model : null
+  const effort = s.effort && !picked?.has(`effort|${s.key}`) ? s.effort : null
+  const sent = effort ? { ...e, effort } : e
+  // an effort set alone and picked over runs nothing of the setting: refused names the model it
+  // would have gone with, as the OpenCode plugin's names the session's own with the variant
+  const refused = wanted && off ? s.model : !s.model && s.effort && !effort ? e.model : null
+  return { sent: (model ? { ...sent, model } : sent) as E, model, ts: s.ts, refused, known: !model || (!!effort && effort !== e.effort) }
+}
+// The effort the claim names for a step: its own where known (driverStep's `known`), else, for a
+// model set alone, the step's only where CLAUDE_CODE_EFFORT_LEVEL names a level (the engine runs
+// every model at it), and null where the session's level can't be read here (/effort's, kept by
+// the engine): its own, the session's level where it has one, else the model's default (the
+// driver's seventh review, 2026-12-05)
+async function claimed($: any, effort: unknown, known: boolean) {
+  if (known) return effort
+  const env = String((await $.env.get('CLAUDE_CODE_EFFORT_LEVEL').catch(() => '')) ?? '').trim().toLowerCase()
+  return EFFORTS.has(env) ? effort : null
+}
+// A step sent to the set model, every chunk passed on as it comes, and its result: `gone` (why)
+// when the model itself is the problem, for the step to run again on the session's own; else the
+// result (`r`) or the error thrown, untouched. The driver's sixth review, 2026-12-05: the engine
+// fails a request by yielding, not throwing: its retry markers, its API error message ("There's an
+// issue with the selected model", a typo'd one's 404) or its fallback's trigger after overloads
+// come up as engine chunks, and the result has no stopReason or usage, so only the response's own
+// chunks (text, thinking, a tool call, the stop: `streamed`) or a result with usage or a stop count
+// as an answer. The model is the problem only where the engine says so: a thrown error before the
+// response that stepFailure sorts as `model`, or no response and `notFound()` (modelGone: the
+// engine's own word for that model). The driver's seventh review, 2026-12-05 (the coordinator's
+// ruling): every other failure, a rate limit, an overload, a login, credit, a prompt too long or a
+// retry cycle, stands as the engine gave it, the setting kept: no toast, no fallback, no turn moved
+// to the session's model. The driver's eighth review, 2026-12-05: the engine's chunks were held
+// until the response began or the step ended, so a retry cycle's markers ("Retrying in Ns") came
+// up all at once minutes later, the turn frozen meanwhile: each goes up as it comes, and a model
+// the engine can't find has shown its error line before the session's own answers
+export async function* attemptSetModel<C, R>(stream: AsyncIterable<C> & { result: PromiseLike<R> }, aborted: () => boolean,
+  notFound: () => Promise<boolean>): AsyncGenerator<C, { r?: R; gone: string | null }> {
+  let streamed = false
+  let r: R
+  try {
+    for await (const c of stream) {
+      if ((c as any)?.kind !== 'engine') streamed = true
+      yield c
+    }
+    r = await stream.result
+  } catch (err) {
+    if (!streamed && !aborted() && !isAbort(err) && stepFailure(err) === 'model')
+      return { gone: brief(String((err as any)?.message ?? err)).split('\n')[0] }
+    throw err
+  }
+  const answered = streamed || !!(r as any)?.usage || (r as any)?.stopReason != null || aborted()
+  if (!answered && await notFound().catch(() => false)) return { gone: 'not found' }
+  return { r, gone: null }
+}
+// Whether the set model is what failed a step that got no response. The engine's chunks are opaque
+// (its API error message among them: TurnStepEngineChunk), so the engine is asked in its own words:
+// a one-token completion on that model, whose `error` is Claude Code's class of the API's failure
+// (`model_not_found`, a 404). A failure that took longer than PROBE_WITHIN_MS was retried (the engine
+// retries rate limits, overloads and outages, never a missing model) and isn't asked about, nor is
+// the probe let run longer: either way the failure stands
+const PROBE_WITHIN_MS = 10_000
+export async function modelGone($: any, model: string, began: number, signal?: AbortSignal) {
+  if ((await $.clock.now()) - began > PROBE_WITHIN_MS) return false
+  // a rejection (a request the engine won't send, an engine without the call: "no implementation
+  // for model.complete" names a model all the same) says nothing of the model: the failure stands
+  const r = await $.model.complete({ model, prompt: '.', maxTokens: 1, timeoutMs: PROBE_WITHIN_MS }, signal ? { signal } : undefined)
+    .catch(() => null)
+  return !r?.isAnswered && r?.reason === 'api-error' && (r.error === 'model_not_found' || r.status === 404)
+}
+// The turn's setting, at its first step (or the first this load hears): the row just read, if it
+// was made before the turn began (or before this load, for a turn whose start it never heard).
+// The driver's third review, 2026-12-05: a row written between turn.start and the first step (the
+// prompt.context hooks, this mod's `wb status` among them) replaced the one in force, and wb keeps
+// one row a conversation, so the turn ran on neither: the row read before the turn began is then
+// the turn's, as the page says (a newer one waits for the next turn).
+// The driver's fourth review, 2026-12-05: that fallback brought back a row read for another
+// conversation (an in-process /resume, its first turn run on the last one's setting), and a clear
+// made just before the turn, not yet polled (wb drops the row: no time to compare). The row read
+// at the start is the turn's only when read for the same conversation and, with none read now,
+// when driver.json was written at or after the start (`writtenAt`, its mtime; 0 unknown: kept).
+function pinDriver(turn: string, writtenAt = 0) {
+  const start = mem.turnStartedAt || mem.startedAt
+  const before = (s: DriverSetting | null) => s && s.ts * 1000 < start ? s : null
+  const was = mem.preTurn.turn === turn ? mem.preTurn.s : null
+  const pre = was && was.conv === mem.driverConv && (mem.driverSet || !writtenAt || writtenAt >= start) ? was : null
+  mem.turnSet = { turn, s: before(mem.driverSet) ?? before(pre) }
+}
+// Why a step on the set model failed before a chunk (the driver's second review, 2026-12-05: an
+// expired login, a credit balance too low or a prompt too long, any request that failed so, was
+// taken for a refusal and disabled a valid setting until a new one was written). `model`: the
+// error says the model is the problem (a 404, or a 400 or no status naming the model or a
+// not-found): refused for the load. `other`: it says another (an HTTP status, or the words of a
+// login, credit, size or rate failure): it goes up untouched. `unknown`: neither: it goes up
+// untouched too (the driver's seventh review, 2026-12-05: it ran the turn on the session's own).
+// The driver's fifth review, 2026-12-05: the engine's own fallback ("Model fallback triggered: X ->
+// Y", after overloads) named a model and refused the setting for the load, the fallback never run:
+// it goes up, the engine's to take (driverStep keeps the model it moves the step to).
+const NOT_THE_MODEL = /prompt is too long|too large|credit|billing|authenticat|oauth|api.?key|expired|permission|forbidden|rate.?limit|usage limit|quota|overloaded|fallback triggered/i
+export function stepFailure(err: unknown): 'model' | 'other' | 'unknown' {
+  const status = Number((err as any)?.status ?? (err as any)?.statusCode) || 0
+  const text = String((err as any)?.message ?? err)
+  if (status === 404) return 'model'
+  if (status && status !== 400) return 'other'
+  if (NOT_THE_MODEL.test(text)) return 'other'
+  return /\bmodel\b|not[_ ]found/i.test(text) ? 'model' : status ? 'other' : 'unknown'
+}
+// `setTs`: the setting the step ran under (wb's chat._ran_since: a report naming it is of a turn on
+// that setting, where names can't say: an alias answered by its full id, the set model refused).
+// `refused`: the set model the step ran without (the shared rule of the driver's second review,
+// 2026-12-05): wb reports this, what runs, rather than the setting it names.
+function driverRan($: any, model: string, effort: unknown, setTs: number | null, refused: string | null = null) {
+  const ran: DriverRan = { tool: 'claude', model, effort: typeof effort === 'string' ? effort : null,
+    ...(setTs !== null ? { set_ts: setTs } : {}), ...(refused ? { refused } : {}) }
+  if (mem.driverRan && mem.driverRan.model === ran.model && mem.driverRan.effort === ran.effort &&
+    mem.driverRan.set_ts === ran.set_ts && mem.driverRan.refused === ran.refused) return
+  mem.driverRan = ran
+  void poll($) // the claim says it now (the page's header), or the roster report (reportRan)
+}
+// What ran, from a session that isn't the listener (2026-12-05): its claim's `driver` is the
+// listener's alone, so another conversation's header and health had nothing to say. `wb chat
+// thread --model M --effort E [--set-ts TS]` puts it on the roster, once a change, as this
+// session's registration names itself; "" is none. An older wb refuses the flags (exit 2): not
+// asked again this load. Another failure isn't retried until what ran changes: never a loop.
+const RAN_UNKNOWN = /unrecognized arguments|invalid choice/
+async function reportRan($: any) {
+  const ran = mem.driverRan
+  if (mem.ranOff || mem.listening || !ran || !mem.thread || !mem.claudePid) return
+  const key = `${mem.thread}|${ran.model}|${ran.effort ?? ''}|${ran.set_ts ?? ''}|${ran.refused ?? ''}`
+  if (key === mem.ranSaid) return
+  mem.ranSaid = key
+  const r = await runWb($, ['chat', 'thread', '--model', ran.model, '--effort', ran.effort ?? '',
+    ...(ran.set_ts !== undefined ? ['--set-ts', String(ran.set_ts)] : []),
+    ...(ran.refused ? ['--refused', ran.refused] : []), '--thread', mem.thread,
+    '--session', mem.threadKey.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
+  if (!r.ok && RAN_UNKNOWN.test(r.out)) mem.ranOff = true
 }
 
 // The stopped turn's debts its model never read (given after its last step began, no answer
@@ -4502,6 +4900,7 @@ export const register: Register = (on, options) => {
     // other sessions' wakes, the weekly check and a `wb status` before every prompt (the
     // 2026-11-16 audit). It stays quiet until then.
     mem.person = e.isInteractive || e.surface != null
+    mem.personKnown = true
     if (e.surface) mem.surfaces.add(e.surface)
     if (mem.person) {
       await checkVersion($)
@@ -4615,6 +5014,34 @@ export const register: Register = (on, options) => {
     const d = mem.termDialogs.find(d => d.kind === 'elicitation' && d.tool === `mcp:${e.mcp_server_name}`)
     if (d) await termDialogDone($, d, undefined, stopping()) // a web Stop's abort closed it: nobody came back
     return next(e)
+  })
+
+  // A model the user picks at the terminal stands over the setting in force (driverPick, the
+  // driver's twenty-first review, 2026-12-06): /model, the /config row (`command`) or the picker,
+  // never the engine's fallback (`auto`), a resume's restore or an SDK's set_model
+  on('classic.PostModelSwitch', async ($, e, next) => {
+    const r = await next(e)
+    if (e.source === 'command' || e.source === 'picker') {
+      const asked = [e.requested_model, e.to_model].filter((x): x is string => typeof x === 'string' && !!x)
+      if (asked.length) await driverPick($, 'model', asked.at(-1)!, s => asked.includes(s.model!)).catch(() => {})
+    }
+    return r
+  })
+  // and so does a level typed with /effort (the person's: the composer, Remote Control, or a queued
+  // line the engine left unstamped; never another plugin's run). /effort alone opens a picker whose
+  // choice the mod never sees (no event says the level): it leaves the setting's effort as it was.
+  // Only a level the engine takes counts (EFFORT_TYPED: its levels and `auto`, the model's own), and
+  // never one its answer refuses: a typo (`/effort hgih`, which the engine rejects, the session's
+  // level unchanged) undid the commander's effort until a new POST (the driver's twenty-second
+  // review, 2026-12-06)
+  on('command.run', { command: 'effort' }, async ($, e, next) => {
+    const r = await next(e)
+    const level = String(e.args ?? '').trim().toLowerCase()
+    const kind = e.origin?.kind
+    if (EFFORT_TYPED.has(level) && !EFFORT_REFUSED.test(String(r?.text ?? '')) &&
+      (!kind || kind === 'composer' || kind === 'bridge' || kind === 'unclassified'))
+      await driverPick($, 'effort', level, s => s.effort === level).catch(() => {})
+    return r
   })
 
   // Delegating with wb counts as workbench mode too (a session resumed mid-delegation, or one
@@ -4800,6 +5227,7 @@ export const register: Register = (on, options) => {
       mem.busy = true
       mem.turnId = e.turnId // what `wb chat interrupt` aborts (readInterrupt)
       mem.turnStartedAt = Infinity // until the clock answers: a Stop read meanwhile came before it
+      mem.preTurn = { turn: e.turnId, s: mem.driverSet } // in force now: a row written before the first step waits (pinDriver)
       mem.stepAt = 0 // no step of this turn yet: its start once the clock answers
       mem.submitted = false
       chatTurnStart($)
@@ -4815,14 +5243,106 @@ export const register: Register = (on, options) => {
     return next(e)
   })
   // A module reloaded mid-turn heard no turn.start: the turn's next step names it, so a
-  // `wb chat interrupt` can still stop it (2026-12-05). The step itself passes untouched.
+  // `wb chat interrupt` can still stop it (2026-12-05).
+  // The main loop's steps carry the conversation's model and effort (readDriver, 2026-12-05); a
+  // subagent's run is its own. A turn's first step reads the setting afresh: one made just before
+  // the turn, its poll not yet run, is the turn's.
   on('turn.step', async function* ($, e, next) {
-    if (!e.agentId && !mem.turnId) {
+    if (e.agentId) return yield* next(e)
+    const unheard = !mem.turnId
+    if (unheard) {
       mem.turnId = e.turnId
       mem.turnStartedAt = 0 // its start unheard: any fresh Stop may stop it
     }
-    if (!e.agentId) mem.stepAt = await $.clock.now() // what a stopped turn's model had read (owedStopped)
-    return yield* next(e)
+    mem.stepAt = await $.clock.now() // what a stopped turn's model had read (owedStopped)
+    // a reloaded module's first step reads it too: its turn's setting, applied from the step on
+    // (the driver review, 2026-12-05)
+    // Once a turn: a retried step 0 (the engine's fallback) re-pinned, from a row read before the
+    // turn began, a setting replaced or cleared before it, and the turn switched halfway (the
+    // driver's thirteenth review, 2026-12-05)
+    if (unheard || mem.turnSet.turn !== e.turnId) {
+      // a reload: the conversation registered again first; and a fresh load's first turn begun
+      // before the ears' hello (`claude --resume <id> "go on"`, a prompt just after a reload) read
+      // the listener key's bucket and ran on the session's own (the driver's tenth review, 2026-12-05)
+      if (unheard || (!mem.earsOk && !mem.sawTurn)) await convKnown($)
+      // another conversation than the one registered (an in-process /resume, a `claude --resume`
+      // with a prompt: no session.start, the poll maybe 30 s off): registered first, once a change
+      // (the driver's fourth review, 2026-12-05)
+      const sid = await $.session.id().catch(() => '')
+      if (sid && !mem.threadKey.startsWith(`${sid}|`)) {
+        await noteSession($).catch(() => {})
+        await keepThread($).catch(() => {})
+      }
+      await readDriver($).catch(() => {})
+      const writtenAt = mem.driverSet ? 0
+        : (await $.fs.stat(`${mem.root}/chat/driver.json`).catch(() => undefined))?.mtimeMs ?? 0
+      pinDriver(e.turnId, writtenAt) // the turn's setting, for all its steps
+    }
+    // the engine's model for this step: one changed right after a step that got no answer is its
+    // fallback (driverStep; the driver's fifth review, 2026-12-05). Per turn, never per index: the
+    // engine's retry on its fallback may be the same step again
+    const was = mem.turnModel
+    if (was.turn !== e.turnId) mem.turnModel = { turn: e.turnId, model: e.model, failed: false, fell: '' }
+    else if (e.model !== was.model) mem.turnModel = { ...was, model: e.model, fell: was.failed ? e.model : was.fell }
+    const tm = mem.turnModel
+    const answered = (r: any) => !!(r?.usage || r?.stopReason != null || next.signal?.aborted)
+    // what ran is said only from a response's usage: a step with none got no answer (the
+    // driver review, 2026-12-05: the claim named a model that never answered); its effort as
+    // `claimed` has it (the driver's seventh review, 2026-12-05)
+    const said = async (r: any, sent: typeof e, ts: number | null, refused: string | null, known: boolean) => {
+      if (r?.usage) driverRan($, r.usage.model || sent.model, await claimed($, sent.effort, known), ts, refused)
+    }
+    // a step's own run, its answer or failure kept for the next step's fallback check
+    async function* run(x: typeof e) {
+      try {
+        const r = yield* next(x)
+        tm.failed = !answered(r)
+        return r
+      } catch (err) {
+        tm.failed = !(next.signal?.aborted || isAbort(err))
+        throw err
+      }
+    }
+    const { sent, model, ts, refused, known } = driverStep(e)
+    if (!model) {
+      const r = yield* run(sent)
+      await said(r, sent, ts, refused, known)
+      return r
+    }
+    // a step on the set model goes up as the engine gave it (attemptSetModel), its failures too,
+    // the setting kept, unless the model itself is the problem (a thrown error stepFailure sorts
+    // as `model`, or no response and the engine's `model_not_found` for it: modelGone): said once,
+    // not tried again this load, and the step runs again on the session's own (the driver's
+    // seventh review, 2026-12-05). An abort (the user's Esc, a Stop: the hook's signal, or the
+    // error's own word) is no refusal, never run again
+    const s = mem.turnSet.s!
+    const began = await $.clock.now()
+    let got: { r?: any; gone: string | null }
+    try {
+      got = yield* attemptSetModel(next(sent), () => !!next.signal?.aborted, () => modelGone($, model, began, next.signal))
+    } catch (err) {
+      tm.failed = !(next.signal?.aborted || isAbort(err)) // the engine's fallback may follow: its model kept (driverStep)
+      throw err
+    }
+    if (got.gone === null) {
+      const r = got.r
+      tm.failed = !answered(r)
+      if (tm.failed) return r // a failure that isn't the model's: the engine's, untouched
+      // answered: what ran is the answering id, never refused. The driver's eighth review,
+      // 2026-12-05: an answer by the session's own model was read as the engine's policy keeping
+      // the set one off, but an alias the engine resolves to the session's model (`best`,
+      // `opusplan` outside plan mode, `default`) answers so too, and was reported refused with a
+      // toast blaming the policy: only the engine's model_not_found or a thrown `model` failure
+      // refuses (the coordinator's ruling), a model its policy keeps off reads as the setting
+      await said(r, sent, ts, null, known)
+      return r
+    }
+    mem.driverRefused.add(s.key)
+    warnOnce($, `driver:${s.key}`, `Claude Code refused the model ${model} set for this conversation (${got.gone}); it runs on ${e.model}. wb driver --model sets another`)
+    const back = driverStep(e) // the refused model left out: the session's, at the setting's effort or its own
+    const r = yield* run(back.sent)
+    await said(r, back.sent, ts, back.refused, back.known) // run under the setting all the same: its model refused
+    return r
   })
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) {

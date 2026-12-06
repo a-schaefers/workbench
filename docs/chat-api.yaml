@@ -33,7 +33,10 @@ tags:
   - name: agent
     description: what an agent token may call (each with an agent's view of its own conversation)
   - name: user
-    description: the user's token only; an agent token gets 403 agent_forbidden
+    description: >-
+      the user's token only; an agent token gets 403 agent_forbidden (the allow-list is checked
+      before any route, so an older Workbench answers an agent's token 403 agent_forbidden for a
+      route it lacks, and any other token 404 not_found)
 paths:
   /api/v1/health:
     get:
@@ -76,7 +79,9 @@ paths:
         `event: state` with the whole state on connect (a reconnect is a resync), then `event: patch`
         with what changed (`messages` as `{put, drop}`, every other field whole), `event: changed`
         with `{topics}`, the web app's views whose data changed (`settings`, `studio`, `stats`,
-        `connect`; never to an agent's token), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
+        `connect`; never to an agent's token), `event: driver` with `{thread, driver: {tool, model,
+        effort}}` (thread the conversation it resolved to) when the model or effort of the conversation the caller reaches with nothing named
+        changes (none to a token scoped to several repositories; never on the first event; to agents too), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
         way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource.
       responses:
         "200":
@@ -876,7 +881,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              description: one of repo or thread, or neither (the listening session's)
+              description: one of repo or thread, or neither (the listening session's; a token scoped to one repository, that one's; to several, 400)
               properties:
                 repo:
                   type: string
@@ -887,11 +892,13 @@ paths:
       responses:
         "200":
           description: >-
-            stopped (its messages answered as interrupted, the model told with its next turn, a
-            headless conversation's too while Workbench runs it, that the request is cancelled, and a later reply to
-            one refused unless a task the turn started still holds it), nothing stopped (nothing running, done as
-            the Stop came, or its host couldn't stop it), or no answer from its host within 5 seconds
-            (answered false: a busy host may still stop it and reply later)
+            stopped true (answered true): the turn was stopped, the messages it owed got the
+            Interrupted reply, the model is told with its next turn (a headless conversation's too
+            while Workbench runs it) that the request is cancelled, and a later reply to one is refused
+            unless a task the turn started still holds it. stopped false, answered true: nothing was
+            stopped (nothing ran, it finished as the Stop came, or its host refused). answered false:
+            no host confirmed within 5 seconds; one may still stop it, and reply, up to 120 seconds
+            after the request (INTERRUPT_ANSWER_FOR)
           content:
             application/json:
               schema:
@@ -904,6 +911,7 @@ paths:
                     type: boolean
                   thread:
                     type: [string, "null"]
+                    description: the conversation the request resolved to; null for a listening session with none on the roster yet
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -912,6 +920,135 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NoThread"
+  /api/v1/driver:
+    get:
+      operationId: getDriver
+      tags: [agent, user]
+      summary: The model and effort a conversation's next turn runs on, and the choices.
+      description: >-
+        The conversation is chosen as POST /interrupt chooses it: by repo, by thread, or neither (the
+        listening one; a token scoped to one repository, that one; to several, 400). Workbench names no model: the
+        models are the current one, those set before in the project on that conversation's driver (newest first, 20), the user's
+        driver-models.json and, for OpenCode, its catalog's; any other name is taken (free_text). A
+        Workbench before this route answers 404 not_found to a user's token and 403 agent_forbidden to
+        an agent's: both mean it is older.
+      parameters:
+        - name: repo
+          in: query
+          schema:
+            type: string
+          description: the project, an absolute path (a trailing slash is fine)
+        - name: thread
+          in: query
+          schema:
+            type: string
+          description: a live conversation's id
+      responses:
+        "200":
+          description: the conversation's driver and its choices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [thread, driver, models, efforts, free_text]
+                properties:
+                  thread:
+                    type: [string, "null"]
+                    description: the conversation the request resolved to; null for a listening session not on the roster yet, which has no setting (settings are per registered conversation), its driver what its host reports (a Claude Code conversation registered before whose events child restarted reads its thread's setting, the one its next turn runs on)
+                  driver:
+                    $ref: "#/components/schemas/DriverNow"
+                  models:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, source]
+                      properties:
+                        id:
+                          type: string
+                        label:
+                          type: string
+                        source:
+                          type: string
+                          enum: [current, history, list, catalog]
+                  efforts:
+                    type: [array, "null"]
+                    items:
+                      type: string
+                    description: Claude Code's low, medium, high, xhigh, max; an OpenCode model's variants (the model an effort set now goes with, the set one even while its host runs another); null for none
+                  free_text:
+                    type: boolean
+                    const: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
+    post:
+      operationId: setDriver
+      tags: [agent, user]
+      summary: Set the model or effort a conversation's next turn runs on.
+      description: >-
+        Accepted while a turn runs: it applies from the next. A model change resets the effort to
+        that model's own unless the same request names one (under Claude Code the session's level
+        where it has one, the model's default where not); on OpenCode provider/id#variant sets the
+        variant as the effort. The conversation gets an auto row (note "driver", never a reply, nor activity a send by repo is routed by) "Model:
+        <m> · effort: <e>, from the next turn (by <token name or you>)". A Workbench before this route
+        answers 404 not_found to a user's token and 403 agent_forbidden to an agent's. 400 bad_effort ("<level> is no effort level here: …"),
+        no_effort ("<model> has no effort levels"), bad_model (empty, not a string, over 200
+        characters, control characters or spaces around it, < or >: a placeholder left in, as the Connect page's <model>;
+        on OpenCode not provider/id); 400 "name the conversation by
+        repo or by thread, not both" for both (GET's too). 409 not_registered ("that conversation isn't
+        on Workbench's roster: one registers when it runs in workbench mode with the web chat on (at its
+        first prompt, or a few seconds after it starts): set it then") for one that listens with no
+        thread on the roster: nothing set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: repo or thread or neither, with model, effort or both
+              properties:
+                repo:
+                  type: string
+                thread:
+                  type: string
+                model:
+                  type: string
+                  maxLength: 200
+                effort:
+                  type: string
+      responses:
+        "200":
+          description: set, from the next turn
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [thread, driver, applies]
+                properties:
+                  thread:
+                    type: [string, "null"]
+                    description: the conversation the request resolved to, a registered one (one not on the roster yet is 409 not_registered)
+                  driver:
+                    $ref: "#/components/schemas/DriverNow"
+                  applies:
+                    type: string
+                    const: next_turn
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NoThread"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/ask:
     post:
       operationId: ask
@@ -1366,7 +1503,8 @@ components:
         another sender's cid or upload id, something else where an upload goes, wb refusing a setting
         (with the rows, and for How you work's Save over a newer page its clash), or the GPU busy with a
         task (conflict); a scoped token's project with no conversation that can take its message
-        (no_thread); a new project git won't make, nothing made (cannot_create)
+        (no_thread); a new project git won't make, nothing made (cannot_create); a driver setting for a
+        conversation not on the roster yet, nothing set (not_registered)
       content:
         application/json:
           schema:
@@ -1451,7 +1589,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, bad_model, bad_effort, no_effort, not_registered, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
@@ -1500,7 +1638,40 @@ components:
           description: claude is Claude Code, opencode is OpenCode
         model:
           type: string
-          description: "OpenCode's model for that session, <provider>/<id>, when its server says"
+          description: >-
+            On /health and the listener, the model the listening conversation's next turn runs on, a
+            setting (POST /driver) over what its host reports. On a reply, what its writer ran on when
+            it wrote (OpenCode's <provider>/<id>; a Claude Code reply carries only tool).
+        effort:
+          type: string
+          description: its reasoning effort, likewise (OpenCode's model variant; never on a Claude Code reply)
+    DriverNow:
+      type: object
+      description: >-
+        what a conversation's next turn runs on; null fields are its host's own defaults, unknown here.
+        A setting its host refused reads as the model and effort the host runs instead, once the host
+        says so (on Claude Code, a model the engine refuses or says is not found, refused at once, and a
+        model picked at the terminal since (/model, the picker) or a level typed with /effort <level>:
+        the pick stands until the next POST, after Claude Code restarts too, and reads so at once; a model
+        its policy keeps off runs on the session's own with no error and reads as the setting, as any
+        other failure, a rate limit or an overload, leaves it). Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
+        its service) reads as its own default, null, until its host reports a turn (an effort set
+        meanwhile too); a session Workbench switched on that service reads as the model it ran on
+        before, which its next turn switches back to. On OpenCode too a model
+        picked in its /models since the setting stands (after OpenCode restarts too) until the next POST and reads as refused likewise, within about a second. A conversation Workbench runs
+        headless reads as refused likewise when the engine can't find the set model (that turn runs
+        again on the session's own). A refusal lasts until the next setting: any later POST (a model, an
+        effort, or the same values again) or a clear by `wb driver --model ""` / `--effort ""` (a POST
+        has no clear: an empty field is a 400) tries the set model again
+      required: [tool, model, effort]
+      properties:
+        tool:
+          type: string
+          enum: [claude, opencode]
+        model:
+          type: [string, "null"]
+        effort:
+          type: [string, "null"]
     Listener:
       type: [object, "null"]
       description: >-
@@ -1527,6 +1698,25 @@ components:
           type: integer
         busy:
           type: boolean
+        waiting:
+          type: object
+          description: >-
+            while its host has a dialog up in its terminal (the oldest one up 2 seconds or more):
+            what it waits on. Gone once answered. To an agent's token too
+          required: [kind, tool, since]
+          properties:
+            kind:
+              type: string
+              enum: [permission, question, plan, elicitation, consent]
+            tool:
+              type: string
+              description: the tool or form it is for
+            since:
+              type: number
+              description: when it came up, epoch seconds
+            what:
+              type: string
+              description: what a permission would run, or a form's title (up to 1,500 characters)
         driver:
           $ref: "#/components/schemas/Driver"
     Upload:
@@ -1589,6 +1779,13 @@ components:
             type: string
         driver:
           $ref: "#/components/schemas/Driver"
+        auto:
+          type: boolean
+          description: a row its host posted, not a reply the driver wrote (a turn's own answer, a mirror, a note)
+        note:
+          type: string
+          enum: [driver]
+          description: with auto, a change of the driver's model or effort (POST /driver); it answers nobody, no push, never in a wait's replies
         opencode_session:
           type: string
           description: on a row an OpenCode session wrote, that session's id (never session or claude_*)

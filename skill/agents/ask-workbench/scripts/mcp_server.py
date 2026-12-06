@@ -14,8 +14,10 @@ answers); list_requests() lists this agent's requests. With a token that speaks 
 server token add <name> --as-user`, `wbu-`): ask_workbench(new: true, repo, driver?) starts a new
 conversation in a project (the web app's New chat, #1713), workbench_settings reads the Settings or
 changes one as the user's click would, and answer() lists the prompts waiting on the user's yes
-and answer(id, reply | answers) answers one as the user (#1708, #1712). The tools listed follow
-the token's tier (TIER, USER_SCHEMA), at most five (each costs every client context);
+and answer(id, reply | answers) answers one as the user (#1708, #1712). set_driver(repo?, thread?,
+model?, effort?) shows the model and reasoning effort the orchestrator's next turn runs on and the
+choices, or sets either from that next turn (any token). The tools listed follow
+the token's tier (TIER, USER_SCHEMA), at most six (each costs every client context);
 TOOL_ROUTES names the chat routes each calls (a test holds them to chat.py's).
 
 Environment, as ask_workbench.py: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090)
@@ -135,13 +137,31 @@ TOOLS = [
              "a permission: once (allow it this once) or reject; a question: reject dismisses it")},
          "answers": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": (
              "a question's answers: one list per question, of option labels or typed text")}}}},
+    {"name": "set_driver",
+     "description": (
+         "Show the model and reasoning effort the orchestrator agent's next turn runs on, with the "
+         "models offered and the effort levels (no model or effort), or set either: it applies "
+         "from its next turn, a turn running now going on as it began. Any model id the driver "
+         "takes works, listed or not; a new model drops an effort set before it unless effort "
+         "is given too: under Claude Code it then runs at the session's own level where there is "
+         "one, else at the model's default; on OpenCode, at the model's default variant. "
+         "Set one only when you were asked to."),
+     "inputSchema": {"type": "object", "properties": {
+         "repo": {"type": "string", "description": (
+             "optional, the project's absolute path: its conversation's (with neither this nor thread, your "
+             "token's one project if it is scoped to one, needed if it has several, else the one listening)")},
+         "thread": {"type": "string", "description": "optional, instead of repo: a conversation's id"},
+         "model": {"type": "string", "description": "the model to run from the next turn, as the driver names it"},
+         "effort": {"type": "string", "description": "the reasoning effort from the next turn: one of the levels shown"}}}},
 ]
 # Which tokens see each tool (#1724): "agent", any token; "user", only one that speaks as the user
 # (a delegate's `wbu-`, or the user's own). At most MAX_TOOLS in all: get_reply took thread_state
 # in (#1748's), and ask_workbench a user-tier token's `new` (#1713's New chat), so the user tier's
-# five cover what it may do and an agent's three what it may.
+# five cover what it may do and an agent's three what it may. set_driver made it six (2026-12-05:
+# the owner wants every integration able to set the orchestrator's model and effort, and showing
+# and setting share the one tool, as workbench_settings reads and changes)
 TIER = {"workbench_settings": "user", "answer": "user"}
-MAX_TOOLS = 5
+MAX_TOOLS = 6
 # What a user-tier token's copy of a tool adds to its schema and description (tools())
 USER_SCHEMA = {"ask_workbench": ({
     "new": {"type": "boolean", "description": (
@@ -157,7 +177,8 @@ TOOL_ROUTES = {"ask_workbench": (("GET", "/api/health"), ("POST", "/api/send"),
                "get_reply": (("GET", "/api/wait"), ("GET", "/api/state"), ("GET", "/api/thread/state")),
                "list_requests": (("GET", "/api/health"), ("GET", "/api/state")),
                "workbench_settings": (("GET", "/api/settings"), ("POST", "/api/settings")),
-               "answer": (("GET", "/api/state"), ("POST", "/api/ask"))}
+               "answer": (("GET", "/api/state"), ("POST", "/api/ask")),
+               "set_driver": (("GET", "/api/driver"), ("POST", "/api/driver"))}
 SETTING_CHOICES = 12  # a setting's choices listed, then "…"
 # a tool's name before (#1366's ask_claude, before 2.2; #1748's thread_state, folded into
 # get_reply): a client that kept it still reaches it, though only the new name is listed
@@ -586,6 +607,36 @@ def answer(cid: str, reply, answers) -> dict:
     return {"ok": True, "id": cid, "state": got.get("state", "answering")}
 
 
+def set_driver(repo, thread, model, effort) -> dict:
+    """set_driver: GET /driver (neither ``model`` nor ``effort``) or POST it for the conversation
+    ``repo`` or ``thread`` names (else a scoped token's one project, else the one listening); the
+    chat's answer."""
+    for k, v in (("repo", repo), ("thread", thread), ("model", model), ("effort", effort)):
+        if v is not None and not isinstance(v, str):
+            raise Refusal(f"{k} is a string")
+    if repo and thread:
+        raise Refusal("repo or thread, not both")
+    if repo and not os.path.isabs(os.path.expanduser(repo)):
+        raise Refusal("repo is the project's absolute path")
+    place = {"repo": repo} if repo else {"thread": thread} if thread else {}
+    config()
+    try:
+        # a 2.0 chat's 403 on /api/v1/driver comes back as the not_found below (client.OLD_REFUSALS):
+        # NO_DRIVER, whose advice (update) is NO_V1's (the driver's twenty-second review, 2026-12-06:
+        # a NO_V1 branch here could never see it)
+        # a conversation out of the token's reach (403 not_yours, out_of_scope) comes back as itself:
+        # "not changed: <why>", never "the token was refused" (the driver's twenty-third review)
+        code, got = client.driver_call(place, model, effort, API)
+    except client.Refused as e:
+        raise Refusal(f"the token was refused: {e}") from None
+    if code == 404 and got.get("code") == "not_found":
+        raise Refusal(client.NO_DRIVER)
+    if code != 200:
+        raise Refusal(("not changed: " if model is not None or effort is not None else "")
+                      + _error(got, code))
+    return got
+
+
 def run_tool(name: str, args: dict) -> tuple[str, dict]:
     """(text, structured result) of one tool call; Refusal for one that can't go ahead."""
     if name == "ask_workbench":
@@ -653,6 +704,16 @@ def run_tool(name: str, args: dict) -> tuple[str, dict]:
             return "\n".join(lines) or "No prompt waits on the user.", got
         got = answer(cid, args.get("reply"), args.get("answers"))
         return f"answered {cid} as the user: the driver gets it now (the first answer wins).", got
+    if name == "set_driver":
+        # "" is absent, as repo's and thread's: many MCP clients fill every property, so a show sent
+        # {"model": "", "effort": ""} was a POST the chat refused bad_model (the driver's fifth
+        # review, 2026-12-05); the route has no "" to clear with, so it means nothing else here
+        model, effort = (None if args.get(k) == "" else args.get(k) for k in ("model", "effort"))
+        got = set_driver(args.get("repo") or None, args.get("thread") or None, model, effort)
+        line = client.driver_line(got)
+        if model is None and effort is None:
+            return "\n".join([line, *client.driver_choices(got)]), got
+        return f"{line}, from its next turn.", got
     raise KeyError(name)
 
 

@@ -129,6 +129,9 @@ export type ChatMsg = {
   /** a turn's final answer the host mirrored from the terminal (`wb chat mirror`, #1706): drawn
    * folded, never pushed, never what a wait gets; `turn` that turn's id, `auto` set too */
   mirror?: boolean; turn?: string; auto?: boolean
+  /** a host's note (`driver`: a change of the driver's model or effort, chat.set_driver): shown
+   * quietly in its conversation, never news (pushes, /api/latest, the page's unread or speech) */
+  note?: string
 }
 /** chat/listener.json: the session listening (the mod's `listen`, or an OpenCode server's claim,
  * chat.hold: `tool: "opencode"`, `driver: "opencode"`); `{}` for none */

@@ -6032,12 +6032,74 @@ def _driver_text(d: dict) -> list[str]:
     return out + [f"note: {n['text']}" for n in d.get("notes") or []]
 
 
+def _driver_line(v: dict) -> str:
+    """A conversation's driver as `wb driver` says it (chat.driver_view)."""
+    return (f"Model: {v['model'] or 'its own default'}" + (f" · effort: {v['effort']}" if v["effort"] else ""))
+
+
+def _driver_hosted(tid: str) -> bool:
+    """Whether the caller's own thread ``tid`` is on, so its host reads its setting: a stood-by or
+    closed one's row is applied by nothing (the driver's nineteenth review, 2026-12-06). One on whose
+    `wb events` restarted still is: the mod keeps reading its row."""
+    return (chat.thread_record(tid) or {}).get("state") == "on"
+
+
+def driver_setting(a) -> None:
+    """`wb driver --model M --effort E [--thread T]` (2026-12-05): the model and effort a
+    conversation runs on from its next turn, as POST /api/driver sets them (chat.driver_set):
+    ``T``'s, else the caller's own conversation's; "" clears one (the host's own again). `wb driver
+    --thread T` alone shows it. Never an agent's; no dialog under a model (the owner: no cost confirms)."""
+    if store.caller_kind() == "agent":
+        die("wb driver: an agent sets no conversation's model")
+    if a.thread is not None:
+        try:
+            target = chat.interrupt_target(thread=a.thread)
+        except chat.RouteRefused as e:
+            die(f"wb driver: {e}")
+        # a headless conversation's or scheduled fire's shell sets only its own conversation's: with
+        # no token's record here, interrupt_target checks no scope, so another's was the way around
+        # the API's 403s (the driver's twentieth review, 2026-12-06); as `wb chat interrupt` refuses
+        if (a.model is not None or a.effort is not None) and target["thread"] != chat.writer_thread() \
+                and (refused := user_decides("setting another conversation's model", "wb driver")):
+            die(refused)
+    elif own := chat.writer_thread():
+        # stood by or closed, no host applies it: POST's 409 (the driver's nineteenth review,
+        # 2026-12-06: a stood-by thread took the setting and said "from the next turn", run never)
+        if not _driver_hosted(own):
+            die(f"wb driver: {chat.DRIVER_NOT_REGISTERED}")
+        target = {"thread": own, "session": None}
+    elif store.caller_kind() in ("claude", "opencode"):
+        # an orchestrator's own conversation not registered yet: POST /api/driver's 409
+        # `not_registered`, in its words (the driver's fourteenth review, 2026-12-05)
+        die(f"wb driver: {chat.DRIVER_NOT_REGISTERED}")
+    else:
+        die("wb driver: name the conversation with --thread <id> (wb chat thread list), or run it from "
+            "a conversation Workbench has on its roster")
+    if a.model is None and a.effort is None:
+        got = chat.driver_choices(target)
+        if a.json:
+            print(json.dumps(got))
+            return
+        efforts = got["efforts"]
+        print(f"{target['thread']}: {_driver_line(got['driver'])}"
+              + (f" (efforts: {', '.join(efforts)})" if efforts else " (no effort levels)"))
+        return
+    by = "terminal" if store.caller_kind() == "terminal" else store.caller_kind()
+    try:
+        view = chat.driver_set(target, a.model, a.effort, by)
+    except chat.RouteRefused as e:
+        die(f"wb driver: {e}")
+    print(json.dumps({"thread": target["thread"], "driver": view, "applies": "next_turn"}) if a.json
+          else f"{target['thread']}: {_driver_line(view)}, from the next turn")
+
+
 def cmd_driver(a):
     """The driver, the model with the final say (#1316): which one an OpenCode session runs on,
     routes.json's standing pin, and the notes wb says of it once (--once); `beat`, the OpenCode
-    plugin's heartbeat. Under Claude Code: Claude Code, fixed."""
+    plugin's heartbeat. Under Claude Code: Claude Code, with its conversation's setting (2026-12-05).
+    --effort, --thread, or --model without --session: a conversation's setting (driver_setting)."""
     if a.action == "beat":
-        if a.session or a.once or a.json or a.model:
+        if a.session or a.once or a.json or a.model or a.effort is not None or a.thread is not None:
             die("wb driver beat takes the plugin's heartbeat on stdin, and no flag")
         try:
             doc = json.loads(sys.stdin.read() or "null")
@@ -6050,12 +6112,21 @@ def cmd_driver(a):
         return
     if a.session is not None and not store.SESSION_RE.fullmatch(a.session):
         die(f"{a.session!r} isn't an OpenCode session id")
+    if a.effort is not None or a.thread is not None or (a.model is not None and a.session is None):
+        if a.session is not None or a.once:
+            die("wb driver --session and --once go without --effort and --thread")
+        return driver_setting(a)
     sid = a.session or store.opencode_session()
-    if a.model is not None and not sid:
-        die("wb driver --model is a session's: name it with --session, or run it from its shell")
     if not sid and store.caller_kind() == "claude":
         d = driver.claude_info()
-        print(json.dumps(d) if a.json else f"driver: {d['label']}")
+        # its conversation's model and effort (2026-12-05): what was set, else what last ran
+        own = chat.writer_thread()
+        # never a stood-by or closed thread's row: nothing applies it (the driver's nineteenth review)
+        v = chat.driver_view({"thread": own, "session": None}) if own and _driver_hosted(own) else None
+        if v:
+            d.update(model=v["model"], effort=v["effort"])
+        print(json.dumps(d) if a.json else f"driver: Claude Code · {_driver_line(v)} (wb driver --model/--effort "
+              "sets them from the next turn)" if v else f"driver: {d['label']}")
         return
     if sid:
         # the caller's own session runs wb in its directory (a tool's wb child, its shell);
@@ -10566,6 +10637,8 @@ def chat_thread(a) -> None:
     driver = "opencode" if oc and not a.session else "claude"
     session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     pid = a.pid or (int(os.environ["CLAUDE_PID"]) if os.environ.get("CLAUDE_PID", "").isdigit() else 0)
+    if a.model is not None or a.effort is not None or a.set_ts is not None or a.refused is not None:
+        return chat_thread_ran(a, session, pid)
     if a.standby or a.close:
         tid = chat.thread_mark("close" if a.close else "standby", driver, session, pid or None)
         print(f"{tid} {'close' if a.close else 'standby'}" if tid else "none")
@@ -10583,6 +10656,24 @@ def chat_thread(a) -> None:
     if what in ("open", "attach", "alias") and not (driver == "opencode" and _service_took(tid, pid)):
         _say(_fork_line(tid))
     print(f"{tid} {what}")
+
+
+def chat_thread_ran(a, session: str, pid: int) -> None:
+    """`wb chat thread --model M --effort E [--set-ts TS] [--refused SET] [--thread T]` (2026-12-05): a
+    host's report of what its conversation ran on (``T``, else the one ``session`` names on the roster), for GET
+    /api/driver and health where no listener claim or heartbeat says it (chat.driver_report); "" for
+    none. `--refused`: the set model its engine refused, so ``M`` ran instead (the driver's second review).
+    `--pid` a process this wb runs under, as a registration's; prints `<thread> reported`."""
+    if not pid or pid not in store._lineage():
+        die(f"wb chat thread: --pid {pid or '?'} isn't a process this wb runs under")
+    tid = a.thread or store.thread_of(session)
+    if not (tid and store.THREAD_RE.fullmatch(tid) and chat.thread_record(tid)):
+        die("wb chat thread --model/--effort: no conversation of this session's on the roster (register it first)")
+    for v in (a.model, a.effort, a.refused):
+        if v is not None and (len(v) > chat.DRIVER_MODEL_MAX or not v.isprintable()):
+            die(f"wb chat thread: a model or effort is a name of up to {chat.DRIVER_MODEL_MAX} printable characters")
+    chat.driver_report(tid, a.model or None, a.effort or None, a.set_ts, a.refused or None)
+    print(f"{tid} reported")
 
 
 def _service_took(tid: str, pid: int) -> bool:
@@ -13771,8 +13862,13 @@ def parser() -> argparse.ArgumentParser:
                    "caller's, OPENCODE_SESSION_ID; none: every session that drove lately)")
     s.add_argument("--once", action="store_true", help="only the notes not said before, then "
                    "recorded as said (the plugin's /workbench)")
-    s.add_argument("--model", metavar="REF", help="the model the session runs on next, "
-                   "provider/id#variant, over its beat's (the plugin's TUI: its /models selection)")
+    s.add_argument("--model", metavar="REF", help="the model a conversation runs on from its next "
+                   "turn (its own, or --thread's; \"\" clears it); with --session, the session's TUI "
+                   "selection over its beat's (the plugin's RPC)")
+    s.add_argument("--effort", metavar="LEVEL", help="the effort a conversation runs on from its next turn "
+                   "(Claude Code: low, medium, high, xhigh or max; OpenCode: the model's variants; \"\" clears it)")
+    s.add_argument("--thread", metavar="T", help="the conversation to set (default: the caller's own); "
+                   "alone, show its model, effort and choices")
     s.add_argument("--json", action="store_true", help="as JSON (the plugin's RPC)")
     s.set_defaults(f=cmd_driver)
     s = sub.add_parser("experiment", help="the experiments (changes measured before they are "
@@ -13986,6 +14082,11 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory
     s.add_argument("--follows", help=argparse.SUPPRESS)  # thread: the session an OpenCode /new left
     s.add_argument("--title", help=argparse.SUPPRESS)  # thread: its title
+    # thread: what the conversation ran on, a host's report where no claim or beat says it (2026-12-05)
+    s.add_argument("--model", help=argparse.SUPPRESS)
+    s.add_argument("--effort", help=argparse.SUPPRESS)
+    s.add_argument("--set-ts", type=float, help=argparse.SUPPRESS)  # thread: the setting's ts it ran with
+    s.add_argument("--refused", help=argparse.SUPPRESS)  # thread: the set model its engine refused
     # thread: no person at it; ask: the mod's hook in a Claude Code live in tmux (#1710)
     s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--standby", action="store_true", help=argparse.SUPPRESS)  # thread: workbench mode off

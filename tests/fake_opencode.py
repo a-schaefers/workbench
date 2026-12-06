@@ -360,6 +360,13 @@ def svc_api(op: str, params: dict, data) -> None:
                 st[sid]["permissions"] = data["permissions"] or []
             return st[sid]
         svc_state(upd)                         # a 204: OpenCode 2.4.1 prints nothing (the private run, 2026-12-03)
+    elif op == "session.switchModel":           # a 204 as session.update's: the next turn runs on it
+        def switch(st):
+            st[sid]["model"] = data["model"]
+            return st[sid]
+        svc_state(switch)
+        with open(os.path.join(SVC, "switches.jsonl"), "a") as fh:
+            fh.write(json.dumps({"session": sid, "model": data["model"]}) + "\n")
     elif op == "session.prompt":
         outcome = os.environ.get("FAKE_SERVICE_OUTCOME", "ok")
         done = now + 1000 * float(os.environ.get("FAKE_SERVICE_TURN") or 0.6)

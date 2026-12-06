@@ -410,6 +410,8 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow
 /* Claude's reply to an agent alone (#1128): Claude's, so on Claude's side, but not to the user */
 .claude.to-agent .bubble { background: var(--panel); border-color: var(--line); }
 .claude.to-agent .agent-name { font-weight: 600; color: var(--fg); }
+/* a host's note (a change of the driver's model or effort): quiet, no news */
+.claude.note .bubble { background: var(--panel); border-color: var(--line); box-shadow: none; color: var(--dim); font-size: 14px; }
 /* a turn's answer mirrored from the terminal (#1706): folded under its first line, quieter than a reply */
 .mirror { max-width: min(86%, 620px); }
 .mirror > summary {

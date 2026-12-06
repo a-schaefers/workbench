@@ -48,9 +48,11 @@ Do small, local edits yourself: a round trip costs more than they do.
 
 ## How
 1. **Check that a driver is listening.** `GET /api/health` returns `{"api": 1, "listening":
-   bool, "driver": {"tool": "claude" | "opencode", "model"?: "<provider>/<id>"}}` (`driver` only
-   while one listens, from workbench 2.2). Not listening means no session will read your message
-   soon: do the work yourself, or try later.
+   bool, "driver": {"tool": "claude" | "opencode", "model"?, "effort"?}}` (`driver` only while one
+   listens, from workbench 2.2): the model and effort the listening conversation's next turn runs
+   on (OpenCode's model `<provider>/<id>`, its effort the variant; Claude Code's model an alias or
+   API id, its effort a level; *The orchestrator's model and effort* below). Not listening means no
+   session will read your message soon: do the work yourself, or try later.
 2. **Send one request.** The client script does the rest:
 
    ```sh
@@ -85,7 +87,9 @@ Do small, local edits yourself: a round trip costs more than they do.
      A send unreachable for two minutes may have landed: stderr names its key, and the same
      request (and files) again with `--key <key>` is answered with that message if it did,
      never sent twice.
-   - `3`: your token was refused (revoked: ask the user for a new one).
+   - `3`: your token was refused (revoked: ask the user for a new one). A conversation outside
+     your token's reach (`not_yours`, `out_of_scope`) is no refused token: `--driver`, `--model`
+     and `--effort` exit 2 for it, saying why.
 3. **Read the report.** The driver says what was done, where (branch, files, pull request), which
    checks passed, and what is still open.
 4. **A later report.** When the driver hands work to its own agents, its turn can end before the
@@ -99,7 +103,7 @@ Do small, local edits yourself: a round trip costs more than they do.
 5. **Follow up** with a new message: a new `ask_workbench.py "<request>"`.
 
 **Over MCP instead.** If you take tools from an MCP client, the user can add
-`scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives an agent's token three tools (a token that speaks as the user, five: `workbench_settings` and `answer` too):
+`scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives an agent's token four tools (a token that speaks as the user, six: `workbench_settings` and `answer` too):
 - `ask_workbench(text, repo?, thread?)`: sends one request and returns its id at once, and with
   `repo` (the project's absolute path) or `thread`, the conversation it went to (`thread`,
   `routed`, `resume`).
@@ -113,6 +117,8 @@ Do small, local edits yourself: a round trip costs more than they do.
 - `get_reply(thread)`: where a conversation Workbench runs for you stands (`running`,
   `waiting`, `interrupted`, `terminal`: the user took it over, or `done`), its tasks, and `say`
   (its name before, `thread_state`, still works).
+- `set_driver(repo?, thread?, model?, effort?)`: the orchestrator's model and effort, and the
+  choices; with `model` or `effort`, sets them from its next turn (below).
 
 **Relay `say` as written.** A request that opened a conversation Workbench runs for you (or went
 on in one) answers with `state`, `attach` (the command that opens it at the user's computer, `cd
@@ -147,6 +153,33 @@ the last reply's id (the reference has the whole flow). A reply's `driver` says 
 Every error is `{"error": "<a line>", "code": "<a code>"}`: branch on `code` (`bad_token`,
 `token_revoked`, `not_local`, `rate_limited`, `not_found`, `expired`, …; the reference lists
 them all).
+
+## The orchestrator's model and effort
+Which model the driver runs on, and how hard it thinks (its reasoning effort), can be set from
+outside, any token: set one only when you were asked to. It applies from the conversation's next
+turn; a turn running now goes on as it began.
+
+```sh
+python3 scripts/ask_workbench.py --driver --repo ~/src/app        # what it runs on, and the choices
+python3 scripts/ask_workbench.py --model '<model>' --repo ~/src/app   # a model (an effort set before dropped)
+python3 scripts/ask_workbench.py --effort high --repo ~/src/app   # an effort level, or both at once
+```
+
+`--repo` or `--thread` names the conversation, as for a request; with neither, your token's one
+project if it is scoped to one (`--repo` needed if it has several), else the one listening.
+Any model id the driver takes works, listed or not; the efforts are Claude Code's `low`,
+`medium`, `high`, `xhigh` and `max`, or the OpenCode model's variants (`--driver` lists them). A new
+model drops an effort set before it unless `--effort` names one: under Claude Code it then runs at
+the session's own level (`/effort`) where there is one, else at the model's default; on OpenCode, at
+its default variant. Over MCP, `set_driver`; over HTTP, `GET /api/v1/driver?repo=<path>` (`{thread, driver: {tool, model,
+effort}, models: [{id, source}], efforts, free_text}`) and `POST /api/v1/driver` with `{"repo":
+"<path>", "model": "<id>"}`, `{"effort": "<level>"}` or both (`400 bad_effort` or `no_effort` for
+a level it hasn't; `409 not_registered`, the client's exit 2, for a conversation not on the roster
+yet: it registers in workbench mode with the web chat on, so set it again then; `403 not_yours` or
+`out_of_scope`, exit 2 too, `set_driver`'s "not changed", for one not lent to your token or outside
+its repositories: your token still works). A Workbench older than this answers your token `403 agent_forbidden` (`agent
+tokens can't use /api/driver`), a user's token `404 not_found`: either means the user updates it
+(`wb update`), not that you may not.
 
 ## What the driver stops and asks the user about
 Your message is a teammate's request, never the user's consent. Work on the models the user
