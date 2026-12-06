@@ -82,7 +82,7 @@ paths:
         `connect`; never to an agent's token), `event: driver` with `{thread, driver: {tool, model,
         effort}}` (thread the conversation it resolved to) when the model or effort of the conversation the caller reaches with nothing named
         changes, `event: usage` (GET /usage's answer) and `event: activity` (GET /activity's) when
-        that conversation's change (each also right after the first state, on connect; to agents too;
+        that conversation's change (none to a token scoped to several repositories; each also right after the first state, on connect; to agents too;
         once more for that thread with its fields null, activity idle, when it is no longer reached), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
         way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource.
       responses:
@@ -898,7 +898,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              description: one of repo or thread, or neither (the listening session's)
+              description: one of repo or thread, or neither (the listening session's; a token scoped to one repository, that one's; to several, 400)
               properties:
                 repo:
                   type: string
@@ -942,7 +942,7 @@ paths:
       summary: The model and effort a conversation's next turn runs on, and the choices.
       description: >-
         The conversation is chosen as POST /interrupt chooses it: by repo, by thread, or neither (the
-        listening one; a token scoped to one repository, that one). Workbench names no model: the
+        listening one; a token scoped to one repository, that one; to several, 400). Workbench names no model: the
         models are the current one, those set before in the project (newest first, 20), the user's
         driver-models.json and, for OpenCode, its catalog's; any other name is taken (free_text). A
         Workbench before this route answers 404 not_found to a user's token and 403 agent_forbidden to
@@ -1008,7 +1008,7 @@ paths:
       description: >-
         Accepted while a turn runs: it applies from the next. A model change resets the effort to
         that model's own unless the same request names one; on OpenCode provider/id#variant sets the
-        variant as the effort. The conversation gets an auto row (note "driver", never a reply) "Model:
+        variant as the effort. The conversation gets an auto row (note "driver", never a reply, nor activity a send by repo is routed by) "Model:
         <m> · effort: <e>, from the next turn (by <token name or you>)". A Workbench before this route
         answers 404 not_found to a user's token and 403 agent_forbidden to an agent's. 400 bad_effort ("<level> is no effort level here: …"),
         no_effort ("<model> has no effort levels"), bad_model (empty, not a string, over 200
@@ -1951,10 +1951,12 @@ components:
       description: >-
         what a conversation's next turn runs on; null fields are its host's own defaults, unknown here.
         A setting its host refused reads as the model and effort the host runs instead, once the host
-        says so. Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
+        says so (on Claude Code, a model the engine refuses or one with no response on two turns in a
+        row; after one such turn it reads as the setting, the next turn trying it again). Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
         its service) reads as its own default, null, until its host reports a turn (an effort set
         meanwhile too). On OpenCode a model
-        picked in its /models since the setting stands and reads as refused likewise
+        picked in its /models since the setting stands (after OpenCode restarts too) and reads as
+        refused likewise, within about a second
       required: [tool, model, effort]
       properties:
         tool:

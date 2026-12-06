@@ -287,7 +287,7 @@ export async function applyPin(host: DriverHost, sessionID: string, run: Run, us
 // first to start beats, listing through any instance still set up, and the last cleanup stops it.
 type Shared = { used: Map<string, Used>; users: number; hosts: DriverHost[]; run: Run; pid: number
   timer?: ReturnType<typeof setTimeout>; beating: boolean; stopped: boolean
-  watch?: ReturnType<typeof setTimeout>; inflight: boolean; shown: string }
+  watch?: ReturnType<typeof setTimeout>; inflight: boolean; shown: string; applied?: string }
 const KEY = '__workbenchDriver'
 
 // ``used``: the Map the piece starts with when it is the process's first (a test's, to read)
@@ -359,16 +359,19 @@ export async function startDriver(host: DriverHost, run: Run = wbRunner(host.opt
     try {
       const shown = showingHere()
       s.shown = shown.join(' ')
+      s.applied = appliedSig()
       await beatOnce(lister, s.run, used, s.pid, shown)
     } finally {
       s.inflight = false
       if (!s.stopped) s.timer = setTimeout(beat, BEAT_MS)
     }
   }
-  // a change to the sessions shown now: the beat at once, never two at a time
+  // a change to the sessions shown now, or to a setting's outcome (chat.ts driverSet: applied,
+  // refused, picked over): the beat at once, never two at a time. wb hears a refusal only from the
+  // beat, and said the refused model ran next for up to BEAT_MS (the driver's fifth review, 2026-12-05)
   const watch = () => {
     if (s.stopped) return
-    if (s.beating && !s.inflight && showingHere().join(' ') !== s.shown) {
+    if (s.beating && !s.inflight && (showingHere().join(' ') !== s.shown || appliedSig() !== s.applied)) {
       if (s.timer) clearTimeout(s.timer)
       void beat()
     }
@@ -390,6 +393,11 @@ export async function startDriver(host: DriverHost, run: Run = wbRunner(host.opt
     if (s.watch) clearTimeout(s.watch)
     if ((globalThis as Record<string, unknown>)[KEY] === s) delete (globalThis as Record<string, unknown>)[KEY]
   }
+}
+
+// chat.ts appliedHere() as one string, by session: a change to it beats at once (startDriver's watch)
+export function appliedSig(): string {
+  return JSON.stringify([...(appliedHere() ?? [])].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
 }
 
 // One beat: list, then `wb driver beat` with it on stdin. Its exit is wb's to explain: a beat

@@ -1826,6 +1826,84 @@ test('a turn that ends while another conversation\'s setting is being applied ta
   expect(switched.map(s => s.sessionID).sort()).toEqual(['ses_root', 'ses_two'])
 })
 
+test('a key\'s setting applies here while another server holds the root\'s thread, its older thread row here never shutting it out (the driver\'s fifth review, 2026-12-05)', async () => {
+  // a root registered here with a setting by thread, then attached in another server: the stale
+  // thread row filled `targets`, the key's newer setting was skipped, and neither server applied it
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/a', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'a' } }])
+  w.files['threads.jsonl'] += JSON.stringify({ kind: 'attach', thread: 'opencode:ses_root', session: 'ses_root', pid: 5151, ts: 2 }) + '\n'
+  w.grow()
+  set('sessions', 'ses_root', { model: 'p/b', ts: 1_800_000_002 })
+  await w.lane.driver()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'b' } })
+  expect(switched.length).toBe(2)
+})
+
+test('a setting refused or picked over is kept by wb, and after a restart it is never applied again over the pick (the driver\'s fifth review, 2026-12-05)', async () => {
+  // only memory kept the decision: a restart or plugin reload switched to the setting again at the
+  // first turn's end, silently reverting the user's /models pick (2026-12-05)
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched.length).toBe(1)
+  w.tick(5_000)
+  await w.lane.event({ id: 'm1', type: 'session.model.selected', created: w.now(), data: { sessionID: 'ses_root', model: { providerID: 'p', id: 'other' } } })
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'other' })
+  const report = 'chat thread --model p/other --effort  --set-ts 1800000001 --refused p/big --thread opencode:ses_root --pid 4242'
+  expect(w.said().includes(report)).toBe(true)                           // the pick, told to wb
+  // wb keeps it (chat/driver-ran.json); the plugin restarts, its memory gone
+  w.files['driver-ran.json'] = JSON.stringify({ 'opencode:ses_root': { model: 'p/other', set_ts: 1_800_000_001, refused: 'p/big', ts: 1 } })
+  for (const m of [w.lane.driverDone, w.lane.driverSet, w.lane.driverMeta, w.lane.driverTried]) m.clear()
+  await w.lane.driver()
+  expect(switched.length).toBe(1)                                        // the pick stands
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_001, model: 'p/other', refused: 'p/big' })
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_002 }) // a new setting: applied
+  await w.lane.driver()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } })
+  set('threads', 'opencode:ses_root', { model: 'nonsense', ts: 1_800_000_003 }) // a refusal is told too
+  await w.lane.driver()
+  expect(w.said().at(-1)).toBe('chat thread --model p/big --effort  --set-ts 1800000003 --refused nonsense --thread opencode:ses_root --pid 4242')
+})
+
+test('a delivery\'s prompt marks its session in an execution, and a turn begun while a setting is looked up keeps its model (the driver\'s fifth review, 2026-12-05)', async () => {
+  // a web or agent message's started event waited in the feed behind a slow turn end, and a setting
+  // made meanwhile switched that turn halfway through; so did one begun during driverApply's awaits
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  secondThread(w)
+  modelOf(w, 'ses_two', { providerID: 'p', id: 'm' })
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: '[web chat] hi' }, metadata: { source: SOURCE, chat: 'x' } })
+  set('threads', 'opencode:ses_two', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([])                                           // its started event not yet seen
+  await ev(w, 'x2', 'execution.succeeded', 'ses_two')
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_two', model: { providerID: 'p', id: 'big' } }])
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  const sessions = w.lane.sessions!, get = sessions.get
+  let typing = true
+  sessions.get = async input => {                                        // a prompt typed during the lookup
+    if (input.sessionID === 'ses_root' && typing) { typing = false; void w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'more' } }) }
+    return get(input)
+  }
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_002 })
+  await w.lane.driver()
+  expect(switched.length).toBe(1)                                        // the new turn keeps its model
+  sessions.get = get
+  await ev(w, 'x', 'execution.succeeded')
+  await flush()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } })
+})
+
 test('a Stop made before the plugin wakes a parked message is the ended turn\'s and never stops the woken one; one made after the wake stops it (review round 14)', async () => {
   // a request made between the stopped turn's end and the wake read as newer than every known
   // start or end, and stopped the woken turn, its started event still queued (2026-12-05)

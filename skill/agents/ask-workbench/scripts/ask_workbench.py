@@ -17,7 +17,8 @@ conversation the command that opens it in a terminal.
 or OpenCode), then the models offered and the effort levels; --model and --effort (one or both)
 set them from its next turn, a turn running now going on as it began. Any model id the driver
 takes is accepted, listed or not; a new model goes back to its own default effort unless --effort
-names one. With --repo or --thread, that conversation's; else the one listening.
+names one. With --repo or --thread, that conversation's; else, for a token scoped to one project,
+that project's (one scoped to several names one), else the one listening.
 
 Environment: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090) and WORKBENCH_TOKEN
 (this agent's token, from `wb server token add <name>`), or WORKBENCH_TOKEN_FILE, a file holding it
@@ -332,7 +333,7 @@ def driver_choices(got: dict) -> list[str]:
 
 def driver_call(place: dict, model=None, effort=None, api: str = "/api") -> tuple[int, dict]:
     """GET (neither ``model`` nor ``effort``) or POST ``api``/driver for the conversation ``place``
-    names ({repo} or {thread}, else the one listening); (status, JSON), NO_DRIVER's 404 for an
+    names ({repo} or {thread}, else a scoped token's one project, else the one listening); (status, JSON), NO_DRIVER's 404 for an
     older Workbench's refusal of the route."""
     path = f"{api}/driver"
     try:

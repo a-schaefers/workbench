@@ -146,7 +146,8 @@ TOOLS = [
          "is given too. Set one only when you were asked to."),
      "inputSchema": {"type": "object", "properties": {
          "repo": {"type": "string", "description": (
-             "optional, the project's absolute path: its conversation's (else the one listening)")},
+             "optional, the project's absolute path: its conversation's (with neither this nor thread, your "
+             "token's one project if it is scoped to one, needed if it has several, else the one listening)")},
          "thread": {"type": "string", "description": "optional, instead of repo: a conversation's id"},
          "model": {"type": "string", "description": "the model to run from the next turn, as the driver names it"},
          "effort": {"type": "string", "description": "the reasoning effort from the next turn: one of the levels shown"}}}},
@@ -606,7 +607,8 @@ def answer(cid: str, reply, answers) -> dict:
 
 def set_driver(repo, thread, model, effort) -> dict:
     """set_driver: GET /driver (neither ``model`` nor ``effort``) or POST it for the conversation
-    ``repo`` or ``thread`` names (else the one listening); the chat's answer."""
+    ``repo`` or ``thread`` names (else a scoped token's one project, else the one listening); the
+    chat's answer."""
     for k, v in (("repo", repo), ("thread", thread), ("model", model), ("effort", effort)):
         if v is not None and not isinstance(v, str):
             raise Refusal(f"{k} is a string")
@@ -698,7 +700,10 @@ def run_tool(name: str, args: dict) -> tuple[str, dict]:
         got = answer(cid, args.get("reply"), args.get("answers"))
         return f"answered {cid} as the user: the driver gets it now (the first answer wins).", got
     if name == "set_driver":
-        model, effort = args.get("model"), args.get("effort")
+        # "" is absent, as repo's and thread's: many MCP clients fill every property, so a show sent
+        # {"model": "", "effort": ""} was a POST the chat refused bad_model (the driver's fifth
+        # review, 2026-12-05); the route has no "" to clear with, so it means nothing else here
+        model, effort = (None if args.get(k) == "" else args.get(k) for k in ("model", "effort"))
         got = set_driver(args.get("repo") or None, args.get("thread") or None, model, effort)
         line = client.driver_line(got)
         if model is None and effort is None:

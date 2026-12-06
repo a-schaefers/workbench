@@ -518,13 +518,15 @@ export class ChatLane {
   // where it is: it took the chat, and web and agents' messages went into a session not working in
   // Workbench, where the Claude Code mod listens only in workbench mode (#1695, 2026-12-03).
   async typed(e: { sessionID: string; prompt?: { text?: string }; metadata?: Row }) {
-    if (!typedByUser(e)) return
     // in an execution from here, before any await: the event feed starts only at this prompt's
     // hold() (or comes back after a reconnect), after OpenCode published its started event, so a
     // new server's first turn was never in `executing` and a setting made during it switched the
     // model halfway through (the driver's third review, 2026-12-05); its end clears it, the feed
-    // live by then
+    // live by then. Every prompt, the lane's own deliveries too: their started event waited in the
+    // feed behind a slow turn end's wb calls, and a setting made meanwhile switched their turn
+    // halfway through, OpenCode reading the model at every step (the driver's fifth review, 2026-12-05)
     if (e.sessionID) this.executing.add(e.sessionID)
+    if (!typedByUser(e)) return
     const root = await this.root(e.sessionID)
     if (!root || root !== e.sessionID) return
     if (!(await this.whenShown(root, this.shownWaitMs, true))) return
@@ -920,9 +922,12 @@ export class ChatLane {
     const keyed: Row = file?.sessions && typeof file.sessions === 'object' ? file.sessions : {}
     const targets = new Map<string, Row>()
     const byThread = new Set<string>()
+    // a thread's row only while wb's record names this server: a root another server took kept its
+    // older thread row here, which shut the key's newer setting out (`targets.has` below), and
+    // neither server applied it (the driver's fifth review, 2026-12-05)
     for (const [root, state] of this.threads) {
       const set = threads[`opencode:${root}`]
-      if (state === 'on' && set && typeof set === 'object') { targets.set(root, set); byThread.add(root) }
+      if (state === 'on' && set && typeof set === 'object' && this.hostsThread(`opencode:${root}`)) { targets.set(root, set); byThread.add(root) }
     }
     const claim = this.claim()
     const set = keyed[this.listening]
@@ -949,6 +954,15 @@ export class ChatLane {
     this.driverSet.delete(root)
     this.driverMeta.delete(root)
     if (!model && !effort) return // unset: the session's own choice
+    // a setting refused or picked over before (driverReport, kept by wb): never again, and the beat
+    // says what runs instead. Only memory kept it, so a restart or a plugin reload switched to the
+    // setting again over the user's /models pick (the driver's fifth review, 2026-12-05)
+    const was = this.driverWas(root)
+    if (typeof s.ts === 'number' && s.ts && was && was.set_ts === s.ts && typeof was.refused === 'string' && was.refused) {
+      this.driverSet.set(root, { ts: s.ts, model: typeof was.model === 'string' ? was.model : '',
+        ...(typeof was.effort === 'string' && was.effort ? { variant: was.effort } : {}), refused: was.refused })
+      return
+    }
     const info = await this.sessions!.get({ sessionID: root }).catch(() => undefined)
     const prev = info?.model?.providerID && info.model.id ? info.model : undefined
     let ref: ModelRef | undefined
@@ -982,6 +996,9 @@ export class ChatLane {
       this.driverRefuse(root, s, tried.refused, prev)
       return
     }
+    // a turn begun during the awaits above (a prompt typed, a delivery) keeps its model: the
+    // setting waits for its end, which looks again (the driver's fifth review, 2026-12-05)
+    if (this.executing.has(root) || (root === this.listening && this.busy)) { this.driverDone.delete(root); return }
     try {
       await this.sessions!.switchModel!({ sessionID: root, model: ref })
     } catch (e) {
@@ -1002,6 +1019,28 @@ export class ChatLane {
     const ts = typeof s.ts === 'number' ? s.ts : 0
     if (!ts) { this.driverSet.delete(root); return }
     this.driverSet.set(root, { ts, model: runs ? refText(runs) : '', ...(runs && variantOf(runs) ? { variant: variantOf(runs) } : {}), refused })
+    this.driverReport(root)
+  }
+
+  // The outcome of a setting for a thread registered here, kept by wb (`wb chat thread --model
+  // --effort --set-ts --refused`, chat/driver-ran.json): a refusal or a /models pick over it
+  // (driverSet's `refused`), or the setting picked again; driverApply reads it back (driverWas), so
+  // a restart never applies a setting decided against (the driver's fifth review, 2026-12-05). A
+  // listener-key setting has no thread to keep it under: a restart may apply it again.
+  driverReport(root: string) {
+    const set = this.driverSet.get(root)
+    if (!set?.ts || this.threads.get(root) !== 'on') return
+    void this.deps.run(['chat', 'thread', '--model', set.model, '--effort', set.variant ?? '', '--set-ts', String(set.ts),
+      ...(set.refused ? ['--refused', set.refused] : []), '--thread', `opencode:${root}`, '--pid', String(this.deps.pid)],
+    { session: root }).catch(() => undefined)
+  }
+
+  // wb's record of what ``root``'s thread ran (driverReport's), or undefined
+  driverWas(root: string): Row | undefined {
+    try {
+      const row = JSON.parse(this.deps.read(this.path('driver-ran.json')) ?? '{}')?.[`opencode:${root}`]
+      return row && typeof row === 'object' ? row : undefined
+    } catch { return undefined }
   }
 
   // A setting the session runs now (switched to, or already so): kept for the beat's `set_ts`, with
@@ -1040,11 +1079,12 @@ export class ChatLane {
     const set = meta.left ?? this.driverSet.get(sid)
     if (!set || set.refused) return
     if (refText(m) === set.model && (variantOf(m) ?? '') === (set.variant ?? '')) {
-      if (meta.left) { this.driverSet.set(sid, meta.left); delete meta.left }
+      if (meta.left) { this.driverSet.set(sid, meta.left); delete meta.left; this.driverReport(sid) }
       return
     }
     meta.left = set
     this.driverSet.set(sid, { ts: set.ts, model: refText(m), ...(variantOf(m) ? { variant: variantOf(m) } : {}), refused: meta.setting })
+    this.driverReport(sid)
   }
 
   // Whether wb's record of thread ``tid`` (chat/threads.jsonl, folded as chat.threads does: a row's

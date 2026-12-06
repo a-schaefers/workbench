@@ -177,6 +177,20 @@ class McpSetDriver(Base):
         self.assertEqual(r["content"][0]["text"], "Claude Code in t1: model MODEL-B, effort low, from its next turn.")
         self.assertEqual(r["structuredContent"]["applies"], "next_turn")
 
+    def test_the_mcp_servers_set_driver_reads_an_empty_model_or_effort_as_absent(self):
+        # the driver's fifth review, 2026-12-05: a client filling every property sent "" for the
+        # unused ones, and a show became a POST the chat refused bad_model, a model one bad_effort
+        stub = Stub(self)
+        rpc = self.server(stub)
+        r = rpc("tools/call", {"name": "set_driver", "arguments": {"repo": "/srv/app", "thread": "", "model": "",
+                                                                  "effort": ""}})
+        self.assertFalse(r["isError"], r)
+        self.assertEqual(stub.seen[-1], ("GET", "/api/v1/driver", {"repo": "/srv/app"}, None))
+        self.assertIn("efforts: low, medium, high, xhigh, max", r["content"][0]["text"])
+        r = rpc("tools/call", {"name": "set_driver", "arguments": {"model": "MODEL-B", "effort": ""}})
+        self.assertFalse(r["isError"], r)
+        self.assertEqual(stub.seen[-1], ("POST", "/api/v1/driver", {}, {"model": "MODEL-B"}))
+
     def test_the_mcp_servers_set_driver_says_a_refused_level_a_bad_repo_and_an_older_workbench(self):
         stub = Stub(self)
         rpc = self.server(stub)

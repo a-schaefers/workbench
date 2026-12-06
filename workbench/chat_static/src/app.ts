@@ -433,10 +433,24 @@
         d.onclick = () => { forgetFiles(outbox.find(x => x.cid === m.cid)); drop(m.cid!); render() }
         const ed = document.createElement('button'); ed.textContent = t('Edit')
         ed.onclick = () => {
+          // taken back already (another tab's Edit) or retried (its error gone, sending): a row this
+          // one drew before, stale, so nothing. Run, it put the file in a second conversation's tray,
+          // or back in a tray while the message landed (the thirteenth and fourteenth reviews)
+          const now = load(OUT + m.cid, null) as { error?: string } | null
+          if (!now || !now.error) { outbox = outItems(); render(); return }
           drop(m.cid!)
           if (m.about) setAbout(m.about)  // what it was about comes back with it (#843)
-          for (const f of m.files || []) if (!draft.some(d => d.id === f.id)) { draft.push({ ...f, mod: 0, state: 'up' }); picked.add(f.id) }
-          keepDraft(); drawTray(); pump()
+          const back = (m.files || []).map(f => f.id)
+          unmark(back); own(back); syncDraft()  // sent ids, in this tab's tray again
+          const waits: Promise<void>[] = []
+          for (const f of m.files || []) {
+            if (draft.some(d => d.id === f.id)) continue
+            // the same file picked again since (a new id): that copy, this tab's now (the fourteenth review)
+            const mod = (f as DraftFile).mod, live = mod ? claim(f.name, f.size, mod) : null
+            if (live) { waits.push(handOver(f.id, live)); continue }
+            draft.push({ mod: 0, ...f, state: 'up' }); picked.add(f.id)
+          }
+          keepDraft(); drawTray(); Promise.all(waits).then(() => pump())  // the bytes handed over first
           // what the box holds now is kept after the old words, never replaced: typed after the
           // refusal, it was lost, the undo history with it (2026-11-21, the audit of #958)
           const typed = input.value.trim()
@@ -1872,52 +1886,231 @@
   // and sent the file with Beta's message (the review of #1793, 2026-12-04). Read at the address's
   // first view (setView), never before. A conversation's list is kept only while its conversation
   // can take a message (listed and live, the server's word, `trayThread`); else its files go to
-  // All's (`rehome`), as the one list kept them: `picked` is this tab's memory, so after a reload,
-  // or from a tab since closed, a file picked in Alpha's view sat under Alpha's key once the list
-  // went (Beta's terminal exited), no view read it, and Alpha's next message went without it (the
-  // second review of #1793, 2026-12-04)
+  // All's (`rehome`), as the one list kept them: a file picked from a tab since closed (or, while
+  // `picked` was memory alone, before a reload) sat under Alpha's key once the list went (Beta's
+  // terminal exited), no view read it, and Alpha's next message went without it (the second
+  // review of #1793, 2026-12-04)
   const trayThread = () => !live ? thView : liveThread(openThread()) ? thView : ''
   const filesKey = () => { const t = trayThread(); return t ? FILES + ':' + t : FILES }
   const loadFiles = (k: string): DraftFile[] => (load(k, []) || []).filter((d: DraftFile) => d && d.id)
-  const saveFiles = (k: string, list: DraftFile[]) => { if (list.length) save(k, list); else try { localStorage.removeItem(k) } catch {} }
+  const saveFiles = (k: string, list: DraftFile[]): boolean => { if (list.length) return save(k, list); try { localStorage.removeItem(k) } catch {} return true }
   let draftKey = '', draft: DraftFile[] = []
-  const picked = new Set<string>()  // the ids this tab put in a tray (picked, or an unsent message's taken back)
-  const keepDraft = () => { if (draftKey) saveFiles(draftKey, draft) }
+  // the ids this tab put in a tray (picked, or an unsent message's taken back), in sessionStorage:
+  // this tab's alone, and kept across its reload. In memory only, a reload emptied it, so this
+  // tab's own file whose bytes were gone read as another tab's, waited for (the second review of
+  // #1793's flake fix, 2026-12-05). An id leaves it when its file leaves the tray (unpick,
+  // clearTray, GONE): kept, a tab that sent a file still claimed it after another tab took the
+  // message back with Edit, and a conversation switch left it in two trays (the same review)
+  // A duplicated tab copies sessionStorage, so it claimed the original's picks and took them to
+  // its own conversation (the fourth review): each tab has an id kept beside them, and a tab that
+  // finds its id answered by a live tab (BroadcastChannel) is a copy, and starts with none
+  const PICKED = 'wb-chat-picked'
+  const tabId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2))
+  const picked = (() => {
+    let have: any = {}
+    try { have = JSON.parse(sessionStorage.getItem(PICKED) || '{}') } catch {}
+    let tab = typeof have.tab === 'string' ? have.tab : ''
+    const set = new Set<string>(Array.isArray(have.ids) ? have.ids.filter((x: unknown) => typeof x === 'string') : [])
+    const asked = tab
+    if (!tab) tab = tabId()
+    const keep = () => { try { sessionStorage.setItem(PICKED, JSON.stringify({ tab, ids: [...set] })) } catch {} }
+    keep()
+    try {
+      const ch = new BroadcastChannel('wb-chat-tabs')
+      ch.onmessage = e => {
+        const m = e.data || {}
+        if (m.ask === tab && m.from !== tab) ch.postMessage({ have: tab })
+        else if (asked && m.have === asked && tab === asked) { tab = tabId(); set.clear(); keep() }  // a copy: the original answered
+      }
+      if (asked) ch.postMessage({ ask: asked, from: '' })
+    } catch {}
+    return {
+      tab: () => tab,
+      has: (id: string) => set.has(id),
+      add: (id: string) => { set.add(id); keep() },
+      drop: (ids: Iterable<string>) => { let n = 0; for (const id of ids) if (set.delete(id)) n++; if (n) keep() },
+    }
+  })()
+  let strays = false
+  // out: the files this tab just sent or removed, gone from every list. While strays, a refused
+  // move's copy in the old list too: left there, with its mark dropped or skipped on a full
+  // storage, it came back in that conversation's tray (the ninth review)
+  const keepDraft = (out: string[] = []): boolean => {
+    if (!draftKey) return true
+    const ok = saveFiles(draftKey, draft)
+    if (!ok && out.length) {  // refused (a file of this tab's own the list lacks made it longer): the stored list without them, a shrink that fits (the eleventh review)
+      const l = loadFiles(draftKey), set = new Set(out)
+      if (l.some(d => set.has(d.id))) saveFiles(draftKey, l.filter(d => !set.has(d.id)))
+    }
+    // this tab's picks, wherever a refused move or a rehome left them: here alone now, once this
+    // list holds them. The ids sent or removed go even when it doesn't: a shrink fits, and kept for
+    // a later save they were forgotten, the file back in the old list (the tenth review)
+    // the ids sent or removed leave every other list too, whatever strays: a held send's tab
+    // moved on before it landed, and the file stayed in the list it was sent from (the twelfth review)
+    if ((strays && ok) || out.length) {
+      const mine = new Set(ok && strays ? draft.filter(d => picked.has(d.id)).map(d => d.id) : []), drop = new Set([...mine, ...out]), lists: string[] = []
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i)
+          if (k && k !== draftKey && (k === FILES || k.startsWith(FILES + ':'))) lists.push(k)
+        }
+      } catch { return ok }
+      let all = true
+      for (const k of lists) {
+        const l = loadFiles(k), ids = l.filter(d => mine.has(d.id)).map(d => d.id)
+        if (!l.some(d => drop.has(d.id))) continue
+        markLeft(k, ids)
+        all = saveFiles(k, l.filter(d => !drop.has(d.id))) && all
+      }
+      if (ok && strays) strays = !all
+    }
+    return ok
+  }
+  // Marks, for every tab: GONE, {id, at, key?}, a day's worth, at most 500. Without a key: a file
+  // removed (✕) or sent, gone from every list. With one: a file a tab took along to another
+  // conversation (trayTo, rehome), gone from that list alone. Without them a file missing from
+  // the stored list could be one another tab removed, sent or moved, or only a read older than
+  // that tab's write, and a tab with an older list wrote it back: a removed file went with the
+  // next message, a sent one twice (the review of #1793's flake fix, 2026-12-05), a moved one sat
+  // in two conversations' trays (the third review). A storage too full for a new mark drops moves'
+  // marks first (no tab writes a moved file back into the list it left), then removals and sends
+  // older than an hour (dropped younger, a frozen tab woke and wrote back a file already sent: the
+  // seventh review), and past that the new mark is not kept: the list is still written without the
+  // file. Marks once kept in a tab's memory instead outlived other tabs' Edit and rehome, and set
+  // off loops and losses in the fourth, fifth and sixth reviews
+  type Mark = { id: string, at: number, key?: string, owner?: string }
+  const GONE = FILES + '-gone', GONE_MS = 86400000
+  const fresh = (l: Mark[]) => { const now = Date.now(); return l.filter(g => g && typeof g.id === 'string' && now - g.at < GONE_MS) }
+  // owner: a file put back in a tray by Edit, gone from every other tab's picks but no list: the
+  // tab that sent it, frozen meanwhile, still held it and wrote it into its own conversation's list
+  // once the unmark erased the only mark it would have read (the twelfth review)
+  const goneFrom = (key?: string) => new Set(fresh(load(GONE, []) || [])
+    .filter(g => (!g.key && !g.owner) || g.key === key).map(g => g.id))  // key undefined: the marks of every list alone
+  const pickGone = () => new Set(fresh(load(GONE, []) || [])
+    .filter(g => (!g.key && !g.owner) || (g.owner && g.owner !== picked.tab())).map(g => g.id))
+  const putMarks = (l: Mark[]) => { if (l.length) return save(GONE, l); try { localStorage.removeItem(GONE) } catch {} return true }
+  const KEEP_MS = 3600000
+  function addMarks(add: Mark[]): boolean {
+    const stored = fresh(load(GONE, []) || []), young = (g: Mark) => Date.now() - g.at < KEEP_MS
+    for (const keep of [stored, stored.filter(g => !g.key), stored.filter(g => !g.key && young(g))])
+      if (putMarks([...keep, ...add].slice(-500))) return true
+    return false
+  }
+  function dropMarks(hit: (g: Mark) => boolean) {  // the stored list alone, smaller: it fits where an addition wouldn't
+    const stored = load(GONE, []) || []
+    if (stored.some(hit)) putMarks(fresh(stored.filter((g: Mark) => !hit(g))).slice(-500))
+  }
+  const markGone = (ids: string[]) => addMarks(ids.map(id => ({ id, at: Date.now() })))
+  const unmark = (ids: string[]) => { const d = new Set(ids); dropMarks(g => d.has(g.id)) }  // an unsent message taken back (Edit): its files in a tray again
+  const markLeft = (key: string, ids: string[]) => { if (ids.length) addMarks(ids.map(id => ({ id, at: Date.now(), key }))) }
+  const unmarkLeft = (key: string, ids: string[]) => { const d = new Set(ids); dropMarks(g => g.key === key && d.has(g.id)) }  // taken back to a list it left
+  // Before each change and on each storage event: the stored list, with this tab's own picks the
+  // read lacks (one older than this tab's write) unless marked gone from it. A chip this tab
+  // finished is never set back: done; refused, when this tab picked it (a storage too full to save
+  // the refusal had it uploaded again: the second review). A file this tab picked and still holds
+  // the bytes of keeps uploading whatever refusal another tab without them stored, and that tab's
+  // refusal gives way to the picker's state. An upload that finished in one tab saved its older
+  // list over a file just picked in another, and that file left the tray (the #1793 browser
+  // check's flake, seen three times, 2026-12-04). True when it kept one of this tab's the stored
+  // list lacks, or dropped one marked gone: it is written back then.
+  const syncDraft = (): boolean => {
+    if (!draftKey) return false
+    const stored = loadFiles(draftKey), gone = goneFrom(draftKey)
+    picked.drop([...pickGone()])
+    const next = stored.filter(x => !gone.has(x.id)).map(x => {
+      const mine = draft.find(d => d.id === x.id)
+      if (!mine || x.state === 'done') return x
+      if (mine.state === 'done') return mine
+      if (mine.state === 'refused') return x.state === 'refused' || !picked.has(x.id) ? x : mine
+      if (x.state === 'refused' && picked.has(x.id) && bytes.has(x.id)) return mine  // up or retry here, the bytes in hand
+      return x
+    })
+    const kept = draft.filter(d => picked.has(d.id) && !gone.has(d.id) && !next.some(x => x.id === d.id))
+    draft = [...next, ...kept]
+    return kept.length > 0 || stored.some(x => gone.has(x.id))
+  }
   // every conversation's list whose conversation can't take a message now, into All's: on the
   // server's state, each time the set that can changes (`homes`)
   let homes: string | null = null
-  function rehome() {
+  function rehome(): Promise<void>[] {  // the bytes it hands over: a pump waits for them
     const can = (state.threads || []).filter(t => t.live).map(t => FILES + ':' + t.thread), key = can.join('\n')
-    if (key === homes) return
+    if (key === homes) return []
     homes = key
-    const gone: string[] = []
+    const lists: string[] = []
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i)
-        if (k && k.startsWith(FILES + ':') && !can.includes(k)) gone.push(k)
+        if (k && k.startsWith(FILES + ':') && !can.includes(k)) lists.push(k)
       }
-    } catch { return }
-    if (!gone.length) return
-    const all = loadFiles(FILES)
-    for (const k of gone) {
-      for (const d of loadFiles(k)) if (!all.some(x => x.id === d.id)) all.push(d)
-      saveFiles(k, [])
+    } catch { return [] }
+    if (!lists.length) return []
+    const left = goneFrom(FILES), all = loadFiles(FILES).filter(d => !left.has(d.id)), from = new Map<string, string[]>()
+    const twins: [DraftFile, DraftFile][] = []  // the same file in All's list under another id: one copy (the sixteenth review)
+    for (const k of lists) {
+      const off = goneFrom(k), moved = loadFiles(k).filter(d => !off.has(d.id))
+      from.set(k, moved.map(d => d.id))
+      for (const d of moved) {
+        if (all.some(x => x.id === d.id)) continue
+        const t = twin(all, d)
+        if (!t) { all.push(d); continue }
+        if (better(d, t)) { all[all.indexOf(t)] = d; twins.push([t, d]) } else twins.push([d, t])
+      }
     }
-    saveFiles(FILES, all)
-    if (draftKey === FILES) { draft = all; drawTray(); armSend(); pump() }  // this tab's own write: no storage event here
+    // All's list saved before the sources are emptied: a storage too full to save it had them
+    // emptied and marked, and a tab's own files left every tray (the fourth review)
+    const back = all.map(d => d.id)
+    unmarkLeft(FILES, back)
+    if (!saveFiles(FILES, all)) { homes = null; return [] }  // tried again at the next state
+    for (const [k, ids] of from) { markLeft(k, ids); saveFiles(k, []) }  // a tab still showing that list never writes them back
+    const waits = twins.map(([d, t]) => { if (picked.has(d.id)) { own([t.id]); picked.drop([d.id]) } return handOver(d.id, t) })
+    if (twins.length) markGone(twins.map(([d]) => d.id))
+    if (draftKey === FILES) { syncDraft(); drawTray(); armSend(); Promise.all(waits).then(() => pump()) }  // this tab's own write: no storage event here
+    return waits
   }
   function trayTo() {
-    if (live) rehome()
-    const k = filesKey(), was = draftKey, mine = draft.filter(d => picked.has(d.id))
+    const waits = live ? rehome() : []  // its hand-overs too: a pump before them refused the kept copy (the seventeenth review)
+    const k = filesKey(), was = draftKey
     if (k === was) return
-    draftKey = k; draft = loadFiles(k)
+    syncDraft()  // the files it takes along: as they are now, none another tab sent, removed or moved
+    const mine = draft.filter(d => picked.has(d.id))
+    draftKey = k; draft = []; syncDraft()
     if (was && mine.length) {  // moved here: this tab's own files come along, after what this conversation's list held
-      const ids = new Set(mine.map(d => d.id))
-      saveFiles(was, loadFiles(was).filter(d => !ids.has(d.id)))
-      for (const d of mine) if (!draft.some(x => x.id === d.id)) draft.push(d)
-      keepDraft()
+      const set = new Set(mine.map(d => d.id)), twins: string[] = [], swapped: [DraftFile, DraftFile][] = []
+      // the same file already in this list under another id: that copy is this tab's, one copy, not
+      // two (the sixteenth review: merged by id, the message sent it twice)
+      for (const d of mine) {
+        if (draft.some(x => x.id === d.id)) continue
+        const t = twin(draft, d)
+        if (!t) draft.push(d)
+        else if (better(d, t)) { draft[draft.indexOf(t)] = d; swapped.push([d, t]) }  // the uploaded one kept (the seventeenth review)
+        else { twins.push(d.id); own([t.id]); waits.push(handOver(d.id, t)) }
+      }
+      if (twins.length) {  // gone from the old list too, refused save or not: a shrink fits (the seventeenth review)
+        markGone(twins); picked.drop(twins)
+        saveFiles(was, loadFiles(was).filter(d => !twins.includes(d.id)))
+      }
+      const ids = mine.map(d => d.id).filter(id => !twins.includes(id))
+      unmarkLeft(k, ids)
+      // the new list saved before the old one loses them, as rehome: emptying first left them in no
+      // stored list (the fifth review). Refused (a full storage), they stay shown here from this
+      // tab's picks and in the old list, and the next save of this tab's list that fits takes them
+      // out of every other one (strays). Remembering the move instead lost track of where they were
+      // (the seventh review); hiding them here lost the ones no list held (the eighth)
+      if (keepDraft()) {
+        markLeft(was, ids); saveFiles(was, loadFiles(was).filter(d => !set.has(d.id)))
+        if (swapped.length) markGone(swapped.map(([, t]) => t.id))  // only once d is in the stored list
+      } else {
+        strays = true
+        // refused, the twin stays this list's copy: marked gone before the save, it left the other
+        // tabs' tray while the stored list never held the one kept (the eighteenth review)
+        for (const [d, t] of swapped) { draft[draft.indexOf(d)] = t; own([t.id]); waits.push(handOver(d.id, t)) }
+        if (swapped.length) {
+          const out = swapped.map(([d]) => d.id)
+          markGone(out); picked.drop(out); saveFiles(was, loadFiles(was).filter(d => !out.includes(d.id)))
+        }
+      }
     }
-    drawTray(); armSend(); if (draft.length) pump()
+    drawTray(); armSend(); if (draft.length) Promise.all(waits).then(() => pump())
   }
   const sendable = () => draft.filter(d => d.state !== 'refused')
   function armSend() { sendBtn.disabled = !(input.value.trim() || sendable().length) }
@@ -1928,6 +2121,7 @@
   // calls `final`, or the SERVER_TRIES-th in a row, is a refusal, its reason on the chip.
   const SERVER_TRIES = 3
   const inflight = new Map<string, Promise<void>>(), progress = new Map<string, number>(), serverFails = new Map<string, number>()
+  const ELSEWHERE_MS = 30000  // a file another tab picked this long ago has its bytes stored by now
   function upload(f: WbFile): Promise<void> {  // resolves once the computer has file f ({id, name, size, type})
     if (inflight.has(f.id)) return inflight.get(f.id)!
     const p = (async () => {
@@ -1940,7 +2134,16 @@
       if (r.ok) return                                   // already there: not a byte again
       if (r.status === 401) { refused(); throw new Error('key') }
       if (r.status !== 404) throw new Error('HTTP ' + r.status)
+      await handing.get(f.id)  // its bytes on their way from a twin: a pump before them refused it (the eighteenth review)
       const blob = bytes.get(f.id) || await db.get(f.id)
+      // a file another tab picked under ELSEWHERE_MS ago, its bytes not stored here yet: that tab
+      // uploads it, so this one tries again later. It refused at once, while the picking tab was
+      // still writing them, and the refusal reached every tab (the #1793 browser check's flake,
+      // 2026-12-04). By time, not tries: counted, a reloaded tab's own file whose bytes were gone
+      // waited for a connection three times before it said so (the review; `picked` now outlives
+      // a reload, so that one is refused at once)
+      const at = (f as DraftFile).at, by = (f as DraftFile).by
+      if (!blob && !picked.has(f.id) && by !== picked.tab() && at && Date.now() - at < ELSEWHERE_MS) throw new Error('picked in another tab')
       if (!blob) throw new Refused(t('no longer on this device: pick it again'))
       await put(f, blob)
     })().finally(() => inflight.delete(f.id))
@@ -2003,17 +2206,21 @@
     else pumpTries = 0
   }
   function setChip(id: string, change: Partial<DraftFile>) {
+    syncDraft()
     const d = draft.find(x => x.id === id)
-    if (!d) return  // removed meanwhile
+    if (!d) { drawTray(); armSend(); return }  // removed or sent meanwhile, here or in another tab
+    if (d.state === 'done' && change.state !== 'done') return  // another tab finished its upload meanwhile
     Object.assign(d, change)
     if (d.state !== 'refused') delete d.why
     keepDraft(); drawTray(); armSend()
   }
   function addFiles(list: File[]) {
+    syncDraft()
     const lim = limits()
     for (const file of list) {
-      if (draft.some(d => d.name === file.name && d.size === file.size && d.mod === file.lastModified)) continue  // the same file again
-      const d: DraftFile = { id: newId(), name: file.name || 'pasted', size: file.size, type: file.type || '', mod: file.lastModified || 0, state: 'up' }
+      const live = claim(file.name, file.size, file.lastModified)  // the same file again
+      if (live) { handOver('', live, file); continue }
+      const d: DraftFile = { id: newId(), name: file.name || 'pasted', size: file.size, type: file.type || '', mod: file.lastModified || 0, state: 'up', at: Date.now() }
       const ok = sendable(), room = lim.message - ok.reduce((n, x) => n + x.size, 0)
       const why = ok.length >= lim.files ? t('one message takes {n} files: send these first', { n: lim.files })
         : file.size > lim.file ? t('too big: {size}, the limit is {limit}', { size: fmtSize(file.size), limit: fmtSize(lim.file) })
@@ -2024,9 +2231,54 @@
     }
     keepDraft(); drawTray(); armSend(); pump()
   }
+  // The same file again (name, size, mod; the outbox keeps mod, so one Edit put back matches too):
+  // a live copy is this tab's from now on, adopted with an owner mark, so it is never added twice
+  // and another tab's move to another conversation no longer takes it from this tray (the
+  // fourteenth and fifteenth reviews: skipped for another tab's copy, the file left with that tab;
+  // counted only among this tab's picks, a copy from a closed tab went twice). A refused copy this
+  // tab picked is replaced when no live one is there: kept, its 'pick it again' did nothing (the twelfth)
+  function own(ids: string[]) {  // a tab's claim on files: older claims on them go
+    const set = new Set(ids)
+    dropMarks(g => set.has(g.id) && !!g.owner)
+    addMarks(ids.map(id => ({ id, at: Date.now(), owner: picked.tab() })))
+    for (const id of ids) picked.add(id)
+  }
+  // of two copies of one file, the moved one is kept over the one in the list only when it is uploaded
+  // (or has its bytes here) and the other isn't: kept the other way, an uploaded file was discarded
+  // for one this tab couldn't upload (the seventeenth review). A refused one never: its bytes stay,
+  // and it was kept over a twin still uploading (the eighteenth)
+  const ready = (d: DraftFile) => d.state === 'done' || (d.state !== 'refused' && bytes.has(d.id))
+  const better = (d: DraftFile, t: DraftFile) => ready(d) && !ready(t)
+  const twin = (list: DraftFile[], f: { id: string, name: string, size: number, mod?: number }) =>
+    f.mod ? list.find(d => d.id !== f.id && d.state !== 'refused' && d.name === f.name && d.size === f.size && d.mod === f.mod) : undefined
+  // the bytes of one id given to its twin, unless that one is uploaded or has its own here: an
+  // adopted copy whose picking tab never stored them was refused at once (the sixteenth review)
+  function handOver(from: string, to: DraftFile, have?: Blob): Promise<void> {
+    const drop = () => { if (from !== to.id) { db.del(from); bytes.delete(from) } }
+    if (to.state === 'done' || bytes.has(to.id)) { drop(); return Promise.resolve() }
+    const put = (b: Blob | undefined) => { if (b && !bytes.has(to.id)) { bytes.set(to.id, b); db.put(to.id, b) } drop() }
+    const b = have || bytes.get(from)
+    if (b) { put(b); return Promise.resolve() }
+    const p = db.get(from).then(put)
+    handing.set(to.id, p)
+    p.finally(() => { if (handing.get(to.id) === p) handing.delete(to.id) })
+    return p
+  }
+  const handing = new Map<string, Promise<void>>()  // hand-overs reading IndexedDB, by the id they give to
+  function claim(name: string, size: number, mod: number): DraftFile | null {
+    const same = draft.filter(d => d.name === name && d.size === size && d.mod === mod), live = same.find(d => d.state !== 'refused')
+    if (live) { if (!picked.has(live.id)) own([live.id]); return live }
+    for (const d of same) if (picked.has(d.id)) unpick(d.id)
+    return null
+  }
+  // A mark a full storage refused is tried again once the list is written without the file, in
+  // the room that shrink made: skipped, a tab that still held the file (its pick, in memory) wrote
+  // it back, and it went twice (the tenth review)
   function unpick(id: string) {
+    const marked = markGone([id]); picked.drop([id]); syncDraft()
     draft = draft.filter(d => d.id !== id)
-    keepDraft(); db.del(id); bytes.delete(id); drawTray(); armSend(); sweepSoon()
+    keepDraft([id]); if (!marked) markGone([id])
+    db.del(id); bytes.delete(id); drawTray(); armSend(); sweepSoon()
   }
   const forgetFiles = (o?: { files?: WbFile[] } | null) => { for (const f of (o && o.files) || []) { db.del(f.id); bytes.delete(f.id) } }
 
@@ -2171,7 +2423,9 @@
     document.body.classList.remove('dropping')
     if (dragsFiles(e)) { e.preventDefault(); if (keyed() && !$('composer').hidden) addFiles([...e.dataTransfer!.files]) }
   })
-  addEventListener('storage', e => { if (draftKey && e.key === draftKey) { draft = loadFiles(draftKey); drawTray(); armSend() } })
+  const resync = () => { if (syncDraft()) keepDraft(); drawTray(); armSend() }  // a write-back: this tab's own pick the other's older list lacked
+  addEventListener('storage', e => { if (draftKey && (e.key === draftKey || e.key === GONE || e.key === null)) resync() })
+  addEventListener('pageshow', e => { if (draftKey && e.persisted) resync() })  // back from the bfcache: storage events missed
 
   // ---- dictation (#1203): a voice clip in, its words in the box ----
   // The mic shows only while the computer has a listener (the state's `dictate`). In a secure
@@ -2388,8 +2642,12 @@
   }
   const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2))
   function send(to?: string) {
+    syncDraft(); drawTray()  // a tab that missed a storage event (back from the bfcache) never sends what another sent or removed
     const text = input.value.trim()
-    const files = sendable().map(({ id, name, size, type }) => ({ id, name, size, type }))
+    // mod: Edit's copy matches the same file picked again. at and by (the tab that picked it): a
+    // tab's flush waits for the picker's bytes, but never on its own, refused after one check as in
+    // the tray (the thirteenth and fourteenth reviews)
+    const files = sendable().map(({ id, name, size, type, mod, at }) => ({ id, name, size, type, ...(mod ? { mod } : {}), ...(at ? { at } : {}), ...(picked.has(id) ? { by: picked.tab() } : {}) }))
     if ((!text && !files.length) || !keyed() || held) return
     const dest = to ?? sendTo(aboutThread(about))
     if (dest === null) { askTo(t => send(t)); return }  // from All, with two or more: which one (#1704)
@@ -2436,10 +2694,16 @@
     held = null; banner('')
   }
   function clearTray(sent: WbFile[]) {  // sent: their bytes stay until the message lands; refused ones go now
-    const ids = new Set(sent.map(f => f.id))
-    for (const d of draft) if (!ids.has(d.id) && d.state === 'refused') db.del(d.id)
-    draft = draft.filter(d => !ids.has(d.id) && d.state !== 'refused')
-    keepDraft(); drawTray(); armSend()
+    // refused ones this tab picked go too; another tab's stay for it to decide: one refused here
+    // for want of bytes the picking tab still held and uploaded was marked gone, its bytes
+    // deleted, by a send from another tab (the third review of #1793's flake fix, 2026-12-05)
+    const ids = new Set(sent.map(f => f.id)), mine = draft.filter(d => d.state === 'refused' && picked.has(d.id) && !ids.has(d.id))
+    for (const d of mine) db.del(d.id)
+    const out = [...ids, ...mine.map(d => d.id)], set = new Set(out)
+    const marked = markGone(out); picked.drop(out); syncDraft()
+    draft = draft.filter(d => !set.has(d.id))
+    keepDraft(out); if (!marked) markGone(out)  // as unpick's
+    drawTray(); armSend()
   }
 
   // ---- composer ----

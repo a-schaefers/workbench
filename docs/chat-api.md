@@ -686,7 +686,8 @@ A message names its project or conversation, or neither (#1709). Decided when it
   or one the user lent it (`wb server token lend <name> --thread <id>`), else `403 not_yours`. A
   conversation that can't take a message now keeps it until it can (or it expires, as any message).
 - **`repo`**: the one conversation in that repository that can take a message now; of several,
-  the most recently active (its newest row, else when it last registered); none, whichever
+  the most recently active (its newest row, a model or effort change's note not counted, else
+  when it last registered); none, whichever
   session listens, as before (`routed: "listener"`). A token the user lets dispatch (`wb server
   token add <name> --dispatch`, workbench 2.6.3) gets a headless conversation there instead
   (`routed: "headless"`): wb runs the driver (Claude Code's `claude -p`, or OpenCode's `opencode
@@ -793,7 +794,8 @@ route is outside its allow-list there): read either as no interrupt.
 ### `GET /api/driver`
 The model and reasoning effort a conversation's next turn runs on, and the choices (2026-12-05).
 Query: `?repo=<absolute path>` (a trailing slash is fine), `?thread=<id>`, or neither (the
-listening conversation; a token scoped to one repository means that one). The conversation is
+listening conversation; a token scoped to one repository means that one, one scoped to several
+`400`: it names one). The conversation is
 chosen as `POST /api/interrupt` chooses it, with its `403 not_yours`, `403 out_of_scope` and `404
 no_thread`. The answer is `200`:
 
@@ -811,7 +813,10 @@ no_thread`. The answer is `200`:
   effort of the model before it: its own default, `null`, unless one is set; once the host reports
   a turn run on the setting, whatever it calls the model, its effort is reported). A setting its
   host refused reads as the model and effort the host runs instead, once the host says so (on
-  OpenCode, too, a model picked in its `/models` since the setting: the pick stands). Once
+  OpenCode, within about a second, and a model picked in its `/models` since the setting too: the
+  pick stands, after OpenCode restarts as well; on Claude Code, a model the engine refuses, or one
+  that got no response on two turns in a row: after one such turn it still reads as the setting,
+  which the next turn tries again). Once
   a setting is cleared, a Claude Code conversation (or a headless OpenCode one off its service)
   reads as its own default, `null`, until its host reports a turn (an effort set meanwhile too); a live OpenCode session keeps
   the model it was switched to, so it reads as that.
@@ -1278,8 +1283,9 @@ A **message** (`messages`, `replies`, `message`):
   when a turn that had the message ended with no reply to it, at most 4,000 characters, the whole
   in the terminal; or a mirror or a note, below), `note?: "driver" | "mode"` (with `auto`: a change of the
   driver's model or effort said in its conversation, `POST /api/driver`, or of its permission
-  mode, `POST /api/mode`; either answers nobody: no
-  push, no `GET /api/wait` returns it, and it ends no turn's debt), `mirror?: true` and `turn?`
+  mode, `POST /api/mode`; either answers nobody: no push, no `GET /api/wait` returns it, it ends
+  no turn's debt, keeps no turn's answer from the mirror and makes no conversation the most
+  recently active), `mirror?: true` and `turn?`
   (workbench 2.6.3, with the user's mirror on: a turn's final answer in the terminal, posted by
   its host at the turn's end, `auto` too, `to: ["user"]`, anything key-shaped replaced; never a
   reply: it is no push, no `GET /api/wait` returns it, and no agent's view has it), `claude_pid?`
@@ -1331,7 +1337,8 @@ A **message** (`messages`, `replies`, `message`):
 - `event: driver`, `data: {"thread": <id or null>, "driver": {"tool", "model", "effort"}}`
   (`thread` the conversation it resolved to, as `GET /api/driver`'s with nothing named): the
   model and effort of the conversation this caller reaches with nothing named (its token's one
-  repository's, else the listening one's) changed: a setting (`POST /api/driver`), or what its host
+  repository's, else the listening one's; a token scoped to several gets none, as it reaches no
+  conversation without naming one) changed: a setting (`POST /api/driver`), or what its host
   reports running. Also on connect, right after the first `state` (2026-12-05: before, only on a
   change), and to an agent's token too.
 - `event: usage`, `data: <GET /api/usage's answer>` and `event: activity`, `data: <GET

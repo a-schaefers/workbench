@@ -522,19 +522,41 @@ class ServiceAsks(FakeDrivers):
         self.assertTrue(row["why"].startswith("nobody answered the request to use shell"), row["why"])
 
     def test_an_ask_a_service_restart_dropped_is_gone(self):
-        def restart(c):  # E6: pending asks live in the server's memory
-            self.stop_service()
+        # E6: pending asks live in the server's memory, so a restart drops them: the card reads
+        # `gone`, nothing answers it, and the turn rides the restart out. The restart lands where
+        # #1824's CI found a turn ended by it (run 47383170017, b6d848ea): between a look's
+        # session.active and its session.message.list. It ran on a thread of its own, racing the
+        # turn's looks and never joined, so where it landed was the machine's timing: 11 retries
+        # and 3 failures on CI's shard 1 (runs 47393041436 to 47397770375, a service left past
+        # tearDown), and that bug failed 1 run in 6. Each step is now taken in the turn's own
+        # thread at a set look, no clock involved (no flaky tests, 2026-12-05): it fails every run.
+        real, steps, sessions = headless._svc, [], self.svc / "sessions.json"
 
-            def drop(st):
-                for sess in st.values():
-                    for m in sess["messages"]:
-                        if m.get("asks"):
-                            m.update(asks=False, done_at=time.time() * 1000 + 300)
-            st = json.loads((self.svc / "sessions.json").read_text())
-            drop(st)
-            (self.svc / "sessions.json").write_text(json.dumps(st))
-            headless.service_up()
-        row, t = self.turn(answer=restart, wait=30)
+        def edit(change):  # the turn's own assistant message (one prompt: the only one)
+            st = json.loads(sessions.read_text())
+            for m in (m for s in st.values() for m in s["messages"] if m["type"] == "assistant"):
+                change(m)
+            (self.svc / "sessions.edit").write_text(json.dumps(st))
+            os.replace(self.svc / "sessions.edit", sessions)
+
+        def svc(op, data=None, **params):
+            if not steps and op == "session.message.list" and any(c.get("headless") for c in chat.asks_open()):
+                steps.append(headless.service_pid())  # the ask carded: the restart, mid-look
+                self.stop_service()
+                edit(lambda m: m.update(asks=False))  # the turn still runs; its ask is lost
+            elif len(steps) == 1 and op == "session.active":
+                steps.append("down")                  # a whole look refused
+            elif len(steps) == 2 and op == "session.active":
+                steps.append("up")
+                headless.service_up()                 # back, recorded before the look
+            elif len(steps) == 3 and op == "session.active":
+                steps.append("done")                  # one look up with the ask gone, then its answer
+                edit(lambda m: m.update(done_at=time.time() * 1000 - 1))
+            return real(op, data, **params)
+        with mock.patch.object(headless, "_svc", svc):
+            row, t = self.turn(wait=30)
+        self.assertEqual(steps[1:], ["down", "up", "done"])
+        self.assertNotIn(headless.service_pid(), (None, steps[0]))                # a new service
         self.assertEqual((row["outcome"], row.get("why")), ("ran", None))         # the restart ridden out
         self.assertEqual(row["asks"], [{"tool": "shell", "how": "gone"}])
         self.assertEqual(self.replies(), [])                                       # nothing answered it
