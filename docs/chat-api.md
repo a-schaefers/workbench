@@ -236,7 +236,7 @@ too (an unsupported method, a malformed request line):
 | 409 | `too_long` | `POST /api/ask` with `reply: "once"` on a card marked `cut`: too long to show in full, so only Reject from here (the terminal allows it) |
 | 400 | `bad_instructions` | `POST /api/compact` with instructions that aren't text of up to 2,000 characters |
 | 400 | `bad_mode` | `POST /api/mode` naming a mode the conversation doesn't list |
-| 403 | `user_only` | `POST /api/mode` from an agent's token, to a mode beyond OpenCode's `build` and `plan` |
+| 403 | `user_only` | `POST /api/mode` from an agent's token, to a mode beyond OpenCode's `build` and `plan` and the Workbench agent (`workbench`) |
 | 409 | `not_here` | `POST /api/compact` or `/api/mode` on a conversation Workbench runs headless: no host to ask |
 | 409 | `no_answer` | `POST /api/compact` or `/api/mode` that no host answered in 5 seconds (one older than the route, or none) |
 | 409 | `refused` | `POST /api/compact` or `/api/mode` its host refused: the line says why |
@@ -867,11 +867,11 @@ context, read how full it is and the account's rate limits, follow what it is do
 switch its permission mode, each as its terminal would (`/compact`, the status line, the page's
 state line, Shift+Tab or Tab). Each chooses the conversation as `POST /api/interrupt` does: `repo`
 (an absolute path, a trailing slash is fine), `thread`, or neither (the listening conversation; a
-token scoped to one repository means that one), with its `403 not_yours`, `403 out_of_scope` and
+token scoped to one repository means that one, one scoped to several a `400` naming none), with its `403 not_yours`, `403 out_of_scope` and
 `404 no_thread`; a `GET` takes them as `?repo=` or `?thread=`. Each answer's `thread` is the
 conversation the request resolved to, `null` for a listening session with none on the roster yet.
 An agent's token may use all of them for what its sends reach; switching to a mode beyond
-OpenCode's `build` and `plan` is the user's (`403 user_only`).
+OpenCode's `build` and `plan` and the Workbench agent (`workbench`) is the user's (`403 user_only`).
 
 What the hosts report comes from them after each turn (the Claude Code mod: `session.measure`'s
 figures and the permission mode its hooks see at each prompt, turn end and permission dialog; the
@@ -896,6 +896,8 @@ to compact. The Claude Code mod compacts with
 its host's own call, the one `/compact` makes (Workbench's delegation summary rule still applies);
 the OpenCode plugin through `session.compact`, the instructions added to the prompt of each
 compaction until that one ends (a summary OpenCode made ahead of time and swaps in ignores them).
+OpenCode answers `409 refused` while an undo is staged in its terminal: compacting would make the
+undo permanent.
 
 #### `GET /api/usage`
 `200 {thread, context: {used, limit, percent}|null, limits: [{kind, percent, resets_at|null}]|null}`.
@@ -930,14 +932,14 @@ can't be changed from here: press Shift+Tab in its terminal`), to show without a
 
 #### `POST /api/mode`
 `{repo|thread, mode}` → `200 {thread, mode, applies: "next_turn"}`: the host switches it for the
-next prompt (OpenCode's `session.switchAgent`), and the conversation gets a row saying so: `Mode:
+next prompt (OpenCode's `session.switchAgent`; a running turn keeps its mode until it ends), and the conversation gets a row saying so: `Mode:
 <mode>, from the next prompt (by <the token's name, or "you">)` (`auto`, `note: "mode"`: never an
 answer, pushed to no phone).
 - `409 not_settable` on Claude Code: `Claude Code's permission mode can't be changed from here:
   press Shift+Tab in its terminal`; also on an OpenCode whose plugin listed no modes.
 - `400 bad_mode`: `<mode> is no mode here: build, plan or …`.
-- `403 user_only`: an agent's token names one beyond `build` and `plan` (a user's own agent may
-  allow everything).
+- `403 user_only`: an agent's token names one beyond `build`, `plan` and `workbench` (the
+  Workbench agent, no wider than `build`; a user's own agent may allow everything).
 - On OpenCode the conversation stays in the web chat on the agent this switched it to: its
   messages go in, its turns' answers come back, and the `GET` routes keep answering. Only a switch
   made in its terminal to another agent stands it by for the chat (its messages wait, `GET` routes
@@ -1031,7 +1033,8 @@ on → `{}`. A request whose Host is `localhost`, `127.*` or `::1` (a page on th
 records only that a page is in use, never away (#1374).
 `{away: true}` (2026-12-05): the user says they are away from the terminal now, from any Host, as a
 web message delivered says it; `{away: false}`: back at it, as typing there says it → `{away}`,
-what is now in effect. A Workbench before this answers `{away}` with `400 bad_request` (`active is
+what is now in effect (with the chat switched off nobody is away: `{away: true}` records nothing and
+answers `{away: false}`). A Workbench before this answers `{away}` with `400 bad_request` (`active is
 {}`): read it as not supported (a `200` without `away`, as a fallback, means not recorded either).
 Away, the driver is told to answer in the chat rather than the terminal (for six hours, or while a
 task of its is open; typing in the terminal, or answering a dialog there, ends it too). The user's

@@ -9967,6 +9967,42 @@ test("controls: a fast turn's working report, slower than its end's, never lands
   expect(working().length).toBe(tried + 1)                            // said: once
 })
 
+test("controls: failed host reports never stop for the load: past three in a row the same one backs off, a changed one goes at once, and the turn end's idle lands once wb recovers (the batch's third review, 2026-12-05)", async ($, on) => {
+  // three failures set hostOff for good: a turn end's `--working 0` lost to a passing outage left
+  // GET /api/activity at working until Claude Code exited
+  const { clock, files, calls, line, asked, failing } = await interruptSession($, on)
+  const another = async () => {                                       // another session's fresh claim stands: this one stands by
+    files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+    await line()
+  }
+  const said = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--working'))
+  const working = () => said().map(a => a[a.indexOf('--working') + 1])
+  await another()
+  await $.turn.start({ text: asked.at(-1) ?? '', turnId: 't1' })
+  await another()
+  expect(working()).toEqual(['0', '1'])
+  failing.host = true
+  await $.turn.complete(endTurn('t1'))
+  for (let i = 0; i < 6; i++) await another()
+  expect(working()).toEqual(['0', '1', '0', '0', '0'])                // three tries, then a wait, not a call a poll
+  await clock.advance(6_000)
+  await another()
+  expect(working()).toEqual(['0', '1', '0', '0', '0', '0'])           // tried again after the wait, failing still
+  await $.turn.start({ text: '', turnId: 't2' })
+  expect(working().at(-1)).toBe('1')                                  // a change goes at once, backing off or not
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(61_000)
+  failing.host = false
+  const before = working().length
+  await another()
+  expect(working().slice(before)).toEqual(['0'])                      // wb back: the idle report lands
+  await another()
+  expect(working().length).toBe(before + 1)                           // said: once
+  await $.turn.start({ text: '', turnId: 't3' })
+  await clock.advance(10)
+  expect(working().slice(before)).toEqual(['0', '1'])                 // and later turns still report
+})
+
 // A turn that failed tells its senders (2026-12-05): the 5-hour limit left an agent's messages owed
 // for good, the turn's answer empty
 test('failed turns: one ended at the usage limit posts an error row to the agent whose message it held, its window and reset in the line; one refused with no turn running tells its debts at once', async ($, on) => {

@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
 import * as core from '../../mod/hooks/core.ts'
 import { ChatLane, compactAsks, lane } from '../chat.ts'
-import { autoCeiling, AWAY_NOTE, blocksOf, EVENTS, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, ROUTES_NOTE, routesSaid, Upkeep,
+import { autoCeiling, AWAY_NOTE, blocksOf, EVENTS, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, REPORT_BACKOFF_MS,
+  REPORT_RETRY_MS, REPORT_TRIES, ROUTES_NOTE, routesSaid, Upkeep,
   TASKS_NOTE, upkeep, WAKE_OFF_NOTE, WORKFLOWS_RULE, type Io, type UpkeepHost } from '../upkeep.ts'
 import { CLAUDE_CODE } from '../../mod/hooks/story.ts'
 
@@ -632,6 +633,85 @@ test('a conversation the chat lane begins hosting after its turn began reports t
   } finally {
     await stop!()
     wake()
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// the batch's third review, 2026-12-05: the hosted hook's report ran beside the event loop's, and a
+// fast turn's `--working 1` could land after its end's `--working 0`, leaving GET /api/activity at
+// working for the whole next idle
+test('a conversation\'s reports go one at a time, each reading the state when it runs', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  let release = () => {}
+  let running = 0, most = 0
+  const io: Io = { ...w.io, run: async (args, opts) => {
+    running++; most = Math.max(most, running)
+    if (!w.ran.length) await new Promise(r => { release = () => r(undefined) })  // the first one is slow
+    w.ran.push({ args, ...opts })
+    running--
+    return { ok: true, out: '' }
+  } }
+  try {
+    const u = new Upkeep(core, host, io, HOME)
+    const working = () => w.ran.filter(r => r.args[1] === 'thread').map(r => r.args[r.args.indexOf('--working') + 1])
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    u.sess('s1').busy = true
+    const first = u.hosted('s1')                                          // the hosted hook's, mid-turn
+    await new Promise(r => setTimeout(() => r(undefined), 0))
+    const end = u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await new Promise(r => setTimeout(() => r(undefined), 0))
+    release()
+    await first
+    await end
+    expect(most).toBe(1)
+    expect(working()).toEqual(['1', '0'])
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// the batch's third review, 2026-12-05: a failed report stayed marked said, so a turn end's
+// `--working 0` lost to a passing failure was never sent again; and only an older wb stops them
+test('a failed report is sent again, backing off after REPORT_TRIES, and only an older wb\'s refusal stops the reports', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  let answer = { ok: false, out: 'wb: hosts.lock busy' }
+  const io: Io = { ...w.io, run: async (args, opts) => { w.ran.push({ args, ...opts }); return answer } }
+  try {
+    const u = new Upkeep(core, host, io, HOME)
+    const waits: number[] = []
+    let retry = () => {}
+    u.later = (fn, ms) => { waits.push(ms); retry = fn; return 0 as unknown as ReturnType<typeof setTimeout> }
+    const sent = () => w.ran.filter(r => r.args[1] === 'thread').length
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    expect(sent()).toBe(1)
+    await u.report('s1', u.sess('s1'))                                    // the same report, its retry not due: waits
+    expect(sent()).toBe(1)
+    for (let i = 0; i < REPORT_TRIES + 1; i++) { retry(); await new Promise(r => setTimeout(() => r(undefined), 0)) }
+    expect(sent()).toBe(REPORT_TRIES + 2)
+    expect(waits).toEqual([...Array(REPORT_TRIES - 1).fill(REPORT_RETRY_MS), REPORT_BACKOFF_MS, REPORT_BACKOFF_MS * 2, REPORT_BACKOFF_MS * 4])
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } }) // a changed one: at once
+    expect(sent()).toBe(REPORT_TRIES + 3)
+    answer = { ok: true, out: '' }
+    retry()
+    await new Promise(r => setTimeout(() => r(undefined), 0))
+    expect(sent()).toBe(REPORT_TRIES + 4)
+    await u.report('s1', u.sess('s1'))                                    // said: once
+    expect(sent()).toBe(REPORT_TRIES + 4)
+    answer = { ok: false, out: 'wb chat thread: error: unrecognized arguments: --working' }
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    expect(sent()).toBe(REPORT_TRIES + 5)
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    expect(sent()).toBe(REPORT_TRIES + 5)                                 // an older wb: never again
+  } finally {
     delete (globalThis as Record<string, unknown>).__workbenchChatLane
   }
 })

@@ -5071,9 +5071,11 @@ MODE_MAX = 64                  # characters of a mode's name
 # Claude Code's permission modes as its hooks name them (`permission_mode`); one it reports beyond
 # these (auto, dontAsk) is listed too
 CLAUDE_MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
-# OpenCode's own agents an agent token may switch a conversation to: the default and the read-only
-# one; any other (a user's own may allow everything) needs a user token (the owner, 2026-12-05)
-AGENT_MODES = ("build", "plan")
+# The agents an agent token may switch a conversation to: OpenCode's default and read-only ones, and
+# the Workbench agent (the plugin's AGENT: Build's permissions and the question tool, no wider; the
+# batch's third review, 2026-12-05: a token that switched to plan could never switch back); any other
+# (a user's own may allow everything) needs a user token (the owner, 2026-12-05)
+AGENT_MODES = ("build", "plan", "workbench")
 NOT_SETTABLE = "Claude Code's permission mode can't be changed from here: press Shift+Tab in its terminal"
 NOT_HERE = "wb runs this conversation headless: no terminal hosts it to {what}"
 NO_MODES = ("this conversation's host can't switch its mode from here (its plugin listed no modes: update it with "
@@ -5193,6 +5195,9 @@ def usage_view(target: dict, lst: dict | None = None) -> dict:
     return {"thread": target.get("thread"), **u}
 
 
+ACTIVITY_ROWS = 100            # a conversation's newest rows activity_view looks through for an open dialog
+
+
 def activity_view(target: dict, lst: dict | None = None) -> dict:
     """GET /api/activity's answer for ``target``: `{thread, state: idle|working|waiting, line,
     tool, what, since}`, in the page's state line's words (driver_state; `line` "" while idle). The
@@ -5216,8 +5221,13 @@ def activity_view(target: dict, lst: dict | None = None) -> dict:
     from . import headless
     driver = story.driver_of(t["driver"])
     now = store.now()
-    notice = next((r for r in reversed(thread(100, keep=lambda r: r.get("from") == "notice" and r.get("thread") == tid))
-                   if now - (r.get("ts") or 0) < ASK_STALE and r.get("kind") in WAIT_KINDS), None)
+    # its own newest rows through the offsets index, and the receipts' tail only when a dialog may be
+    # open: every stream wake runs this for a conversation that isn't the listener, and thread()
+    # parsed both 4 MiB tails again, turns.jsonl whole below (the batch's third review, 2026-12-05)
+    open_ = [r for r in thread_rows(tid, ACTIVITY_ROWS) if r.get("from") == "notice"
+             and now - (r.get("ts") or 0) < ASK_STALE and r.get("kind") in WAIT_KINDS]
+    settled = newest_receipts() if open_ else {}
+    notice = next((r for r in reversed(open_) if r["id"] not in settled), None)
     if notice:
         tool = str(notice.get("tool") or "").removeprefix("mcp:") or "a tool"
         what = story.text(f"wait.{notice['kind']}", driver, tool=tool)
@@ -5234,7 +5244,8 @@ def activity_view(target: dict, lst: dict | None = None) -> dict:
             return {**out, "state": "working", "line": story.text("state.working", driver, where=where),
                     "since": _num(rep.get("since"))}
         return {**out, "since": _num(rep.get("since"))}
-    ends = [float(r["end"]) for r in headless.turns(tid) if _num(r.get("end")) is not None]
+    ends = [float(r["end"]) for r in store.read_jsonl_tail(headless.thread_dir(tid) / "turns.jsonl", 1 << 16)
+            if isinstance(r, dict) and _num(r.get("end")) is not None]
     return {**out, "since": max(ends) if ends else None}
 
 
@@ -5259,18 +5270,22 @@ def mode_view(target: dict, lst: dict | None = None) -> dict:
             **({} if modes else {"how": NO_MODES})}
 
 
+def _live_controls() -> list[dict]:
+    """CONTROL_FILE's requests under CONTROL_FOR old; the caller holds control.lock."""
+    got = store.read_json(chat_dir() / CONTROL_FILE, None)
+    now = store.now()
+    return [r for r in (got.get("requests") if isinstance(got, dict) else None) or []
+            if isinstance(r, dict) and isinstance(r.get("id"), str) and now - float(r.get("ts") or 0) <= CONTROL_FOR]
+
+
 def _controls(edit=None) -> list[dict]:
     """The live control requests (CONTROL_FILE), under CONTROL_FOR old; ``edit`` (a function of
     that list returning the new one) rewrites them under control.lock."""
-    path = chat_dir() / CONTROL_FILE
     with store.locked(chat_dir() / "control.lock"):
-        got = store.read_json(path, None)
-        now = store.now()
-        reqs = [r for r in (got.get("requests") if isinstance(got, dict) else None) or []
-                if isinstance(r, dict) and isinstance(r.get("id"), str) and now - float(r.get("ts") or 0) <= CONTROL_FOR]
+        reqs = _live_controls()
         if edit is not None:
             reqs = edit(reqs)[-CONTROL_KEEP:]
-            store.write_json(path, {"requests": reqs})
+            store.write_json(chat_dir() / CONTROL_FILE, {"requests": reqs})
         return reqs
 
 
@@ -5284,7 +5299,10 @@ def control_ask(target: dict, kind: str, by: str = "user", wait: float | None = 
     """Ask ``target``'s host for ``kind`` (`compact`, `mode`) through CONTROL_FILE, as an interrupt
     is asked (the same `pid`: its hosting process alone acts), waiting up to ``wait`` seconds
     (CONTROL_WAIT) for its answer, `{id, verdict, why?}`; None when none came. The request leaves
-    the file either way."""
+    the file either way, under control.lock with a last look for its answer, as control_answered
+    looks for the request and records the answer under it: an answer is either this one's or
+    refused to its host, never recorded once the asker gave up (the batch's third review,
+    2026-12-05: a host's answer landing as the wait ended was carried out after 409 no_answer)."""
     tid, session = target.get("thread"), target.get("session")
     t = thread_record(tid) if tid else None
     lst = listener() or {}
@@ -5295,13 +5313,17 @@ def control_ask(target: dict, kind: str, by: str = "user", wait: float | None = 
     _controls(lambda reqs: [*reqs, req])
     deadline = time.monotonic() + max(0.0, CONTROL_WAIT if wait is None else wait)
     try:
-        while True:
-            got = control_answer(rid)
-            if got or time.monotonic() >= deadline:
+        while time.monotonic() < deadline:
+            if got := control_answer(rid):
                 return got
             time.sleep(0.05)
     finally:
-        _controls(lambda reqs: [r for r in reqs if r["id"] != rid])
+        with store.locked(chat_dir() / "control.lock"):
+            reqs = _live_controls()
+            if any(r["id"] == rid for r in reqs):
+                store.write_json(chat_dir() / CONTROL_FILE, {"requests": [r for r in reqs if r["id"] != rid]})
+            late = control_answer(rid)
+    return late
 
 
 def control_answered(rid: str, verdict: str, why: str | None = None) -> dict:
@@ -5309,14 +5331,16 @@ def control_answered(rid: str, verdict: str, why: str | None = None) -> dict:
     ValueError for a malformed id, an id no live request has, or a verdict its kind doesn't take."""
     if not (isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{16}", rid)):
         raise ValueError("an answer is <id> <verdict>")
-    req = next((r for r in _controls() if r["id"] == rid), None)
-    if req is None:
-        raise ValueError(f"{rid} is no request asked now")
-    takes = CONTROL_VERDICTS.get(str(req.get("kind")), ())
-    if verdict not in takes:
-        raise ValueError(f"a {req.get('kind')} answer is {'|'.join(takes)}")
-    return control_answer(rid) or store.append_jsonl(chat_dir() / CONTROLS, {
-        "id": rid, "verdict": verdict, "ts": store.now(), **({"why": why[:300]} if why else {})})
+    # one step under control.lock, as control_ask withdraws the request (the batch's third review)
+    with store.locked(chat_dir() / "control.lock"):
+        req = next((r for r in _live_controls() if r["id"] == rid), None)
+        if req is None:
+            raise ValueError(f"{rid} is no request asked now")
+        takes = CONTROL_VERDICTS.get(str(req.get("kind")), ())
+        if verdict not in takes:
+            raise ValueError(f"a {req.get('kind')} answer is {'|'.join(takes)}")
+        return control_answer(rid) or store.append_jsonl(chat_dir() / CONTROLS, {
+            "id": rid, "verdict": verdict, "ts": store.now(), **({"why": why[:300]} if why else {})})
 
 
 def _no_answer(what: str) -> RouteRefused:
@@ -5360,8 +5384,8 @@ def mode_set(target: dict, mode, agent: bool = False, by: str = "user") -> dict:
         said = ", ".join(modes[:-1]) + " or " + modes[-1] if len(modes) > 1 else modes[0]
         raise RouteRefused(400, f"{str(mode)[:MODE_MAX]} is no mode here: {said}", "bad_mode")
     if agent and mode not in AGENT_MODES:
-        raise RouteRefused(403, f"an agent token switches only to {' or '.join(AGENT_MODES)}: {mode} needs a user token",
-                           "user_only")
+        raise RouteRefused(403, f"an agent token switches only to {', '.join(AGENT_MODES[:-1])} or {AGENT_MODES[-1]}: "
+                                f"{mode} needs a user token", "user_only")
     got = control_ask(target, "mode", by, mode=mode)
     if not got:
         raise _no_answer("switching modes")
@@ -7897,8 +7921,14 @@ class Handler(BaseHTTPRequestHandler):
                 # a client's own word (2026-12-05): away from the terminal now, or back at it, what a
                 # web message delivered and the terminal's typing say (away.json, the mod's awayNow);
                 # the bare {} keeps its meaning, a page in use (from localhost never away: #1374)
-                (went_away("api") if body["away"] else back())
-                return self._json(200, {"away": body["away"]})
+                # with the chat off nothing is away (away(), the mod's awayNow) and nothing is written:
+                # turned on within AWAY_FOR it made the user away at once, and the answer said away
+                # when nothing was (the batch's third review, 2026-12-05; active()'s rule)
+                if not body["away"]:
+                    back()
+                elif is_on():
+                    went_away("api")
+                return self._json(200, {"away": body["away"] and is_on()})
             if body:
                 return self._json(400, {"error": "active is {} (a page in use) or {away: true|false}"})
             # the web app is the desk's admin too (Settings and Stats, from the modeline's link):

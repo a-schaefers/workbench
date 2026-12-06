@@ -1990,6 +1990,7 @@ test('a control past CONTROL_STALE_S is never carried out: wb has stopped waitin
 test('a mode asked of the session switches its agent, and a server that can\'t is refused with its why', async () => {
   const w = world()
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')                               // idle: a mode asked mid-turn waits for its end
   w.mine()
   const controls = () => w.calls.filter(c => c.args[1] === 'control').map(c => c.args.slice(2).join(' '))
   w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'dddddddddddddd01', { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
@@ -2032,6 +2033,7 @@ test('a mode the chat itself switched keeps the conversation the chat\'s on that
   const u = '1800000000000-aaaaaa', v = '1800000000001-bbbbbb'
   const w = world()
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')
   w.mine()
   // OpenCode publishes the switch's event before switchAgent resolves
   w.lane.sessions!.switchAgent = async ({ sessionID, agent }) => {
@@ -2064,6 +2066,106 @@ test('a mode the chat itself switched keeps the conversation the chat\'s on that
   await w.lane.poll()
   expect(w.said().filter(c => c.includes('--standby') || c.includes('--drop'))).toEqual(['chat thread --standby --pid 4242', 'chat listener --drop --pid 4242'])
   expect(w.lane.chatAgent.has('ses_root')).toBe(false)
+})
+
+// the batch's third review, 2026-12-05: OpenCode's compact commits a staged revert before it
+// compacts, so a client's (or an agent token's) POST /api/compact threw away the user's /undo
+test('a compaction asked of a session with an undo staged is refused and never run', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')
+  w.mine()
+  const compacted: unknown[] = []
+  w.lane.sessions!.compact = async input => { compacted.push(input) }
+  w.sessions.ses_root!.revert = { messageID: 'msg_1' }
+  const controls = () => w.calls.filter(c => c.args[1] === 'control').map(c => c.args.slice(2).join(' '))
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'ffffffffffffff01', { session: 'ses_root' }), kind: 'compact' }] })
+  await w.lane.poll()
+  await flush()
+  expect(compacted).toEqual([])
+  expect(controls()).toEqual(['ffffffffffffff01 refused --why an undo is staged in its terminal: redo it, or send a prompt there, first'])
+})
+
+// the batch's third review, 2026-12-05: the plugin compacted or switched first and answered after,
+// so an answer wb refused (its asker gone: 409 no_answer) still left the compaction run, the mode switched
+test('a control wb no longer takes the answer of is never carried out: nothing compacted, no agent switched', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')
+  w.mine()
+  const done: unknown[] = []
+  w.lane.sessions!.compact = async input => { done.push(input) }
+  w.lane.sessions!.switchAgent = async input => { done.push(input) }
+  w.answers['chat control'] = { ok: false, out: 'wb: gggggggggggggg01 is no request asked now' }
+  w.files['control.json'] = JSON.stringify({ requests: [
+    { ...rq(w, 'gggggggggggggg01', { session: 'ses_root' }), kind: 'compact', instructions: 'keep it' },
+    { ...rq(w, 'gggggggggggggg02', { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  await flush()
+  expect(w.calls.filter(c => c.args[1] === 'control').length).toBe(2)   // both answered, both refused
+  expect(done).toEqual([])
+  expect(compactAsks().has('ses_root')).toBe(false)
+  expect(w.lane.chatAgent.has('ses_root')).toBe(false)
+})
+
+// the batch's third review, 2026-12-05: OpenCode reads the agent at every step, so a switch made at
+// once changed a running turn's rights and tools halfway through, where wb said "from the next prompt"
+test('a mode asked mid-turn is answered at once and switched only at that turn\'s end; a switch made in the terminal meanwhile stands', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  await ev(w, 's1', 'execution.started')
+  const switched: unknown[] = []
+  w.lane.sessions!.switchAgent = async input => { switched.push(input) }
+  const controls = () => w.calls.filter(c => c.args[1] === 'control').map(c => c.args.slice(2).join(' '))
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'hhhhhhhhhhhhhh01', { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  expect(controls()).toEqual(['hhhhhhhhhhhhhh01 switched'])
+  expect(switched).toEqual([])                                           // the running turn keeps its agent
+  await w.lane.poll()
+  await flush()
+  expect(switched).toEqual([])
+  await ev(w, 'x1', 'execution.succeeded')
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_root', agent: 'plan' }])
+  // again mid-turn, and the user switches in the terminal before it ends: theirs stands
+  await ev(w, 's2', 'execution.started')
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'hhhhhhhhhhhhhh02', { session: 'ses_root' }), kind: 'mode', mode: 'build' }] })
+  await w.lane.poll()
+  await flush()
+  await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_root', agent: 'workbench' } })
+  await ev(w, 'x2', 'execution.succeeded')
+  await flush()
+  expect(switched.length).toBe(1)
+})
+
+// the batch's third review, 2026-12-05: two mode requests in one poll set chatAgent to the second
+// before the first's event came, which then read as a terminal's switch and stood the conversation by
+test('two modes asked in one poll switch in order and keep the conversation the chat\'s', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')
+  w.mine()
+  const switched: string[] = []
+  // each switch's event reaches the lane later, through the feed; the first switch is slow to land
+  w.lane.sessions!.switchAgent = async ({ sessionID, agent }) => {
+    if (agent === 'plan') await new Promise(r => setTimeout(() => r(undefined), 5))
+    switched.push(agent)
+    w.sessions[sessionID]!.agent = agent
+    setTimeout(() => { void w.lane.event({ type: 'session.agent.selected', data: { sessionID, agent } }) }, 0)
+  }
+  w.files['control.json'] = JSON.stringify({ requests: [
+    { ...rq(w, 'iiiiiiiiiiiiii01', { session: 'ses_root' }), kind: 'mode', mode: 'plan' },
+    { ...rq(w, 'iiiiiiiiiiiiii02', { session: 'ses_root' }), kind: 'mode', mode: 'build' }] })
+  await w.lane.poll()
+  await new Promise(r => setTimeout(() => r(undefined), 20))
+  for (let i = 0; i < 10; i++) await flush()
+  await w.lane.poll()
+  expect(switched).toEqual(['plan', 'build'])
+  expect(w.said().filter(c => c.includes('--standby') || c.includes('--drop'))).toEqual([])
+  expect([w.lane.threads.get('ses_root'), w.lane.mode, w.lane.chatAgent.get('ses_root')]).toEqual(['on', true, 'build'])
 })
 
 // A turn that failed tells its senders (2026-12-05): the usage limit left an agent's messages owed

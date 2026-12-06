@@ -168,6 +168,66 @@ class ControlsApi(Served):
         with self.assertRaises(ValueError):                                      # a late answer finds no request
             chat.control_answered(host.asked[0]["id"], "now")
 
+    def test_a_hosts_answer_landing_as_the_wait_ends_is_the_askers_or_refused_never_both(self):
+        # the batch's third review, 2026-12-05: the host checked the request was live, the asker gave
+        # up and withdrew it (409 no_answer), then the host's answer was recorded and carried out
+        tid = self.listening()
+        real, got = store.append_jsonl, {}
+
+        def slow(path, row, *a, **kw):                                           # the host's write, late
+            if Path(path).name == chat.CONTROLS:
+                time.sleep(0.8)
+            return real(path, row, *a, **kw)
+
+        def host():
+            while not chat._controls():
+                time.sleep(0.01)
+            time.sleep(0.2)                                                      # well inside the wait
+            try:
+                got["host"] = chat.control_answered(chat._controls()[0]["id"], "now")
+            except ValueError as e:
+                got["host"] = e
+
+        t = threading.Thread(target=host, daemon=True)
+        with mock.patch.object(store, "append_jsonl", slow):
+            t.start()
+            asked = chat.control_ask({"thread": tid}, "compact", wait=0.5)
+            t.join(5)
+        self.assertEqual(asked and asked["verdict"], "now")                      # the asker's, not a 409
+        self.assertEqual(got["host"]["verdict"], "now")
+        self.assertEqual(chat._controls(), [])
+        late = []                                                                # the other order: refused
+        rid_seen = threading.Event()
+
+        def late_host():
+            while not chat._controls():
+                time.sleep(0.01)
+            late.append(chat._controls()[0]["id"])
+            rid_seen.set()
+
+        threading.Thread(target=late_host, daemon=True).start()
+        self.assertIsNone(chat.control_ask({"thread": tid}, "compact", wait=0.3))
+        self.assertTrue(rid_seen.wait(5))
+        with self.assertRaises(ValueError):
+            chat.control_answered(late[0], "now")
+
+    def test_the_activity_of_a_conversation_not_listening_reads_its_open_dialog_without_the_threads_tails(self):
+        # the batch's third review, 2026-12-05: every stream wake parsed messages' and receipts' 4 MiB
+        # tails again, and turns.jsonl whole, for a conversation that isn't the listener
+        self.listening()
+        other = self.live("s-lib", self.lib)
+        chat.active(desk=True)                                                   # a page in use: notices are written
+        boom = mock.Mock(side_effect=AssertionError("parsed the thread's tails"))
+        with mock.patch.object(chat, "thread", boom), mock.patch.object(chat, "newest_receipts", boom), \
+                mock.patch("workbench.headless.turns", boom):
+            self.assertEqual(chat.activity_view({"thread": other})["state"], "idle")   # no dialog: no receipts read
+        row = chat.notice("Bash", "rm -rf build", thread=other)
+        with mock.patch.object(chat, "thread", boom), mock.patch("workbench.headless.turns", boom):
+            got = chat.activity_view({"thread": other})
+        self.assertEqual((got["state"], got["tool"], got["what"]), ("waiting", "Bash", "rm -rf build"))
+        self.assertTrue(chat.notice_done(row["id"], thread=other))
+        self.assertEqual(chat.activity_view({"thread": other})["state"], "idle")        # settled in the terminal
+
     def test_a_headless_conversation_answers_compact_and_a_mode_switch_with_409_not_here(self):
         self.listening()
         other = self.live("s-lib", self.lib)
@@ -181,7 +241,7 @@ class ControlsApi(Served):
                               "how": chat.NOT_HERE.format(what="switch its mode")})
         self.assertEqual(chat._controls(), [])                                    # nobody was asked
 
-    def test_opencodes_mode_is_its_agent_and_an_agent_token_switches_only_to_build_or_plan(self):
+    def test_opencodes_mode_is_its_agent_and_an_agent_token_switches_only_to_build_plan_or_workbench(self):
         self.opencode(mode="workbench", modes=["build", "plan", "workbench", "mine", "wb-code"])
         tok = chat.agent_add("emacs-os-commander")
         code, got = self.call("GET", "/api/v1/mode", tok=tok)
@@ -190,7 +250,7 @@ class ControlsApi(Served):
                                              "modes": ["build", "plan", "workbench", "mine"]}))
         code, got = self.call("POST", "/api/v1/mode", {"mode": "mine"}, tok)
         self.assertEqual((code, got["code"], got["error"]),
-                         (403, "user_only", "an agent token switches only to build or plan: mine needs a user token"))
+                         (403, "user_only", "an agent token switches only to build, plan or workbench: mine needs a user token"))
         code, got = self.call("POST", "/api/v1/mode", {"mode": "turbo"})
         self.assertEqual((code, got["code"], got["error"]),
                          (400, "bad_mode", "turbo is no mode here: build, plan, workbench or mine"))
@@ -198,9 +258,14 @@ class ControlsApi(Served):
         code, got = self.call("POST", "/api/v1/mode", {"mode": "plan"}, tok)
         self.assertEqual((code, got), (200, {"thread": None, "mode": "plan", "applies": "next_turn"}))
         self.assertEqual([(r["kind"], r["session"], r["mode"], r["pid"]) for r in host.asked], [("mode", "ses_a", "plan", ME)])
+        # and back to the Workbench agent (the batch's third review, 2026-12-05: a token that switched
+        # to plan could never switch back, the conversation kept on plan without the Workbench prompt)
+        code, got = self.call("POST", "/api/v1/mode", {"mode": "workbench"}, tok)
+        self.assertEqual((code, got), (200, {"thread": None, "mode": "workbench", "applies": "next_turn"}))
         self.assertEqual(self.call("POST", "/api/v1/mode", {"mode": "mine"})[0], 200)  # the user's token: any
         said = [r["text"] for r in chat.thread(50) if r.get("auto") and r.get("note") == "mode"]  # answering no message
-        self.assertEqual(said[-2:], ["Mode: plan, from the next prompt (by emacs-os-commander)",
+        self.assertEqual(said[-3:], ["Mode: plan, from the next prompt (by emacs-os-commander)",
+                                     "Mode: workbench, from the next prompt (by emacs-os-commander)",
                                      "Mode: mine, from the next prompt (by you)"])
         host.verdict, host.why = "refused", "the session is gone"
         code, got = self.call("POST", "/api/v1/mode", {"mode": "build"})
@@ -285,6 +350,19 @@ class ControlsApi(Served):
         code, got = self.call("POST", "/api/v1/active", {"away": True}, chat.agent_add("hermes"))
         self.assertEqual((code, got["code"]), (403, "agent_forbidden"))           # the user's word alone
         self.assertEqual(chat.away_at(), 0)
+
+    def test_post_active_away_with_the_chat_off_writes_nothing_and_answers_not_away(self):
+        # the batch's third review, 2026-12-05: it answered {away: true} with nothing away, and turning
+        # the chat on within AWAY_FOR made the user away at once (active() writes away only while on)
+        chat.set_on(False)
+        self.assertEqual(self.call("POST", "/api/v1/active", {"away": True}), (200, {"away": False}))
+        self.assertEqual(chat.away_at(), 0)
+        chat.set_on(True)
+        self.assertFalse(chat.away())
+        self.assertEqual(self.call("POST", "/api/v1/active", {"away": True}), (200, {"away": True}))
+        chat.set_on(False)
+        self.assertEqual(self.call("POST", "/api/v1/active", {"away": False}), (200, {"away": False}))
+        self.assertEqual(chat.away_at(), 0)                                      # back is still heard
 
     @unittest.skipUnless(shutil.which("curl"), "no curl here")
     def test_the_connect_pages_four_requests_run_from_the_project_and_the_route_table_names_them(self):

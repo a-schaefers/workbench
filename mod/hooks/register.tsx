@@ -2086,10 +2086,11 @@ const mem = {
   usage: null as HostUsage | null, // the session's usage as session.measure last said it (a conversation's controls, 2026-12-05)
   mode: '', // the permission mode the main loop's classic hooks last named ('' none seen yet)
   hostSaid: '', // the roster report of usage and mode last made (`<thread>|<usage>|<mode>`): once a change (reportHost)
-  hostOff: false, // wb has no `chat thread --usage`: not asked again this load
+  hostOff: false, // wb has no `chat thread --usage` (RAN_UNKNOWN): not asked again this load, the one stop
   workingOff: false, // wb has no `chat thread --working`: usage and mode still reported, not that
   hostChain: Promise.resolve() as Promise<void>, // those reports, one after another (reportHost)
-  hostFails: 0, // reports failed in a row: each retried at the next poll, none after HOST_TRIES
+  hostFails: 0, // reports failed in a row: each retried at the next poll, after HOST_TRIES backing off (hostRetry)
+  hostRetry: { key: '', at: 0 }, // the report that failed last and when (clock ms) to try it again; a new one goes at once
   controlSeen: new Set<string>(), // chat/control.json requests this load acted on: each once
   compactDue: null as { instructions: string } | null, // a compaction asked for mid-turn: run once the turn is over
   compacting: false, // that compaction under way
@@ -4125,8 +4126,14 @@ function noteMode($: any, e: { permission_mode?: unknown; agent_id?: unknown }) 
 // at a time, each reading the state when it runs, and a failed one sent again at the next poll: a
 // fast turn's `--working 1` and `--working 0` raced to hosts.lock, and the start landing last left
 // GET /api/activity at working until the next turn, as did a failed report its key already marked
-// said (the batch's second review, 2026-12-05)
+// said (the batch's second review, 2026-12-05). Failures never stop the reports (only an older wb,
+// RAN_UNKNOWN, does): past HOST_TRIES in a row the same report waits HOST_BACKOFF_MS, doubling to
+// HOST_BACKOFF_MAX_MS, and a changed one (the turn end's idle) goes at once: three failures stopped
+// them for the load, so a turn end's `--working 0` lost to a passing outage left GET /api/activity
+// at working till Claude Code exited (the batch's third review, 2026-12-05)
 const HOST_TRIES = 3
+const HOST_BACKOFF_MS = 5_000
+const HOST_BACKOFF_MAX_MS = 60_000
 function reportHost($: any): Promise<void> {
   const run = mem.hostChain.then(() => sendHost($))
   mem.hostChain = run.catch(() => {})
@@ -4139,6 +4146,8 @@ async function sendHost($: any) {
   if (!usage && !mem.mode && !working) return
   const key = `${mem.thread}|${usage}|${mem.mode}|${working}`
   if (key === mem.hostSaid) return
+  const now = await $.clock.now().catch(() => 0)
+  if (key === mem.hostRetry.key && now < mem.hostRetry.at) return
   mem.hostSaid = key
   const r = await runWb($, ['chat', 'thread', ...(usage ? ['--usage', usage] : []), ...(mem.mode ? ['--mode', mem.mode] : []),
     ...(working ? ['--working', working] : []),
@@ -4149,8 +4158,9 @@ async function sendHost($: any) {
     else mem.hostOff = true
   } else if (!r.ok && !r.aborted) {
     if (mem.hostSaid === key) mem.hostSaid = ''
-    if (++mem.hostFails >= HOST_TRIES) mem.hostOff = true
-  } else if (r.ok) mem.hostFails = 0
+    const over = ++mem.hostFails - HOST_TRIES
+    mem.hostRetry = { key, at: over < 0 ? 0 : now + Math.min(HOST_BACKOFF_MAX_MS, HOST_BACKOFF_MS * 2 ** over) }
+  } else if (r.ok) { mem.hostFails = 0; mem.hostRetry = { key: '', at: 0 } }
 }
 // chat/control.json (`{requests: [{id, kind, ts, thread, session, pid, by, instructions?}]}`), read
 // as interrupt.json is (its target alone acts: the thread, else the listener key; `pid` this Claude

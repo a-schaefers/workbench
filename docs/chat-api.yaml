@@ -814,7 +814,8 @@ paths:
       description: >-
         {} records a page in use, which marks the user away from the terminal while the chat is on,
         except from a localhost Host (#1374). {away: true} marks them away now, {away: false} back
-        (2026-12-05), answered {away}, what is now in effect; a Workbench before it answers {away} with
+        (2026-12-05), answered {away}, what is now in effect (with the chat switched off, {away: true}
+        records nothing and answers {away: false}); a Workbench before it answers {away} with
         400 bad_request (active is {}): not supported.
       requestBody:
         required: true
@@ -1069,7 +1070,7 @@ paths:
         next_turn: a turn runs, it compacts at its end. compacted false: nothing to compact yet (Claude
         Code only: OpenCode answers true once it is queued). 409
         not_here for a conversation Workbench runs headless (it compacts by itself when full), refused
-        with the host's why, no_answer when no host answered in 5 seconds (one older than this route,
+        with the host's why (OpenCode: while an undo is staged in its terminal), no_answer when no host answered in 5 seconds (one older than this route,
         or none; the request is withdrawn). A Workbench before this route answers 404 not_found to a
         user's token and 403 agent_forbidden to an agent's.
       requestBody:
@@ -1240,7 +1241,7 @@ paths:
       description: >-
         409 not_settable on Claude Code ("press Shift+Tab in its terminal") or a host that listed no
         modes; 400 bad_mode for one not among its modes; 403 user_only when an agent token names one
-        beyond OpenCode's build and plan; 409 not_here (headless), refused (the host's why) or
+        beyond OpenCode's build and plan and the Workbench agent (workbench); 409 not_here (headless), refused (the host's why) or
         no_answer. The conversation gets an auto row "Mode: <m>, from the next prompt (by <token name
         or you>)". On OpenCode the conversation stays in the chat on the agent this switched it to;
         only a switch made in its terminal to another agent stands it by until someone types in it on

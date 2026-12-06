@@ -53,10 +53,12 @@ export const INTERRUPT_STALE_S = 30
 // A conversation's control (chat/control.json) older than this is never acted on: wb's asker waits
 // chat.CONTROL_WAIT (5 s), then withdraws it and answers 409 no_answer, so one carried out later
 // leaves a mode switched or a compaction run that the client was told no host answered, and its
-// retry runs a second (the batch's first review, 2026-12-05). 3 s leaves the act and the
-// `wb chat control` answer 2 s inside that wait.
+// retry runs a second (the batch's first review, 2026-12-05). 3 s leaves the `wb chat control`
+// answer 2 s inside that wait; the act follows only once wb took it (controlOne).
 export const CONTROL_STALE_S = 3
 export const INTERRUPT_END_MS = 60_000
+// the most a mode switch's own session.agent.selected may take to reach the lane (chatSwitches)
+export const CHAT_SWITCH_MS = 30_000
 export const SOURCE = 'workbench.chat' // the metadata our own prompts carry: never the user typing
 // A prompt with no metadata comes from a TUI or from `opencode run` alike (a script's, a hook's),
 // which since 2.4 goes through the same background service and took the chat into its one-shot
@@ -325,6 +327,19 @@ export class ChatLane {
   // (#1695). A program's switch to plan cut its own conversation off: its messages waited and every
   // GET answered 404 until the user typed there on Workbench (the batch's second review, 2026-12-05)
   readonly chatAgent = new Map<string, string>()
+  // the chat's switches whose session.agent.selected hasn't come yet, oldest first (and when made):
+  // each event that is one of them is the chat's, whatever chatAgent says by then. Two mode
+  // requests in one poll set chatAgent to the second before the first's event came, which then
+  // read as a terminal's switch and stood the conversation by (the batch's third review,
+  // 2026-12-05). One OpenCode publishes nothing for (the agent it was on already) goes after
+  // CHAT_SWITCH_MS.
+  readonly chatSwitches = new Map<string, { agent: string; at: number }[]>()
+  // a mode asked mid-turn, switched at that turn's end (OpenCode reads the agent at every step: a
+  // switch at once changed the running turn's rights and tools halfway through, where wb said
+  // "from the next prompt": the batch's third review, 2026-12-05); and each root's mode requests,
+  // one after another
+  readonly modePending = new Map<string, string>()
+  readonly modeChains = new Map<string, Promise<void>>()
   // each session's newest execution start (its started event's `created`): a request made before
   // it was for an execution already over
   readonly startedAt = new Map<string, number>()
@@ -582,14 +597,30 @@ export class ChatLane {
   // it at once; Tab changes only the TUI's composer, and the session switches as the next prompt is
   // sent (tui prompt/index.tsx `prepareAgent`), so a Tab alone releases nothing
   // A switch the chat made (chatAgent) keeps it the chat's; any other forgets that switch
+  // (one of its own switches still on its way, chatSwitches); a switch made in the terminal over a
+  // mode still waiting for the turn's end (modePending) stands, the request dropped
   selected(sid: string, agent: string) {
-    if (sid && this.chatAgent.has(sid) && this.chatAgent.get(sid) !== agent) this.chatAgent.delete(sid)
-    if (sid && sid === this.listening) this.mode = this.reaches(sid, agent)
+    const ours = !!sid && this.chatSwitched(sid, agent)
+    if (sid && !ours) this.modePending.delete(sid)
+    if (sid && !ours && this.chatAgent.has(sid) && this.chatAgent.get(sid) !== agent) this.chatAgent.delete(sid)
+    const reaches = ours || this.reaches(sid, agent)
+    if (sid && sid === this.listening) this.mode = reaches
     // a registered thread left the agent: it can't take a message (#1702); back, typed() registers it again
-    if (sid && !this.reaches(sid, agent) && this.threads.get(sid) === 'on') {
+    if (sid && !reaches && this.threads.get(sid) === 'on') {
       this.threads.set(sid, 'standby')
       void this.deps.run(['chat', 'thread', '--standby', '--pid', String(this.deps.pid)], { session: sid })
     }
+  }
+
+  // Whether ``agent`` on ``sid`` is one of the chat's own switches still on its way: taken off the
+  // list with every older one (OpenCode publishes them in order)
+  chatSwitched(sid: string, agent: string): boolean {
+    const list = (this.chatSwitches.get(sid) ?? []).filter(x => this.deps.now() - x.at < CHAT_SWITCH_MS)
+    const at = list.findIndex(x => x.agent === agent)
+    if (at >= 0) list.splice(0, at + 1)
+    if (list.length) this.chatSwitches.set(sid, list)
+    else this.chatSwitches.delete(sid)
+    return at >= 0
   }
 
   // The poll: messages that wait, delivered into the listening session; dialogs' lines due.
@@ -819,12 +850,24 @@ export class ChatLane {
   // id once, none older than CONTROL_STALE_S, answered with `wb chat control <id> <verdict>`
   // (wb waits 5 s). A compaction is queued behind a running turn (`delivery: queue`: `next_turn`),
   // else runs now; its instructions go to the compaction's prompt (upkeep.ts's hook, compactAsks).
-  // It answers `now` once OpenCode queued it: OpenCode finds out only when it runs that there is
-  // nothing to compact (compaction.unavailable), never `nothing`.
-  // A mode is the session's agent: switched for the next prompt. The conversation stays the chat's
+  // It answers `now` or `next_turn`, and queues the compaction only once wb took that answer: one
+  // carried out first still ran after wb had withdrawn the request and told the client 409
+  // no_answer (the batch's third review, 2026-12-05; the mod's order). OpenCode finds out only when
+  // it runs that there is nothing to compact (compaction.unavailable), never `nothing`. A session
+  // with an undo staged is refused: OpenCode's compact commits it first, and /redo could never
+  // bring the turn back (the batch's third review, 2026-12-05).
+  // A mode is the session's agent: switched for the next prompt, after wb took the answer: at once
+  // while idle, else at the running turn's end (modePending). The conversation stays the chat's
   // on the agent it switched to (chatAgent): its messages go in and its turns' answers are posted as
-  // ever; only a switch made in the terminal stands it by (selected(), #1695).
+  // ever; only a switch made in the terminal stands it by (selected(), #1695). Each root's mode
+  // requests go one after another (modeChains).
   async control() {
+    // a mode still pending for a session no longer running (its end's switch missed): switched now
+    for (const [root, agent] of [...this.modePending]) {
+      if (this.executing.has(root) || (root === this.listening && this.busy)) continue
+      this.modePending.delete(root)
+      void this.modeChain(root, () => this.modeApply(root, agent))
+    }
     let file: Row = {}
     try { file = JSON.parse(this.deps.read(this.path('control.json')) ?? '{}') } catch { return }
     const requests: Row[] = Array.isArray(file?.requests) ? file.requests : []
@@ -838,43 +881,72 @@ export class ChatLane {
       if (!root) continue
       this.controls.add(id)
       if (this.controls.size > 200) this.controls.delete(this.controls.values().next().value!)
-      void this.controlOne(root, id, req)
+      if (req.kind === 'mode') void this.modeChain(root, () => this.controlOne(root, id, req))
+      else void this.controlOne(root, id, req)
     }
   }
 
+  // ``fn`` after ``root``'s earlier mode requests and switches
+  modeChain(root: string, fn: () => Promise<unknown>): Promise<void> {
+    const run = (this.modeChains.get(root) ?? Promise.resolve()).then(fn).then(() => undefined, () => undefined)
+    this.modeChains.set(root, run)
+    void run.then(() => { if (this.modeChains.get(root) === run) this.modeChains.delete(root) })
+    return run
+  }
+
   async controlOne(root: string, id: string, req: Row) {
-    const answer = (verdict: string, why = '') => this.deps.run(['chat', 'control', id, verdict, ...(why ? ['--why', why.slice(0, 300)] : [])], { session: root })
+    // whether wb took the answer: refused, the asker gave up (409 no_answer), and nothing is done
+    const answer = async (verdict: string, why = '') =>
+      (await this.deps.run(['chat', 'control', id, verdict, ...(why ? ['--why', why.slice(0, 300)] : [])], { session: root })).ok
     const why = (e: unknown) => String((e as Error)?.message ?? e)
     if (req.kind === 'compact') {
       if (!this.sessions?.compact) return answer('refused', "this OpenCode can't compact a session from a plugin")
+      const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
+      if (info?.revert) return answer('refused', 'an undo is staged in its terminal: redo it, or send a prompt there, first')
       const busy = this.executing.has(root) || (root === this.listening && this.busy)
+      if (!(await answer(busy ? 'next_turn' : 'now'))) return false
       const text = typeof req.instructions === 'string' ? req.instructions.trim() : ''
       if (text) compactAsks().set(root, { text, started: false })
       try {
         await this.sessions.compact({ sessionID: root, delivery: 'queue' })
       } catch (e) {
         compactAsks().delete(root)
-        return answer('refused', `OpenCode refused it: ${why(e)}`)
+        this.warnOnce(`compact:${why(e).slice(0, 80)}`, `OpenCode refused the compaction the web chat asked for: ${why(e).slice(0, 200)}`)
       }
-      return answer(busy ? 'next_turn' : 'now')
+      return true
     }
     if (req.kind === 'mode') {
       const agent = typeof req.mode === 'string' ? req.mode : ''
       if (!agent || !this.sessions?.switchAgent) return answer('refused', "this OpenCode can't switch a session's agent from a plugin")
-      // before the call: its session.agent.selected may come before it resolves
-      const was = this.chatAgent.get(root)
-      if (agent === AGENT) this.chatAgent.delete(root)
-      else this.chatAgent.set(root, agent)
-      try {
-        await this.sessions.switchAgent({ sessionID: root, agent })
-      } catch (e) {
-        if (was === undefined) this.chatAgent.delete(root)
-        else this.chatAgent.set(root, was)
-        return answer('refused', `OpenCode refused it: ${why(e)}`)
-      }
-      return answer('switched')
+      if (!(await answer('switched'))) return false
+      if (this.executing.has(root) || (root === this.listening && this.busy)) { this.modePending.set(root, agent); return true }
+      this.modePending.delete(root)
+      await this.modeApply(root, agent)
+      return true
     }
     return answer('refused', `no ${String(req.kind).slice(0, 40)} here`)
+  }
+
+  // ``root`` switched to ``agent``, the chat's own switch: chatAgent and its mark set before the
+  // call, as its session.agent.selected may come before it resolves; a refusal (wb told already)
+  // undoes both and is said once
+  async modeApply(root: string, agent: string) {
+    if (!this.sessions?.switchAgent) return
+    const was = this.chatAgent.get(root)
+    if (agent === AGENT) this.chatAgent.delete(root)
+    else this.chatAgent.set(root, agent)
+    const mark = { agent, at: this.deps.now() }
+    this.chatSwitches.set(root, [...(this.chatSwitches.get(root) ?? []), mark])
+    try {
+      await this.sessions.switchAgent({ sessionID: root, agent })
+    } catch (e) {
+      const list = (this.chatSwitches.get(root) ?? []).filter(x => x !== mark)
+      if (list.length) this.chatSwitches.set(root, list)
+      else this.chatSwitches.delete(root)
+      if (was === undefined) this.chatAgent.delete(root)
+      else this.chatAgent.set(root, was)
+      this.warnOnce(`mode:${agent}`, `OpenCode refused the switch to ${agent} the web chat asked for: ${String((e as Error)?.message ?? e).slice(0, 200)}`)
+    }
   }
 
   // Whether ``sid`` is a conversation of the chat's here, its host reporting for it (usage, mode:
@@ -1231,6 +1303,11 @@ export class ChatLane {
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
     void this.driver().catch(() => undefined) // a setting made during the turn, before the next begins
+    const mode = sid ? this.modePending.get(sid) : undefined // a mode asked during it, the same
+    if (mode !== undefined) {
+      this.modePending.delete(sid)
+      void this.modeChain(sid, () => this.modeApply(sid, mode))
+    }
     // the turn and its debts taken before any await: several feeds hand events over at once, and
     // a message delivered into this session meanwhile went into this turn, given its partial text
     // and its turn-end record (review round 4, 2026-12-05); it waits for its own turn

@@ -285,6 +285,8 @@ export interface Sess {
   tasksText: string
   chain: Promise<void>         // its refreshes, in order
   reported?: string            // the usage and mode last reported for it (report), once a change
+  reportFails?: number         // its reports failed in a row (report's backoff)
+  reportRetry?: { key: string; at: number } // the failed report, and when it may go again
   measured?: boolean           // a step's prompt read since it began or last compacted: `tokens` is its context
 }
 
@@ -298,6 +300,17 @@ export class Upkeep {
   private routesText = ''
   private windows = new Map<string, number>()
   private agents: { at: number; ids: string[] } | undefined = undefined
+  // the reports (report): one at a time per session, a failed one sent again later, none once an
+  // older wb refused the flags (RAN_UNKNOWN)
+  private reportChains = new Map<string, Promise<void>>()
+  private retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  reportsOff = false
+  // a report's retry, after ``ms`` (tests replace it)
+  later: (fn: () => void, ms: number) => ReturnType<typeof setTimeout> = (fn, ms) => {
+    const t = setTimeout(fn, ms)
+    ;(t as { unref?: () => void }).unref?.()
+    return t
+  }
 
   constructor(readonly k: Kernel, readonly host: UpkeepHost, readonly io: Io, readonly home: string) {}
 
@@ -478,16 +491,45 @@ export class Upkeep {
   // `working` for a conversation that isn't the listener's: the batch's first review, 2026-12-05),
   // through `wb chat thread --usage --mode --modes --working` as the session, once each change, at
   // each turn's start and end and each agent switch.
-  async report(sessionID: string, s: Sess): Promise<void> {
-    if (!chatHosts(sessionID)) return
+  // One at a time per session, each reading the state when it runs, and a failed one sent again:
+  // the hosted hook's report ran beside the event loop's, a fast turn's `--working 1` and
+  // `--working 0` raced to hosts.lock and the start landing last left GET /api/activity at working
+  // until the next turn, and a failed report stayed marked said, never sent again (the batch's
+  // third review, 2026-12-05). Failures never stop them (only an older wb, RAN_UNKNOWN, does): a
+  // failed one goes again after REPORT_RETRY_MS, past REPORT_TRIES in a row after REPORT_BACKOFF_MS
+  // doubling to REPORT_BACKOFF_MAX_MS, and a changed one (the turn end's idle) at once, as the mod's.
+  report(sessionID: string, s: Sess): Promise<void> {
+    const run = (this.reportChains.get(sessionID) ?? Promise.resolve()).then(() => this.sendReport(sessionID, s))
+    const tail = run.catch(() => {})
+    this.reportChains.set(sessionID, tail)
+    void tail.then(() => { if (this.reportChains.get(sessionID) === tail) this.reportChains.delete(sessionID) })
+    return run
+  }
+
+  private async sendReport(sessionID: string, s: Sess): Promise<void> {
+    if (this.reportsOff || !chatHosts(sessionID)) return
     const window = await this.window(s.model)
     const usage = { context: window > 0 && s.measured ? { used: s.tokens, limit: window } : null, limits: null }
     const modes = await this.primaryAgents()
     const key = JSON.stringify([usage, s.agent, modes, s.busy])
     if (key === s.reported) return
+    if (s.reportRetry && key === s.reportRetry.key && this.io.now() < s.reportRetry.at) return // its timer sends it
     s.reported = key
-    await this.io.run(['chat', 'thread', '--usage', JSON.stringify(usage), ...(s.agent ? ['--mode', s.agent] : []),
+    const r = await this.io.run(['chat', 'thread', '--usage', JSON.stringify(usage), ...(s.agent ? ['--mode', s.agent] : []),
       ...(modes.length ? ['--modes', modes.join(',')] : []), '--working', s.busy ? '1' : '0', '--pid', String(process.pid)], { session: sessionID })
+    if (r.ok) { s.reportFails = 0; s.reportRetry = undefined; return }
+    if (RAN_UNKNOWN.test(r.out)) { this.reportsOff = true; return }
+    if (s.reported === key) s.reported = undefined
+    const over = (s.reportFails = (s.reportFails ?? 0) + 1) - REPORT_TRIES
+    const wait = over < 0 ? REPORT_RETRY_MS : Math.min(REPORT_BACKOFF_MAX_MS, REPORT_BACKOFF_MS * 2 ** over)
+    s.reportRetry = { key, at: this.io.now() + wait }
+    const timer = this.retryTimers.get(sessionID)
+    if (timer !== undefined) clearTimeout(timer)
+    this.retryTimers.set(sessionID, this.later(() => {
+      this.retryTimers.delete(sessionID)
+      s.reportRetry = undefined // due
+      void this.report(sessionID, s).catch(() => {})
+    }, wait))
   }
 
   // The chat lane began hosting ``sessionID`` (chat.ts hostedHooks): reported now, as its turn's
@@ -496,6 +538,13 @@ export class Upkeep {
   async hosted(sessionID: string): Promise<void> {
     const s = this.sessions.get(sessionID)
     if (s) await this.report(sessionID, s)
+  }
+
+  // unloaded: no retry left behind
+  close(): void {
+    this.reportsOff = true
+    for (const t of this.retryTimers.values()) clearTimeout(t)
+    this.retryTimers.clear()
   }
 
   // OpenCode's primary agents (`mode` primary or all, not hidden), read at most once a minute;
@@ -587,6 +636,13 @@ export class Upkeep {
   }
 }
 
+// report()'s: an older wb's refusal of the flags (exit 2: the mod's), and the retries' waits
+export const RAN_UNKNOWN = /unrecognized arguments|invalid choice/
+export const REPORT_TRIES = 3
+export const REPORT_RETRY_MS = 2_000
+export const REPORT_BACKOFF_MS = 5_000
+export const REPORT_BACKOFF_MAX_MS = 60_000
+
 export const REFRESH_WAIT_MS = 3_000 // the most a hook waits for the blocks before the request goes
 
 // a promise awaited at most `ms`: a slow wb never holds a request
@@ -660,6 +716,7 @@ export async function upkeep(host: UpkeepHost, k?: Kernel, io?: Io): Promise<(()
     stop.abort()
     upkeeps().delete(u)
     hostedHooks().delete(hosted)
+    u.close()
     for (const r of regs) await r.dispose().catch(() => {})
   }
 }
