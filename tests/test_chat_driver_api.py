@@ -228,6 +228,18 @@ class DriverApi(Served):
         self.claim(model="fixture-full-2", effort="high", set_ts=ts)              # the same names, on this setting
         self.assertEqual(chat.driver_view({"thread": tid})["effort"], "high")
 
+    def test_a_model_and_effort_set_together_read_the_effort_the_host_says_it_ran_on_that_setting(self):
+        # the mod claims null for an effort equal to its step's own (it can't tell it applied), and GET
+        # still named the set effort while the host ran the model's default (the driver's ninth review, 2026-12-05)
+        tid = self.listening(model="fixture-full-1", effort="medium")
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "fixture-full-2", "effort": "high"})
+        self.assertEqual(chat.driver_view({"thread": tid})["effort"], "high")       # not run yet: the setting
+        ts = chat.driver_setting({"thread": tid})["ts"]
+        self.claim(model="fixture-full-2", set_ts=ts)                               # ran, effort unknown
+        self.assertEqual(chat.driver_view({"thread": tid})["effort"], None)
+        self.claim(model="fixture-full-2", effort="high", set_ts=ts)                # ran at the set effort
+        self.assertEqual(chat.driver_view({"thread": tid})["effort"], "high")
+
     def test_a_cleared_model_reads_the_newest_headless_turn_that_ran_and_not_an_older_ones(self):
         tid = self.live("s-hl", self.app)
         log = headless.thread_dir(tid) / "turns.jsonl"
@@ -285,19 +297,22 @@ class DriverApi(Served):
                                 "--set-ts", repr(ts), "--refused", "opsu").strip(), f"{rep} reported")
         self.assertEqual(chat.driver_view({"thread": rep})["model"], "fixture-r")
 
-    def test_an_effort_changed_after_a_refusal_keeps_the_refused_model_out_of_the_view(self):
-        # the driver's eighth review, 2026-12-05: the effort's new `ts` dropped the refusal, and GET,
-        # health and the note said the refused model ran next again
+    def test_an_effort_set_after_a_refusal_reads_as_the_set_model_again_until_a_host_refuses_it_again(self):
+        # the driver's ninth review, 2026-12-05: one refusal rule for every host, a refusal standing only
+        # until the next change. wb's own kept it across an effort change, so an effort set after one
+        # read as applied while no host ran it, and one cleared after it still read as the old effort
         tid = self.listening(model="fixture-a", effort="medium")
-        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "opsu"})
-        ts = chat.driver_setting({"thread": tid})["ts"]
-        self.claim(model="fixture-a", effort="medium", set_ts=ts, refused="opsu")
-        code, got = self.call("POST", "/api/v1/driver", {"thread": tid, "effort": "high"})
-        self.assertEqual((code, got["driver"]), (200, {"tool": "claude", "model": "fixture-a", "effort": "high"}))
-        self.assertNotIn("opsu", self.said(tid)[-1])
-        self.assertEqual(chat.driver_setting({"thread": tid})["model_ts"], ts)
-        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "opsu"})      # set again: tried again
-        self.assertEqual(chat.driver_view({"thread": tid})["model"], "opsu")
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "opsu", "effort": "high"})
+        self.claim(model="fixture-a", effort="high", set_ts=chat.driver_setting({"thread": tid})["ts"], refused="opsu")
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-a", "effort": "high"})
+        code, got = self.call("POST", "/api/v1/driver", {"thread": tid, "effort": "low"})
+        self.assertEqual((code, got["driver"]), (200, {"tool": "claude", "model": "opsu", "effort": "low"}))
+        self.assertEqual(self.said(tid)[-1], "Model: opsu · effort: low, from the next turn (by you)")
+        self.claim(model="fixture-a", effort="low", set_ts=chat.driver_setting({"thread": tid})["ts"], refused="opsu")
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-a", "effort": "low"})
+        chat.driver_set({"thread": tid}, effort="")                                # cleared: the set model, its own level
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "opsu", "effort": None})
+        self.assertNotIn("model_ts", chat.driver_doc()["threads"][tid])
 
     def test_a_refused_setting_reads_with_the_effort_the_host_runs_instead(self):
         # the driver's third review, 2026-12-05: OpenCode refused {p/gone, max} and switched the
@@ -342,15 +357,24 @@ class DriverApi(Served):
         self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": None, "effort": "low"})
         self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude", "effort": "low"})
         # headless turns: Claude's and OpenCode's off the service go back to their own, a service
-        # session keeps the model switched on it
-        for driver, host, want in (("claude", None, None), ("opencode", None, None),
-                                   ("opencode", "service", "prov/set")):
-            hl = chat.thread_register(driver, f"ses_hl{driver}{host}", self.proc(), cwd=self.app)[0]
+        # session wb switched to its `back` (back's variant, else an effort set since: the driver's
+        # ninth review, 2026-12-05, where it read as staying on the set model), one never switched keeps it
+        for driver, host, back, want in (("claude", None, None, None), ("opencode", None, None, None),
+                                         ("opencode", "service", None, ("prov/set", "high")),
+                                         ("opencode", "service", "prov/back#low", ("prov/back", "low"))):
+            hl = chat.thread_register(driver, f"ses_hl{driver}{host}{bool(back)}", self.proc(), cwd=self.app)[0]
             log = headless.thread_dir(hl) / "turns.jsonl"
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(json.dumps({"outcome": "ran", "model": "prov/set", "effort": "high", "set_ts": 5,
-                                       **({"host": host} if host else {})}) + "\n")
-            self.assertEqual(chat.driver_view({"thread": hl})["model"], want, (driver, host))
+                                       **({"host": host} if host else {}), **({"back": back} if back else {})}) + "\n")
+            got = chat.driver_view({"thread": hl})
+            self.assertEqual((got["model"], got["effort"]) if want else got["model"], want, (driver, host, back))
+            if back:  # an effort set after the clear goes on back's model, as the next service turn puts it
+                now = store.now()
+                store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {hl: {
+                    "model": None, "effort": "max", "ts": now, "cleared": now, "by": "user"}}, "sessions": {}})
+                self.assertEqual(chat.driver_view({"thread": hl})["model"], "prov/back")
+                self.assertEqual(chat.driver_view({"thread": hl})["effort"], "max")
 
     def test_an_effort_set_after_a_model_clear_reads_the_sessions_own_model_not_the_cleared_one(self):
         # the driver's fourth review, 2026-12-05: the clear popped the row with its `was`, and an
@@ -478,13 +502,22 @@ class DriverApi(Served):
 
     @unittest.skipUnless(shutil.which("curl"), "no curl here")
     def test_the_connect_pages_three_requests_run_from_the_project_against_this_server(self):
+        # the driver's ninth review, 2026-12-05: pasted as the page hands it out, the block set a Claude
+        # Code conversation's model to the literal MODEL, said it there and kept it in the history
         tid = self.listening(model="fixture-a")
         tf = Path(self.tmp.name) / "hermes.token"
         tf.write_text(chat.agent_add("hermes", as_user=True) + "\n")
-        block = chat.connect_blocks(f"http://localhost:{self.port}", "m", "s")["driver_curl"].replace("MODEL", "fixture-b")
+        served = chat.connect_blocks(f"http://localhost:{self.port}", "m", "s")["driver_curl"]
         env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp.name, "WORKBENCH_TOKEN_FILE": str(tf), "PWD": self.app}
-        got = [json.loads(subprocess.run(["sh", "-c", line], env=env, cwd=self.app, capture_output=True, text=True,
-                                         timeout=60, check=True).stdout) for line in block.splitlines()]
+        run = lambda block: [json.loads(subprocess.run(["sh", "-c", line], env=env, cwd=self.app, capture_output=True,  # noqa: E731
+                                                       text=True, timeout=60, check=True).stdout) for line in block.splitlines()]
+        said = self.said(tid)
+        got = run(served)                                                      # as pasted: read, and both refused
+        self.assertEqual((got[0]["thread"], got[1]["code"], got[2]["code"]), (tid, "bad_model", "bad_effort"))
+        self.assertIn("placeholder", got[1]["error"])
+        self.assertEqual((chat.driver_doc()["threads"], self.said(tid)), ({}, said))
+        self.assertFalse((chat.chat_dir() / chat.DRIVER_HISTORY).exists())
+        got = run(served.replace("<model>", "fixture-b").replace("<effort>", "high"))
         self.assertEqual([g["thread"] for g in got], [tid] * 3)
         self.assertEqual(got[2]["driver"], {"tool": "claude", "model": "fixture-b", "effort": "high"})
         self.assertEqual(self.said(tid)[-1], "Model: fixture-b · effort: high, from the next turn (by hermes)")

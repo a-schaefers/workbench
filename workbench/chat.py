@@ -4655,21 +4655,7 @@ def driver_setting(target: dict, doc: dict | None = None) -> dict:
     return {"model": _text(row.get("model")), "effort": _text(row.get("effort")),
             "ts": row.get("ts") if isinstance(row.get("ts"), (int, float)) else 0, "by": str(row.get("by") or ""),
             **({"was": _ran(was)} if isinstance(was, dict) else {}),
-            **({"cleared": row["cleared"]} if isinstance(row.get("cleared"), (int, float)) else {}),
-            **({"model_ts": row["model_ts"]} if isinstance(row.get("model_ts"), (int, float)) else {})}
-
-
-def refusal_stands(s: dict, refused, st) -> bool:
-    """Whether a host's refusal (``refused``, the model it reported refused on the setting of time
-    ``st``) is of setting ``s`` still: of its set model, on a setting made since that model was set
-    (`model_ts`: an effort changed after keeps the model's time, so the refusal stands, where the
-    refused model came back into GET, health and the header after any effort change: the driver's
-    eighth review, 2026-12-05), or for an effort set alone (any refusal) on this setting's `ts`."""
-    if not (s and _text(refused) and isinstance(st, (int, float)) and not isinstance(st, bool)):
-        return False
-    if s.get("model"):
-        return refused == s["model"] and st >= s.get("model_ts", s.get("ts", 0))
-    return st == s.get("ts")
+            **({"cleared": row["cleared"]} if isinstance(row.get("cleared"), (int, float)) else {})}
 
 
 def _ran(d: dict, set_ts=None, refused=None) -> dict:
@@ -4738,9 +4724,13 @@ def driver_ran(target: dict, lst: dict | None = None) -> dict:
     if last:
         model, _, variant = (last.get("model") or "").partition("#")
         # `reverts`: a turn off the service runs `-m opencode_model()` again once the setting is cleared
-        # (driver_view), as a Claude turn runs the session's own; a service session keeps its model
+        # (driver_view), as a Claude turn runs the session's own; a service session goes back to `back`,
+        # the model it ran before wb switched it (headless._service_turn): read as keeping the set model
+        # while the next turn switched back (the driver's ninth review, 2026-12-05); one never switched keeps its own
+        service = last.get("host") == "service"
         return {**_ran({"model": model, "effort": last.get("effort") or variant}, last.get("set_ts"), last.get("refused")),
-                **({"reverts": True} if t["driver"] == "opencode" and last.get("host") != "service" else {})}
+                **({"reverts": True} if t["driver"] == "opencode" and not service else {}),
+                **({"back": last["back"]} if service and _text(last.get("back")) else {})}
     return {}
 
 
@@ -4781,24 +4771,35 @@ def driver_view(target: dict, lst: dict | None = None, doc: dict | None = None) 
 
 def _driver_next(s: dict, ran: dict, reverts: bool) -> tuple[str | None, str | None]:
     """The (model, effort) the next turn runs on, from setting ``s`` and the host's report ``ran``.
-    - The host refused the setting (refusal_stands: its report's `refused` is the set model, since that
-      model was set, or any for a setting of an effort alone, on this setting's `ts`): what it runs
-      instead, its effort too (an effort set since the refusal: that one). The effort stayed the
-      setting's after OpenCode had reverted the session to its previous model and variant (the driver's
-      third review, 2026-12-05).
+    - The host refused the setting (its report's `refused`, on this setting's `ts`): what it runs
+      instead, its effort too. The effort stayed the setting's after OpenCode had reverted the session
+      to its previous model and variant (the driver's third review, 2026-12-05). A refusal stands only
+      until the next change (model, effort or a clear): that setting tries the set model again, as the
+      mod and the plugin do; an effort set after one read as applied while no host ran it, and one
+      cleared after it read as the old effort (the driver's ninth review, 2026-12-05).
     - ``reverts`` (Claude's turns, OpenCode's off the service: a cleared setting runs the session's
       own again) and the report is of a setting no longer in force (its `set_ts`, and no setting, or
       one with no model and a model cleared after it, `cleared`): its own default (None; a refusal's
       report names the session's own), the effort only a setting's. A clear reported the cleared model
       as what the next turn runs (the driver's third review, 2026-12-05); so did an effort set after a
-      clear, the row gone (its fourth, 2026-12-05). A live OpenCode session keeps
-      a model switched on it, so its report stands.
+      clear, the row gone (its fourth, 2026-12-05). A service session wb switched goes back to its
+      report's `back`, at the setting's effort or else back's variant (the driver's ninth review); one
+      never switched keeps its model, so its report stands.
     - Else the setting over the report; a model set but not yet run keeps no effort of the one before."""
     st = ran.get("set_ts")
-    if refusal_stands(s, ran.get("refused"), st):
-        return ran.get("model"), ran.get("effort") if st == s.get("ts") else s.get("effort") or ran.get("effort")
-    if reverts and isinstance(st, (int, float)) and not s.get("model") and (not s or st < s.get("cleared", float("-inf"))):
+    if s and _text(ran.get("refused")) and st == s.get("ts"):
+        return ran.get("model"), ran.get("effort")
+    if (reverts or ran.get("back")) and isinstance(st, (int, float)) and not s.get("model") \
+            and (not s or st < s.get("cleared", float("-inf"))):
+        if ran.get("back"):  # a service session switched back to the model it ran before wb's switch
+            back, _, variant = ran["back"].partition("#")
+            return back, s.get("effort") or variant or None
         return ran.get("model") if ran.get("refused") else None, s.get("effort")
+    if s.get("model") and st == s.get("ts"):
+        # the host ran this very setting: the effort it says it ran, none included (the mod claims null
+        # for an effort equal to its step's own, which it can't tell applied): read as the setting's
+        # while the host ran the model's own default (the driver's ninth review, 2026-12-05)
+        return s["model"], ran.get("effort")
     moved = bool(s.get("model")) and not _ran_since(s, ran)
     return s.get("model") or ran.get("model"), s.get("effort") or (None if moved else ran.get("effort"))
 
@@ -4903,6 +4904,11 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
                 or model != model.strip():
             raise RouteRefused(400, f"a model is a name of up to {DRIVER_MODEL_MAX} characters, no spaces "
                                     "around it and no control characters", "bad_model")
+        if "<" in model or ">" in model:
+            # a placeholder left in (the Connect page's `<model>`): no model's name has either. Claude
+            # Code's free text took the card's literal MODEL, set it, said it and kept it in the
+            # project's history (the driver's ninth review, 2026-12-05)
+            raise RouteRefused(400, f"{model[:80]} is a placeholder: name a model in its place", "bad_model")
         if model and tool == "opencode":
             from . import routes
             parsed = routes.driver_ref(model)
@@ -4936,15 +4942,13 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
         cur = {**{f: _text(had.get(f)) for f in ("model", "effort")},
                **({"was": had["was"]} if isinstance(had.get("was"), dict) else {}),
                **({"cleared": had["cleared"]} if isinstance(had.get("cleared"), (int, float)) else {})}
-        if cur["model"] and isinstance(mt := had.get("model_ts", had.get("ts")), (int, float)):
-            cur["model_ts"] = mt  # when the model was set: an effort changed after keeps it (refusal_stands)
         if model is not None:
             # what the host reported as the model changed (`was`): a report that differs is of a turn
             # run on this setting, whatever name the host gives the model (_ran_since); a clear's time
             # (`cleared`): a report of a step before it is of a model no longer set (_driver_next)
             cur = {"model": model or None, "effort": None,
                    "was": {f: v for f, v in driver_ran(target, lst).items() if f in ("model", "effort")},
-                   **({"model_ts": now} if model else {"cleared": now})}
+                   **({} if model else {"cleared": now})}
         elif not had:
             # an effort alone on no row: a model cleared before it had popped the row (both null), and
             # the report of a step on the cleared model read again as what runs next (the driver's
@@ -6115,14 +6119,17 @@ def connect_blocks(url: str, mcp: str, skill: str) -> dict:
         "mod": "claude plugin marketplace add a-schaefers/workbench\nclaude plugin install workbench@workbench",
         "opencode_plugin": "wb setup --opencode",
         # the model and effort a conversation in this directory's project runs on (2026-12-05): the
-        # choices, then a model, then an effort, each from the next turn; MODEL is the user's to fill
+        # choices, then a model, then an effort, each from the next turn. `<model>` and `<effort>` are the
+        # user's to fill, and pasted as they are both are refused (400, nothing set): the literal MODEL
+        # set a Claude Code conversation's model and went into its project's history (the driver's
+        # ninth review, 2026-12-05)
         "driver_curl": (f'curl -sS -G -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
                         f'--data-urlencode "repo=$PWD" {url}/api/v1/driver\n'
                         f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
-                        f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\", \\"model\\": \\"MODEL\\"}}" '
+                        f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\", \\"model\\": \\"<model>\\"}}" '
                         f'{url}/api/v1/driver\n'
                         f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
-                        f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\", \\"effort\\": \\"high\\"}}" '
+                        f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\", \\"effort\\": \\"<effort>\\"}}" '
                         f'{url}/api/v1/driver'),
         # A2A (#1724): the card needs no token; a call is JSON-RPC with the bearer, as the API's
         "a2a_card": f"curl -sS {url}{A2A_CARD}",

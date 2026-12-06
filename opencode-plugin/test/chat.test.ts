@@ -1873,6 +1873,26 @@ test('a setting refused or picked over is kept by wb, and after a restart it is 
   expect(w.said().at(-1)).toBe('chat thread --model p/big --effort  --set-ts 1800000003 --refused nonsense --thread opencode:ses_root --pid 4242')
 })
 
+test('a /models pick stands until the next setting, an effort set alone too, which tries the set model again (the driver\'s ninth review, 2026-12-05)', async () => {
+  // one rule on every host: wb alone kept a refusal past an effort change (driver.json's
+  // `model_ts`) while the hosts tried the model again; the next POST tries it again, everywhere
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  w.tick(5_000)
+  await w.lane.event({ id: 'm1', type: 'session.model.selected', created: w.now(), data: { sessionID: 'ses_root', model: { providerID: 'p', id: 'other' } } })
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'other' })
+  await w.lane.driver()
+  expect(switched.length).toBe(1)                                        // the same setting: the pick stands
+  set('threads', 'opencode:ses_root', { model: 'p/big', effort: 'high', ts: 1_800_000_002 }) // an effort set alone
+  await w.lane.driver()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big', variant: 'high' } })
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_002, model: 'p/big', variant: 'high' })
+})
+
 test('a delivery\'s prompt marks its session in an execution, and a turn begun while a setting is looked up keeps its model (the driver\'s fifth review, 2026-12-05)', async () => {
   // a web or agent message's started event waited in the feed behind a slow turn end, and a setting
   // made meanwhile switched that turn halfway through; so did one begun during driverApply's awaits

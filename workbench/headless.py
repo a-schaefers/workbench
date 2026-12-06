@@ -522,9 +522,12 @@ def _opencode_no_model(row: dict) -> bool:
 
 def _refused_before(tid: str, s: dict) -> str:
     """The set model of setting ``s`` an earlier turn of thread ``tid`` found refused (its row's
-    `refused`, still standing: chat.refusal_stands), "" for none: never tried again until it is set again."""
+    `refused`, on this setting's `ts`), "" for none: not tried again until the next change of the
+    setting (a model, an effort or a clear), which tries it again, as the mod and the plugin do (the
+    driver's ninth review, 2026-12-05: one refusal rule for every host)."""
     r = next((r for r in reversed(turns(tid)) if r.get("set_ts") is not None), None)
-    return r["refused"] if r and chat.refusal_stands(s, r.get("refused"), r.get("set_ts")) else ""
+    return r["refused"] if s and r and isinstance(r.get("refused"), str) and r["refused"] \
+        and r.get("set_ts") == s.get("ts") else ""
 
 
 def _without_model(driver: str, flags: list[str], model: str, own: str) -> tuple[list[str], str]:
@@ -936,6 +939,14 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
         # `refused` (chat.driver_ran), as the plugin's beat does (the driver's eighth review, 2026-12-05)
         refused = setting.get("model") or model
         model = "" if exists else opencode_model()
+        if not exists and (why := unavailable("opencode", model)):
+            # a local own: never a second orchestrator on the GPU behind a typo (the driver's ninth review)
+            return {"why": why, "refused": refused, **({"set_ts": setting["ts"]} if setting else {})}
+        if exists and not ran:
+            # a session wb ran no model on (its turns before ran standalone): its own, so the row keeps
+            # the refusal, dropped there while every read said the refused model ran next (the
+            # driver's ninth review, 2026-12-05)
+            ran = _session_model(sid, variant=True)
     applied: dict = {}
     if exists:
         _svc("session.update", {"permissions": rules}, sessionID=sid)
@@ -1419,24 +1430,32 @@ def turn(t: dict, msgs: list[dict]) -> dict:
                     # /clear id): resumed instead, once (E15: a reused --session-id always fails so)
                     p = run([*a[:(i := a.index("--session-id"))], "--resume", *a[i + 1:]])
                 return p
-            p = attempt(argv)
+            p, blocked = attempt(argv), ""
             if p.returncode and "refused" not in row and (setting.get("model") or setting.get("effort")) and (
                     "--model" in argv and _claude_no_model(p.stdout or "") if driver == "claude"
                     else model != own and _opencode_no_model(_opencode_outcome(p.returncode, p.stdout or "", ""))):
                 # the set model is none the engine has: once more on the session's own (OPENCODE_NO_MODEL)
                 row["refused"] = setting.get("model") or model
                 flags, retry = _without_model(driver, flags, model, own)
-                argv = ([*argv[:(i := argv.index("--model"))], *argv[i + 2:]] if driver == "claude"
-                        else [*argv[:(i := argv.index("-m") + 1)], retry, *argv[i + 1:]])
-                model = retry
-                if model:
-                    row["model"] = model
-                else:
+                # OpenCode's own may be local: judged as any turn's model, never a second orchestrator on
+                # the GPU behind a typo (the driver's ninth review, 2026-12-05)
+                blocked = unavailable(driver, retry) if driver == "opencode" else ""
+                if blocked:
                     row.pop("model", None)
-                p = attempt(argv)
+                else:
+                    argv = ([*argv[:(i := argv.index("--model"))], *argv[i + 2:]] if driver == "claude"
+                            else [*argv[:(i := argv.index("-m") + 1)], retry, *argv[i + 1:]])
+                    model = retry
+                    if model:
+                        row["model"] = model
+                    else:
+                        row.pop("model", None)
+                    p = attempt(argv)
             row["exit"] = p.returncode
             row.update((_opencode_outcome if driver == "opencode" else _claude_outcome)(
                 p.returncode, p.stdout or "", p.stderr or ""))
+            if blocked:
+                row["why"] = blocked
             if driver == "claude" and row.get("refused") and (on := _claude_ran_on(p.stdout or "")):
                 row["model"] = on  # what ran in its place: GET /api/driver's report (chat.driver_ran)
         except subprocess.TimeoutExpired:

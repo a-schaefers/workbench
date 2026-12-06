@@ -348,10 +348,13 @@ class Headless(FakeDrivers):
         answers = [r["text"] for r in chat.thread_rows(tid) if r["from"] == "claude" and not r.get("note")]
         self.assertEqual(answers[-1], "Done: added --json.")
         self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-own", "effort": None})
-        chat.driver_set({"thread": tid}, effort="high")                       # an effort since: still not tried
+        # an effort since: the set model tried again, as the hosts do (one refusal rule: the driver's
+        # ninth review, 2026-12-05), and refused again
+        chat.driver_set({"thread": tid}, effort="high")
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "opsu", "effort": "high"})
         self.send({"text": "three", "thread": tid}, tok)
         third = self.settled(tid, 3)[2]
-        self.assertEqual([model(c["argv"]) for c in self.calls()][3:], [None])
+        self.assertEqual([model(c["argv"]) for c in self.calls()][3:], ["opsu", None])
         self.assertEqual((third["outcome"], third["refused"], third["effort"]), ("ran", "opsu", "high"))
         self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "claude", "model": "fixture-own", "effort": "high"})
 
@@ -374,6 +377,26 @@ class Headless(FakeDrivers):
         self.settled(tid, 3)
         ran = [json.loads(x)["model"] for x in runs.read_text().splitlines()]
         self.assertEqual(ran[1:], ["deepx/typo", "deepx/coder", "deepx/coder"])
+
+    def test_a_set_opencode_model_it_cant_find_never_falls_back_on_a_local_pin(self):
+        # the driver's ninth review, 2026-12-05: the run again on the session's own took a local pin
+        # unchecked, a second orchestrator on the GPU behind a typo'd model
+        cfg = Path(os.environ["WB_OPENCODE_CONFIG"])
+        cfg.write_text(json.dumps({**OPENCODE_CONFIG, "model": "deepx/coder"}))
+        runs = Path(self.tmp.name) / "oc-runs.jsonl"
+        os.environ.update(FAKE_SCENARIO="say", FAKE_RUNS=str(runs), WB_FAKE_API="deepx/typo=nokey")
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid = self.send({"text": "status?", "repo": self.app}, tok)[1]["thread"]
+        self.settled(tid)
+        cfg.write_text(json.dumps({**OPENCODE_CONFIG, "model": "ollama/qwen3.8-27b"}))   # pinned local since
+        chat.driver_set({"thread": tid}, model="deepx/typo")
+        ts = chat.driver_setting({"thread": tid})["ts"]
+        self.send({"text": "more", "thread": tid}, tok)
+        second = self.settled(tid, 2)[1]
+        self.assertEqual((second["outcome"], second["refused"], second["set_ts"], second.get("model")),
+                         ("error", "deepx/typo", ts, None))
+        self.assertIn("is local", second["why"])
+        self.assertEqual([json.loads(x)["model"] for x in runs.read_text().splitlines()][1:], ["deepx/typo"])
 
     def test_a_local_orchestrator_model_never_starts_one(self):
         Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps({**OPENCODE_CONFIG, "model": "ollama/qwen3.8-27b"}))
@@ -1406,6 +1429,41 @@ class OpenCodeService(FakeDrivers):
         self.assertEqual(switches(), ["other", "coder"])
         self.assertEqual((self.session(sid)["model"], fourth["model"], "back" in fourth),
                          ({"providerID": "deepx", "id": "coder"}, "deepx/coder", False))
+
+    def test_a_model_opencode_doesnt_offer_is_kept_refused_on_a_session_wb_ran_no_model_on(self):
+        # the driver's ninth review, 2026-12-05: a session wb had run no model on (its turns before ran
+        # standalone) dropped the refusal, and every read said the refused model ran next; a session
+        # not made yet fell back on a local pin unchecked
+        catalog = Path(self.tmp.name) / "catalog.json"
+        catalog.write_text(json.dumps([{"providerID": "deepx", "id": "coder", "variants": []}]))
+        os.environ["WB_FAKE_CATALOG"] = str(catalog)
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid, _ = self.opened(tok)
+        sid = tid.partition(":")[2]
+        self.settled(tid)
+        log = headless.thread_dir(tid) / "turns.jsonl"
+        rows = [json.loads(x) for x in log.read_text().splitlines()]
+        log.write_text("".join(json.dumps({k: v for k, v in r.items() if k not in ("host", "model")}) + "\n" for r in rows))
+        chat.driver_set({"thread": tid}, model="deepx/typo")
+        ts = chat.driver_setting({"thread": tid})["ts"]
+        self.send({"text": "two", "thread": tid}, tok)
+        second = self.settled(tid, 2)[1]
+        self.assertEqual((second.get("model"), second.get("refused"), second.get("set_ts")), ("deepx/coder", "deepx/typo", ts))
+        self.assertEqual(chat.driver_view({"thread": tid}), {"tool": "opencode", "model": "deepx/coder", "effort": None})
+        # a session not made yet (none on the service, no turn of it run) and the pin local since
+        log.write_text("".join(json.dumps({k: v for k, v in json.loads(x).items() if k not in ("host", "model", "session")})
+                               + "\n" for x in log.read_text().splitlines()))
+        sessions = json.loads((self.svc / "sessions.json").read_text())
+        sessions.pop(sid)
+        (self.svc / "sessions.json").write_text(json.dumps(sessions))
+        Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps(
+            {**OPENCODE_CONFIG, "model": "ollama/qwen3.8-27b", "plugins": [ocplugin.GIT_SPEC]}))
+        chat.driver_set({"thread": tid}, model="deepx/typo2")
+        self.send({"text": "three", "thread": tid}, tok)
+        third = self.settled(tid, 3)[2]
+        self.assertEqual((third.get("refused"), third.get("model")), ("deepx/typo2", None))
+        self.assertIn("is local", third["why"])
+        self.assertNotIn(sid, json.loads((self.svc / "sessions.json").read_text()))
 
     def test_an_ask_reads_waiting_and_an_aborted_turn_reads_interrupted(self):
         tok = chat.agent_add("hermes", dispatch="opencode")

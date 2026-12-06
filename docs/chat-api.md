@@ -794,14 +794,15 @@ no_thread`. The answer is `200`:
   a turn run on the setting, whatever it calls the model, its effort is reported). A setting its
   host refused reads as the model and effort the host runs instead, once the host says so (on
   OpenCode, within about a second, and a model picked in its `/models` since the setting too: the
-  pick stands, after OpenCode restarts as well for a conversation on the roster (a setting kept for a
+  pick stands until the next `POST`, after OpenCode restarts as well for a conversation on the roster (a setting kept for a
   listening session with no thread may be applied again after a restart); on Claude Code, a model the engine refuses or
   says is not found (a typo'd one: its turn runs on the session's own); a model its policy keeps
   off goes on the session's own with no error and reads as the setting all the same, as does any
   other failure, a rate limit or an overload, which goes up as the engine gave it). Once
   a setting is cleared, a Claude Code conversation (or a headless OpenCode one off its service)
   reads as its own default, `null`, until its host reports a turn (an effort set meanwhile too); a live OpenCode session keeps
-  the model it was switched to, so it reads as that.
+  the model it was switched to, so it reads as that, but a session Workbench switched on OpenCode's
+  background service reads as the model it ran on before, which its next turn switches back to.
 - `models`: each once, in this order: the current one (`source: "current"`), those set before in
   this project, newest first, at most 20 (`history`), the user's own list
   (`driver-models.json` beside the chat config: `$WB_CHAT_CONFIG`'s directory, else
@@ -827,14 +828,15 @@ anyone's message, never a reply a wait gets, pushed to no phone).
   tell (`CLAUDE_CODE_EFFORT_LEVEL` names one), else stays `null`, its own. An effort equal to the
   session's own can't be forced onto another model set with it (the engine takes a hook's effort
   only when it names another level): with no level of the session's the new model runs at its own
-  default, and `effort` reads `null` likewise. On OpenCode a model is `provider/id`; `provider/id#variant` sets the variant as the effort.
-- An effort set after the host refused the set model keeps that refusal: `driver` reads the model
-  the host runs instead, at the new effort, until the model is set again.
+  default, and once a turn ran on it `effort` reads `null` likewise. On OpenCode a model is `provider/id`; `provider/id#variant` sets the variant as the effort.
+- A refusal lasts until the next `POST` that changes the setting (a model, an effort or a clear):
+  that one tries the set model again, and reads as refused again only if the host refuses it again.
 - `400 bad_effort`: `<level> is no effort level here: low, medium, high, xhigh or max` (on OpenCode,
   the model's variants). `400 no_effort`: `<model> has no effort levels`. Each `error` reads well
   alone.
 - `400 bad_model` for an empty model, one that isn't a string, one over 200 characters, or one with
-  control characters or spaces around it (on OpenCode, one that isn't `provider/id`); `400` for a
+  control characters or spaces around it, or `<` or `>` (a placeholder left in, as the Connect page's
+  `<model>`: nothing is set) (on OpenCode, one that isn't `provider/id`); `400` for a
   body with neither field or another key, and `400` "name the conversation by repo or by thread, not
   both" for both (on `GET` too).
 - The conversation's host applies it natively: the Claude Code mod on its main loop's steps, the
@@ -843,8 +845,8 @@ anyone's message, never a reply a wait gets, pushed to no phone).
   Workbench runs headless takes it in its next turn: `claude --model`, `--effort`; `opencode run -m
   provider/id#variant`, or on OpenCode's background service the session's model switched before
   the prompt. A set model the engine can't find (a typo'd one) runs that turn once more on the
-  session's own and reads as refused, as a host's refusal does, not tried again until the model is
-  set again; on the service a model or variant OpenCode doesn't offer is never switched to, and a
+  session's own (on OpenCode never a local one: the turn ends saying why) and reads as refused, as a host's refusal does, not tried again until the setting
+  changes; on the service a model or variant OpenCode doesn't offer is never switched to, and a
   clear switches the session back to the model it ran on before.
 - `wb driver --thread T --model M --effort E` sets the same from a terminal (`""` clears one;
   `wb chat thread list` names the ids). Inside an orchestrator's own shell `--thread` defaults to

@@ -9203,6 +9203,38 @@ test('driver: a set model the engine says is not found runs the step again on th
   await clock.advance(3000)
 })
 
+test('driver: a refusal stands until the next setting, an effort set alone too, which tries the set model again (the driver\'s ninth review, 2026-12-05)', async ($, on) => {
+  // one rule on every host: wb alone kept a refusal past an effort change (driver.json's
+  // `model_ts`) while the hosts tried the model again; the next POST tries it again, everywhere
+  const { clock, files, steps, toasts, probes, line } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'gone-model', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  await $.turn.start({ text: '', turnId: 't2' })                      // the same setting: not tried again
+  await driverStep($, 't2', 0)
+  expect(steps.at(-1)).toEqual({ model: 'default-model', effort: 'high' })
+  expect(probes).toEqual(['gone-model'])
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(3000)
+  const ts2 = clock.now() / 1000
+  driverSet(files, 'threads', T1, { model: 'gone-model', effort: 'low', ts: ts2 }) // an effort set alone
+  await line()
+  await clock.advance(31_000)
+  await $.turn.start({ text: '', turnId: 't3' })
+  await driverStep($, 't3', 0)
+  expect(steps.slice(-2)).toEqual([{ model: 'gone-model', effort: 'low' }, { model: 'default-model', effort: 'low' }])
+  expect(probes).toEqual(['gone-model', 'gone-model'])
+  expect(toasts.filter(t => t.includes('refused the model gone-model'))).toHaveLength(2)
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'low', set_ts: ts2, refused: 'gone-model' })
+  await $.turn.complete(endTurn('t3'))
+  await clock.advance(3000)
+})
+
 test('driver: a setting changed or cleared while a turn runs leaves that turn on the setting it began with', async ($, on) => {
   // the driver's second review, 2026-12-05: each poll's read replaced the setting, and the rest of
   // the running turn went to the session's own model and effort, neither the old setting nor the new

@@ -296,7 +296,7 @@
         para('', t('A Workbench older than this answers `{nf}` to your own key or a token that speaks as you, and `{af}` to a program token. Read either as "this Workbench can\'t do that yet": the user updates it with `{wb}`.',
           { nf: '404 not_found', af: '403 agent_forbidden', wb: 'wb update' })),
       ],
-      setup: d => [block(t('Show the choices, set a model, set an effort'), fill(d.blocks.driver_curl || ''), t('the requests'))],
+      setup: d => [block(t('Show the choices, then set a model or an effort: yours in place of {m} and {e}', { m: '<model>', e: '<effort>' }), fill(d.blocks.driver_curl || ''), t('the requests'))],
       live: (d, out) => {
         const l = d.found.listening
         out.className = `cn-check ${l ? 'cn-ok' : 'cn-none'}`
