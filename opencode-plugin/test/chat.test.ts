@@ -1973,7 +1973,7 @@ test('a model then an effort set between two turns goes back to the model before
   expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_003, model: 'p/m', refused: 'p/new#high' })
 })
 
-for (const end of ['interrupted', 'failed'] as const) {
+for (const end of ['execution.interrupted', 'execution.failed'] as const) {
   test(`after a setting ran on a turn that ended ${end}, a next setting OpenCode can't run goes back to the setting that ran, never the model before it (the driver's tenth review, 2026-12-05)`, async () => {
     // only a succeeded turn cleared the way back: the session reverted to p/m, a model the user
     // had already moved away from, and wb reported it as what runs next (2026-12-05)
@@ -1985,7 +1985,7 @@ for (const end of ['interrupted', 'failed'] as const) {
     await w.lane.driver()
     expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } })
     await ev(w, 's1', 'execution.started')
-    if (end === 'interrupted') await ev(w, 'i1', 'execution.interrupted')
+    if (end === 'execution.interrupted') await ev(w, 'i1', 'execution.interrupted')
     else await w.lane.event({ id: 'f1', type: 'session.execution.failed', data: { sessionID: 'ses_root', error: { type: 'unknown', message: 'rate limited' } } })
     await flush()
     set('threads', 'opencode:ses_root', { model: 'p/gone', effort: null, ts: 1_800_000_002 })
@@ -2385,7 +2385,7 @@ test('a setting waits while OpenCode\'s record has the session started in the mi
 })
 
 test('a successor started in the millisecond its predecessor ended keeps its model when its started event arrives during the last read before the switch (the driver\'s eighth review, 2026-12-05)', async () => {
-  // its start and the end before it share a millisecond, so busy === idle, and `running` took the
+  // its start and the end before it share a millisecond, so busy === idle, and the running check took the
   // predecessor's end for its own: an empty wake, switched while it ran
   const { w, switched, set, typedOver } = driverWorld()
   await typedOver('go')
