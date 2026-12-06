@@ -2067,7 +2067,7 @@ const mem = {
   turnId: '', // that turn's id (turn.start, or turn.step for a module reloaded mid-turn): `wb chat interrupt` stops it
   turnStartedAt: 0, // and when it started (ms; 0 unknown, after a reload): an older Stop never stops it (stopForInterrupt)
   driverSet: null as DriverSetting | null, // chat/driver.json's model and effort for this conversation, as last read (readDriver)
-  driverConv: '', // the conversation that read was for (its thread, `key:<listener key>`, `?<session id>` unregistered)
+  driverConv: '', // the conversation that read was for (its thread, `?<session id>` unregistered, '' none)
   driverRan: null as DriverRan | null, // what the main loop's last step ran on: the listener claim's `driver` (driverStep)
   driverRefused: new Set<string>(), // set models the engine refused (`ts:model`): not tried again, said once
   // the setting the running turn started under, pinned at its first step (driverStep): a newer row
@@ -3855,9 +3855,8 @@ async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string
 }
 
 // The driver's model and effort (2026-12-05): set from any client through wb (`wb driver`, POST
-// /api/driver), kept per conversation in chat/driver.json (`{threads: {<tid>: {model, effort, ts,
-// by}}, sessions: {<listener key>: …}}`, the key's where wb found no live thread), the newer of
-// this conversation's two rows read (a clear's, both null, hides the older), and applied here,
+// /api/driver), kept per registered conversation in chat/driver.json (`{threads: {<tid>: {model,
+// effort, ts, by}}}`; a clear drops the row), this conversation's row read, and applied here,
 // natively, by rewriting the main loop's steps (`turn.step`'s model and effort; a rewrite lasts one
 // step, so every step). From the turn after it was set: one set while a turn runs waits for the
 // next turn.start, as the page says ("from the next turn"), never switching a turn halfway. A null
@@ -3875,21 +3874,19 @@ const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']) // the engine
 // registered (keepThread), mem.thread still named the last one, and its row was read for the new
 // one: a thread registered for another session id is no thread of this one's, its rows none.
 // `conv`: the conversation the read was for (pinDriver never pins a row read for another).
-// The driver's thirteenth review, 2026-12-05: wb writes a setting where it resolves the target (the
-// thread, or the listener key while no thread of it is live) and never moves it, so this reads the
-// newer (by `ts`) of the thread's row and the key's, the thread's on a tie: a reloaded mod not yet
-// registered, one whose `wb events` restarted, and another machine's all ran on a row wb no longer wrote.
+// The driver's fourteenth review, 2026-12-05: a setting lives only on a registered conversation's
+// row (`threads[mem.thread]`); no thread, no setting. The listener key's bucket (`sessions`) is gone:
+// read beside the thread's, its row reached the next conversation of this process, came back from
+// under a clear's tombstone a day later, and ran in a mod no longer listening, which wb didn't read.
+// An older file's `sessions` is never read.
 async function readDriver($: any) {
-  const got = await readJson<{ threads: Record<string, Row>; sessions: Record<string, Row> }>($, `${mem.root}/chat/driver.json`)
-  const of = (rows: unknown, id: string) => rows && typeof rows === 'object' && id ? (rows as Record<string, Row>)[id] : undefined
+  const got = await readJson<{ threads: Record<string, Row> }>($, `${mem.root}/chat/driver.json`)
   const sid = mem.thread ? await $.session.id().catch(() => '') : ''
   const other = !!sid && !mem.threadKey.startsWith(`${sid}|`)
-  const key = String((await read($, chat)).key ?? '')
-  const conv = other ? `?${sid}` : mem.thread || `key:${key}`
+  const conv = other ? `?${sid}` : mem.thread
   mem.driverConv = conv
-  const ts = (r: unknown) => r && typeof r === 'object' ? Number((r as Row).ts) || 0 : -1
-  const mine = mem.thread ? of(got.threads, mem.thread) : undefined, keyed = of(got.sessions, key)
-  const row = other ? undefined : ts(keyed) > ts(mine) ? keyed : mine
+  const rows = got?.threads && typeof got.threads === 'object' ? got.threads : {}
+  const row = other || !mem.thread ? undefined : rows[mem.thread]
   const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : null
   if (!row || typeof row !== 'object') { mem.driverSet = null; return }
   const effort = text(row.effort)
@@ -4032,8 +4029,7 @@ export async function modelGone($: any, model: string, began: number, signal?: A
 // the turn's, as the page says (a newer one waits for the next turn).
 // The driver's fourth review, 2026-12-05: that fallback brought back a row read for another
 // conversation (an in-process /resume, its first turn run on the last one's setting), and a clear
-// made just before the turn, not yet polled (wb dropped the row then: no time to compare; a clear's
-// tombstone has one now, the driver's thirteenth review). The row read
+// made just before the turn, not yet polled (wb drops the row: no time to compare). The row read
 // at the start is the turn's only when read for the same conversation and, with none read now,
 // when driver.json was written at or after the start (`writtenAt`, its mtime; 0 unknown: kept).
 function pinDriver(turn: string, writtenAt = 0) {

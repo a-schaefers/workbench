@@ -27,8 +27,8 @@ class Stub:
     Workbench without the route does, word for word: an agent's token (wba-) 403 agent_forbidden
     naming the path as /api/ (chat.Handler._versioned rewrites /api/v1/ first, then _gate refuses:
     a stub that named /api/v1/driver hid the MCP server saying "the token was refused", the review,
-    2026-12-05), any other token 404 not_found; the thread "gone" is 404 no_thread, an effort not
-    in EFFORTS 400 bad_effort. ``seen``: each request as (method, path, query, body)."""
+    2026-12-05), any other token 404 not_found; the thread "gone" is 404 no_thread, "fresh" 409
+    not_registered (listening, not on the roster yet), an effort not in EFFORTS 400 bad_effort. ``seen``: each request as (method, path, query, body)."""
 
     def __init__(self, test: unittest.TestCase, mode: str = ""):
         self.mode, self.seen = mode, []
@@ -60,6 +60,10 @@ class Stub:
                 where = (body or query).get("thread")
                 if where == "gone":
                     return self._answer(404, {"error": "no conversation gone of this token's", "code": "no_thread"})
+                if where == "fresh":
+                    return self._answer(409, {"error": "that conversation isn't on the roster yet (it registers "
+                                                       "at its first prompt or a few seconds after it starts): set "
+                                                       "it again once it has", "code": "not_registered"})
                 if method == "GET":
                     return self._answer(200, {"thread": "t1", "driver": stub.driver,
                                               "models": [{"id": "MODEL-A", "source": "current"},
@@ -141,6 +145,11 @@ class AskDriver(Base):
         p = self.ask(stub, "--driver", "--thread", "gone")
         self.assertEqual(p.returncode, 2)
         self.assertIn("no conversation gone", p.stderr)
+        # one listening but not on the roster yet: said as no_thread is, to try again (the driver's
+        # fourteenth review, 2026-12-05)
+        p = self.ask(stub, "--model", "MODEL-B", "--thread", "fresh")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("isn't on the roster yet", p.stderr)
         for token in ("wba-x", "wbu-x"):  # an older allow-list's 403, or a 404: an update, never a refused token
             p = self.ask(Stub(self, "old"), "--model", "MODEL-B", token=token)
             self.assertEqual(p.returncode, 1, (token, p.stderr))
@@ -150,7 +159,7 @@ class AskDriver(Base):
                      ("--driver", "--repo", "/a", "--thread", "t1")):
             p = self.ask(stub, *argv)
             self.assertEqual(p.returncode, 2, argv)  # argparse's: nothing sent
-        self.assertEqual(len(stub.seen), 2)
+        self.assertEqual(len(stub.seen), 3)
 
 
 class McpSetDriver(Base):

@@ -170,7 +170,8 @@ the session's own level (`/effort`) where there is one, else at the model's defa
 its default variant. Over MCP, `set_driver`; over HTTP, `GET /api/v1/driver?repo=<path>` (`{thread, driver: {tool, model,
 effort}, models: [{id, source}], efforts, free_text}`) and `POST /api/v1/driver` with `{"repo":
 "<path>", "model": "<id>"}`, `{"effort": "<level>"}` or both (`400 bad_effort` or `no_effort` for
-a level it hasn't). A Workbench older than this answers your token `403 agent_forbidden` (`agent
+a level it hasn't; `409 not_registered`, the client's exit 2, for a conversation not on the roster
+yet: set it again in a few seconds). A Workbench older than this answers your token `403 agent_forbidden` (`agent
 tokens can't use /api/driver`), a user's token `404 not_found`: either means the user updates it
 (`wb update`), not that you may not.
 

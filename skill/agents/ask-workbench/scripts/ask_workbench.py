@@ -358,12 +358,13 @@ def driver_call(place: dict, model=None, effort=None, api: str = "/api") -> tupl
 
 def driver(place: dict, model=None, effort=None) -> int:
     """`--driver` (show) or `--model`/`--effort` (set from the next turn): the line on stdout,
-    the choices after it when shown. Exit 2 for no conversation there (404 `no_thread`), 1 for a
-    choice refused (400: `bad_effort`, `no_effort`, …) or an older Workbench."""
+    the choices after it when shown. Exit 2 for no conversation there (404 `no_thread`) or one not
+    on the roster yet (409 `not_registered`: set it again once it is), 1 for a choice refused (400:
+    `bad_effort`, `no_effort`, …) or an older Workbench."""
     code, got = driver_call(place, model, effort)
     if code == 404 and got.get("code") == "not_found":
         return _say(NO_DRIVER, 1)
-    if code == 404:
+    if code == 404 or got.get("code") == "not_registered":
         return _say(str(got.get("error") or "no conversation there"), 2)
     if code != 200:
         return _say(str(got.get("error") or f"HTTP {code}"), 1)

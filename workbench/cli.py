@@ -6051,6 +6051,10 @@ def driver_setting(a) -> None:
             die(f"wb driver: {e}")
     elif own := chat.writer_thread():
         target = {"thread": own, "session": None}
+    elif store.caller_kind() in ("claude", "opencode"):
+        # an orchestrator's own conversation not registered yet: POST /api/driver's 409
+        # `not_registered`, in its words (the driver's fourteenth review, 2026-12-05)
+        die(f"wb driver: {chat.DRIVER_NOT_REGISTERED}")
     else:
         die("wb driver: name the conversation with --thread <id> (wb chat thread list), or run it from "
             "a conversation Workbench has on its roster")

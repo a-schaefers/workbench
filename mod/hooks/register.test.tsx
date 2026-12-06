@@ -9068,7 +9068,7 @@ const claimed = (files: Record<string, string>) => JSON.parse(files['/wb/chat/li
 test('driver: a model and effort set before a turn ride its main-loop steps, never a subagent\'s, and the claim says what ran', async ($, on) => {
   const { clock, files, steps, key, calls } = await interruptSession($, on)
   expect(claimed(files)).toBeUndefined()                               // nothing ran yet: nothing said
-  // the thread's own: another conversation's never, nor the listener key's older one (the newer of the two)
+  // the thread's own: another conversation's never, nor an older file's listener key row
   const ts = clock.now() / 1000 - 5
   files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'opus', effort: 'high', ts, by: 'you' },
     'claude:sess-other': { model: 'haiku', effort: 'low', ts: 1, by: 'you' } }, sessions: { [key]: { model: 'sonnet', effort: 'low', ts: 1 } } })
@@ -9115,7 +9115,7 @@ test('driver: a null field is the engine\'s own, an effort that is no level is i
   expect(await turn('t1', { model: null, effort: 'low' })).toEqual({ model: 'default-model', effort: 'low' })
   // a model alone: the step's level (driverStep)
   expect(await turn('t2', { model: 'opus', effort: 'ludicrous' })).toEqual({ model: 'opus', effort: 'medium' })
-  expect(await turn('t3', { model: null, effort: null })).toEqual(MAIN)              // a clear's tombstone
+  expect(await turn('t3', { model: null, effort: null })).toEqual(MAIN)              // neither set: the engine's own
 })
 
 test('driver: a retried first step keeps the setting the turn pinned at its first attempt (the driver\'s thirteenth review, 2026-12-05)', async ($, on) => {
@@ -9135,9 +9135,10 @@ test('driver: a retried first step keeps the setting the turn pinned at its firs
   await clock.advance(3000)
 })
 
-test('driver: a mod that holds its thread reads the newer of its thread\'s row and its listener key\'s (the driver\'s thirteenth review, 2026-12-05)', async ($, on) => {
-  // wb writes the key's row while no thread of it is live (an events restart, a reload) and never
-  // moves it: a mod holding its thread ran on the thread's older row
+test('driver: a mod reads only its thread\'s row, never a listener key\'s, and after a clear claims the session\'s own with no set_ts (the driver\'s fourteenth review, 2026-12-05)', async ($, on) => {
+  // a row kept by listener key reached the next conversation of the process and ran in a mod no
+  // longer listening; a clear's tombstone was claimed as the setting run (set_ts), and wb read the
+  // session's own model as no longer in force: GET and health said null
   const { clock, files, steps, key } = await interruptSession($, on)
   const now = clock.now() / 1000
   files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'haiku', effort: 'low', ts: now - 50 } },
@@ -9145,21 +9146,26 @@ test('driver: a mod that holds its thread reads the newer of its thread\'s row a
   await clock.advance(1000)
   await $.turn.start({ text: '', turnId: 't1' })
   await driverStep($, 't1', 0)
-  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'xhigh' })
+  expect(steps.at(-1)).toEqual({ model: 'haiku', effort: 'low' })
   await $.turn.complete(endTurn('t1'))
-  await clock.advance(3000)
-  // a clear by key: its tombstone, the newer, hides the thread's row
-  files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'haiku', effort: 'low', ts: now - 50 } },
-    sessions: { [key]: { model: null, effort: null, cleared: now - 2, ts: now - 2 } } })
-  await clock.advance(3000)
-  await $.turn.start({ text: '', turnId: 't2' })
-  await driverStep($, 't2', 0)
-  expect(steps.at(-1)).toEqual(MAIN)
-  await $.turn.complete(endTurn('t2'))
-  await clock.advance(3000)
+  await clock.advance(31_000)
+  expect(claimed(files).set_ts).toBe(now - 50)
+  files['/wb/chat/driver.json'] = JSON.stringify({ threads: {} })     // cleared: wb drops the row
+  mtimes['/wb/chat/driver.json'] = clock.now()
+  try {
+    await clock.advance(3000)
+    await $.turn.start({ text: '', turnId: 't2' })
+    await driverStep($, 't2', 0)
+    expect(steps.at(-1)).toEqual(MAIN)
+    await $.turn.complete(endTurn('t2'))
+    await clock.advance(31_000)
+    expect(claimed(files)).toEqual({ tool: 'claude', ...MAIN })                     // no set_ts: wb reads the model it names
+  } finally {
+    delete mtimes['/wb/chat/driver.json']
+  }
 })
 
-test('driver: with no thread named, the setting is the listener key\'s', async ($, on) => {
+test('driver: with no thread registered, no setting applies, a listener key\'s row included (the driver\'s fourteenth review, 2026-12-05)', async ($, on) => {
   const { clock, files, steps, key } = await interruptSession($, on, 'ok', false)
   expect(key).toBeTruthy()
   files['/wb/chat/driver.json'] = JSON.stringify({ threads: { [T1]: { model: 'haiku', effort: 'low', ts: 1 } },
@@ -9167,7 +9173,7 @@ test('driver: with no thread named, the setting is the listener key\'s', async (
   await clock.advance(1000)
   await $.turn.start({ text: '', turnId: 't1' })
   await driverStep($, 't1', 0)
-  expect(steps.at(-1)).toEqual({ model: 'opus', effort: 'xhigh' })
+  expect(steps.at(-1)).toEqual(MAIN)
   await clock.advance(3000)                                           // the claim's poll settles
 })
 
