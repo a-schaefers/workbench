@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
 import * as core from '../../mod/hooks/core.ts'
-import { ChatLane, lane } from '../chat.ts'
-import { autoCeiling, AWAY_NOTE, blocksOf, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, ROUTES_NOTE, routesSaid, Upkeep,
+import { ChatLane, compactAsks, lane } from '../chat.ts'
+import { autoCeiling, AWAY_NOTE, blocksOf, EVENTS, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, REPORT_BACKOFF_MS,
+  REPORT_RETRY_MS, REPORT_TRIES, ROUTES_NOTE, routesSaid, Upkeep,
   TASKS_NOTE, upkeep, WAKE_OFF_NOTE, WORKFLOWS_RULE, type Io, type UpkeepHost } from '../upkeep.ts'
 import { CLAUDE_CODE } from '../../mod/hooks/story.ts'
 
@@ -503,4 +504,323 @@ test('the setup takes the kernel from the membrane and registers the prompt, con
   await stop!()
   // a server without the session hooks or the event stream: nothing
   expect(await upkeep({ options: {} } as unknown as UpkeepHost)).toBeUndefined()
+})
+
+// A conversation's controls (2026-12-05): GET /api/usage and /api/mode read what the plugin reports
+test('a conversation of the chat\'s reports its context, its agent and the primary agents once each change, and another session never', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  ;(host as { agent: unknown }).agent = { list: async () => ({ data: [
+    { id: 'build', mode: 'primary', hidden: false }, { id: 'plan', mode: 'primary', hidden: false },
+    { id: 'workbench', mode: 'all', hidden: false }, { id: 'explore', mode: 'subagent', hidden: false },
+    { id: 'title', mode: 'primary', hidden: true }, { id: 'wb-code', mode: 'primary', hidden: false }] }) }
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  try {
+    const u = new Upkeep(core, host, w.io, HOME)
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 20_000, cache: { read: 5_000 } } } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })   // nothing changed: no second report
+    const reports = () => w.ran.filter(r => r.args[0] === 'chat' && r.args[1] === 'thread')
+    expect(reports().map(r => [r.args, r.session])).toEqual([[['chat', 'thread', '--usage',
+      JSON.stringify({ context: { used: 25_000, limit: 100_000 }, limits: null }), '--mode', 'workbench',
+      '--modes', 'build,plan,workbench', '--working', '0', '--pid', String(process.pid)], 's1']])
+    await u.event({ type: 'session.agent.selected', data: { sessionID: 's1', agent: 'plan' } })
+    expect(reports().at(-1)!.args.slice(4, 6)).toEqual(['--mode', 'plan'])
+    u.setAgent(u.sess('s2'), 'workbench')                                       // no conversation of the chat's
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's2' } })
+    expect(reports().length).toBe(2)
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// the batch's first review, 2026-12-05: the first hook to run took them, so an automatic
+// compaction ahead of the one asked left it none, and one that never ran the hook (nothing to
+// compact, a held summary swapped in) left them for an unrelated compaction hours later
+test('a client\'s instructions reach every compaction of that session until the manual one asked ends or fails', async () => {
+  const w = world({})
+  const u = new Upkeep(core, entriesHost().host, w.io, HOME)
+  const hook = (sessionID: string) => {
+    const system: { type: 'text'; text: string }[] = []
+    u.compaction({ sessionID, system })
+    return system.map(p => p.text)
+  }
+  compactAsks().set('s1', { text: 'keep the plan', started: false })
+  try {
+    expect(hook('s2')).toEqual([])                                                       // another session's
+    expect(hook('s1')).toEqual(['keep the plan'])                                        // an automatic one ahead of it
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'auto' } })
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } }) // one begun before the ask
+    expect(hook('s1')).toEqual(['keep the plan'])
+    await u.event({ type: 'session.compaction.started', data: { sessionID: 's1', reason: 'manual' } })
+    expect(hook('s1')).toEqual(['keep the plan'])                                        // the one asked
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } })
+    expect(hook('s1')).toEqual([])
+    // nothing to compact: it fails without running the hook, and leaves nothing behind
+    compactAsks().set('s1', { text: 'keep the tests', started: false })
+    await u.event({ type: 'session.compaction.started', data: { sessionID: 's1', reason: 'manual' } })
+    await u.event({ type: 'session.compaction.failed', data: { sessionID: 's1', reason: 'manual',
+      error: { type: 'compaction.unavailable', message: 'Nothing to compact yet' } } })
+    expect(compactAsks().has('s1')).toBe(false)
+    expect(EVENTS.filter(t => t.startsWith('session.compaction.'))).toEqual(['session.compaction.started', 'session.compaction.ended', 'session.compaction.failed'])
+  } finally {
+    compactAsks().clear()
+  }
+})
+
+test('a client\'s instructions go with the queued compaction a committed revert drops unrun, never into a later one; one under way keeps them (the batch\'s tenth review, 2026-12-05)', async () => {
+  // /undo of the running turn, then a prompt: OpenCode deleted the queued compaction with the turn's
+  // inbox rows and published no compaction event, and every later automatic compaction (and the
+  // user's own /compact) got the client's text
+  const w = world({})
+  const u = new Upkeep(core, entriesHost().host, w.io, HOME)
+  const hook = (sessionID: string) => {
+    const system: { type: 'text'; text: string }[] = []
+    u.compaction({ sessionID, system })
+    return system.map(p => p.text)
+  }
+  try {
+    expect(EVENTS.includes('session.revert.committed')).toBe(true)
+    compactAsks().set('s1', { text: 'keep the plan', started: false })
+    compactAsks().set('s2', { text: 'keep the tests', started: false })
+    await u.event({ type: 'session.revert.committed', data: { sessionID: 's1', to: 'msg_1' } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })   // the next prompt's turn: none started
+    expect(hook('s1')).toEqual([])                                                       // the next automatic one
+    expect(hook('s2')).toEqual(['keep the tests'])                                       // another session's stands
+    await u.event({ type: 'session.compaction.started', data: { sessionID: 's2', reason: 'manual' } })
+    await u.event({ type: 'session.revert.committed', data: { sessionID: 's2', to: 'msg_2' } })
+    expect(hook('s2')).toEqual(['keep the tests'])                                       // under way: its own end clears it
+  } finally {
+    compactAsks().clear()
+  }
+})
+
+test('a client\'s instructions stay with a queued compaction a committed revert left in place, and go with it when it runs (the batch\'s eleventh review, 2026-12-05)', async () => {
+  // an /undo of a message steered in after the compaction was queued: the revert's boundary is past
+  // its row, which OpenCode keeps and runs next, and the commit dropped the text all the same
+  const w = world({})
+  const u = new Upkeep(core, entriesHost().host, w.io, HOME)
+  const hook = (sessionID: string) => {
+    const system: { type: 'text'; text: string }[] = []
+    u.compaction({ sessionID, system })
+    return system.map(p => p.text)
+  }
+  try {
+    compactAsks().set('s1', { text: 'keep the plan', started: false })
+    await u.event({ type: 'session.revert.committed', data: { sessionID: 's1', to: 'msg_steered' } })
+    await u.event({ type: 'session.compaction.started', data: { sessionID: 's1', reason: 'manual' } })
+    expect(hook('s1')).toEqual(['keep the plan'])                                        // the one asked, run after the commit
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    expect(hook('s1')).toEqual(['keep the plan'])                                        // under way: its own end clears it
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } })
+    expect(hook('s1')).toEqual([])
+  } finally {
+    compactAsks().clear()
+  }
+})
+
+// the batch's first review, 2026-12-05: GET /api/activity said idle for a conversation whose
+// terminal ran a turn but didn't listen: its host now reports each turn's start and end
+test('a conversation of the chat\'s reports working at its turn\'s start and not at its end, once each change', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  try {
+    const u = new Upkeep(core, host, w.io, HOME)
+    const working = () => w.ran.filter(r => r.args[1] === 'thread').map(r => r.args[r.args.indexOf('--working') + 1])
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })     // no change: said once
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.failed', data: { sessionID: 's1' } })
+    expect(working()).toEqual(['1', '0', '1', '0'])
+    u.setAgent(u.sess('s2'), 'workbench')                                               // not the chat's: never
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's2' } })
+    expect(working().length).toBe(4)
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// the batch's second review, 2026-12-05: typed() registers a thread only after several wb calls, the
+// turn already begun and its start's report skipped: GET /api/activity read idle for that whole
+// turn, and /api/mode had no modes and told the user to update a current plugin
+test('a conversation the chat lane begins hosting after its turn began reports that turn working, its mode and modes, at once', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const h = host as unknown as Record<string, any>
+  h.agent = { list: async () => ({ data: [{ id: 'build', mode: 'primary' }, { id: 'workbench', mode: 'all' }] }) }
+  h.session.get = async () => ({ id: 's1', agent: 'workbench', location: { directory: '/p' } })
+  let prompt: ((e: unknown) => Promise<void>) | undefined
+  h.session.hook = async (name: string, fn: (e: unknown) => Promise<void>) => { if (name === 'prompt') prompt = fn; return { dispose: async () => {} } }
+  const feed: unknown[] = []
+  let wake = () => {}
+  h.event = { subscribe: async function* ({ signal }: { signal: AbortSignal }) {
+    while (!signal.aborted) {
+      while (feed.length) yield feed.shift()
+      await new Promise(r => { wake = () => r(undefined) })
+    }
+  } }
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(() => r(undefined), 0)) }
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  const stop = await upkeep(host, core, w.io)
+  const reports = () => w.ran.filter(r => r.args[0] === 'chat' && r.args[1] === 'thread').map(r => r.args.slice(4, 10))
+  try {
+    await prompt!({ sessionID: 's1', prompt: { text: 'go' } })
+    feed.push({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    wake()
+    await settle()
+    expect(reports()).toEqual([])                                         // not the chat's yet
+    await l.thread('s1', '')                                              // `wb chat thread` answered
+    await settle()
+    expect(reports()).toEqual([['--mode', 'workbench', '--modes', 'build,workbench', '--working', '1']])
+  } finally {
+    await stop!()
+    wake()
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// the batch's third review, 2026-12-05: the hosted hook's report ran beside the event loop's, and a
+// fast turn's `--working 1` could land after its end's `--working 0`, leaving GET /api/activity at
+// working for the whole next idle
+test('a conversation\'s reports go one at a time, each reading the state when it runs', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  let release = () => {}
+  let running = 0, most = 0
+  const io: Io = { ...w.io, run: async (args, opts) => {
+    running++; most = Math.max(most, running)
+    if (!w.ran.length) await new Promise(r => { release = () => r(undefined) })  // the first one is slow
+    w.ran.push({ args, ...opts })
+    running--
+    return { ok: true, out: '' }
+  } }
+  try {
+    const u = new Upkeep(core, host, io, HOME)
+    const working = () => w.ran.filter(r => r.args[1] === 'thread').map(r => r.args[r.args.indexOf('--working') + 1])
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    u.sess('s1').busy = true
+    const first = u.hosted('s1')                                          // the hosted hook's, mid-turn
+    await new Promise(r => setTimeout(() => r(undefined), 0))
+    const end = u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await new Promise(r => setTimeout(() => r(undefined), 0))
+    release()
+    await first
+    await end
+    expect(most).toBe(1)
+    expect(working()).toEqual(['1', '0'])
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// the batch's third review, 2026-12-05: a failed report stayed marked said, so a turn end's
+// `--working 0` lost to a passing failure was never sent again; and only an older wb stops them
+test('a failed report is sent again, backing off after REPORT_TRIES, and only an older wb\'s refusal stops the reports', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  let answer = { ok: false, out: 'wb: hosts.lock busy' }
+  const io: Io = { ...w.io, run: async (args, opts) => { w.ran.push({ args, ...opts }); return answer } }
+  try {
+    const u = new Upkeep(core, host, io, HOME)
+    const waits: number[] = []
+    let retry = () => {}
+    u.later = (fn, ms) => { waits.push(ms); retry = fn; return 0 as unknown as ReturnType<typeof setTimeout> }
+    const sent = () => w.ran.filter(r => r.args[1] === 'thread').length
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    expect(sent()).toBe(1)
+    await u.report('s1', u.sess('s1'))                                    // the same report, its retry not due: waits
+    expect(sent()).toBe(1)
+    for (let i = 0; i < REPORT_TRIES + 1; i++) { retry(); await new Promise(r => setTimeout(() => r(undefined), 0)) }
+    expect(sent()).toBe(REPORT_TRIES + 2)
+    expect(waits).toEqual([...Array(REPORT_TRIES - 1).fill(REPORT_RETRY_MS), REPORT_BACKOFF_MS, REPORT_BACKOFF_MS * 2, REPORT_BACKOFF_MS * 4])
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } }) // a changed one: at once
+    expect(sent()).toBe(REPORT_TRIES + 3)
+    answer = { ok: true, out: '' }
+    retry()
+    await new Promise(r => setTimeout(() => r(undefined), 0))
+    expect(sent()).toBe(REPORT_TRIES + 4)
+    await u.report('s1', u.sess('s1'))                                    // said: once
+    expect(sent()).toBe(REPORT_TRIES + 4)
+    answer = { ok: false, out: 'wb chat thread: error: unrecognized arguments: --working' }
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    expect(sent()).toBe(REPORT_TRIES + 5)
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    expect(sent()).toBe(REPORT_TRIES + 5)                                 // an older wb: never again
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// the batch's twelfth review, 2026-12-06: reported only at a turn's start and end, GET /api/usage
+// kept the fill from before a compaction until the next turn began, then said null for that whole
+// turn, though the docs promised its first request's size
+test('a compaction\'s end reports the context null at once, and the next turn\'s first step its size before that turn ends', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  try {
+    const u = new Upkeep(core, host, w.io, HOME)
+    const usage = () => w.ran.filter(r => r.args[1] === 'thread').map(r => JSON.parse(r.args[3] as string).context)
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 92_000 } } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    expect(usage().at(-1)).toEqual({ used: 92_000, limit: 100_000 })
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } })   // idle: no execution ends
+    expect(usage().at(-1)).toBe(null)
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 30_000 } } })
+    expect(usage().at(-1)).toEqual({ used: 30_000, limit: 100_000 })                                // before the turn's end
+    const n = usage().length
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 35_000 } } })
+    expect(usage().length).toBe(n)                                                                  // later steps: at the end
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    expect(usage().at(-1)).toEqual({ used: 35_000, limit: 100_000 })
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// the batch's first review, 2026-12-05: a compaction set the context to 0, and that 0 went out as
+// the meter (0%) until the next turn, though the summary and the fixed prompt fill it
+test('after a compaction a conversation\'s context is unknown until the next step measures it', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  try {
+    const u = new Upkeep(core, host, w.io, HOME)
+    const usage = () => w.ran.filter(r => r.args[1] === 'thread').map(r => JSON.parse(r.args[3] as string).context)
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 40_000 } } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 30_000 } } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    // each change once (a turn's start reports its working too, the context unchanged)
+    expect(usage().filter((c, i, all) => i === 0 || JSON.stringify(c) !== JSON.stringify(all[i - 1])))
+      .toEqual([{ used: 40_000, limit: 100_000 }, null, { used: 30_000, limit: 100_000 }])
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
 })

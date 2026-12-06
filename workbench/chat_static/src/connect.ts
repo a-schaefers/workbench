@@ -225,6 +225,7 @@
       'the HTTP API': d.blocks.curl, 'the MCP server': d.blocks.generic_json, 'A2A': d.blocks.a2a_send, 'the skill': d.blocks.skill_client,
       'the wb CLI': d.blocks.wb, 'the Claude Code mod': d.blocks.mod, 'the OpenCode plugin': d.blocks.opencode_plugin,
       ...(d.blocks.driver_curl ? { 'the model and effort': d.blocks.driver_curl } : {}),
+      ...(d.blocks.controls_curl ? { 'the controls': d.blocks.controls_curl } : {}),
     }
     if (way === 'A2A') lines.push(`- **Agent Card:** ${d.a2a.card} (no token); its endpoint ${d.a2a.endpoint}: SendMessage, SendStreamingMessage, GetTask, CancelTask`)
     // the model and effort (2026-12-05): the shapes in full, so a tool handed this alone can build on
@@ -232,8 +233,13 @@
     // 404 no_thread read as an older Workbench, and 403 agent_forbidden meant two things). This
     // Workbench lets every token reach /api/driver (AGENT_MAY), so agent_forbidden there is an older one's
     if (way === 'the model and effort') lines.push('- **Model and effort:** `GET /api/v1/driver?repo=<the project\'s absolute path>` (or `thread=<id>`, or neither: a token scoped to one project, that one\'s; else the conversation listening) answers `{thread, driver: {tool: "claude"|"opencode", model, effort}, models: [{id, source}], efforts, free_text}`; `POST /api/v1/driver` with `{repo|thread, model?, effort?}` sets either from that conversation\'s next turn (a turn running goes on as it began). Any model id the orchestrator agent takes is accepted, listed or not; a new model drops an effort set before it unless the same request names one: under Claude Code it then runs at the session\'s own level (`/effort`) where there is one, else at the model\'s default; on OpenCode, at the model\'s default variant. 400 `bad_effort` or `no_effort`: a level that model hasn\'t; 409 `not_registered`: that conversation isn\'t on the roster yet (it registers in workbench mode with the web chat on), set it again then; 400 `bad_model`: an empty, over-long or placeholder model, or on OpenCode one that isn\'t `provider/id`; 404 `no_thread`: no conversation there (none runs in that project, or nothing listens); 403 `not_yours` or `out_of_scope`: that conversation is outside this token\'s reach (the token still works). Tell them apart by `code`, not status: a Workbench older than this answers 404 `not_found` to a user\'s or delegate\'s token and 403 `agent_forbidden` to an agent\'s token: read either as "this Workbench can\'t do that yet" (the user updates it with `wb update`).')
+    // a conversation's controls (2026-12-05): the shapes in full, as the model and effort's
+    // neither named: a scoped token's own project, as interrupt_target picks (the batch's third review, 2026-12-05)
+    if (way === 'the controls') lines.push('- **Controls:** each takes `repo=<the project\'s absolute path>` (or `thread=<id>`, or neither: a token scoped to one project, that one\'s; one scoped to several names one, else 400; else the conversation listening). `GET /api/v1/usage` answers `{thread, context: {used, limit, percent}|null, limits: [{kind, percent, resets_at}]|null}` (`kind` the host\'s own name for a rate-limit window: show it as given); `GET /api/v1/activity` `{thread, state: "idle"|"working"|"waiting", line, tool, what, since}`; `GET /api/v1/mode` `{thread, mode, modes, settable}`; `POST /api/v1/mode` `{repo|thread, mode}` switches it from the next prompt where `settable` (OpenCode\'s agent; a program token only to build, plan or workbench, the Workbench agent: 403 `user_only`; Claude Code 409 `not_settable`), and on OpenCode the conversation stays reachable on the agent it switched to (only a switch made in its terminal takes it out: then its messages wait and these routes answer 404 `no_thread` until the user types there on the Workbench agent); `POST /api/v1/compact` `{repo|thread, instructions?}` answers `{thread, compacted, applies: "now"|"next_turn"}`. The stream sends `event: usage` and `event: activity` as they change. 409 `not_here`: wb runs that conversation itself; 409 `no_answer`: its host didn\'t answer (it may predate this). A Workbench older than this answers 404 `not_found` (403 `agent_forbidden` to a program token).')
     if (way === 'the MCP server') lines.push(`- **Tools:** ${d.tools.filter(t => t.tier === 'agent' || tier === 'user').map(t => `${t.name} (${t.says})`).join('; ')}`)
     lines.push('- **Example:**', '', '```', fill(ex[way] || d.blocks.curl), '```', '',
+      // a turn that failed on its host (2026-12-05): clients waited for good on one
+      '- **A failed turn:** a reply with `kind: "error"` means the turn holding your message failed on its host (`code`, the host\'s word such as `usage_limit`; `text`; `resets_at`, epoch seconds): show it as an error and stop waiting; send it again (after `resets_at`) unless its `retry` is `"auto"`, when the real answer follows.',
       `- **When refused:** 401 \`bad_token\`: ask the user for a token; 401 \`token_revoked\`: ask for a new one; ${way === 'the model and effort' ? '' : '403 `agent_forbidden`: that call is the user\'s alone; '}403 \`not_local\`: program tokens work only from this machine; 429: wait \`retry_after\` seconds.`,
       `- **More:** ${d.links.api} (the API), ${d.links.openapi} (OpenAPI), ${d.links.skill} (the skill)`)
     return lines.join('\n')
@@ -307,6 +313,25 @@
           : l.model && l.effort ? t('Now on {model}, effort {effort}.', { model: l.model, effort: l.effort })
           : l.model ? t('Now on {model}.', { model: l.model }) : t('Listening.')
       } },
+    // A conversation's controls (2026-12-05): what a client shows of the orchestrator agent beside its
+    // terminal (how full its context and limits are, what it is doing, its mode) and its /compact
+    { key: 'controls', title: t('See its usage, compact it'), label: 'the controls', shown: d => !!d.blocks.controls_curl,
+      for: t('For a program that shows how full the orchestrator agent\'s context is, what it is doing, or compacts it.'),
+      can: () => [
+        para('', t('`{usage}` answers with its context, `{ctx}`, and its rate limits, each under the host\'s own name (`{kinds}`): show the name as given. `{activity}` says whether it is idle, working or waiting for you, in this web app\'s words. The stream sends `{ev}` as they change.',
+          { usage: 'GET /api/v1/usage', ctx: '{used, limit, percent}', kinds: 'five_hour, seven_day', activity: 'GET /api/v1/activity', ev: 'event: usage, event: activity' })),
+        para('', t('`{compact}` asks its host to compact the conversation now, or at the end of a turn already running; `{instr}` says what the summary must keep. `{mode}` reads its mode; on OpenCode, the agent it runs as, which a POST switches from the next prompt (a program token only to build, plan or the Workbench agent). The conversation stays reachable here on the agent it switched to; a switch made in its terminal takes it out of the web chat until the user types there on the Workbench agent again. Claude Code\'s mode is changed only in its terminal (Shift+Tab).',
+          { compact: 'POST /api/v1/compact', instr: 'instructions', mode: 'GET /api/v1/mode' })),
+        para('', t('Name the conversation with `{repo}` or `{thread}`, as for the model and effort. A Workbench older than this answers `{nf}` (or `{af}` to a program token).',
+          { repo: 'repo', thread: 'thread', nf: '404 not_found', af: '403 agent_forbidden' })),
+      ],
+      setup: d => [block(t('Usage, activity and mode, then a compaction'), fill(d.blocks.controls_curl || ''), t('the requests'))],
+      live: (d, out) => {
+        const l = d.found.listening
+        out.className = `cn-check ${l ? 'cn-ok' : 'cn-none'}`
+        // a token scoped to several projects gets a 400 with nothing named, never "its own" (the batch's fourth review, 2026-12-05)
+        out.textContent = l ? t('Listening: these answer for it when nothing is named, unless your token is scoped: to one project, that one\'s; to several, name one.') : t('Nothing is listening now: name a conversation by its project or thread.')
+      } },
   ]
 
   // ---- drawing ----
@@ -320,7 +345,7 @@
       blurb: t('Each program that talks to the orchestrator agent gets a token of its own. Make one here, see when each was last used, check that one works, or revoke one to shut that program out.') },
     { id: 'ways', title: t('Connect a program'), ways: ['http', 'mcp', 'a2a', 'skill'],
       blurb: t('Pick the way that fits the program: each card says what it can do and how to set it up on this computer.') },
-    { id: 'agent', title: t('The orchestrator agent'), ways: ['cli', 'mod', 'opencode', 'driver'],
+    { id: 'agent', title: t('The orchestrator agent'), ways: ['cli', 'mod', 'opencode', 'driver', 'controls'],
       blurb: t('It runs in Claude Code or OpenCode on this computer, through their plugins. The wb command works from your own shell, with no token. Any program with a token can set the model it runs on and its effort.') },
   ]
   function drawHead(at: HTMLElement, d: Data) {

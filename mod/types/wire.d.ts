@@ -129,6 +129,9 @@ export type ChatMsg = {
   /** a turn's final answer the host mirrored from the terminal (`wb chat mirror`, #1706): drawn
    * folded, never pushed, never what a wait gets; `turn` that turn's id, `auto` set too */
   mirror?: boolean; turn?: string; auto?: boolean
+  /** a turn that failed on its host (`wb chat reply --error`, 2026-12-05): `kind: "error"`, `code` the
+   * host's word for it, `retry` manual (settled) or auto (the host runs it again), `resets_at` epoch s */
+  kind?: string; code?: string; retry?: 'manual' | 'auto'; resets_at?: number
   /** a host's note (`driver`: a change of the driver's model or effort, chat.set_driver): shown
    * quietly in its conversation, never news (pushes, /api/latest, the page's unread or speech) */
   note?: string

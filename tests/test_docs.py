@@ -604,6 +604,35 @@ class DocsMatchTheCode(unittest.TestCase):
         with self.assertRaises(ValueError):                              # off the subset: said, not misread
             read_yaml("a:\n  b: |\n    c\n")
 
+    def test_every_note_a_host_row_carries_is_in_the_message_schema_and_the_rows_section(self):
+        # the batch's second review, 2026-12-05: POST /api/mode wrote `note: "mode"` while the yaml's
+        # Message.note took only `driver` (a validating client rejects the row) and the Rows section
+        # named only `"driver"` (a client skipping notes by that value read it as an answer)
+        notes = set(re.findall(r'\bnote="([a-z_]+)"', (ROOT / "workbench/chat.py").read_text()))
+        self.assertGreaterEqual(notes, {"driver", "mode"})
+        spec = read_yaml((ROOT / "docs/chat-api.yaml").read_text())
+        self.assertEqual(sorted(spec["components"]["schemas"]["Message"]["properties"]["note"]["enum"]), sorted(notes))
+        rows = " ".join((ROOT / "docs/chat-api.md").read_text().split())
+        said = re.search(r'`note\?: ([^`]+)`', rows)
+        self.assertIsNotNone(said, "the Rows section names `note?:`")
+        self.assertEqual(sorted(re.findall(r'"([a-z_]+)"', said.group(1))), sorted(notes))
+
+    def test_the_error_table_says_each_code_once_and_no_thread_names_every_route_that_answers_it(self):
+        # the batch's second review, 2026-12-05: a merge kept both branches' bad_model, bad_effort
+        # and no_effort rows, and the 404 no_thread row named only the interrupt and the driver,
+        # though the controls (they choose a conversation as the interrupt does) and a conversation's
+        # state answer it too
+        doc = (ROOT / "docs/chat-api.md").read_text()
+        table = re.findall(r"^\| (\d{3}) \| `([a-z_]+)` \| (.*) \|$", doc, re.M)
+        self.assertGreater(len(table), 20)
+        pairs = [(status, code) for status, code, _ in table]
+        self.assertEqual(sorted({p for p in pairs if pairs.count(p) > 1}), [], "one row per status and code")
+        row = next(said for status, code, said in table if (status, code) == ("404", "no_thread"))
+        for route in ("POST /api/interrupt", "POST /api/driver", "POST /api/compact", "GET /api/usage",
+                      "GET /api/activity", "POST /api/mode", "GET /api/thread/state"):
+            self.assertIn(route.split()[1], row, route)
+        self.assertIn("`GET` or `POST /api/mode`", row)
+
     def test_every_key_of_the_users_chat_state_is_in_the_api_reference(self):
         # #1127 (2026-11-23): snapshot() gained `tasks` (#1016) and week_saved `api` (#1022), and
         # docs/chat-api.md's /api/state list named neither; read from the source, no state needed

@@ -2081,6 +2081,22 @@ const mem = {
   listening: false, // this session wrote the listener claim at its last look (listen): the claim carries `driver`
   ranSaid: '', // the roster report last made (`<thread>|<what ran>`): made once a change (reportRan)
   ranOff: false, // wb has no `chat thread --model`: not asked again this load
+  usage: null as HostUsage | null, // the session's usage as session.measure last said it (a conversation's controls, 2026-12-05)
+  usageSid: '', // the session id that usage was measured in: another one's context is no report of this one's (usageMoved)
+  mode: '', // the permission mode the main loop's classic hooks last named ('' none seen yet)
+  hostSaid: '', // the roster report of usage and mode last made (`<thread>|<usage>|<mode>`): once a change (reportHost)
+  hostOff: false, // wb has no `chat thread --usage` (RAN_UNKNOWN): not asked again this load, the one stop
+  workingOff: false, // wb has no `chat thread --working`: usage and mode still reported, not that
+  hostChain: Promise.resolve() as Promise<void>, // those reports, one after another (reportHost)
+  hostFails: 0, // reports failed in a row: each retried at the next poll, after HOST_TRIES backing off (hostRetry)
+  hostRetry: { key: '', at: 0 }, // the report that failed last and when (clock ms) to try it again; a new one goes at once
+  controlSeen: new Set<string>(), // chat/control.json requests this load acted on: each once
+  compactDue: null as Compaction | null, // a compaction asked for mid-turn: run once the turn is over
+  compacting: false, // that compaction under way
+  compactAfter: null as Compaction | null, // one the engine refused for a turn this load never knew: tried once more at a turn's end (compactNow)
+  ending: 0, // turn.complete hooks still in their awaits: the turn is over for no poll's compaction yet (turnRunning)
+  telling: new Set<string>(), // debts a failed turn's error rows are being posted for: no second post tells them again (failedAtTurnEnd)
+  turnFailure: null as { error: string; details: string } | null, // the main loop's turn failed on the host (StopFailure): its error rows at its end
   // the model the engine named on that turn's latest main-loop step; `failed`: that step got no
   // answer (it threw or resolved with none); `fell`: a model the engine named after such a step,
   // its fallback (driverStep)
@@ -2115,6 +2131,7 @@ const mem = {
   chatQueued: new Map<string, { by: string; how: string }>(), // web messages whose receipt says queued: acked `how` once a turn ends
   chatOwed: new Map<string, Owed>(), // web messages passed to Claude with no reply in the chat yet (#767)
   chatTurn: new Map<string, number>(), // web messages given to Claude: turn ends to skip before theirs (#1042)
+  loose: new Set<string>(), // web messages given as a prompt of their own while no turn was known (stepLoose)
   chatTurnSize: Promise.resolve(-1), // messages.jsonl's size when the turn started, once read: grown, it may hold a reply (#1042)
   listenerAt: new Map<string, number>(), // another session's chat listener (pid@start), when last seen alive (#839)
   submitted: false, // this mod submitted a prompt while Claude was idle, and no turn has started since (#837)
@@ -2253,6 +2270,7 @@ const delegatedWork = (st: Partial<StatusFile>) => {
 // /clear's new one counts before its first `wb start` is read.
 async function noteSession($: any): Promise<void> {
   const id = await $.session.id().catch(() => '')
+  await usageMoved($, id)
   if (!id || mem.ids.has(id)) return
   mem.ids.add(id)
   await update($, sessions, ids => (ids.includes(id) ? ids : [...ids, id]))
@@ -2826,6 +2844,8 @@ async function poll($: any) {
     await keepThread($)
     await readDriver($) // the model and effort set for this conversation (2026-12-05)
     await readInterrupt($) // the web chat's Stop, in or out of workbench mode: its target alone acts (2026-12-05)
+    await readControl($) // a compaction asked from a client (POST /api/compact, 2026-12-05)
+    if (!turnRunning() && mem.compactDue && !mem.compacting) void compactNow($, mem.compactDue.instructions, false, mem.compactDue.session)
     const now = await $.clock.now()
     const list = await scan($, mem.root, now)
     const drawn = JSON.stringify(list)
@@ -2873,6 +2893,7 @@ async function poll($: any) {
     await rewake($, now, list)
     await listen($, now)
     await reportRan($)
+    await reportHost($)
     await readSwitch($)
     await readDeep($)
     await settingsTurns($, now)
@@ -3512,8 +3533,12 @@ async function listen($: any, now: number) {
     // one was answering, pushed to no phone (#1129, 2026-11-23)
     const body = JSON.stringify({ session: st.key, cwd: mem.cwd, pid: mem.eventsPid,
       ...(mem.eventsStart ? { start: mem.eventsStart } : {}), ...(mem.machine ? { machine: mem.machine } : {}),
-      ...(mem.claudePid ? { parent: mem.claudePid } : {}), busy: mem.busy, ...(waiting ? { waiting } : {}),
-      ...(mem.driverRan ? { driver: mem.driverRan } : {}) }) // what the last step ran on (driverRan, 2026-12-05)
+      ...(mem.claudePid ? { parent: mem.claudePid } : {}), busy: turnKnown(), ...(waiting ? { waiting } : {}),
+      ...(mem.driverRan ? { driver: mem.driverRan } : {}), // what the last step ran on (driverRan, 2026-12-05)
+      // a conversation's controls (2026-12-05): its usage and permission mode (reportHost's), and
+      // since when it is busy or idle (GET /api/activity's `since`, seconds)
+      ...claimUsage(), ...(mem.mode ? { mode: mem.mode } : {}),
+      ...(activeSince() ? { since: activeSince() } : {}) })
     if (body !== mem.listenerBody || theirs || claim.session !== st.key) { // only on change: a write is an event
       mem.listenerBody = body
       await $.fs.write(`${dir}/listener.json`, body)
@@ -3591,14 +3616,17 @@ async function listen($: any, now: number) {
     }
     const text = chatPrompt(m, elsewhereNote + about + deep)
     // Mid-turn, into the running turn, as a message typed mid-turn would be; else, or if that is
-    // refused, as a prompt of its own (which waits for the turn to end). A turn a web Stop is
+    // refused, as a prompt of its own (which waits for the turn to end). Mid-turn includes a turn
+    // known from its step alone (reloaded mid-turn, busy only at its first tool call): given as a
+    // prompt of its own with no grace, its answer was the turn's, to the prompt before it (the
+    // batch's seventh review, 2026-12-05). A turn a web Stop is
     // ending takes nothing: sent into it, the message rode its abort, wb answered it
     // "Interrupted" though Claude never read it, and the turn Claude Code then ran for it owed
     // nothing (wb chat interrupt's thirteenth review, 2026-12-05): queued, it is its own turn's.
     if (stopping()) {
       void sendWeb($, id, text, 'queued', st.key, agentOf(m) ? 'into' : 'now')
       mem.chatOwed.set(id, { at: now, grace: 1, answer: '', agent: agentOf(m) })
-    } else if (mem.busy) {
+    } else if (mem.busy || mem.turnId) {
       const r = await $.session.send({ to: { sessionId: await $.session.id() }, text: `${text}\n\n${agentOf(m) ? AGENT_NOTE : WEB_NOTE}` })
         .catch(() => ({ isDelivered: false }))
       // when it went in, not the poll's start: a step that began meanwhile never had it, and read
@@ -3621,6 +3649,7 @@ async function listen($: any, now: number) {
       // having seen it, sent the follow-up for a message Claude then answered (#837). An agent's
       // is `now` only with nothing ahead: behind a wake, the wake's report went to it (#1212).
       mem.chatOwed.set(id, { at: now, grace: mem.submitted ? 1 : 0, answer: '', agent: agentOf(m) })
+      mem.loose.add(id) // behind a running turn this load hasn't heard yet, maybe (stepLoose)
       void sendWeb($, id, text, agentOf(m) && mem.submitted ? 'into' : 'now', st.key)
     }
     mem.chatTurn.set(id, mem.chatOwed.get(id)?.grace ?? 0) // its turn's end goes to turns.jsonl (#1042)
@@ -3719,7 +3748,9 @@ async function claudeReplies($: any): Promise<Row[]> {
 function settledBy(replied: Row[], id: string, o: Owed): boolean {
   const mine = (m: any) => !m.auto && (!mem.claudePid || !Number(m.claude_pid ?? 0) || Number(m.claude_pid) === mem.claudePid)
   const toWhom = (m: any) => (Array.isArray(m.to) && m.to.length ? m.to : ['user']).includes(o.agent || 'user')
-  return replied.some(m => Number(m.ts ?? 0) * 1000 >= o.at && ((mine(m) && toWhom(m)) || (Array.isArray(m.re) && m.re.includes(id))))
+  // an error row its host runs again by itself (`retry: auto`, 2026-12-05) ends a wait, settles nothing
+  const retried = (m: any) => m.kind === 'error' && m.retry === 'auto'
+  return replied.some(m => Number(m.ts ?? 0) * 1000 >= o.at && !retried(m) && ((mine(m) && toWhom(m)) || (Array.isArray(m.re) && m.re.includes(id))))
 }
 // `owedIds`: the debts as the turn ended, taken before any await (turn.complete): a message the
 // listener gave meanwhile, the turn already over (not busy), is the next turn's, and read live
@@ -3746,6 +3777,63 @@ async function owedAtTurnEnd($: any, answer: string, owedIds: string[]) {
     const { ok, out, aborted } = await runWb($, ['chat', 'reply', '--turn-answer', `--text=${text}`, ...ids.map(id => `--to=${id}`), ...threadArgs()], 15_000)
     if (ok) for (const id of ids) mem.chatOwed.delete(id)
     else if (!aborted) warnOnce($, 'chat-owed', `the turn's answer didn't reach the web chat (${brief(out)}); trying again when the next turn ends`)
+  }
+}
+
+// A turn that failed tells its senders (2026-12-05). The 5-hour limit ended four turns that held an
+// agent's messages: the terminal said "You've hit your 5-hour limit", owedAtTurnEnd found no answer
+// and left each debt owed, and every client waited for good. Now a failed turn (StopFailure's
+// `error` and `error_details`, or a turn.complete with `reason: "error"`) posts an error row to each
+// sender of the debts it held with no answer: `wb chat reply --error CODE --text LINE --to ID…`,
+// `retry: manual` (Claude Code doesn't run the message again by itself), settling them. The code is
+// Claude Code's own word, `usage_limit` for a `rate_limit` while a window of $.session.usage() is
+// full (its kind and reset in the line, `--resets-at`). A failure with no turn running (one refused
+// before it began) tells every debt at once.
+async function failedCode($: any, f: { error: string; details: string }): Promise<{ code: string; text: string; resetsAt: number | null }> {
+  const code = /^[a-z][a-z0-9_]{0,39}$/.test(f.error) ? f.error : 'unknown'
+  const text = f.details.replace(/\s+/g, ' ').trim().slice(0, 500) || `Claude Code couldn't finish the turn (${code}).`
+  if (code !== 'rate_limit') return { code, text, resetsAt: null }
+  const limits = (await $.session.usage().catch(() => undefined))?.rateLimits
+  const full = (Array.isArray(limits) ? limits : []).find((r: any) => r && Number(r.percentUsed) >= 100)
+  if (!full) return { code, text, resetsAt: null }
+  const at = full.resetsAt ? Date.parse(full.resetsAt) : NaN
+  const said = text.includes(full.kind) ? text : `${text} (the ${full.kind} limit${Number.isFinite(at) ? `, resets ${full.resetsAt}` : ''})`
+  return { code: 'usage_limit', text: said.slice(0, 500), resetsAt: Number.isFinite(at) ? Math.round(at / 1000) : null }
+}
+// a StopFailure with no turn known waits this long for a turn's end to take it (classic.StopFailure):
+// Claude Code's turn.complete follows its StopFailure by 1-4 ms
+const FAILURE_ALONE_MS = 2000
+// the failed turn's debts (`ids`) that no reply settled and no answer covers, by sender: an error row each
+// The ids are claimed before the first await (mem.telling) and released once their post is over:
+// two calls at once, a StopFailure's and its turn's end, each found a debt still owed while the
+// other's post ran and both posted it, two error rows a message (the batch's sixth review, 2026-12-05)
+async function failedAtTurnEnd($: any, f: { error: string; details: string }, ids: string[], all = false) {
+  const mine = ids.filter(id => !mem.telling.has(id))
+  if (!mine.length) return
+  for (const id of mine) mem.telling.add(id)
+  try {
+    const replied = await claudeReplies($)
+    const due = new Map<string, string[]>()
+    for (const id of mine) {
+      const o = mem.chatOwed.get(id)
+      if (!o) continue
+      if (settledBy(replied, id, o)) { mem.chatOwed.delete(id); continue }
+      if (o.answer) continue // an earlier turn's answer whose post failed: owedAtTurnEnd posts it
+      if (o.grace > 0 && !all) { o.grace--; continue } // queued behind: its own turn tells it
+      due.set(o.agent, [...due.get(o.agent) ?? [], id])
+    }
+    const told = new Set([...due.values()].flat())
+    for (const id of mine) if (!told.has(id)) mem.telling.delete(id) // not this call's to post
+    if (!due.size) return
+    const { code, text, resetsAt } = await failedCode($, f)
+    for (const ids of due.values()) {
+      const { ok, out, aborted } = await runWb($, ['chat', 'reply', '--error', code, `--text=${text}`, '--retry', 'manual',
+        ...(resetsAt ? ['--resets-at', String(resetsAt)] : []), ...ids.map(id => `--to=${id}`), ...threadArgs()], 15_000)
+      if (ok) for (const id of ids) mem.chatOwed.delete(id)
+      else if (!aborted) warnOnce($, 'chat-failed', `the failed turn's error didn't reach the web chat (${brief(out)})`)
+    }
+  } finally {
+    for (const id of mine) mem.telling.delete(id)
   }
 }
 
@@ -4251,6 +4339,270 @@ async function reportRan($: any) {
   if (!r.ok && RAN_UNKNOWN.test(r.out)) mem.ranOff = true
 }
 
+// A conversation's controls (2026-12-05): GET /api/usage and /api/mode answer from what this
+// session reports, and POST /api/compact asks it to compact. The usage is session.measure's (the
+// status line's figures, pushed after each main-thread turn: the context's tokens and window, each
+// rate-limit window under the engine's own name, `five_hour`, `seven_day`, a gateway's
+// `spend_limit`; none off a subscription); the mode, the `permission_mode` the main loop's classic
+// hooks carry, at each prompt, each turn's end and each permission dialog (Claude Code raises no
+// event for Shift+Tab: a switch while idle shows at the next prompt). The listening session says
+// both in its claim (listen); another, with a thread on the roster, through `wb chat thread --usage
+// J --mode M` once each change. A mod can't set the permission mode: wb answers POST /api/mode for
+// Claude Code itself (409 not_settable), and a request reaching here anyway is refused.
+export type HostUsage = { context: { used: number; limit: number; percent: number } | null
+  limits: { kind: string; percent: number; resets_at: string | null }[] | null }
+// A context without tokens (the engine's from a compaction or a /clear to the live window's first
+// response, which a rate-limit measure can carry between turns) is unknown, null: read as 0 it said
+// 0% (the batch's eleventh review, 2026-12-05).
+export function usageOf(e: { context?: { tokens?: number; window?: number; percent?: number }
+  rateLimits?: readonly { kind: string; percentUsed: number; resetsAt?: string }[] }): HostUsage {
+  const c = e?.context
+  const tokens = c?.tokens
+  const window = Number(c?.window) || 0, used = Math.max(0, Math.round(Number(tokens) || 0))
+  const context = window > 0 && typeof tokens === 'number' && Number.isFinite(tokens)
+    ? { used, limit: window, percent: Math.round(c?.percent ?? 100 * used / window) } : null
+  const rows = (Array.isArray(e?.rateLimits) ? e.rateLimits : []).filter(r => r && typeof r.kind === 'string' && r.kind && Number.isFinite(r.percentUsed))
+  return { context, limits: rows.length ? rows.map(r => ({ kind: r.kind, percent: r.percentUsed, resets_at: r.resetsAt ?? null })) : null }
+}
+// A turn runs: busy, or known only from its step (a module reloaded mid-turn: turnId set, busy not
+// until a tool call). The claim's busy and `--working` read this: on mem.busy alone, every report
+// between a reloaded turn's step and its first tool call said idle, to its end if it made none, and
+// GET /api/activity with it (the batch's ninth review, 2026-12-05). Not turnRunning(): its `ending`
+// would hold back the turn end's idle report
+const turnKnown = (): boolean => mem.busy || !!mem.turnId
+// since when the main loop is busy or idle (ms; 0 unknown: a reload, no turn heard), in seconds
+const activeSince = (): number => {
+  const ms = turnKnown() ? mem.turnStartedAt : mem.turnEndedAt
+  return Number.isFinite(ms) && ms > 0 ? Math.round(ms) / 1000 : 0
+}
+// the mode a main-loop classic hook names (a subagent's hooks carry `agent_id`: its own run)
+function noteMode($: any, e: { permission_mode?: unknown; agent_id?: unknown }) {
+  const m = e?.permission_mode
+  if (typeof m !== 'string' || !m || e.agent_id || m === mem.mode) return
+  mem.mode = m
+  void reportHost($)
+}
+// A conversation that doesn't listen reports its usage, mode and whether a turn runs (`--working
+// 1|0`: GET /api/activity read a second terminal's turn idle throughout, the batch's first review,
+// 2026-12-05) with `wb chat thread`, once a change: a turn's start and end, never every poll. One
+// at a time, each reading the state when it runs, and a failed one sent again at the next poll: a
+// fast turn's `--working 1` and `--working 0` raced to hosts.lock, and the start landing last left
+// GET /api/activity at working until the next turn, as did a failed report its key already marked
+// said (the batch's second review, 2026-12-05). Failures never stop the reports (only an older wb,
+// RAN_UNKNOWN, does): past HOST_TRIES in a row the same report waits HOST_BACKOFF_MS, doubling to
+// HOST_BACKOFF_MAX_MS, and a changed one (the turn end's idle) goes at once: three failures stopped
+// them for the load, so a turn end's `--working 0` lost to a passing outage left GET /api/activity
+// at working till Claude Code exited (the batch's third review, 2026-12-05)
+const HOST_TRIES = 3
+const HOST_BACKOFF_MS = 5_000
+const HOST_BACKOFF_MAX_MS = 60_000
+function reportHost($: any): Promise<void> {
+  const run = mem.hostChain.then(() => sendHost($))
+  mem.hostChain = run.catch(() => {})
+  return run
+}
+async function sendHost($: any) {
+  if (mem.hostOff || mem.listening || !mem.thread || !mem.claudePid) return
+  const own = usageFor()
+  const usage = own ? JSON.stringify(own) : ''
+  const working = mem.workingOff ? '' : turnKnown() ? '1' : '0'
+  if (!usage && !mem.mode && !working) return
+  const key = `${mem.thread}|${usage}|${mem.mode}|${working}`
+  if (key === mem.hostSaid) return
+  const now = await $.clock.now().catch(() => 0)
+  if (key === mem.hostRetry.key && now < mem.hostRetry.at) return
+  mem.hostSaid = key
+  const r = await runWb($, ['chat', 'thread', ...(usage ? ['--usage', usage] : []), ...(mem.mode ? ['--mode', mem.mode] : []),
+    ...(working ? ['--working', working] : []),
+    '--thread', mem.thread, '--session', mem.threadKey.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
+  if (!r.ok && RAN_UNKNOWN.test(r.out)) {
+    // a wb before --working refuses the call whole: the rest again without it, at the next poll
+    if (working && r.out.includes('--working')) { mem.workingOff = true; mem.hostSaid = '' }
+    else mem.hostOff = true
+  } else if (!r.ok && !r.aborted) {
+    if (mem.hostSaid === key) mem.hostSaid = ''
+    const over = ++mem.hostFails - HOST_TRIES
+    mem.hostRetry = { key, at: over < 0 ? 0 : now + Math.min(HOST_BACKOFF_MAX_MS, HOST_BACKOFF_MS * 2 ** over) }
+  } else if (r.ok) { mem.hostFails = 0; mem.hostRetry = { key: '', at: 0 } }
+}
+// chat/control.json (`{requests: [{id, kind, ts, thread, session, pid, by, instructions?}]}`), read
+// as interrupt.json is (its target alone acts: the thread, else the listener key; `pid` this Claude
+// Code's; each id once; none older than CONTROL_STALE_S, under wb's 5 s wait). A compaction while idle: `nothing` with no
+// context yet, else `now` and `$.session.compact`; mid-turn `next_turn`, run once the turn is over
+// (compactDue, the poll's), as the engine compacts only between turns. wb waits 5 s on `wb chat
+// control <id> <verdict>`.
+type ControlRequest = { id: string; kind: string; ts: number; thread: string | null; session: string | null; pid: number | null; instructions?: string }
+// under chat.CONTROL_WAIT (5 s), with room to answer: at 30 a request wb had already withdrawn as
+// 409 no_answer was still carried out, a compaction the client was told never came (the batch's
+// first review, 2026-12-05); the OpenCode plugin's is 3 s too
+const CONTROL_STALE_S = 3
+async function readControl($: any) {
+  const got = await readJson<{ requests: Partial<ControlRequest>[] }>($, `${mem.root}/chat/control.json`)
+  const reqs = Array.isArray(got.requests) ? got.requests : []
+  if (!reqs.length) return
+  const now = (await $.clock.now()) / 1000
+  const key = (await read($, chat)).key
+  for (const req of reqs) {
+    const id = req && typeof req.id === 'string' ? req.id : ''
+    if (!id || mem.controlSeen.has(id)) continue
+    if (!(now - Number(req.ts) <= CONTROL_STALE_S)) continue
+    if (req.pid != null && Number(req.pid) !== mem.claudePid) continue
+    const target = typeof req.thread === 'string' && req.thread
+      ? req.thread === mem.thread
+      : typeof req.session === 'string' && !!req.session && req.session === key
+    if (!target) continue
+    mem.controlSeen.add(id)
+    if (mem.controlSeen.size > 200) mem.controlSeen.delete(mem.controlSeen.values().next().value!)
+    if (req.kind === 'compact') void compactFor($, id, typeof req.instructions === 'string' ? req.instructions : '')
+    else void answerControl($, id, 'refused', "Claude Code's permission mode can't be changed from here: press Shift+Tab in its terminal")
+  }
+}
+// true: wb took the answer. A refused one (wb withdrew the request at its 5 s wait, its asker told
+// 409 no_answer) is carried out never: a late `now` compacted all the same (the batch's second
+// review, 2026-12-05)
+async function answerControl($: any, id: string, verdict: string, why = ''): Promise<boolean> {
+  const { ok, out, aborted } = await runWb($, ['chat', 'control', id, verdict, ...(why ? ['--why', why] : [])], 15_000)
+  if (!ok && !aborted) warnOnce($, 'chat-control', `wb chat control failed: ${brief(out)}`)
+  return ok
+}
+// A turn runs while it is busy, while this load knows it from its step alone (reloaded mid-turn:
+// turnId set, busy only at its first tool call) and while turn.complete's hook still awaits its
+// answer's post (ending): read as idle there, a compaction was answered `now` and the engine's
+// refusal dropped it, or a `next_turn` one was run into the ending turn and dropped the same way
+// (the batch's sixth review, 2026-12-05)
+function turnRunning(): boolean {
+  return mem.busy || !!mem.turnId || mem.ending > 0
+}
+async function compactFor($: any, id: string, instructions: string) {
+  if (turnRunning() || mem.compacting) {
+    if (!await answerControl($, id, 'next_turn')) return
+    if (turnRunning() || mem.compacting) mem.compactDue = { instructions, session: await $.session.id().catch(() => '') }
+    else await compactNow($, instructions)                            // the turn ended while wb answered
+    return
+  }
+  const used = (await $.session.usage().catch(() => undefined))?.context?.tokens
+  if (!(Number(used) > 0)) { await answerControl($, id, 'nothing'); return }
+  if (await answerControl($, id, 'now')) await compactNow($, instructions)
+}
+// The context after a compaction: tokensAfter over the live window (else the one last measured),
+// else unknown (null), reported at once. Only session.measure set it, after a turn's end: GET
+// /api/usage, the stream and the claim kept the fill from before (92%) until the next turn ended, and
+// a client compacting at a threshold asked again, while OpenCode said null (the batch's tenth review,
+// 2026-12-05). Over the window last measured, a load that had measured nothing yet (a `claude
+// --resume`, a reload: session.measure comes only after a turn) reported nothing, and an earlier
+// process's 92% in hosts.json stood (the batch's twelfth review, 2026-12-06).
+export function afterCompaction(usage: HostUsage | null, r: { skip?: string; messages?: unknown; tokensAfter?: number } | undefined,
+  live?: { window: number; limits: HostUsage['limits'] }): HostUsage | null {
+  if (!r || r.skip || !r.messages) return usage
+  const limit = live?.window || usage?.context?.limit || 0, used = Number(r.tokensAfter)
+  return { limits: usage?.limits ?? live?.limits ?? null, context: limit > 0 && r.tokensAfter != null && Number.isFinite(used) && used >= 0
+    ? { used: Math.round(used), limit, percent: Math.round(100 * used / limit) } : null }
+}
+async function compacted($: any, r: any) {
+  if (!r || r.skip || !r.messages) return
+  const got = await $.session.usage().catch(() => undefined)
+  const sid = await $.session.id().catch(() => '')
+  mem.usage = afterCompaction(mem.usage, r, got ? { window: Number(got.context?.window) || 0, limits: usageOf(got).limits } : undefined)
+  if (sid) mem.usageSid = sid
+  usageSaid($)
+}
+// A usage changed outside a turn, said now: reportHost for a conversation that doesn't listen, and
+// for the listener a poll (its claim, listen's). reportHost alone left the listener's claim, GET
+// /api/usage and the stream at the fill before a compaction until the next safety poll, up to
+// SAFETY_MS later (the batch's eleventh review, 2026-12-05). A poll already running runs once more
+// (poll's mem.again): its listen may have written the claim before the change, which skipping the
+// poll then left stale up to SAFETY_MS (the batch's twelfth review, 2026-12-06). Said now even with
+// nothing measured (a /clear's null), its poll can outlive the load: refused once the module is gone,
+// it has nothing left to say.
+// The conversation registered first (keepThread, at once when nothing changed): after an in-process
+// /resume the report waited for it (usageFor), never sent to the thread it left (the batch's
+// thirteenth review, 2026-12-06).
+function usageSaid($: any) {
+  void keepThread($).catch(() => {}).then(() => reportHost($))
+  if (mem.listening) void poll($).catch(() => {})
+}
+// The usage reported for the conversation mem.thread is registered for, undefined while it is another
+// conversation's: after an in-process /resume, until keepThread registers the new one, the poll's
+// usageMoved (and a compaction or a measure meanwhile) put the new conversation's null or size on the
+// thread it left, through `wb chat thread --usage --thread <the old one>` or the claim, and nothing
+// put that row right again (the batch's thirteenth review, 2026-12-06). A /clear is the same thread
+// (an alias), its null said once it is registered under the new id; no thread, the claim says it.
+function usageFor(): HostUsage | null | undefined {
+  const sid = mem.threadKey.split('|')[0]
+  return sid && mem.usageSid && mem.usageSid !== sid ? undefined : mem.usage
+}
+// the claim's usage: what it said last while the usage is another conversation's (usageFor)
+function claimUsage(): { usage?: HostUsage } {
+  const own = usageFor()
+  if (own) return { usage: own }
+  if (own === null) return {}
+  try {
+    const was = JSON.parse(mem.listenerBody || '{}').usage
+    return was ? { usage: was } : {}
+  } catch { return {} }
+}
+// A /clear (or an in-process /resume) is another conversation: the fill measured in the last one is
+// unknown here (null) until its own turn ends. session.start never fires for it: noteSession sees the
+// id move, at the poll and at once at its classic SessionStart (`source` clear or resume; the batch's
+// tenth review, 2026-12-05: a cleared conversation reported the old one's 92%; its thirteenth,
+// 2026-12-06: the docs' "at once" was the next poll, up to SAFETY_MS later).
+// The first id this load sees is its conversation, said nothing; a move is said even with nothing
+// measured in this load, so the claim or `--usage` puts null over an earlier process's row (the
+// batch's twelfth review, 2026-12-06: after a `claude --resume`, a /clear left its 92% standing).
+// The rate limits are the account's, not the conversation's: with none measured in this load they
+// are the live ones (`$.session.usage`, as compacted reads them), never null over the account's
+// windows, which read as off a subscription (the batch's thirteenth review, 2026-12-06).
+async function usageMoved($: any, id: string) {
+  if (!id || id === mem.usageSid) return
+  if (!mem.usageSid) { mem.usageSid = id; return }
+  mem.usageSid = id
+  const was = mem.usage
+  let got: any
+  if (!was?.limits) try { got = await $.session.usage() } catch { got = undefined }
+  if (mem.usage !== was || mem.usageSid !== id) return // a measure or a compaction meanwhile: newer
+  mem.usage = { context: null, limits: was?.limits ?? (got ? usageOf(got).limits : null) }
+  usageSaid($)
+}
+// One compaction, the person's /compact's call: a turn begun meanwhile rejects it, and it waits
+// for that turn's end; any other refusal (a hook's veto, nothing to compact) is the engine's own
+// line, never retried at a poll: retrying it would call compact at every one. Refused with no turn
+// known, it may be a turn this load never heard (reloaded inside a step), so it is tried once more
+// at the next turn's end (compactAfter), and only once: dropped there, the client had been told
+// `now` of a compaction that never came (the batch's sixth review, 2026-12-05). Only the engine's
+// running-turn refusal is retried, and only in the conversation it was asked in (`session`): any
+// rejection retried at a later turn's end, a summary request failed at the usage limit compacted
+// the conversation a /clear or /resume had opened since, with the first one's instructions (the
+// batch's seventh review, 2026-12-05)
+type Compaction = { instructions: string; session: string }
+// the engine's running-turn refusal, in its own words (Claude Code 2.1.337: "<plugin>: $.session.compact:
+// a turn is running (<turnId>); the conversation compacts between turns, …")
+const TURN_REFUSAL = /\$\.session\.compact: a turn is running\b/
+export const turnRefused = (err: unknown) => TURN_REFUSAL.test(String((err as Error)?.message ?? err))
+// What a turn's end does with the compaction kept for it (compactAfter): run it; keep it for the
+// next turn's end, that turn already begun (its start not held for the end's post: dropped, the
+// client had been told `now`, the batch's seventh review, 2026-12-05); drop it, a compaction
+// under way meanwhile being that one
+export function compactFate(after: Compaction | null, running: boolean, compacting: boolean): 'run' | 'keep' | 'drop' {
+  return !after ? 'drop' : running ? 'keep' : compacting ? 'drop' : 'run'
+}
+async function compactNow($: any, instructions: string, last = false, asked = '') {
+  mem.compactDue = null
+  mem.compacting = true
+  try {
+    const session = await $.session.id().catch(() => '')
+    if (asked && session !== asked) return // asked in another conversation: dropped with it
+    try {
+      await compacted($, await $.session.compact(instructions ? { instructions } : {}))
+    } catch (err) {
+      if (!turnRefused(err)) return // the engine's own line, as a veto's: the summary request failed, compaction off
+      if (turnRunning()) mem.compactDue = { instructions, session }
+      else if (!last) mem.compactAfter = { instructions, session }
+    }
+  } finally {
+    mem.compacting = false
+  }
+}
+
 // The stopped turn's debts its model never read (given after its last step began, no answer
 // held), decided with no await at its end and handed to the next turn: grace 1 for the debt and
 // the turn-end record alike, so owedStopped and chatTurnEnd step past them and the next turn
@@ -4260,7 +4612,10 @@ async function reportRan($: any) {
 // message given into it before its first step was in no request either (it went into --to and was
 // called Interrupted: the fifteenth review), while its own prompt, given before the start, was
 // read. 0, a module reloaded mid-turn with no step heard: what it had is unknown, none unseen.
-function unseenAtStop(owedIds: string[]): Set<string> {
+// `unheard`, a turn this load heard neither start nor step of (reloaded inside a step, or its
+// retries), failed or not (the seventh review): stepLoose's.
+function unseenAtStop(owedIds: string[], unheard = false): Set<string> {
+  if (unheard) return stepLoose()
   const unseen = new Set<string>()
   if (!mem.stepAt) return unseen
   for (const id of owedIds) {
@@ -4271,6 +4626,28 @@ function unseenAtStop(owedIds: string[]): Set<string> {
     unseen.add(id)
   }
   return unseen
+}
+
+// A running turn this load first learns of without its start (reloaded mid-turn: its next step, a
+// tool call, or its end with neither heard): every message given meanwhile as a prompt of its own
+// (`loose`) is queued behind it, so each debt with no answer steps past it once, debt and turn-end
+// record alike, and the set empties, so a tool call and the step after it never step one twice. A
+// turn.start empties it too: that turn, or the prompt it opens, is theirs. Stepped only at the
+// end, a step or tool call heard after the message made the turn known: its answer, to the prompt
+// before, went to the message and ended its record, and that message's own answer never went; or,
+// failed, it got an error row though it ran next (the batch's eighth review, 2026-12-05; the sixth
+// review's failed end and the seventh's successful one, both heard of nothing).
+function stepLoose(): Set<string> {
+  const stepped = new Set<string>()
+  for (const id of mem.loose) {
+    const o = mem.chatOwed.get(id)
+    if (!o || o.answer) continue
+    o.grace++
+    mem.chatTurn.set(id, (mem.chatTurn.get(id) ?? 0) + 1)
+    stepped.add(id)
+  }
+  mem.loose.clear()
+  return stepped
 }
 
 // The turn-end record (#1042): `wb chat ended <ids>` once a main-loop turn ends, the ids the web
@@ -4829,6 +5206,7 @@ export const register: Register = (on, options) => {
     const commands = await $.env.get('WB_COMMANDS')
     mem.commandsFile = commands ? abs(commands) : `${home}/.config/workbench/commands.json`
     mem.startedAt = await $.clock.now()
+    mem.compactDue = mem.compactAfter = null // a conversation's start: one asked in another is never its own (compactNow)
     // No /workbench skill: a fresh install (#1190; `setUp`), or a copy updated across 2026-11-17,
     // when /delegate became /workbench, with only the old skill link, which leads nowhere. wb
     // setup makes the link (and drops the old one). A fresh install's only with a person there:
@@ -4927,6 +5305,7 @@ export const register: Register = (on, options) => {
   // turn.complete would clear it, holding every wake (the 2026-11-16 audit).
   on('tool.call', async ($, e, next) => {
     if (!mem.busy && !e.agentId && next.origin.plugin === 'engine') { // a subagent's call doesn't hold the main loop
+      if (!mem.turnId) stepLoose() // a turn first known here: the messages given meanwhile wait behind it
       mem.busy = true
       void poll($)
     }
@@ -4989,6 +5368,7 @@ export const register: Register = (on, options) => {
   // user's Settings let the web answer, gets a card on the page too and waits for its answer, the
   // terminal's dialog live meanwhile: the first answer wins (webAnswer, #1712)
   on('classic.PermissionRequest', async ($, e, next) => {
+    noteMode($, e as any)
     const r = await next(e)
     if (r.decision) return r
     const kind = DIALOG_KIND[e.tool_name] ?? 'permission'
@@ -5165,11 +5545,59 @@ export const register: Register = (on, options) => {
   // Whoever compacts the main conversation, the summary keeps the delegation state: in a session
   // that delegated in this load, with a task of its own open. Any session's compaction got it
   // (the 2026-11-16 audit).
+  // a conversation's controls (2026-12-05): the usage and permission mode it reports (reportHost)
+  // A measure without tokens in the same conversation (a rate-limit point moved before the live
+  // window's first response) replaces only the limits: the context after a compaction (or a /clear's
+  // null) stands, where it wrote 0% (the batch's eleventh review, 2026-12-05). The id is read before
+  // both fields are set, so a poll's usageMoved meanwhile can't null a fresh measure.
+  on('session.measure', async ($, e, next) => {
+    const u = usageOf(e)
+    const sid = await $.session.id().catch(() => '')
+    mem.usage = !u.context && sid === mem.usageSid ? { ...u, context: mem.usage?.context ?? null } : u
+    mem.usageSid = sid
+    void reportHost($)
+    return next(e)
+  })
+  // a turn that failed on the host (2026-12-05): kept for its end's error rows. A turn this load
+  // knows only from its step (reloaded mid-turn: turnId set, busy not yet) is a running turn too:
+  // told at once, a message queued behind it got the failure, ran as the next turn all the same,
+  // and its answer went nowhere (the batch's fifth review, 2026-12-05). With no turn known it is
+  // kept as well, and told to every debt only when no turn's end took it within FAILURE_ALONE_MS
+  // (refused before it began): one reloaded inside a step's retries heard nothing of its turn,
+  // whose turn.complete (reason error) comes 1-4 ms later; told at once, the end told its debts
+  // again, two error rows a message (the batch's sixth review, 2026-12-05)
+  on('classic.StopFailure', async ($, e, next) => {
+    const f = e as any
+    if (!f.agent_id) {
+      const failure = { error: String(f.error ?? 'unknown'), details: String(f.error_details ?? '') }
+      mem.turnFailure = failure
+      if (!mem.busy && !mem.turnId) void (async () => {
+        await $.clock.sleep(FAILURE_ALONE_MS)
+        if (mem.turnFailure !== failure) return // a turn's end took it, or a turn began
+        mem.turnFailure = null
+        await failedAtTurnEnd($, failure, [...mem.chatOwed.keys()], true)
+      })().catch(() => {})
+    }
+    return next(e)
+  })
+  on('classic.UserPromptSubmit', async ($, e, next) => { noteMode($, e as any); return next(e) })
+  // A /clear or an in-process /resume, reported at once: noteSession sees the new id (usageMoved),
+  // where the poll saw it up to SAFETY_MS later (the batch's thirteenth review, 2026-12-06). A
+  // `claude --resume`'s start is session.start's (personKnown not yet: nothing here).
+  on('classic.SessionStart', async ($, e, next) => {
+    if ((e.source === 'clear' || e.source === 'resume') && mem.root && mem.personKnown) void noteSession($).catch(() => {})
+    return next(e)
+  })
+  on('classic.Stop', async ($, e, next) => { noteMode($, e as any); return next(e) })
+
   on('session.compact', async ($, e, next) => {
-    if (!e.agentId) mem.skillTurn = false // the blocks computed after it say everything again
-    if (e.agentId || !mem.open.size || e.instructions?.includes(KEEP_ON_COMPACT)) return next(e)
-    if (!mem.delegated && !(await read($, chat)).delegating) return next(e)
-    return next({ ...e, instructions: [e.instructions, KEEP_ON_COMPACT].filter(Boolean).join('\n\n') })
+    if (e.agentId) return next(e)
+    mem.skillTurn = false // the blocks computed after it say everything again
+    const keep = !!mem.open.size && !e.instructions?.includes(KEEP_ON_COMPACT) &&
+      (mem.delegated || !!(await read($, chat)).delegating)
+    const r = await next(keep ? { ...e, instructions: [e.instructions, KEEP_ON_COMPACT].filter(Boolean).join('\n\n') } : e)
+    if (e.trigger !== 'precompute') void compacted($, r) // the person's /compact, the engine's own, a plugin's
+    return r
   })
 
   // A fresh or just-compacted conversation is told which of its tasks are open, from wb itself.
@@ -5228,9 +5656,12 @@ export const register: Register = (on, options) => {
       mem.turnId = e.turnId // what `wb chat interrupt` aborts (readInterrupt)
       mem.turnStartedAt = Infinity // until the clock answers: a Stop read meanwhile came before it
       mem.preTurn = { turn: e.turnId, s: mem.driverSet } // in force now: a row written before the first step waits (pinDriver)
+      mem.turnFailure = null // one no turn's end took is no failure of this turn (FAILURE_ALONE_MS)
       mem.stepAt = 0 // no step of this turn yet: its start once the clock answers
       mem.submitted = false
+      mem.loose.clear() // this turn, or the prompt it opens, is theirs (stepLoose)
       chatTurnStart($)
+      void reportHost($) // another terminal's turn: working, said at once (not listening: no claim says it)
       void poll($) // the chat page shows "working" now
       const at = await $.clock.now()
       if (mem.turnId === e.turnId) {
@@ -5253,6 +5684,9 @@ export const register: Register = (on, options) => {
     if (unheard) {
       mem.turnId = e.turnId
       mem.turnStartedAt = 0 // its start unheard: any fresh Stop may stop it
+      stepLoose() // the messages given before it showed itself wait behind it (busy or not: a tool call stepped them)
+      void reportHost($) // working, at once (turnKnown): not at the next measure or poll
+      void poll($)
     }
     mem.stepAt = await $.clock.now() // what a stopped turn's model had read (owedStopped)
     // a reloaded module's first step reads it too: its turn's setting, applied from the step on
@@ -5354,34 +5788,71 @@ export const register: Register = (on, options) => {
       // needs it (the second review), and a request meanwhile finds no turn to stop
       const stop = mem.stop
       mem.stop = null
+      // a turn this load heard neither start nor step of (unseenAtStop's `unheard`)
+      const unheard = !mem.busy && !mem.turnId
       mem.turnId = ''
-      const stopped = !!stop && stop.turn === e.turnId && e.isAborted === true
-      // the turn's debts, taken with no await before the poll may give a message to the next turn
-      // (not busy from here): only these are this turn's to post, drop or settle (the sixth review).
-      // Before the dialogs' settling too: busy while it awaited, a message the poll gave meanwhile
-      // went into this ended turn, got its answer (or "Interrupted") and its turn-end record
-      // (the sixteenth review, 2026-12-05)
-      const owedIds = [...mem.chatOwed.keys()]
-      mem.busy = false
-      mem.skillTurn = false
-      if (mem.chatQueued.size) void readQueued($)
-      const unseen = stopped ? unseenAtStop(owedIds) : new Set<string>() // before the record below takes its ids
-      // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's
-      // subagents ended with it, and one left open here would hold every later notice back.
-      // Settled before the answers go, as before: one the turn ended under brings the user back
-      // (away.json), which wb reads for who waits on the chat
-      const dialogs = (async () => { for (const d of [...mem.termDialogs]) await termDialogDone($, d, undefined, stopped) })()
-      // the turn's answer to an owed web message goes first, then the turn-end record: raced, an
-      // agent's wait could end on the record before the answer was in the thread (#1352). The
-      // record takes its ids and start size at once, before a next turn's start replaces them, and
-      // the end waits on the post alone, as it did, not on the record's stat
-      const owed = dialogs.catch(() => {}).then(() => stopped ? turnEndStopped($, stop!, owedIds, unseen)
-        : owedAtTurnEnd($, String(e.answer ?? ''), owedIds)).catch(() => {})
-      if (stop && !stopped) void owed.then(async () => { for (const rid of stop.rids) await answerInterrupt($, rid, 'idle') })
-      void chatTurnEnd($, owed, e)
-      await owed
-      mem.sawTurn = true
-      mem.turnEndedAt = await $.clock.now()
+      // over, but its answer's post below is still to come: no poll compacts meanwhile (turnRunning)
+      mem.ending++
+      try {
+        const stopped = !!stop && stop.turn === e.turnId && e.isAborted === true
+        // the turn's debts, taken with no await before the poll may give a message to the next turn
+        // (not busy from here): only these are this turn's to post, drop or settle (the sixth review).
+        // Before the dialogs' settling too: busy while it awaited, a message the poll gave meanwhile
+        // went into this ended turn, got its answer (or "Interrupted") and its turn-end record
+        // (the sixteenth review, 2026-12-05)
+        const owedIds = [...mem.chatOwed.keys()]
+        mem.busy = false
+        // idle since now, read at once: the answer's post below takes up to 15 s, and a poll it wakes
+        // wrote the last turn's end as the claim's since (the batch's first review, 2026-12-05).
+        // Until the clock answers, no since at all, as a turn's start does
+        mem.turnEndedAt = Infinity
+        void $.clock.now().then((at: number) => { if (!mem.busy && mem.turnEndedAt === Infinity) mem.turnEndedAt = at }, () => {})
+        void reportHost($) // idle, at once: the poll below waits on the answer's post
+        mem.skillTurn = false
+        if (mem.chatQueued.size) void readQueued($)
+        // failed on the host (StopFailure, or an end by error): its senders get an error row, not silence
+        const failure = mem.turnFailure ?? ((e as any).reason === 'error' ? { error: 'unknown', details: '' } : null)
+        mem.turnFailure = null
+        // a failed turn's last request never read a message given after it began either: Claude Code
+        // runs it as the next turn, as after a Stop, so it is that turn's to answer, never told the
+        // failure; it was, and the agent resent it (the batch's fourth review, 2026-12-05). Its grace
+        // of 1 makes failedAtTurnEnd (or owedAtTurnEnd, an answer said) step past it as owedStopped does.
+        // A turn this load never heard steps past them however it ended: a successful one's answer,
+        // to the prompt before them, went to a message queued behind it and ended its record, and
+        // that message's own answer never went (the batch's seventh review, 2026-12-05); one first
+        // heard at a step or tool call stepped past them then (stepLoose, the eighth review)
+        const unseen = stopped || failure || unheard ? unseenAtStop(owedIds, unheard) : new Set<string>() // before the record below takes its ids
+        mem.stepAt = 0 // its steps are over: what a later turn's model read is that turn's own
+        // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's
+        // subagents ended with it, and one left open here would hold every later notice back.
+        // Settled before the answers go, as before: one the turn ended under brings the user back
+        // (away.json), which wb reads for who waits on the chat
+        const dialogs = (async () => { for (const d of [...mem.termDialogs]) await termDialogDone($, d, undefined, stopped) })()
+        // the turn's answer to an owed web message goes first, then the turn-end record: raced, an
+        // agent's wait could end on the record before the answer was in the thread (#1352). The
+        // record takes its ids and start size at once, before a next turn's start replaces them, and
+        // the end waits on the post alone, as it did, not on the record's stat
+        const answer = String(e.answer ?? '')
+        const owed = dialogs.catch(() => {}).then(() => stopped ? turnEndStopped($, stop!, owedIds, unseen)
+          : failure && !answer.trim() ? failedAtTurnEnd($, failure, owedIds)
+          : owedAtTurnEnd($, answer, owedIds)).catch(() => {})
+        if (stop && !stopped) void owed.then(async () => { for (const rid of stop.rids) await answerInterrupt($, rid, 'idle') })
+        void chatTurnEnd($, owed, e)
+        await owed
+        mem.sawTurn = true
+        if (mem.turnEndedAt === Infinity) mem.turnEndedAt = await $.clock.now() // the clock never answered above
+      } finally {
+        mem.ending--
+      }
+      // one refused with no turn known: this end is the turn that refused it, its last try (compactNow).
+      // The next turn already begun (its start not held for this hook's post), it waits for that
+      // turn's end instead: dropped, the client had been told `now` (the batch's seventh review,
+      // 2026-12-05); one under way meanwhile is that compaction
+      const after = mem.compactAfter
+      mem.compactAfter = null
+      const fate = compactFate(after, turnRunning(), mem.compacting)
+      if (fate === 'keep') mem.compactAfter = after
+      else if (fate === 'run') void compactNow($, after!.instructions, true, after!.session)
       void poll($) // held wakes and chat messages go now, not at the next tick
     }
     return next(e)

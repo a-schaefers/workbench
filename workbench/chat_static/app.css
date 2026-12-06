@@ -514,6 +514,9 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow
   min-height: 44px; padding: 8px 12px; margin: 8px 10px 10px; cursor: pointer; }
 .shots-of button, .about button { font: inherit; color: var(--fg); background: none; border: 0; padding: 8px 4px; text-decoration: underline; cursor: pointer; }
 .about-tag { font: 12.5px/1.4 var(--sans); color: var(--dim); margin-bottom: 3px; }
+/* a turn that failed on its host (2026-12-05): its line marked as an error */
+.error-tag { font: 12.5px/1.4 var(--sans); color: var(--bad); margin-bottom: 3px; }
+.row.host-error .bubble { border-left: 3px solid var(--bad); }
 .about { display: flex; align-items: center; gap: 6px; max-width: 760px; width: 100%; margin: 0 auto; padding: 0 16px; font: 13.5px/1.4 var(--sans); color: var(--fg); }
 .about[hidden] { display: none; }
 

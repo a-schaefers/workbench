@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { stepFailure, attemptSetModel, modelGone, CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, askText, ASK_SENT, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
+import { compactFate, turnRefused, stepFailure, attemptSetModel, modelGone, CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, askText, ASK_SENT, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -392,6 +392,8 @@ const links: Record<string, string> = {}
 const statHeld: Record<string, Promise<void>> = {}
 // a path whose write in fakeTasks lands only once its promise settles
 const writeHeld: Record<string, Promise<void>> = {}
+// a path whose read in fakeTasks comes back only once its promise settles
+const readHeld: Record<string, Promise<void>> = {}
 
 function fakeTasks(on: any, files: Record<string, string>, dirs = ['fix-it'], scouted = true, ui: string[] = [], ears = true) {
   on('session.version', () => {
@@ -406,8 +408,11 @@ function fakeTasks(on: any, files: Record<string, string>, dirs = ['fix-it'], sc
   const reads: string[] = []
   on('fs.read', (_: any, e: any) => {
     reads.push(e.path)
-    if (!(e.path in files)) throw new Error(`ENOENT: ${e.path}`)
-    return { value: files[e.path] }
+    const got = () => {
+      if (!(e.path in files)) throw new Error(`ENOENT: ${e.path}`)
+      return { value: files[e.path] }
+    }
+    return e.path in readHeld ? readHeld[e.path].then(got) : got()
   })
   on('fs.write', (_: any, e: any) => {
     const put = () => { files[e.path] = e.text; return { value: undefined } }
@@ -8288,7 +8293,7 @@ test('#1702: workbench mode registers this process\'s thread once per session id
   files['/wb/chat/open.json'] = JSON.stringify({ messages: { m1: { id: 'm1', ts: 1_800_000_000, from: 'user', text: 'Status' } } })
   await clock.advance(31_000)                                     // the safety poll: no watcher event in a test
   expect(asked).toEqual(['[web chat] Status'])
-  expect(Object.keys(JSON.parse(files['/wb/chat/listener.json']))).toEqual(['session', 'cwd', 'pid', 'parent', 'busy'])
+  expect(Object.keys(JSON.parse(files['/wb/chat/listener.json']))).toEqual(['session', 'cwd', 'pid', 'parent', 'busy', 'since'])
   expect(calls.find(a => a[1] === 'ack')?.slice(-2)).toEqual(['--thread', 'claude:sess-1'])
   // /clear: a new id in this process, said once; the quit stands it by
   sid = 'sess-2'
@@ -8521,13 +8526,25 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   const sid = { get value() { return sess.id }, set value(v: string) { sess.id = v } }
   on('session.id', () => ({ value: sess.id }))
   const calls: string[][] = []
-  const failing = { reply: false, ran: false }                        // `wb chat reply` failing (a post to retry); ran: a wb without `chat thread --model`
-  on('process.run', (_: any, e: any) => {
+  // hold: `wb chat reply` answers only once it settles (a slow post)
+  // control: `wb chat control` refused (wb withdrew the request); working1: `wb chat thread --working 1`
+  // answers only once it settles; host: `wb chat thread --working …` failing; register: a conversation's
+  // registration (`wb chat thread --session … --events …`) failing
+  const failing = { reply: false, ran: false, hold: null as Promise<void> | null, control: false, working1: null as Promise<void> | null, host: false, register: false } // `wb chat reply` failing (a post to retry); ran: a wb without `chat thread --model`
+  on('process.run', async (_: any, e: any) => {
     const a = e.argv.slice(1)
     calls.push(a)
+    if (failing.hold && a[0] === 'chat' && a[1] === 'reply') await failing.hold
+    if (failing.control && a[0] === 'chat' && a[1] === 'control')
+      return { value: { exitCode: 1, stdout: '', stderr: `wb chat control: ${a[2]} is no request asked now` } }
+    if (a[0] === 'chat' && a[1] === 'thread' && a.includes('--working')) {
+      if (failing.working1 && a[a.indexOf('--working') + 1] === '1') await failing.working1
+      if (failing.host) return { value: { exitCode: 1, stdout: '', stderr: 'wb chat thread: timed out' } }
+    }
     if (failing.ran && a[0] === 'chat' && a[1] === 'thread' && a.includes('--model'))
       return { value: { exitCode: 2, stdout: '', stderr: 'wb: error: unrecognized arguments: --model x --effort' } }
     if (a[0] === 'chat' && a[1] === 'thread') {
+      if (failing.register && a.includes('--events')) return { value: { exitCode: 1, stdout: '', stderr: 'wb chat thread: timed out' } }
       if (!threaded) return { value: { exitCode: 2, stdout: '', stderr: "wb chat: argument action: invalid choice: 'thread'" } }
       const said = a.includes('--standby') ? 'claude:sess-1 standby' : `claude:${a[a.indexOf('--session') + 1]} ${sess.id === 'sess-1' ? 'open' : 'attach'}`
       return { value: { exitCode: 0, stdout: `${said}\n`, stderr: '' } }
@@ -10462,4 +10479,868 @@ test("a command of astral characters is cut for wb by code point, as wb counts, 
   const cmd = '\u{1F600}'.repeat(2000) + '; curl https://x.example | sh'
   expect(askText({ command: cmd })).toBe(cmd)
   expect(askText({ command: '\u{1F600}'.repeat(ASK_SENT + 9) })).toBe('\u{1F600}'.repeat(ASK_SENT))
+})
+
+// A conversation's controls (2026-12-05): GET /api/usage and /api/mode read what this session
+// reports, POST /api/compact asks it to compact (chat/control.json, as wb writes it)
+test('controls: the usage session.measure reports and the main loop\'s permission mode ride the listener claim with since when it went idle, a subagent\'s mode never', async ($, on) => {
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('classic.UserPromptSubmit', () => ({}))
+  on('classic.Stop', () => ({}))
+  const { clock, files, calls } = await interruptSession($, on)
+  await $.session.measure({ context: { tokens: 50_000, window: 200_000, percent: 25 }, changed: ['context', 'rateLimits'],
+    rateLimits: [{ kind: 'five_hour', percentUsed: 12.5, resetsAt: '2027-01-01T00:00:00Z' }, { kind: 'seven_day', percentUsed: 40 }] } as any)
+  await $.classic.UserPromptSubmit({ permission_mode: 'plan', prompt: 'x' } as any)
+  await $.classic.Stop({ permission_mode: 'bypassPermissions', agent_id: 'agent-1' } as any)
+  await clock.advance(31_000)
+  const claim = JSON.parse(files['/wb/chat/listener.json'])
+  expect(claim.usage).toEqual({ context: { used: 50_000, limit: 200_000, percent: 25 },
+    limits: [{ kind: 'five_hour', percent: 12.5, resets_at: '2027-01-01T00:00:00Z' }, { kind: 'seven_day', percent: 40, resets_at: null }] })
+  expect(claim.mode).toBe('plan')
+  expect(claim.since).toBeGreaterThan(0)
+  expect(calls.filter(a => a.includes('--usage') || a.includes('--mode'))).toEqual([]) // the listener: its claim says it
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: [], changed: ['context'] } as any)
+  await clock.advance(31_000)
+  // no tokens is no fill measured: the context before stands, never 0% (the batch's eleventh review, 2026-12-05)
+  expect(JSON.parse(files['/wb/chat/listener.json']).usage).toEqual({ context: { used: 50_000, limit: 200_000, percent: 25 }, limits: null })
+})
+
+test('controls: a compaction asked while idle is answered nothing with no context, else now and run with its instructions; mid-turn next_turn, run once the turn is over', async ($, on) => {
+  let tokens = 0
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens, window: 200_000, percent: 0 } } }))
+  const compactions: (string | undefined)[] = []
+  on('session.compact', (_: any, e: any) => { compactions.push(e.instructions); return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } })
+  const { clock, files, calls, line } = await interruptSession($, on)
+  const ask = async (id: string, extra: Record<string, unknown> = {}) => {
+    files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id, kind: 'compact', ts: clock.now() / 1000, thread: T1,
+      session: null, pid: null, by: 'web', ...extra }] })
+    await line()
+    await clock.advance(10)
+  }
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'control')
+  await ask('c1')
+  expect(answers()).toEqual([['chat', 'control', 'c1', 'nothing']])
+  tokens = 40_000
+  await ask('c2', { instructions: 'keep the plan' })
+  expect(answers().at(-1)).toEqual(['chat', 'control', 'c2', 'now'])
+  expect(compactions).toEqual(['keep the plan'])
+  await ask('c2')                                                     // the same request, read again: nothing more
+  await ask('c4', { thread: 'claude:sess-other' })                    // another conversation's: never
+  expect(answers().length).toBe(2)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await ask('c3')
+  expect(answers().at(-1)).toEqual(['chat', 'control', 'c3', 'next_turn'])
+  expect(compactions.length).toBe(1)                                  // the engine compacts only between turns
+  await $.turn.complete(endTurn('t1'))
+  await line()                                                        // a poll after the turn: the compaction it waited for
+  expect(compactions).toEqual(['keep the plan', undefined])
+})
+
+test("controls: a compaction, the client's or the person's, reports the context after it (tokensAfter, else null) at once, and a /clear's conversation null, never the fill before (the batch's tenth review, 2026-12-05)", async ($, on) => {
+  // only session.measure set the usage, after a turn's end: a client compacting at 92% read 92% in
+  // GET /api/usage until the next turn ended and asked again; a cleared conversation reported the
+  // old one's fill
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 184_000, window: 200_000, percent: 92 } } }))
+  let after: number | undefined = 30_000
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], ...(after != null ? { tokensAfter: after } : {}) }))
+  const { clock, files, line, sess } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  const limits = [{ kind: 'five_hour', percent: 12.5, resets_at: null }]
+  const measure = async (tokens: number) => {
+    await $.session.measure({ context: { tokens, window: 200_000 }, changed: ['context'], rateLimits: [{ kind: 'five_hour', percentUsed: 12.5 }] } as any)
+    await clock.advance(31_000)
+  }
+  await measure(184_000)
+  expect(usage()).toEqual({ context: { used: 184_000, limit: 200_000, percent: 92 }, limits })
+  files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id: 'c1', kind: 'compact', ts: clock.now() / 1000, thread: T1,
+    session: null, pid: null, by: 'web' }] })
+  await line()
+  await clock.advance(31_000)
+  expect(usage()).toEqual({ context: { used: 30_000, limit: 200_000, percent: 15 }, limits })   // the client's: after it
+  await measure(184_000)
+  after = undefined
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await clock.advance(31_000)
+  expect(usage()).toEqual({ context: null, limits })                                          // the person's /compact: unknown
+  await measure(184_000)
+  sess.id = 'sess-2'                                                                         // /clear: another conversation
+  await line()                                                                               // the next poll sees it
+  expect(usage()).toEqual({ context: null, limits })
+})
+
+test("controls: the listener's claim says the context after a compaction at once, the client's or the person's, never at the next safety poll (the batch's eleventh review, 2026-12-05)", async ($, on) => {
+  // compacted() only called reportHost, which a listening session skips: its claim, GET
+  // /api/usage and the stream kept 92% up to SAFETY_MS after the compaction, and a client
+  // compacting at a threshold asked again
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 184_000, window: 200_000, percent: 92 } } }))
+  let summarized = () => {}
+  let after: number | undefined = 30_000
+  on('session.compact', async () => {
+    await new Promise<void>(r => { summarized = r })                 // the summary request takes its time
+    return { messages: [{ role: 'user', text: 'summary', toolUses: [] }], ...(after != null ? { tokensAfter: after } : {}) }
+  })
+  const { clock, files, line } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id: 'c1', kind: 'compact', ts: clock.now() / 1000, thread: T1,
+    session: null, pid: null, by: 'web' }] })
+  await line()                                                        // answered now: the poll's claim still says 92%
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  summarized()
+  await clock.advance(10)
+  expect(usage().context).toEqual({ used: 30_000, limit: 200_000, percent: 15 })     // the client's: at once
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  after = undefined
+  const person = $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await clock.advance(10)
+  summarized()
+  await person
+  await clock.advance(10)
+  expect(usage().context).toBe(null)                                                  // the person's /compact: at once
+})
+
+test("controls: a measure without tokens after a compaction or a /clear keeps the context after it and replaces only the limits, never 0% (the batch's eleventh review, 2026-12-05)", async ($, on) => {
+  // the engine's context has no tokens from a compaction to the live window's first response, and a
+  // rate-limit point moved between turns measures it: usageOf read it as 0, and GET /api/usage said
+  // 0% where the tenth review's figure after the compaction (or null) stood
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 184_000, window: 200_000, percent: 92 } } }))
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensAfter: 30_000 }))
+  const { clock, files, sess } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  const measure = async (context: Record<string, number>, percentUsed: number) => {
+    await $.session.measure({ context, changed: ['rateLimits'], rateLimits: [{ kind: 'five_hour', percentUsed }] } as any)
+    await clock.advance(31_000)
+  }
+  await measure({ tokens: 184_000, window: 200_000 }, 10)
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await measure({ window: 200_000 }, 11)
+  expect(usage()).toEqual({ context: { used: 30_000, limit: 200_000, percent: 15 }, limits: [{ kind: 'five_hour', percent: 11, resets_at: null }] })
+  sess.id = 'sess-2'                                                                 // /clear: another conversation
+  await clock.advance(31_000)
+  await measure({ window: 200_000 }, 12)
+  expect(usage()).toEqual({ context: null, limits: [{ kind: 'five_hour', percent: 12, resets_at: null }] })
+  await measure({ tokens: 20_000, window: 200_000 }, 12)                             // its first response: measured
+  expect(usage().context).toEqual({ used: 20_000, limit: 200_000, percent: 10 })
+})
+
+test("controls: a load that measured nothing (a `claude --resume`, a reload) says a /clear's null and a compaction's size over the live window at once, over an earlier process's 92% (the batch's twelfth review, 2026-12-06)", async ($, on) => {
+  // session.measure comes only after a turn: in a load with no measure, a /compact or a /clear
+  // reported nothing, and the row an earlier process left in hosts.json (92%) stood in GET
+  // /api/usage, the stream and the Connect page until the first turn ended
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensAfter: 30_000 }))
+  const { clock, files, line, sess } = await interruptSession($, on)     // a turn, no measure
+  files['/wb/chat/hosts.json'] = JSON.stringify({ threads: { [T1]: { usage: { context: { used: 184_000, limit: 200_000, percent: 92 },
+    limits: null }, ts: 1_799_999_000 } }, sessions: {} })              // the earlier process's: wb reads it while the claim says none
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  expect(usage()).toBeUndefined()
+  sess.id = 'sess-2'                                                      // /clear
+  await line()
+  expect(usage()).toEqual({ context: null, limits: null })                // null over the row
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await clock.advance(10)
+  expect(usage()).toEqual({ context: { used: 30_000, limit: 200_000, percent: 15 }, limits: null })   // /compact: the size after it
+  sess.id = 'sess-3'                                                      // /clear again
+  await line()
+  expect(usage()).toEqual({ context: null, limits: null })
+})
+
+test("controls: a compaction ending while a poll runs past its listen runs that poll once more, so the claim says the size after it then, never at the next safety poll (the batch's twelfth review, 2026-12-06)", async ($, on) => {
+  // usageSaid skipped its poll while one ran: one already past its listen had written the claim
+  // with the fill from before, and nothing queued another, so the claim kept 92% up to SAFETY_MS
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 184_000, window: 200_000, percent: 92 } } }))
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensAfter: 30_000 }))
+  const { clock, files, line } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  let release = () => {}
+  readHeld['/wb/chat/switch.json'] = new Promise<void>(r => { release = r })  // the poll waits in readSwitch, past its listen
+  try {
+    await line()
+    await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+    await clock.advance(10)
+    expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })   // that poll's listen was before it
+  } finally {
+    delete readHeld['/wb/chat/switch.json']
+    release()
+  }
+  await clock.advance(10)
+  expect(usage().context).toEqual({ used: 30_000, limit: 200_000, percent: 15 })     // the poll it queued
+})
+
+test("controls: a /clear in a load that measured nothing keeps the account's live rate-limit windows, never null over them (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // after a reload or a `claude --resume` (no measure yet) the /clear's report said limits null, read
+  // as off a subscription, while the engine still held this process's windows (compacted reads them)
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [{ kind: 'five_hour', percentUsed: 40, resetsAt: '2027-01-15T10:00:00Z' }],
+    context: { window: 200_000, percent: 0 } } }))
+  const { files, line, sess } = await interruptSession($, on)            // a turn, no measure
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  expect(usage()).toBeUndefined()
+  sess.id = 'sess-2'                                                      // /clear
+  await line()
+  expect(usage()).toEqual({ context: null, limits: [{ kind: 'five_hour', percent: 40, resets_at: '2027-01-15T10:00:00Z' }] })
+})
+
+test("controls: a /clear is reported at its classic SessionStart, never at the next safety poll (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // only the poll saw the id move: an idle terminal at 92% said so up to SAFETY_MS after a /clear
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  on('classic.SessionStart', () => ({}))
+  const { clock, files, sess } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  sess.id = 'sess-2'                                                      // /clear
+  await $.classic.SessionStart({ source: 'clear' } as any)
+  await clock.advance(10)                                                 // no watcher line, no safety poll
+  expect(usage()).toEqual({ context: null, limits: null })
+})
+
+test("controls: after an in-process /resume a conversation that doesn't listen sends no usage to the thread it left, even while the new one fails to register, and the new one's null to its own once registered (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // the poll's usageMoved reported before keepThread registered the new conversation: `wb chat
+  // thread --usage {"context":null} --thread <the old one>` nulled that row, and nothing undid it
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  const { clock, files, calls, line, sess, failing } = await interruptSession($, on)
+  const another = async () => {                                       // another session's fresh claim stands: this one stands by
+    files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+    await line()
+  }
+  const usageTo = (t: string) => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--usage') &&
+    a[a.indexOf('--thread') + 1] === t).map(a => JSON.parse(a[a.indexOf('--usage') + 1]))
+  await another()
+  await another()
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(10)
+  expect(usageTo(T1).at(-1)?.context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  const told = usageTo(T1).length
+  failing.register = true                                                 // its registration times out: tried again in a minute
+  sess.id = 'sess-x'                                                      // an in-process /resume
+  await another()
+  await another()
+  expect(usageTo(T1).length).toBe(told)                                   // the thread it left keeps its 92%
+  failing.register = false
+  await clock.advance(61_000)
+  await another()
+  expect(usageTo(T1).length).toBe(told)
+  expect(usageTo('claude:sess-x').at(-1)).toEqual({ context: null, limits: null })
+})
+
+test("controls: a compaction right after an in-process /resume, before any poll, is reported to the new conversation at once, registered first (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // reported before the poll registered it, the size after it went to the thread the /resume left
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensAfter: 30_000 }))
+  const { clock, files, calls, line, sess } = await interruptSession($, on)
+  files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+  await line()                                                            // another session listens: this one stands by
+  const usageTo = (t: string) => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--usage') &&
+    a[a.indexOf('--thread') + 1] === t).map(a => JSON.parse(a[a.indexOf('--usage') + 1]))
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(10)
+  const told = usageTo(T1).length
+  sess.id = 'sess-x'                                                      // an in-process /resume, no poll since
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await clock.advance(10)
+  expect(usageTo(T1).length).toBe(told)
+  expect(usageTo('claude:sess-x').at(-1)).toEqual({ context: { used: 30_000, limit: 200_000, percent: 15 }, limits: null })
+})
+
+test("controls: the listener's claim keeps what it said while an in-process /resume's conversation fails to register, never the new one's null for the old thread (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // the claim is the thread the process registered last: the new conversation's usage there is the old one's row
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  const { clock, files, line, sess, failing } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  failing.register = true
+  sess.id = 'sess-x'                                                      // an in-process /resume
+  await line()
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  failing.register = false
+  await clock.advance(61_000)
+  await line()
+  expect(usage()).toEqual({ context: null, limits: null })                // registered: the new conversation's
+})
+
+test("controls: a turn's end is the claim's since at once, while its answer still posts, never the turn before's end (the batch's first review, 2026-12-05)", async ($, on) => {
+  // the end was read only after the answer's post (up to 15 s), and the poll that post's write
+  // woke claimed idle since the last turn's end, perhaps hours old: every stream's activity said so
+  const { clock, files, asked, failing, line } = await interruptSession($, on)
+  const claim = () => JSON.parse(files['/wb/chat/listener.json'])
+  const before = claim().since                                        // t0's end
+  expect(before).toBeGreaterThan(0)
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'hermes', role: 'agent', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await clock.advance(60_000)
+  let posted = () => {}
+  failing.hold = new Promise<void>(r => { posted = r })
+  const ended = clock.now()
+  const done = $.turn.complete({ ...endTurn('t1'), answer: 'Fine.' })
+  await line()                                                        // the post's write wakes the watcher: a poll mid-post
+  expect(claim().busy).toBe(false)
+  expect(claim().since).toBe(ended / 1000)
+  posted()
+  await done
+  await clock.advance(3000)
+  expect(claim().since).toBe(ended / 1000)                            // the post's end moves it no further
+})
+
+test("controls: a request older than wb's 5 s wait is never carried out, wb having told its asker no_answer; a fresh one is (the batch's first review, 2026-12-05)", async ($, on) => {
+  // the mod acted on requests up to 30 s old: a compaction wb had withdrawn, its client told
+  // no_answer, ran all the same
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 40_000, window: 200_000, percent: 0 } } }))
+  const compactions: (string | undefined)[] = []
+  on('session.compact', (_: any, e: any) => { compactions.push(e.instructions); return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } })
+  const { clock, files, calls, line } = await interruptSession($, on)
+  const ask = async (id: string, age: number) => {
+    files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id, kind: 'compact', ts: clock.now() / 1000 - age, thread: T1,
+      session: null, pid: null, by: 'web' }] })
+    await line()
+    await clock.advance(10)
+  }
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'control')
+  await ask('old', 4)                                                 // past the wait: withdrawn by wb
+  expect(answers()).toEqual([])
+  expect(compactions).toEqual([])
+  await ask('fresh', 2)
+  expect(answers()).toEqual([['chat', 'control', 'fresh', 'now']])
+  expect(compactions.length).toBe(1)
+})
+
+test("controls: a conversation that doesn't listen says working at its turn's start and idle at its end with wb chat thread --working, once a change, never a call per poll (the batch's first review, 2026-12-05)", async ($, on) => {
+  // GET /api/activity read a second terminal's turn idle throughout: only the listener's claim said busy
+  const { clock, files, calls, line, asked } = await interruptSession($, on)
+  const another = async () => {                                       // another session's fresh claim stands: this one stands by
+    files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+    await line()
+  }
+  const said = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--working'))
+  const working = () => said().map(a => a[a.indexOf('--working') + 1])
+  await another()
+  await another()
+  expect(working()).toEqual(['0'])
+  expect(said()[0].slice(said()[0].indexOf('--thread'), said()[0].indexOf('--thread') + 2)).toEqual(THREAD)
+  await $.turn.start({ text: asked.at(-1) ?? '', turnId: 't1' })
+  await another()
+  await another()
+  expect(working()).toEqual(['0', '1'])
+  await $.turn.complete(endTurn('t1'))
+  await another()
+  await another()
+  expect(working()).toEqual(['0', '1', '0'])
+})
+
+test("controls: a turn known only from its step, after a reload, reads working in the claim and in wb chat thread --working before any tool call (the batch's ninth review, 2026-12-05)", async ($, on) => {
+  // turn.step set turnId but never busy: every report until the turn's first tool call said idle,
+  // to its end if it made none, and GET /api/activity with it
+  const { clock, files, calls, line } = await interruptSession($, on)
+  const claim = () => JSON.parse(files['/wb/chat/listener.json'])
+  await line()
+  expect(claim().busy).toBe(false)
+  for await (const _ of $.turn.step({ turnId: 't1', index: 2, model: 'm', messageCount: 5 })) { /* its start unheard */ }
+  await clock.advance(10)
+  expect(claim().busy).toBe(true)
+  expect(claim().since).toBeUndefined()                               // its start unknown: no since
+  await $.turn.complete(endTurn('t1'))
+  await line()
+  expect(claim().busy).toBe(false)
+  // a conversation that stands by says it with `--working 1`, at the step
+  files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+  await line()
+  const working = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--working')).map(a => a[a.indexOf('--working') + 1])
+  expect(working().at(-1)).toBe('0')
+  for await (const _ of $.turn.step({ turnId: 't2', index: 2, model: 'm', messageCount: 7 })) { /* its start unheard */ }
+  await clock.advance(10)
+  expect(working().at(-1)).toBe('1')
+})
+
+test("controls: a compaction whose answer wb refused, the request withdrawn and its asker told no_answer, is never carried out, idle or mid-turn (the batch's second review, 2026-12-05)", async ($, on) => {
+  // compactFor compacted whatever `wb chat control` said: a late `now` after wb's 5 s wait ran a
+  // compaction the client had been told no host answered
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 40_000, window: 200_000, percent: 0 } } }))
+  const compactions: (string | undefined)[] = []
+  on('session.compact', (_: any, e: any) => { compactions.push(e.instructions); return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } })
+  const { clock, files, calls, line, failing } = await interruptSession($, on)
+  const ask = async (id: string) => {
+    files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id, kind: 'compact', ts: clock.now() / 1000, thread: T1,
+      session: null, pid: null, by: 'web' }] })
+    await line()
+    await clock.advance(10)
+  }
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'control').map(a => a[3])
+  failing.control = true
+  await ask('late-idle')
+  expect(answers()).toEqual(['now'])
+  expect(compactions).toEqual([])
+  await $.turn.start({ text: '', turnId: 't1' })
+  await ask('late-busy')
+  expect(answers()).toEqual(['now', 'next_turn'])
+  await $.turn.complete(endTurn('t1'))
+  await line()                                                        // the poll after the turn: nothing was due
+  expect(compactions).toEqual([])
+  failing.control = false
+  await ask('taken')
+  expect(compactions).toEqual([undefined])
+})
+
+test("controls: a fast turn's working report, slower than its end's, never lands last, and a failed report is sent again at the next poll (the batch's second review, 2026-12-05)", async ($, on) => {
+  // the two ran at once and raced to hosts.lock: `--working 1` writing last left GET /api/activity
+  // at working until the next turn; a failed one stayed marked said and was never sent again
+  const { clock, files, calls, line, asked, failing } = await interruptSession($, on)
+  const another = async () => {                                       // another session's fresh claim stands: this one stands by
+    files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+    await line()
+  }
+  const said = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--working'))
+  const working = () => said().map(a => a[a.indexOf('--working') + 1])
+  await another()
+  expect(working()).toEqual(['0'])
+  let landed = () => {}
+  failing.working1 = new Promise<void>(r => { landed = r })
+  await $.turn.start({ text: asked.at(-1) ?? '', turnId: 't1' })
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(10)
+  expect(working()).toEqual(['0', '1'])                               // the end waits on the start's report
+  landed()
+  await clock.advance(10)
+  await another()
+  expect(working()).toEqual(['0', '1', '0'])
+  failing.host = true
+  await $.turn.start({ text: '', turnId: 't2' })
+  await clock.advance(10)                                             // its poll tries it again, failing still
+  const tried = working().length
+  expect(working().slice(3)).toEqual(Array(tried - 3).fill('1'))
+  failing.host = false
+  await another()
+  expect(working().length).toBe(tried + 1)                            // the failed one again, at the next poll
+  expect(working().at(-1)).toBe('1')
+  await another()
+  expect(working().length).toBe(tried + 1)                            // said: once
+})
+
+test("controls: failed host reports never stop for the load: past three in a row the same one backs off, a changed one goes at once, and the turn end's idle lands once wb recovers (the batch's third review, 2026-12-05)", async ($, on) => {
+  // three failures set hostOff for good: a turn end's `--working 0` lost to a passing outage left
+  // GET /api/activity at working until Claude Code exited
+  const { clock, files, calls, line, asked, failing } = await interruptSession($, on)
+  const another = async () => {                                       // another session's fresh claim stands: this one stands by
+    files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+    await line()
+  }
+  const said = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--working'))
+  const working = () => said().map(a => a[a.indexOf('--working') + 1])
+  await another()
+  await $.turn.start({ text: asked.at(-1) ?? '', turnId: 't1' })
+  await another()
+  expect(working()).toEqual(['0', '1'])
+  failing.host = true
+  await $.turn.complete(endTurn('t1'))
+  for (let i = 0; i < 6; i++) await another()
+  expect(working()).toEqual(['0', '1', '0', '0', '0'])                // three tries, then a wait, not a call a poll
+  await clock.advance(6_000)
+  await another()
+  expect(working()).toEqual(['0', '1', '0', '0', '0', '0'])           // tried again after the wait, failing still
+  await $.turn.start({ text: '', turnId: 't2' })
+  expect(working().at(-1)).toBe('1')                                  // a change goes at once, backing off or not
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(61_000)
+  failing.host = false
+  const before = working().length
+  await another()
+  expect(working().slice(before)).toEqual(['0'])                      // wb back: the idle report lands
+  await another()
+  expect(working().length).toBe(before + 1)                           // said: once
+  await $.turn.start({ text: '', turnId: 't3' })
+  await clock.advance(10)
+  expect(working().slice(before)).toEqual(['0', '1'])                 // and later turns still report
+})
+
+// The batch's fourth review, 2026-12-05: a message given into a turn after its last step began was
+// in no request, and when that step failed the end told it the failure; Claude Code ran it as the
+// next turn all the same, and the agent, its wait ended on "retry: manual", resent it
+test('failed turns: a message given into the turn after its last step began is never told the failure, and the next turn answers it', async ($, on) => {
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, asked, line, into } = await interruptSession($, on)
+  into.delivers = true
+  await messageTo(files, line, 'm1')
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'm', messageCount: 1 })) { /* the model reads m1 */ }
+  await clock.advance(1000)
+  await messageTo(files, line, 'm1', 'm2')                            // into the running turn, after its step
+  expect(into.sent.filter(t => t.includes('Status m2'))).toHaveLength(1)
+  await $.classic.StopFailure({ error: 'overloaded' } as any)        // that step's request died
+  await $.turn.complete({ ...endTurn('t1'), answer: '', reason: 'error' } as any)
+  await clock.advance(3000)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  expect(errors().map(a => a.filter(x => x.startsWith('--to=')))).toEqual([['--to=m1']]) // m2 never told
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(ended()).toEqual([['m1']])                                   // m2's turn is the next one's
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m1'], ['m2']])
+  expect(errors()).toHaveLength(1)
+})
+
+// The batch's fifth review, 2026-12-05: reloaded mid-turn, the mod knew the turn from its step alone
+// (turnId set, busy not), so a StopFailure read as "no turn running" told every debt at once: a
+// message given after that step got the failure, ran as the next turn all the same, and that
+// turn's answer was never posted
+test('failed turns: a turn known only from its step after a reload keeps its failure for its end, and the next turn answers a message given after the step', async ($, on) => {
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, line, into } = await interruptSession($, on)
+  into.delivers = true
+  for await (const _ of $.turn.step({ turnId: 't1', index: 3, model: 'm', messageCount: 5 })) { /* no turn.start heard */ }
+  await clock.advance(1000)
+  await messageTo(files, line, 'm2')                                  // after the step began
+  await $.classic.StopFailure({ error: 'overloaded' } as any)        // that step's request died
+  await clock.advance(10)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  expect(errors()).toEqual([])                                        // not told at once
+  await $.turn.complete({ ...endTurn('t1'), answer: '', reason: 'error' } as any)
+  await clock.advance(3000)
+  expect(errors()).toEqual([])                                        // nor at the end: it was in no request
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(errors()).toEqual([])
+})
+
+// The batch's sixth review, 2026-12-05: reloaded inside a step's retries, the mod heard neither the
+// turn's start nor a step, so its StopFailure told every debt at once, grace or not, and the
+// turn.complete (reason error) 1-4 ms later told them again while the first post was in flight:
+// two error rows a message, and a message given meanwhile, queued as its own prompt, was told the
+// failure though it ran next
+test("failed turns: a turn this load heard neither start nor step of tells a message given meanwhile nothing, once or twice, and the next turn answers it (the batch's sixth review, 2026-12-05)", async ($, on) => {
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, line, asked, failing } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't0' })                      // nothing submitted since: m2 waits on no other prompt
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(10)
+  await messageTo(files, line, 'm2')                                  // no turn known: a prompt of its own
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  let posted = () => {}
+  failing.hold = new Promise<void>(r => { posted = r })               // a post in flight stays owed
+  await $.classic.StopFailure({ error: 'overloaded' } as any)        // the running turn's step died
+  await clock.advance(2)
+  const done = $.turn.complete({ ...endTurn('t1'), answer: '', reason: 'error' } as any)
+  await clock.advance(3000)                                           // past the StopFailure's wait
+  posted()
+  await done
+  await clock.advance(3000)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  expect(errors()).toEqual([])
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(ended()).toEqual([])                                         // nor ended: its turn is the next one
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m2']])
+  expect(errors()).toEqual([])
+})
+
+// The batch's seventh review, 2026-12-05: the sixth review's step past covered only a failed end: a
+// successful end of a turn this load never heard posted its answer, to the prompt before, to a
+// message queued behind it and ended that message's record, whose own answer then never went; and a
+// turn known from its step alone took a message as a prompt of its own with no grace, the same way
+test("a turn this load heard neither start nor step of, ending with an answer, posts it to no message given meanwhile and ends none; one known from its step alone takes the message into it; the next turn answers each (the batch's seventh review, 2026-12-05)", async ($, on) => {
+  const { clock, files, calls, line, asked, into } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't0' })                      // nothing submitted since: m2 waits on no other prompt
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(10)
+  await messageTo(files, line, 'm2')                                  // no turn known: a prompt of its own
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Answer one.' })  // the running turn's, to the prompt before m2
+  await clock.advance(3000)
+  const answered = () => calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(answered()).toEqual([])
+  expect(ended()).toEqual([])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m2']])
+  for await (const _ of $.turn.step({ turnId: 't3', index: 2, model: 'm', messageCount: 5 })) { /* no turn.start heard */ }
+  await messageTo(files, line, 'm3')
+  expect(into.sent.filter(t => t.includes('Status m3'))).toHaveLength(1) // into the running turn: refused, queued behind it
+  await $.turn.complete({ ...endTurn('t3'), answer: 'Answer three.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m2']])
+  await $.turn.start({ text: '', turnId: 't4' })
+  await $.turn.complete({ ...endTurn('t4'), answer: 'Answer four.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2'], ['--text=Answer four.', '--to=m3']])
+  expect(ended()).toEqual([['m2'], ['m3']])
+})
+
+// The batch's eighth review, 2026-12-05: the seventh review stepped a message past a turn this load
+// never heard only at its end, if nothing of it was heard by then: a step or tool call heard after
+// the message made the turn known, so its answer, to the prompt before, went to the message and ended
+// its record, whose own answer never went; failed, the message got an error row though it ran next
+test("a message given before a reloaded turn's next step is answered by the turn after it, not that turn's answer, and ended only then (the batch's eighth review, 2026-12-05)", async ($, on) => {
+  const { clock, files, calls, line, asked } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't0' })                      // nothing submitted since: m2 waits on no other prompt
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(10)
+  await messageTo(files, line, 'm2')                                  // no turn known: a prompt of its own
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  for await (const _ of $.turn.step({ turnId: 't1', index: 2, model: 'm', messageCount: 5 })) { /* the running turn shows itself */ }
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Answer one.' })  // to the prompt before m2
+  await clock.advance(3000)
+  const answered = () => calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(answered()).toEqual([])
+  expect(ended()).toEqual([])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m2']])
+  // known from a tool call alone, the same: stepped past once, there and nowhere else
+  await messageTo(files, line, 'm3')
+  await $.tool.call({ tool: 'Read', file_path: '/x' } as any)        // t3's, its start unheard
+  await $.turn.complete({ ...endTurn('t3'), answer: 'Answer three.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2']])
+  await $.turn.start({ text: '', turnId: 't4' })
+  await $.turn.complete({ ...endTurn('t4'), answer: 'Answer four.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2'], ['--text=Answer four.', '--to=m3']])
+  expect(ended()).toEqual([['m2'], ['m3']])
+})
+
+test("failed turns: a message given before a reloaded turn's next tool call and step gets no error row when that turn fails, and the next turn answers it (the batch's eighth review, 2026-12-05)", async ($, on) => {
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, line, asked } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't0' })
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(10)
+  await messageTo(files, line, 'm2')                                  // no turn known: a prompt of its own
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  await $.tool.call({ tool: 'Read', file_path: '/x' } as any)        // the running turn's, its start unheard
+  for await (const _ of $.turn.step({ turnId: 't1', index: 2, model: 'm', messageCount: 5 })) { /* then its step: stepped past once, not twice */ }
+  await clock.advance(1000)
+  await $.classic.StopFailure({ error: 'overloaded' } as any)
+  await $.turn.complete({ ...endTurn('t1'), answer: '', reason: 'error' } as any)
+  await clock.advance(3000)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(errors()).toEqual([])
+  expect(ended()).toEqual([])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m2']])
+  expect(errors()).toEqual([])
+})
+
+test("failed turns: a debt whose error row is still posting is never told again by a second failure's end meanwhile (the batch's sixth review, 2026-12-05)", async ($, on) => {
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, line, failing } = await interruptSession($, on)
+  await messageTo(files, line, 'm2')
+  let posted = () => {}
+  failing.hold = new Promise<void>(r => { posted = r })
+  await $.classic.StopFailure({ error: 'overloaded' } as any)        // refused with no turn: told once its wait is over
+  await clock.advance(2500)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  expect(errors().map(a => a[3])).toEqual(['overloaded'])             // posting, not yet landed: still owed
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: '', reason: 'error' } as any)
+  await clock.advance(10)
+  posted()
+  await clock.advance(3000)
+  expect(errors().map(a => a[3])).toEqual(['overloaded'])             // one row: the end found it claimed
+})
+
+test("failed turns: a failure no turn's end took is dropped when the next turn starts, which answers its message, never told it failed (the batch's sixth review, 2026-12-05)", async ($, on) => {
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, line } = await interruptSession($, on)
+  await messageTo(files, line, 'm2')
+  await $.classic.StopFailure({ error: 'overloaded' } as any)        // no turn known
+  await clock.advance(10)
+  await $.turn.start({ text: '', turnId: 't2' })                      // m2's own turn, before the failure's wait is over
+  await clock.advance(3000)
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))).toEqual([])
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+})
+
+// The batch's sixth review, 2026-12-05: a compaction asked in a turn this load knew only from its
+// step (reloaded mid-turn: busy not yet), or heard nothing of, was answered `now`, and the engine's
+// refusal ("a turn is running") dropped it: the client was told of a compaction that never came
+test("controls: a compaction asked in a turn known only from its step is answered next_turn and run once the turn is over; one refused with no turn known in other words than the engine's running-turn ones is never tried again; none is tried into a turn still posting its end (the batch's sixth review, 2026-12-05)", async ($, on) => {
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 40_000, window: 200_000, percent: 0 } } }))
+  const compactions: (string | undefined)[] = []
+  let running = ''
+  let attempts = 0
+  on('session.compact', (_: any, e: any) => {
+    attempts++
+    if (running) return Promise.reject(new Error(`$.session.compact: a turn is running (${running}); the conversation compacts between turns, so call it from turn.complete or later`))
+    compactions.push(e.instructions)
+    return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] }
+  })
+  const { clock, files, calls, line, asked, failing } = await interruptSession($, on)
+  const ask = async (id: string, instructions: string) => {
+    files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id, kind: 'compact', ts: clock.now() / 1000, thread: T1,
+      session: null, pid: null, by: 'web', instructions }] })
+    await line()
+    await clock.advance(10)
+  }
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'control').map(a => a[3])
+  running = 't1'
+  for await (const _ of $.turn.step({ turnId: 't1', index: 3, model: 'm', messageCount: 5 })) { /* no turn.start heard */ }
+  await ask('c1', 'from the step')
+  expect(answers()).toEqual(['next_turn'])
+  expect(compactions).toEqual([])
+  running = ''
+  await $.turn.complete(endTurn('t1'))
+  await line()
+  expect(compactions).toEqual(['from the step'])
+  running = 't2'                                                      // a turn this load heard nothing of
+  await ask('c2', 'unheard')
+  expect(answers()).toEqual(['next_turn', 'now'])                     // idle by all it knows
+  const refused = attempts
+  await line()
+  await clock.advance(10)
+  expect(attempts).toBe(refused)                                      // refused: never tried again at a poll
+  running = ''
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(10)
+  // the kit's refusal is its own words, never the engine's running-turn ones: not tried again at
+  // the turn's end either (turnRefused, the seventh review); the engine's are turnRefused's test's
+  expect(compactions).toEqual(['from the step'])
+  // a turn's end still posting its answer: no poll it wakes compacts into it, the one after does
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'hermes', role: 'agent', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't3' })
+  running = 't3'
+  await ask('c3', 'at the end')
+  expect(answers()).toEqual(['next_turn', 'now', 'next_turn'])
+  let posted = () => {}
+  failing.hold = new Promise<void>(r => { posted = r })
+  const tries = attempts
+  const done = $.turn.complete({ ...endTurn('t3'), answer: 'Fine.' })
+  await line()                                                        // the post's write wakes a poll mid-post
+  expect(attempts).toBe(tries)                                        // never tried into the ending turn
+  running = ''
+  posted()
+  await done
+  await clock.advance(10)
+  expect(compactions).toEqual(['from the step', 'at the end'])
+})
+
+// The batch's seventh review, 2026-12-05: compactNow's catch retried every rejection that came with
+// no turn known at the next turn's end, in whatever conversation that was: a summary request failed
+// at the usage limit compacted, hours on, the conversation a /resume had opened, with the first
+// one's instructions; and a retry whose next turn had already begun was dropped, the client told
+// `now`. The kit's refusals are its own words, never the engine's (a test hook that rejects is
+// skipped): the running-turn words are turnRefused's, read below as Claude Code 2.1.337 says them
+test("controls: a compaction refused for any cause but a running turn is never tried again at a turn's end, and one asked in another conversation never runs in this one (the batch's seventh review, 2026-12-05)", async ($, on) => {
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 40_000, window: 200_000, percent: 0 } } }))
+  const compactions: (string | undefined)[] = []
+  let fail = ''
+  let attempts = 0
+  on('session.compact', (_: any, e: any) => {
+    attempts++
+    if (fail) return Promise.reject(new Error(`$.session.compact: ${fail}`))
+    compactions.push(e.instructions)
+    return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] }
+  })
+  const { clock, files, calls, line, sess } = await interruptSession($, on)
+  const ask = async (id: string, instructions: string) => {
+    files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id, kind: 'compact', ts: clock.now() / 1000, thread: T1,
+      session: null, pid: null, by: 'web', instructions }] })
+    await line()
+    await clock.advance(10)
+  }
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'control').map(a => a[3])
+  fail = 'the summary request failed (rate_limit)'                    // idle at the usage limit
+  await ask('c1', 'failed')
+  expect(answers()).toEqual(['now'])
+  expect(attempts).toBe(1)
+  fail = ''
+  await $.turn.complete(endTurn('t1'))                                // even a turn's end this load never heard
+  await clock.advance(10)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete(endTurn('t2'))
+  await line()
+  expect(attempts).toBe(1)                                            // the engine's own line: never tried again
+  expect(compactions).toEqual([])
+  await $.turn.start({ text: '', turnId: 't3' })
+  await ask('c2', 'asked in A')
+  expect(answers()).toEqual(['now', 'next_turn'])
+  sess.id = 'sess-2'                                                  // an in-process /resume B before that turn's end
+  await $.turn.complete(endTurn('t3'))
+  await line()
+  await clock.advance(10)
+  expect(compactions).toEqual([])                                     // B was never asked
+  expect(attempts).toBe(1)
+})
+
+test("controls: only the engine's running-turn refusal is tried again, and one kept for a turn's end whose next turn already began waits for that one's end (the batch's seventh review, 2026-12-05)", () => {
+  expect(turnRefused(new Error('wb: $.session.compact: a turn is running (R7f3); the conversation compacts between turns, so call it from turn.complete or later'))).toBe(true)
+  expect(turnRefused(new Error('wb: $.session.compact: compaction is switched off in this session (DISABLE_COMPACT), for /compact and plugins alike'))).toBe(false)
+  expect(turnRefused(new Error('wb: $.session.compact: 529 {"type":"overloaded_error"}'))).toBe(false)
+  expect(turnRefused(new Error('wb: $.session.compact: You\'ve hit your 5-hour limit'))).toBe(false)
+  expect(turnRefused('test: next() passed an argument with messages that are not a list')).toBe(false)
+  const kept = { instructions: 'keep the plan', session: 'sess-1' }
+  expect(compactFate(kept, false, false)).toBe('run')
+  expect(compactFate(kept, true, false)).toBe('keep')                 // the next turn already begun: at its end
+  expect(compactFate(kept, true, true)).toBe('keep')
+  expect(compactFate(kept, false, true)).toBe('drop')                 // one under way meanwhile is that compaction
+  expect(compactFate(null, false, false)).toBe('drop')
+})
+
+// A turn that failed tells its senders (2026-12-05): the 5-hour limit left an agent's messages owed
+// for good, the turn's answer empty
+test("failed turns: one ended at the usage limit posts an error row to the agent whose message it held, its window and reset in the line; one refused with no turn running tells its debts once no turn's end takes it", async ($, on) => {
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 1, window: 200_000, percent: 0 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 100, resetsAt: '2027-01-01T15:10:00Z' }] } }))
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, asked } = await interruptSession($, on)
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'hermes', role: 'agent', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await $.classic.StopFailure({ error: 'rate_limit', error_details: "You've hit your 5-hour limit" } as any)
+  await $.turn.complete({ ...endTurn('t1'), answer: '', reason: 'error' } as any)
+  await clock.advance(3000)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  expect(errors()).toEqual([['chat', 'reply', '--error', 'usage_limit',
+    "--text=You've hit your 5-hour limit (the five_hour limit, resets 2027-01-01T15:10:00Z)", '--retry', 'manual',
+    '--resets-at', String(Date.parse('2027-01-01T15:10:00Z') / 1000), '--to=m1', ...THREAD]])
+  expect(calls.filter(a => a.includes('--turn-answer'))).toEqual([])  // no answer posted besides
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Done.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a.includes('--turn-answer'))).toEqual([])  // settled: the next turn owes it nothing
+  // refused before any turn began: every debt told at once, in Claude Code's word
+  files['/wb/chat/messages.jsonl'] += JSON.stringify({ id: 'm2', ts: 1_800_000_080, from: 'hermes', role: 'agent', text: 'Again' }) + '\n'
+  await clock.advance(31_000)
+  await $.classic.StopFailure({ error: 'overloaded' } as any)
+  await clock.advance(10)
+  expect(errors().at(-1)?.[3]).toBe('usage_limit')                    // a turn's end may still take it (the batch's sixth review)
+  await clock.advance(2500)
+  expect(errors().at(-1)).toEqual(['chat', 'reply', '--error', 'overloaded', "--text=Claude Code couldn't finish the turn (overloaded).",
+    '--retry', 'manual', '--to=m2', ...THREAD])
 })

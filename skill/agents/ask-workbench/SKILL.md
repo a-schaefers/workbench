@@ -90,6 +90,10 @@ Do small, local edits yourself: a round trip costs more than they do.
    - `3`: your token was refused (revoked: ask the user for a new one). A conversation outside
      your token's reach (`not_yours`, `out_of_scope`) is no refused token: `--driver`, `--model`
      and `--effort` exit 2 for it, saying why.
+   - `4`: the driver's turn failed on its host (a usage or rate limit, an outage): stderr names
+     the host's code and line, and when the limit resets. Nothing more comes of it: send the
+     request again, after that time. When the host runs it again by itself, the script says so
+     and waits on for the real answer instead.
 3. **Read the report.** The driver says what was done, where (branch, files, pull request), which
    checks passed, and what is still open.
 4. **A later report.** When the driver hands work to its own agents, its turn can end before the
@@ -109,7 +113,9 @@ Do small, local edits yourself: a round trip costs more than they do.
   `routed`, `resume`).
 - `get_reply(id)` (or `get_reply(thread)`: below): the driver's replies, which driver answered, and whether it is done, still
   working, waiting on the user's yes, replied (its reply came with nobody listening: that is
-  the answer), queued (not read yet, nobody listening) or expired; `listening` says whether a
+  the answer), queued (not read yet, nobody listening), expired, failed (its turn failed on the
+  host: send it again, after `resets_at` if given) or retrying (the host runs it again by itself:
+  don't send it again, call `get_reply` later); `listening` says whether a
   driver listens now. A request already read stays still working with nobody listening until
   its reply comes. It holds up to `wait` seconds (20 by
   default).

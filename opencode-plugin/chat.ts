@@ -51,7 +51,15 @@ export const RUN_MS = 15_000          // a wb call's limit
 // `wb chat interrupt` (chat/interrupt.json): a request older than this is the page's past, never
 // acted on; a session this server stopped skips its partial answer only at an end this soon after
 export const INTERRUPT_STALE_S = 30
+// A conversation's control (chat/control.json) older than this is never acted on: wb's asker waits
+// chat.CONTROL_WAIT (5 s), then withdraws it and answers 409 no_answer, so one carried out later
+// leaves a mode switched or a compaction run that the client was told no host answered, and its
+// retry runs a second (the batch's first review, 2026-12-05). 3 s leaves the `wb chat control`
+// answer 2 s inside that wait; the act follows only once wb took it (controlOne).
+export const CONTROL_STALE_S = 3
 export const INTERRUPT_END_MS = 60_000
+// the most a mode switch's own session.agent.selected may take to reach the lane (chatSwitches)
+export const CHAT_SWITCH_MS = 30_000
 export const SOURCE = 'workbench.chat' // the metadata our own prompts carry: never the user typing
 // A prompt with no metadata comes from a TUI or from `opencode run` alike (a script's, a hook's),
 // which since 2.4 goes through the same background service and took the chat into its one-shot
@@ -110,6 +118,7 @@ export type Run = (args: string[], opts?: { session?: string; cwd?: string }) =>
 // The part of OpenCode's server plugin context the chat uses (plugin/src/promise/plugin.ts
 // `Context`; session.ts, tool.ts, event.ts there; the client's generated types for the inputs).
 export interface ChatSessions {
+  // `time.busy`: the newest execution's start, `time.idle` the newest one's end (schema session.ts)
   get(input: { sessionID: string }): Promise<{ id: string; parentID?: string; agent?: string; revert?: unknown; location?: { directory?: string }
     time?: { created?: number; busy?: number; idle?: number }; model?: ModelRef }>
   // the driver's model and effort set through wb (chat/driver.json): plugin/src/promise/session.ts
@@ -124,6 +133,12 @@ export interface ChatSessions {
   // active execution was stopped, resolved once accepted (the turn's end event follows). Optional:
   // an older server lacks it, and then a request is answered by nobody here
   interrupt?(input: { sessionID: string; resume?: boolean }): Promise<{ interrupted: boolean }>
+  // a conversation's controls (POST /api/compact, /api/mode, 2026-12-05): client/src/promise/
+  // generated/client.ts `session.compact` (`delivery: queue` waits for a running turn's end) and
+  // `session.switchAgent` (the next prompt's agent). Optional: an older server lacks them, and a
+  // request is then refused, never left unanswered
+  compact?(input: { sessionID: string; delivery?: 'steer' | 'queue' }): Promise<unknown>
+  switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
   // client `SessionSyntheticInput` (notices.ts's): a steer with `resume: false` is published with
   // the session's next prompt and starts no turn of its own; the stopped turn's line (stoppedNote)
   synthetic?(input: { sessionID: string; text: string; description?: string; metadata?: Row
@@ -164,9 +179,29 @@ export interface OcEvent { readonly id?: string; readonly type: string; readonly
 export const EVENTS = [
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed',
   'session.execution.interrupted', 'session.inbox.delivered', 'session.inbox.cancelled',
-  'session.text.ended', 'session.revert.staged', 'session.revert.cleared', 'session.revert.committed',
+  'session.text.ended', 'session.step.started', 'session.step.ended', 'session.revert.staged', 'session.revert.cleared', 'session.revert.committed',
   'session.agent.selected', 'session.model.selected', 'permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled',
 ]
+
+// Whether a session's execution runs now, by its info (`session.get`): its newest start after its
+// newest end (schema session.ts `time.busy`, `time.idle`, projected with the events themselves;
+// OpenCode's own test, core compaction-subagents.ts `isBusy`); an older server's info has neither:
+// idle, as before (the driver's setting and the batch's pending mode both read it)
+// Equal times are undecided: a successor (an Escape with a steer pending, a doorbell during cleanup:
+// run-coordinator.ts settle()) is often stamped in the millisecond the end before it was, and the
+// projector moves `idle` past the last idle only, never past `busy`, so `busy > idle` read that
+// turn as idle and it was switched after its first step (the driver's seventh review, 2026-12-05).
+// They count as running only when the feed saw an end in that millisecond and no start in it
+// (``started``, ``ended``: the lane's newest of each), that pending successor; an empty wake the
+// feed saw start and end then, or a record it never saw (both maps are memory: after a restart they
+// held a setting back a whole turn), is idle, and a successor whose start the feed has handed over
+// is ``executing``'s (the driver's eighth review, 2026-12-05).
+export function running(info?: { time?: { busy?: unknown; idle?: unknown } }, started?: number, ended?: number): boolean {
+  const busy = info?.time?.busy, idle = info?.time?.idle
+  if (typeof busy !== 'number') return false
+  if (typeof idle !== 'number' || busy > idle) return true
+  return busy === idle && ended === busy && started !== busy
+}
 
 // Another agent's name, as wb makes them, else '' (the mod's agentOf)
 export function agentOf(m: Partial<ChatMsg>): string {
@@ -242,24 +277,6 @@ const when = (map: Map<string, number>, sid: string, at: number) => {
   if (map.size > 500) map.delete(map.keys().next().value!)
 }
 
-// Whether OpenCode's record has a session in an execution: its newest start after its last end
-// (schema session.ts `time.busy`, `time.idle`, projected with the events themselves; OpenCode's own
-// test, core compaction-subagents.ts `isBusy`). An older server's info has neither: not running.
-// Equal times are undecided: a successor (an Escape with a steer pending, a doorbell during cleanup:
-// run-coordinator.ts settle()) is often stamped in the millisecond the end before it was, and the
-// projector moves `idle` past the last idle only, never past `busy`, so `busy > idle` read that
-// turn as idle and it was switched after its first step (the driver's seventh review, 2026-12-05).
-// They count as running only when the feed saw an end in that millisecond and no start in it
-// (``started``, ``ended``: the lane's newest of each), that pending successor; an empty wake the
-// feed saw start and end then, or a record it never saw (both maps are memory: after a restart they
-// held a setting back a whole turn), is idle, and a successor whose start the feed has handed over
-// is ``executing``'s (the driver's eighth review, 2026-12-05).
-const running = (info?: { time?: { busy?: number; idle?: number } }, started?: number, ended?: number) => {
-  const busy = info?.time?.busy, idle = info?.time?.idle
-  if (typeof busy !== 'number') return false
-  if (typeof idle !== 'number' || busy > idle) return true
-  return busy === idle && ended === busy && started !== busy
-}
 
 const conflict = (e: unknown) => {
   const x = e as Row | undefined
@@ -276,7 +293,8 @@ export type DriverSet = { ts: number; model: string; variant?: string; refused?:
 type Stop = { rids: string[]; thread: string; at: number; accepted: boolean }
 // a session's turn as its events tell it: the messages it took, messages.jsonl's size at its
 // start, and the last assistant message's text (its answer)
-type Turn = { ids: string[]; size: number; message: string; parts: string[] }
+// ``stepAfter``: a step began since the last text, so a failed turn's text is an earlier step's
+type Turn = { ids: string[]; size: number; message: string; parts: string[]; stepAfter?: boolean }
 type Dialog = { session: string; kind: string; tool: string; text: string; at: number; due: number; id: string; sending: boolean; done: boolean }
 
 export interface LaneDeps {
@@ -335,6 +353,32 @@ export class ChatLane {
   // still on its way queues behind it, and each interrupted end takes the oldest
   readonly stops = new Map<string, Stop[]>()
   readonly warned = new Set<string>()
+  // chat/control.json's request ids seen (a conversation's controls, 2026-12-05): each once
+  readonly controls = new Set<string>()
+  // the agent the chat itself switched each root to (POST /api/mode, controlOne): on it the
+  // conversation stays the chat's, as on the Workbench agent; a switch made in the terminal (to any
+  // other agent, or back to Workbench) forgets it, and one to another agent stands it by as ever
+  // (#1695). A program's switch to plan cut its own conversation off: its messages waited and every
+  // GET answered 404 until the user typed there on Workbench (the batch's second review, 2026-12-05).
+  // Kept on disk by wb too (`wb chat thread --chat-mode`, chat/hosts.json's `chat_mode`: chatMode)
+  // and read back once a root (chatAgentRead): a restart forgot it while the session stayed on plan,
+  // and the conversation was cut off again until the user went back to Workbench (the batch's
+  // eighth review, 2026-12-05)
+  readonly chatAgent = new Map<string, string>()
+  readonly chatAgentRead = new Set<string>()
+  // the chat's switches whose session.agent.selected hasn't come yet, oldest first (and when made):
+  // each event that is one of them is the chat's, whatever chatAgent says by then. Two mode
+  // requests in one poll set chatAgent to the second before the first's event came, which then
+  // read as a terminal's switch and stood the conversation by (the batch's third review,
+  // 2026-12-05). One OpenCode publishes nothing for (the agent it was on already) goes after
+  // CHAT_SWITCH_MS.
+  readonly chatSwitches = new Map<string, { agent: string; at: number }[]>()
+  // a mode asked mid-turn, switched at that turn's end (OpenCode reads the agent at every step: a
+  // switch at once changed the running turn's rights and tools halfway through, where wb said
+  // "from the next prompt": the batch's third review, 2026-12-05); and each root's mode requests,
+  // one after another
+  readonly modePending = new Map<string, string>()
+  readonly modeChains = new Map<string, Promise<void>>()
   // each session's newest execution start (its started event's `created`): a request made before
   // it was for an execution already over
   readonly startedAt = new Map<string, number>()
@@ -442,8 +486,10 @@ export class ChatLane {
     const { ok } = await this.deps.run(['chat', 'listener', sid, '--pid', String(this.deps.pid),
       ...(this.busy ? ['--busy'] : []), ...(waiting ? ['--waiting', JSON.stringify(waiting)] : [])],
       { session: sid, cwd: await this.dir(sid) })
+    const was = this.holding
     this.holding = ok
     if (ok) this.waitSaid = waiting
+    if (ok && !was) hostedNow(sid)
     if (ok && this.sessions) {
       const info = await this.sessions.get({ sessionID: sid }).catch(() => undefined)
       this.reverting = !!info?.revert
@@ -501,10 +547,39 @@ export class ChatLane {
     return !!this.listening && this.mode && this.showing(this.listening)
   }
 
-  // Whether ``sid`` is on the Workbench agent, as OpenCode has it now: the TUI switches a session's
-  // agent before it sends the prompt typed there (tui prompt/index.tsx `prepareAgent`)
-  async workbench(sid: string): Promise<boolean> {
-    return (await this.sessions?.get({ sessionID: sid }).catch(() => undefined))?.agent === AGENT
+  // Whether the chat reaches ``sid`` on ``agent``: the Workbench agent, or the one the chat itself
+  // switched it to (chatAgent)
+  reaches(sid: string, agent: string | undefined): boolean {
+    return !!agent && (agent === AGENT || this.chatMode(sid) === agent)
+  }
+
+  // The agent the chat switched ``sid`` to (chatAgent), read from wb's record (chatModeKept) the
+  // first time this lane asks of a root it never switched: a restart's lane starts empty
+  chatMode(sid: string): string | undefined {
+    if (sid && !this.chatAgentRead.has(sid)) {
+      this.chatAgentRead.add(sid)
+      const kept = this.chatModeKept(sid)
+      if (kept && !this.chatAgent.has(sid)) this.chatAgent.set(sid, kept)
+    }
+    return this.chatAgent.get(sid)
+  }
+
+  // wb's record of the chat's switch of ``sid`` (chat/hosts.json, its thread's row, else its key's)
+  chatModeKept(sid: string): string | undefined {
+    try {
+      const doc = JSON.parse(this.deps.read(this.path('hosts.json')) ?? '{}')
+      const t = doc?.threads?.[`opencode:${sid}`]
+      const row = t && typeof t === 'object' ? t : doc?.sessions?.[sid]
+      return row && typeof row === 'object' && typeof row.chat_mode === 'string' && row.chat_mode ? row.chat_mode : undefined
+    } catch { return undefined }
+  }
+
+  // ``sid``'s chat switch told to wb ('' for none): an older wb refuses the flag, and a restart
+  // then stands the conversation by as before
+  chatModeKeep(sid: string, agent: string) {
+    this.chatAgentRead.add(sid)
+    return this.deps.run(['chat', 'thread', '--chat-mode', agent, '--pid', String(this.deps.pid)], { session: sid })
+      .catch(() => undefined)
   }
 
   // Whether a TUI has shown ``sid``, or does within ``ms``: false for a session none shows (a
@@ -528,7 +603,8 @@ export class ChatLane {
 
   // A prompt the user typed (the `prompt` hook) in a root session a TUI shows: the user is back at
   // the terminal, and a reply owed to the user is theirs there (an agent's stays owed: #1273); in
-  // a Workbench-agent session it is the one the chat listens for now. One no TUI shows now is a
+  // a Workbench-agent session (or one on the agent the chat switched it to: chatAgent) it is the one
+  // the chat listens for now. One no TUI shows now is a
   // script's (#1492): nothing moves. One in another agent's session (Build, Plan) leaves the claim
   // where it is: it took the chat, and web and agents' messages went into a session not working in
   // Workbench, where the Claude Code mod listens only in workbench mode (#1695, 2026-12-03).
@@ -561,7 +637,20 @@ export class ChatLane {
     }
     await this.check()
     if (this.on) await this.deps.run(['chat', 'back'], { session: root })
-    if (!(await this.workbench(root))) {
+    // the prompt's agent, as OpenCode has it now, is the terminal's choice (the TUI switches the
+    // session's agent before it sends the prompt: tui prompt/index.tsx `prepareAgent`): one
+    // other than the chat's kept switch forgets it, as selected() does, unless a switch of the
+    // chat's own is still on its way. After a restart nothing listened, so the session.agent.selected
+    // of that choice never reached selected(): the record read back stayed, and the user's own later
+    // switch to that agent handed the conversation to the web chat (the batch's ninth review, 2026-12-05)
+    const agent = (await this.sessions?.get({ sessionID: root }).catch(() => undefined))?.agent
+    const chat = this.chatMode(root)
+    if (agent && chat !== undefined && chat !== agent
+        && !(this.chatSwitches.get(root) ?? []).some(x => this.deps.now() - x.at < CHAT_SWITCH_MS)) {
+      this.chatAgent.delete(root)
+      await this.chatModeKeep(root, '')
+    }
+    if (!this.reaches(root, agent)) {
       if (root === this.listening) this.mode = false // left the mode: the poll lets the claim go
       return
     }
@@ -600,7 +689,7 @@ export class ChatLane {
     // headless root registers again at each typed prompt, and a failure there dropped a conversation
     // wb still routes here, its settings, messages and stops ignored until the next typed prompt
     // (the driver's sixteenth review, 2026-12-05)
-    if (ok) this.threads.set(root, 'on')
+    if (ok) { this.threads.set(root, 'on'); hostedNow(root) }
     else if (/invalid choice: 'thread'/.test(out)) this.threads.set(root, 'refused')
     else if (!(was === 'on' && this.hostsThread(`opencode:${root}`))) this.threads.delete(root)
   }
@@ -617,13 +706,35 @@ export class ChatLane {
   // mode lets the claim go at the next poll, and back in it takes it again. /workbench-quit switches
   // it at once; Tab changes only the TUI's composer, and the session switches as the next prompt is
   // sent (tui prompt/index.tsx `prepareAgent`), so a Tab alone releases nothing
+  // A switch the chat made (chatAgent) keeps it the chat's; any other forgets that switch
+  // (one of its own switches still on its way, chatSwitches); a switch made in the terminal over a
+  // mode still waiting for the turn's end (modePending) stands, the request dropped
   selected(sid: string, agent: string) {
-    if (sid && sid === this.listening) this.mode = agent === AGENT
+    const ours = !!sid && this.chatSwitched(sid, agent)
+    if (sid && !ours) this.modePending.delete(sid)
+    const chat = sid ? this.chatMode(sid) : undefined
+    if (sid && !ours && chat !== undefined && chat !== agent) {
+      this.chatAgent.delete(sid)
+      void this.chatModeKeep(sid, '')
+    }
+    const reaches = ours || this.reaches(sid, agent)
+    if (sid && sid === this.listening) this.mode = reaches
     // a registered thread left the agent: it can't take a message (#1702); back, typed() registers it again
-    if (sid && agent !== AGENT && this.threads.get(sid) === 'on') {
+    if (sid && !reaches && this.threads.get(sid) === 'on') {
       this.threads.set(sid, 'standby')
       void this.deps.run(['chat', 'thread', '--standby', '--pid', String(this.deps.pid)], { session: sid })
     }
+  }
+
+  // Whether ``agent`` on ``sid`` is one of the chat's own switches still on its way: taken off the
+  // list with every older one (OpenCode publishes them in order)
+  chatSwitched(sid: string, agent: string): boolean {
+    const list = (this.chatSwitches.get(sid) ?? []).filter(x => this.deps.now() - x.at < CHAT_SWITCH_MS)
+    const at = list.findIndex(x => x.agent === agent)
+    if (at >= 0) list.splice(0, at + 1)
+    if (list.length) this.chatSwitches.set(sid, list)
+    else this.chatSwitches.delete(sid)
+    return at >= 0
   }
 
   // The poll: messages that wait, delivered into the listening session; dialogs' lines due.
@@ -642,6 +753,7 @@ export class ChatLane {
     // server, and with the chat off the request sat unread while wb said "no answer yet" (wb chat
     // interrupt's seventeenth review, 2026-12-05)
     await this.interrupt()
+    await this.control()
     if (!this.on) return
     await this.renew()
     await this.addressed()
@@ -699,7 +811,7 @@ export class ChatLane {
       if ((m.from !== 'user' && !agentOf(m)) || this.threads.get(root) !== 'on') continue
       if (!this.onScreen(root) && !(root === this.listening && this.holding)) continue
       const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
-      if (!info || info.revert || info.agent !== AGENT) continue // a revert staged, or left the agent: it waits
+      if (!info || info.revert || !this.reaches(root, info.agent)) continue // a revert staged, or left the agent: it waits
       await this.deliver(m, id, root, lateNote(m.ts, now), to)
     }
   }
@@ -856,6 +968,150 @@ export class ChatLane {
     }
   }
 
+  // A conversation's controls (chat/control.json, `{requests: [{id, kind, ts, thread, session, pid,
+  // by, instructions?, mode?}]}`, 2026-12-05): POST /api/compact and /api/mode asked of the
+  // conversation here, matched as an interrupt's request (stopTarget, the pid this server's), each
+  // id once, none older than CONTROL_STALE_S, answered with `wb chat control <id> <verdict>`
+  // (wb waits 5 s). A compaction is queued behind a running turn (`delivery: queue`: `next_turn`),
+  // else runs now; its instructions go to the compaction's prompt (upkeep.ts's hook, compactAsks).
+  // It answers `now` or `next_turn`, and queues the compaction only once wb took that answer: one
+  // carried out first still ran after wb had withdrawn the request and told the client 409
+  // no_answer (the batch's third review, 2026-12-05; the mod's order). OpenCode finds out only when
+  // it runs that there is nothing to compact (compaction.unavailable), never `nothing`. A session
+  // with an undo staged is refused: OpenCode's compact commits it first, and /redo could never
+  // bring the turn back (the batch's third review, 2026-12-05).
+  // A mode is the session's agent: switched for the next prompt, after wb took the answer: at once
+  // while idle, else at the running turn's end (modePending). The conversation stays the chat's
+  // on the agent it switched to (chatAgent): its messages go in and its turns' answers are posted as
+  // ever; only a switch made in the terminal stands it by (selected(), #1695). Each root's mode
+  // requests go one after another (modeChains), and a pending one is read as its switch runs
+  // (modeDue), never when it was queued: the turn ending while a newer request waited for wb's
+  // answer queued the older agent behind it, and the session ended on that one, the client told
+  // the newer (the batch's fifth review, 2026-12-05).
+  async control() {
+    // a mode still pending for a session no longer running (its end's switch missed): switched now;
+    // a root whose chain runs is left to it and the next poll
+    for (const root of [...this.modePending.keys()]) {
+      if (this.modeChains.has(root) || await this.busyNow(root)) continue
+      void this.modeChain(root, () => this.modeDue(root))
+    }
+    let file: Row = {}
+    try { file = JSON.parse(this.deps.read(this.path('control.json')) ?? '{}') } catch { return }
+    const requests: Row[] = Array.isArray(file?.requests) ? file.requests : []
+    for (const req of requests) {
+      if (!req || typeof req !== 'object') continue
+      const id = typeof req.id === 'string' ? req.id : ''
+      if (!id || this.controls.has(id) || typeof req.ts !== 'number') continue
+      if (this.deps.now() - req.ts * 1000 > CONTROL_STALE_S * 1000) continue
+      if (req.pid != null && req.pid !== this.deps.pid) continue
+      const root = this.stopTarget(req)
+      if (!root) continue
+      this.controls.add(id)
+      if (this.controls.size > 200) this.controls.delete(this.controls.values().next().value!)
+      if (req.kind === 'mode') void this.modeChain(root, () => this.controlOne(root, id, req))
+      else void this.controlOne(root, id, req)
+    }
+  }
+
+  // ``fn`` after ``root``'s earlier mode requests and switches
+  modeChain(root: string, fn: () => Promise<unknown>): Promise<void> {
+    const run = (this.modeChains.get(root) ?? Promise.resolve()).then(fn).then(() => undefined, () => undefined)
+    this.modeChains.set(root, run)
+    void run.then(() => { if (this.modeChains.get(root) === run) this.modeChains.delete(root) })
+    return run
+  }
+
+  async controlOne(root: string, id: string, req: Row) {
+    // whether wb took the answer: refused, the asker gave up (409 no_answer), and nothing is done
+    const answer = async (verdict: string, why = '') =>
+      (await this.deps.run(['chat', 'control', id, verdict, ...(why ? ['--why', why.slice(0, 300)] : [])], { session: root })).ok
+    const why = (e: unknown) => String((e as Error)?.message ?? e)
+    if (req.kind === 'compact') {
+      if (!this.sessions?.compact) return answer('refused', "this OpenCode can't compact a session from a plugin")
+      const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
+      if (info?.revert) return answer('refused', 'an undo is staged in its terminal: redo it, or send a prompt there, first')
+      // OpenCode's own record too, as modeApply reads it: a successor it started by itself, its started
+      // event behind a slow ended(), was answered `now` and compacted after that turn (the batch's
+      // fifth review, 2026-12-05); with the lane's feed record, as driver() reads it: an empty wake's
+      // equal times read as running for good, and an idle session's compaction was answered
+      // `next_turn` (the batch's sixth review, 2026-12-05)
+      const busy = running(info, this.startedAt.get(root), this.endedAt.get(root)) || await this.busyNow(root)
+      if (!(await answer(busy ? 'next_turn' : 'now'))) return false
+      const text = typeof req.instructions === 'string' ? req.instructions.trim() : ''
+      if (text) compactAsks().set(root, { text, started: false })
+      try {
+        await this.sessions.compact({ sessionID: root, delivery: 'queue' })
+      } catch (e) {
+        compactAsks().delete(root)
+        this.warnOnce(`compact:${why(e).slice(0, 80)}`, `OpenCode refused the compaction the web chat asked for: ${why(e).slice(0, 200)}`)
+      }
+      return true
+    }
+    if (req.kind === 'mode') {
+      const agent = typeof req.mode === 'string' ? req.mode : ''
+      if (!agent || !this.sessions?.switchAgent) return answer('refused', "this OpenCode can't switch a session's agent from a plugin")
+      if (!(await answer('switched'))) return false
+      this.modePending.set(root, agent) // the newest request, whichever switch runs last applies it
+      if (await this.busyNow(root)) return true
+      await this.modeDue(root)
+      return true
+    }
+    return answer('refused', `no ${String(req.kind).slice(0, 40)} here`)
+  }
+
+  // ``root``'s pending mode, read now, switched (on its modeChain)
+  async modeDue(root: string) {
+    const agent = this.modePending.get(root)
+    if (agent === undefined) return
+    this.modePending.delete(root)
+    return this.modeApply(root, agent)
+  }
+
+  // ``root`` switched to ``agent``, the chat's own switch: chatAgent and its mark set before the
+  // call, as its session.agent.selected may come before it resolves; a refusal (wb told already)
+  // undoes both and is said once.
+  // A root running again waits for that turn's end (modePending): OpenCode starts the next execution
+  // by itself (a wake that lands as one ends, a turn begun before the feed subscribed, never in
+  // ``executing``), and the switch reached its later steps (the batch's fourth review, 2026-12-05).
+  // No mark for the agent it is on already: OpenCode publishes nothing for that switch (core
+  // session.ts `switchAgent`), and the mark left over took a terminal's switch back to that agent
+  // within CHAT_SWITCH_MS for the chat's, the conversation handed back to it (the same review)
+  async modeApply(root: string, agent: string) {
+    if (!this.sessions?.switchAgent) return
+    const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
+    // the feed's record too, as driver() passes it: without it an empty wake's equal times read as
+    // running for good, and the switch waited for the next real turn, which ran on the old agent
+    // (the batch's sixth review, 2026-12-05); and `executing` re-read after that read, as driverApply
+    // does: a successor stamped in its predecessor's millisecond, its started event handed over
+    // during the get, is idle by running()'s equal times and was switched after its first step (the
+    // batch's seventh review, 2026-12-05)
+    if (await this.busyNow(root) || running(info, this.startedAt.get(root), this.endedAt.get(root))) { this.modePending.set(root, agent); return }
+    const was = this.chatMode(root)
+    if (agent === AGENT) this.chatAgent.delete(root)
+    else this.chatAgent.set(root, agent)
+    const mark = { agent, at: this.deps.now() }
+    if (info?.agent !== agent) this.chatSwitches.set(root, [...(this.chatSwitches.get(root) ?? []), mark])
+    try {
+      await this.sessions.switchAgent({ sessionID: root, agent })
+      // kept on disk, for a restart (chatMode): unless a terminal's switch forgot it meanwhile
+      if (this.chatAgent.get(root) === (agent === AGENT ? undefined : agent) && (was ?? AGENT) !== agent)
+        await this.chatModeKeep(root, agent === AGENT ? '' : agent)
+    } catch (e) {
+      const list = (this.chatSwitches.get(root) ?? []).filter(x => x !== mark)
+      if (list.length) this.chatSwitches.set(root, list)
+      else this.chatSwitches.delete(root)
+      if (was === undefined) this.chatAgent.delete(root)
+      else this.chatAgent.set(root, was)
+      this.warnOnce(`mode:${agent}`, `OpenCode refused the switch to ${agent} the web chat asked for: ${String((e as Error)?.message ?? e).slice(0, 200)}`)
+    }
+  }
+
+  // Whether ``sid`` is a conversation of the chat's here, its host reporting for it (usage, mode:
+  // upkeep.ts): a thread this server registered, or the session it listens for and holds the claim of
+  hosts(sid: string): boolean {
+    return this.on && !!sid && (this.threads.get(sid) === 'on' || (sid === this.listening && this.holding))
+  }
+
   warnOnce(key: string, message: string) {
     if (this.warned.has(key)) return
     this.warned.add(key)
@@ -926,8 +1182,7 @@ export class ChatLane {
     const effort = typeof s.effort === 'string' && s.effort ? s.effort : ''
     const key = JSON.stringify([model, effort, s.ts ?? null])
     if (this.driverDone.get(root) === key) return
-    if (this.executing.has(root) && !(await this.typedStale(root))) return
-    if (root === this.listening && this.busy) return
+    if (await this.busyNow(root)) return
     if (byThread && !this.hostsThread(`opencode:${root}`)) return
     this.driverDone.set(root, key)
     this.driverSet.delete(root)
@@ -997,6 +1252,15 @@ export class ChatLane {
     if (set.ts) this.driverApplied(root, set, tried.refused)
     const back = pending ? pending.prev : prev
     this.driverTried.set(root, { ...tried, ...(back ? { prev: back } : {}) })
+  }
+
+  // Whether a turn runs in ``root`` by the feed: in `executing` (a typed prompt's mark gone stale
+  // dropped, typedStale), or the listened session busy. Every gate on a running turn reads it: only
+  // driverApply dropped a stale mark, so after a prompt that failed before admission a mode asked
+  // was answered `switched` and held for a later turn's end, that turn run on the old agent, and a
+  // compaction OpenCode ran at once was answered `next_turn` (the batch's tenth review, 2026-12-05)
+  async busyNow(root: string) {
+    return (this.executing.has(root) && !(await this.typedStale(root))) || (root === this.listening && this.busy)
   }
 
   // Whether ``root`` is in `executing` only by a typed prompt's mark that went stale, dropped here:
@@ -1246,7 +1510,19 @@ export class ChatLane {
     const t = this.turns.get(sid)
     if (!t) return
     if (message !== t.message) { t.message = message; t.parts = [] }
-    if (text.trim()) t.parts.push(text)
+    if (text.trim()) { t.parts.push(text); t.stepAfter = false }
+  }
+
+  // A step began (`session.step.started`, published at its first output, or as it fails: core
+  // runner/publish-llm-event.ts `startAssistant`), or one ended on tool calls (`session.step.ended`,
+  // any `finish` but stop or length): the turn's text so far was that earlier step's. The end
+  // marks it too: an auto compaction that fails before the next step (runner/llm.ts) publishes no
+  // step.started, and the preamble went as the answer with no error row (the batch's fifth
+  // review, 2026-12-05)
+  step(sid: string, finish?: unknown) {
+    const t = this.turns.get(sid)
+    if (finish === 'stop' || finish === 'length') return
+    if (t && t.parts.length) t.stepAfter = true
   }
 
   // The turn ended: its answer posted to whoever it still owes (one post per sender, #1273), then
@@ -1264,12 +1540,14 @@ export class ChatLane {
   // is answered idle by stopCall (`{interrupted: false}`); a stop INTERRUPT_END_MS old ended unheard,
   // and goes at the next end with no answer: its requests are long gone at wb.
   // ``at``: when OpenCode published the interrupted end (its event's `created`)
-  async ended(sid: string, done = false, interrupted = false, at?: number) {
+  // ``failure``: the error a failed execution ended on (session.execution.failed), its debts told
+  async ended(sid: string, done = false, interrupted = false, at?: number, failure?: unknown) {
     if (sid && at !== undefined) when(this.endedAt, sid, at) // before any await (review round 9)
     if (sid) { this.executing.delete(sid); this.typedAt.delete(sid) }
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
     void this.driver().catch(() => undefined) // a setting made during the turn, before the next begins
+    if (sid && this.modePending.has(sid)) void this.modeChain(sid, () => this.modeDue(sid)) // a mode asked during it, the same
     // the turn and its debts taken before any await: several feeds hand events over at once, and
     // a message delivered into this session meanwhile went into this turn, given its partial text
     // and its turn-end record (review round 4, 2026-12-05); it waits for its own turn
@@ -1320,6 +1598,7 @@ export class ChatLane {
     } finally {
       if (stop) this.noting.delete(sid) // a message held meanwhile goes at the next poll, after the parked one
     }
+    if (failure !== undefined && !stop) await this.failed(sid, failure, debts, t)
     if (t) await this.answered(sid, t, done, debts)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
@@ -1380,6 +1659,33 @@ export class ChatLane {
     this.typedAt.delete(sid) // a wake's mark, never dropped as a failed prompt's
     await this.sessions.prompt({ sessionID: sid, id: inbox, text: f.text, metadata: { source: SOURCE, chat: f.id }, delivery: 'steer' })
       .catch(() => { this.executing.delete(sid) }) // delivered meanwhile, or gone: nothing parked to wake
+  }
+
+  // A turn that failed tells its senders (2026-12-05; the mod's failedAtTurnEnd): the debts it held
+  // that its text doesn't answer get an error row each sender, `wb chat reply --error CODE --text
+  // LINE --retry manual [--resets-at S] --to ID…` (OpenCode has given up its own retries by then),
+  // CODE OpenCode's error in Claude Code's words (errorCode), S when it said how long to wait. Told, they leave ``debts``: no turn answer follows
+  // The failing step's own text is the turn's answer; an earlier step's is not (its preamble before a
+  // tool call: "I'll run the tests first." settled an agent's debt as the answer to a turn that hit its
+  // usage limit a step later, and no error row went: the batch's fourth review, 2026-12-05), and goes
+  async failed(sid: string, failure: unknown, debts: Set<string>, t?: Turn) {
+    if (t && t.parts.join('').trim()) {
+      if (!t.stepAfter) return // it said something: that is its answer
+      t.parts = []
+    }
+    const due = new Map<string, string[]>()
+    for (const id of debts) {
+      const o = this.owed.get(id)
+      if (!o || o.answer) continue
+      due.set(o.sender, [...due.get(o.sender) ?? [], id])
+    }
+    if (!due.size) return
+    const { code, text, resetsAt } = errorCode(failure, this.deps.now())
+    for (const ids of due.values()) {
+      const { ok } = await this.deps.run(['chat', 'reply', '--error', code, `--text=${text}`, '--retry', 'manual',
+        ...(resetsAt ? ['--resets-at', String(resetsAt)] : []), ...ids.map(id => `--to=${id}`)], { session: sid })
+      if (ok) for (const id of ids) { this.owed.delete(id); debts.delete(id) }
+    }
   }
 
   // ``only``: the debts the turn's end found (ended's), never one delivered since
@@ -1477,12 +1783,14 @@ export class ChatLane {
       case 'session.execution.succeeded': this.driverTried.delete(sid); return this.ended(sid, true, false, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.execution.failed':
         this.driverRefused(sid, String((d.error as Row | undefined)?.message ?? ''))
-        return this.ended(sid, false, false, typeof ev.created === 'number' ? ev.created : undefined)
+        return this.ended(sid, false, false, typeof ev.created === 'number' ? ev.created : undefined, d.error ?? {})
       // a stopped turn ran the setting too (the driver's tenth review, 2026-12-05)
       case 'session.execution.interrupted': this.driverTried.delete(sid); return this.ended(sid, false, true, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
       case 'session.text.ended': return this.text(sid, String(d.assistantMessageID ?? ''), String(d.text ?? ''))
+      case 'session.step.started': return this.step(sid)
+      case 'session.step.ended': return this.step(sid, String(d.finish ?? ''))
       case 'session.agent.selected': return this.selected(sid, String(d.agent ?? ''))
       case 'session.model.selected': return this.modelSelected(sid, d.model as ModelRef | undefined, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.revert.staged': if (sid === this.listening) this.reverting = true; return
@@ -1595,6 +1903,87 @@ export function whenShownHere(sid: string, ms?: number): Promise<boolean> {
 export function shownHere(sid: string): boolean {
   const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
   return s ? s.lane.shownAt.has(sid) : true
+}
+
+// OpenCode's error in the words of Claude Code's StopFailure, as an error row says it (2026-12-05;
+// wb's headless.opencode_error the same). OpenCode 2.4 sends `{type, message, status?, response?,
+// retryAfterMs?}` (schema/src/session-error.ts, built by core/src/session/to-session-error.ts), its
+// `type` the classification: the batch's first review (2026-12-05) found every 2.4 failure read as
+// `unknown`, this keyed on 1.x's `{name, data: {statusCode}}`, which 2.4 never sends. By type:
+// provider.rate-limit rate_limit; provider.quota and the plans' limits (free, go, budget,
+// model-budget, chatgpt, chatgpt-workspace) usage_limit, billing_error when it is a 402 or says
+// credit or billing; provider.auth authentication_failed; output-limit max_output_tokens;
+// provider.internal server_error (overloaded at 529 or saying so); provider.invalid-request
+// invalid_request; provider.no-route model_not_found. Any other type (transport, timeout, a tool's)
+// or an older OpenCode's shape by status: 429 rate_limit (usage_limit when it says a quota ran
+// out), 529 or overloaded, other 5xx server_error, 401/403 (or ProviderAuthError)
+// authentication_failed, 402 billing_error, MessageOutputLengthError max_output_tokens; else
+// unknown. `text`: its message, one line, 500 at most; `resetsAt`: a rate or usage limit's epoch
+// seconds, ``now`` (ms) plus its retryAfterMs, when given
+const QUOTA_WORDS = ['quota', 'insufficient', 'exceeded your', 'usage limit', 'credits']
+const LIMIT_TYPES = new Set(['provider.quota', 'provider.free-limit', 'provider.go-limit', 'provider.budget-limit',
+  'provider.model-budget-limit', 'provider.chatgpt-limit', 'provider.chatgpt-workspace-limit'])
+export function errorCode(err: unknown, now = Date.now()): { code: string; text: string; resetsAt?: number } {
+  const e = (err && typeof err === 'object' ? err : { message: String(err ?? '') }) as Row
+  const data = (e.data && typeof e.data === 'object' ? e.data : {}) as Row
+  const name = String(e.name ?? '')
+  const type = typeof e.type === 'string' ? e.type : ''
+  const status = [e.status, data.statusCode, e.statusCode].find(v => Number.isInteger(v)) as number | undefined ?? 0
+  const message = String(e.message ?? data.message ?? '').replace(/\s+/g, ' ').trim()
+  const low = message.toLowerCase()
+  const quota = QUOTA_WORDS.some(w => low.includes(w))
+  const overloaded = status === 529 || low.includes('overloaded')
+  const code = type === 'provider.rate-limit' ? (quota ? 'usage_limit' : 'rate_limit')
+    : LIMIT_TYPES.has(type) ? (status === 402 || /credit|billing/.test(low) ? 'billing_error' : 'usage_limit')
+    : type === 'provider.auth' || name === 'ProviderAuthError' || status === 401 || status === 403 ? 'authentication_failed'
+    : type === 'output-limit' || name === 'MessageOutputLengthError' ? 'max_output_tokens'
+    : type === 'provider.internal' ? (overloaded ? 'overloaded' : 'server_error')
+    : type === 'provider.invalid-request' ? 'invalid_request'
+    : type === 'provider.no-route' ? 'model_not_found'
+    : status === 402 ? 'billing_error'
+    : status === 429 ? (quota ? 'usage_limit' : 'rate_limit')
+    : overloaded ? 'overloaded'
+    : status >= 500 && status < 600 ? 'server_error'
+    : quota ? 'usage_limit' : 'unknown'
+  const wait = e.retryAfterMs
+  const resetsAt = (code === 'rate_limit' || code === 'usage_limit') && Number.isInteger(wait) && (wait as number) >= 0
+    ? Math.round((now + (wait as number)) / 1000) : undefined
+  return { code, text: (message || `OpenCode couldn't finish the turn (${code}).`).slice(0, 500), ...(resetsAt ? { resetsAt } : {}) }
+}
+
+// Instructions a client gave a compaction (POST /api/compact), by session, for upkeep.ts's
+// `compaction` hook to add to the prompt of each compaction of that session (OpenCode's
+// session.compact takes none) until the manual one queued for them ends or fails: `started` once
+// its session.compaction.started (`reason: manual`) came. Never taken by the first hook to run: an
+// automatic compaction ahead of it took them and the one asked got none, and one that never ran
+// the hook (nothing to compact, a held precomputed summary swapped in) left them for an unrelated
+// compaction hours later (the batch's first review, 2026-12-05). `reverted`: a revert committed
+// before it started, which may have dropped it unrun (upkeep's event, the batch's eleventh review)
+export interface CompactAsk { text: string; started: boolean; reverted?: boolean }
+const COMPACT_ASKS = '__workbenchCompactAsks'
+export function compactAsks(): Map<string, CompactAsk> {
+  const g = globalThis as Record<string, unknown>
+  return (g[COMPACT_ASKS] ??= new Map<string, CompactAsk>()) as Map<string, CompactAsk>
+}
+
+// What runs once the chat lane here starts hosting a session (a thread registered, the listener's
+// claim taken): upkeep.ts's report of it. typed() registers it only after several wb calls, and the
+// turn it was typed for had begun by then, its start's report skipped (chatHosts false): GET
+// /api/activity read idle and /api/mode said to update a current plugin for that whole first turn
+// (the batch's second review, 2026-12-05)
+const HOSTED = '__workbenchHosted'
+export function hostedHooks(): Set<(sid: string) => void> {
+  const g = globalThis as Record<string, unknown>
+  return (g[HOSTED] ??= new Set<(sid: string) => void>()) as Set<(sid: string) => void>
+}
+function hostedNow(sid: string) {
+  for (const hook of hostedHooks()) { try { hook(sid) } catch { /* a report is best effort */ } }
+}
+
+// Whether the chat lane here hosts ``sid`` as one of its conversations (ChatLane.hosts); false with no lane
+export function chatHosts(sid: string): boolean {
+  const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
+  return !!s && s.lane.hosts(sid)
 }
 
 // The sessions a TUI on this server shows now (`onScreen`, SHOWN_NOW_MS), sorted, for the beat

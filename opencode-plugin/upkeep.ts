@@ -36,7 +36,7 @@ import type * as Core from '../mod/hooks/core.ts'
 import type { StatusFile, TaskFile } from '../mod/types/wire.d.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { AGENT } from './agent.ts'
-import { REPLY_ID, typedByUser } from './chat.ts'
+import { REPLY_ID, chatHosts, compactAsks, hostedHooks, typedByUser } from './chat.ts'
 import { sessionRunner, whereOf, type SessionRun } from './commands.ts'
 import { wbEnv, wbHome, type Options } from './wb.ts'
 
@@ -263,6 +263,8 @@ export interface UpkeepHost {
   readonly event: { readonly subscribe: (options: { readonly types: readonly string[]; readonly signal?: AbortSignal }) => AsyncIterable<{ readonly type: string; readonly id?: string; readonly data?: any }> }
   // client `ModelListOutput`: each model's limit
   readonly model?: { readonly list?: (input?: object) => Promise<unknown> }
+  // client `AgentListOutput` (`{data: AgentInfo[]}`): the primary agents a conversation's mode may be
+  readonly agent?: { readonly list?: (input?: object) => Promise<unknown> }
 }
 
 // One session's state in this server, from the hooks and events that name it
@@ -282,16 +284,33 @@ export interface Sess {
   tasksSig: string             // the open tasks the `workbench` block was read for
   tasksText: string
   chain: Promise<void>         // its refreshes, in order
+  reported?: string            // the usage and mode last reported for it (report), once a change
+  reportFails?: number         // its reports failed in a row (report's backoff)
+  reportRetry?: { key: string; at: number } // the failed report, and when it may go again
+  measured?: boolean           // a step's prompt read since it began or last compacted: `tokens` is its context
 }
 
 export const EVENTS = ['session.agent.selected', 'session.execution.started', 'session.execution.succeeded',
-  'session.execution.failed', 'session.execution.interrupted', 'session.step.ended', 'session.compaction.ended']
+  'session.execution.failed', 'session.execution.interrupted', 'session.step.ended', 'session.compaction.started',
+  'session.compaction.ended', 'session.compaction.failed', 'session.revert.committed']
 
 export class Upkeep {
   readonly sessions = new Map<string, Sess>()
   private routesSeen: string | undefined = undefined
   private routesText = ''
   private windows = new Map<string, number>()
+  private agents: { at: number; ids: string[] } | undefined = undefined
+  // the reports (report): one at a time per session, a failed one sent again later, none once an
+  // older wb refused the flags (RAN_UNKNOWN)
+  private reportChains = new Map<string, Promise<void>>()
+  private retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  reportsOff = false
+  // a report's retry, after ``ms`` (tests replace it)
+  later: (fn: () => void, ms: number) => ReturnType<typeof setTimeout> = (fn, ms) => {
+    const t = setTimeout(fn, ms)
+    ;(t as { unref?: () => void }).unref?.()
+    return t
+  }
 
   constructor(readonly k: Kernel, readonly host: UpkeepHost, readonly io: Io, readonly home: string) {}
 
@@ -437,6 +456,10 @@ export class Upkeep {
   // in our own boundary compaction, which follows the last task closing as often as not (the
   // mod's compactAtBoundary always passes KEEP_ON_COMPACT; #1315 review)
   compaction(input: { sessionID: string; system: { type: 'text'; text: string }[] }): void {
+    // what a client asked the summary to keep (POST /api/compact, 2026-12-05): every compaction
+    // of the session until the one asked ends (event: compactAsks)
+    const asked = compactAsks().get(input.sessionID)
+    if (asked) input.system.push({ type: 'text', text: asked.text })
     const s = this.sessions.get(input.sessionID)
     if (!s?.delegated) return
     if (!s.keepNext && !openTasks(this.k, this.io, this.home, input.sessionID).length) return
@@ -456,6 +479,91 @@ export class Upkeep {
     s.boundary = plan.boundary
     await this.refresh(sessionID).catch(() => {})
     if (plan.check) await this.compactAtBoundary(sessionID, s, at)
+    await this.report(sessionID, s).catch(() => {})
+  }
+
+  // A conversation's controls (2026-12-05): GET /api/usage and /api/mode answer from what this
+  // reports for a conversation of the chat's here (chat.ts chatHosts): its context (the last
+  // step's prompt over the model's input window, null from a compaction to the next step: the
+  // summary's size is unknown till then, and 0 read as an empty context (the batch's first review,
+  // 2026-12-05); OpenCode has no rate limits to say), its agent
+  // (the mode) and the primary agents it can switch to, and whether a turn runs (GET /api/activity's
+  // `working` for a conversation that isn't the listener's: the batch's first review, 2026-12-05),
+  // through `wb chat thread --usage --mode --modes --working` as the session, once each change, at
+  // each turn's start and end, each agent switch, a compaction's end (null at once) and the first
+  // step measured after it or after this server's start (the next request's prompt: the batch's
+  // twelfth review, 2026-12-06).
+  // One at a time per session, each reading the state when it runs, and a failed one sent again:
+  // the hosted hook's report ran beside the event loop's, a fast turn's `--working 1` and
+  // `--working 0` raced to hosts.lock and the start landing last left GET /api/activity at working
+  // until the next turn, and a failed report stayed marked said, never sent again (the batch's
+  // third review, 2026-12-05). Failures never stop them (only an older wb, RAN_UNKNOWN, does): a
+  // failed one goes again after REPORT_RETRY_MS, past REPORT_TRIES in a row after REPORT_BACKOFF_MS
+  // doubling to REPORT_BACKOFF_MAX_MS, and a changed one (the turn end's idle) at once, as the mod's.
+  report(sessionID: string, s: Sess): Promise<void> {
+    const run = (this.reportChains.get(sessionID) ?? Promise.resolve()).then(() => this.sendReport(sessionID, s))
+    const tail = run.catch(() => {})
+    this.reportChains.set(sessionID, tail)
+    void tail.then(() => { if (this.reportChains.get(sessionID) === tail) this.reportChains.delete(sessionID) })
+    return run
+  }
+
+  private async sendReport(sessionID: string, s: Sess): Promise<void> {
+    if (this.reportsOff || !chatHosts(sessionID)) return
+    const window = await this.window(s.model)
+    const usage = { context: window > 0 && s.measured ? { used: s.tokens, limit: window } : null, limits: null }
+    const modes = await this.primaryAgents()
+    const key = JSON.stringify([usage, s.agent, modes, s.busy])
+    if (key === s.reported) return
+    if (s.reportRetry && key === s.reportRetry.key && this.io.now() < s.reportRetry.at) return // its timer sends it
+    s.reported = key
+    const r = await this.io.run(['chat', 'thread', '--usage', JSON.stringify(usage), ...(s.agent ? ['--mode', s.agent] : []),
+      ...(modes.length ? ['--modes', modes.join(',')] : []), '--working', s.busy ? '1' : '0', '--pid', String(process.pid)], { session: sessionID })
+    if (r.ok) { s.reportFails = 0; s.reportRetry = undefined; return }
+    if (RAN_UNKNOWN.test(r.out)) { this.reportsOff = true; return }
+    if (s.reported === key) s.reported = undefined
+    const over = (s.reportFails = (s.reportFails ?? 0) + 1) - REPORT_TRIES
+    const wait = over < 0 ? REPORT_RETRY_MS : Math.min(REPORT_BACKOFF_MAX_MS, REPORT_BACKOFF_MS * 2 ** over)
+    s.reportRetry = { key, at: this.io.now() + wait }
+    const timer = this.retryTimers.get(sessionID)
+    if (timer !== undefined) clearTimeout(timer)
+    this.retryTimers.set(sessionID, this.later(() => {
+      this.retryTimers.delete(sessionID)
+      s.reportRetry = undefined // due
+      void this.report(sessionID, s).catch(() => {})
+    }, wait))
+  }
+
+  // The chat lane began hosting ``sessionID`` (chat.ts hostedHooks): reported now, as its turn's
+  // start would have been had the lane hosted it then; a session this server doesn't know waits
+  // for its next event
+  async hosted(sessionID: string): Promise<void> {
+    const s = this.sessions.get(sessionID)
+    if (s) await this.report(sessionID, s)
+  }
+
+  // unloaded: no retry left behind
+  close(): void {
+    this.reportsOff = true
+    for (const t of this.retryTimers.values()) clearTimeout(t)
+    this.retryTimers.clear()
+  }
+
+  // OpenCode's primary agents (`mode` primary or all, not hidden), read at most once a minute;
+  // never wb's own task agents (`wb-…`, defined only in a task's layer)
+  async primaryAgents(): Promise<string[]> {
+    const now = this.io.now()
+    if (this.agents && now - this.agents.at < 60_000) return this.agents.ids
+    let ids: string[] = []
+    try {
+      const got = await this.host.agent?.list?.({})
+      const rows = (Array.isArray(got) ? got : (got as { data?: unknown })?.data) as
+        { id?: string; mode?: string; hidden?: boolean }[] | undefined
+      ids = (Array.isArray(rows) ? rows : []).filter(a => typeof a?.id === 'string' && a.id && !a.hidden &&
+        (a.mode === 'primary' || a.mode === 'all') && !a.id.startsWith('wb-')).map(a => a.id!)
+    } catch { /* none listed: the mode alone, and wb reads it as not settable */ }
+    this.agents = { at: now, ids }
+    return ids
   }
 
   async window(model: ModelRef | undefined): Promise<number> {
@@ -504,6 +612,23 @@ export class Upkeep {
   // One event from OpenCode's stream, for a session this server's hooks have named
   async event(ev: { type: string; data?: any }): Promise<void> {
     const sid = String(ev.data?.sessionID ?? '')
+    // a client's compaction instructions (compactAsks) last until the manual compaction queued
+    // after them ends or fails, whatever this server knows of the session
+    const ask = ev.type.startsWith('session.compaction.') && ev.data?.reason === 'manual' ? compactAsks().get(sid) : undefined
+    if (ask && ev.type === 'session.compaction.started') { ask.started = true; ask.reverted = false }
+    else if (ask?.started) compactAsks().delete(sid)
+    // or until a revert committed drops the queued one unrun: OpenCode deletes the inbox rows queued
+    // after its boundary and says nothing of them (core projector.ts RevertEvent.Committed), so an
+    // /undo of the running turn and the next prompt left the client's text in every later compaction
+    // of the session (the batch's tenth review, 2026-12-05). Whether it dropped it no event says: a
+    // revert to a message steered in after the compaction was queued leaves it, and dropped at the
+    // commit, the compaction ran without the text the client was answered next_turn for (the batch's
+    // eleventh review, 2026-12-05). So the commit marks the ask, and it goes at the session's next
+    // execution end only when no manual compaction started since: a surviving one is the oldest
+    // queued row, run (and started) before anything else that wakes
+    const queued = compactAsks().get(sid)
+    if (ev.type === 'session.revert.committed' && queued?.started === false) queued.reverted = true
+    if (queued?.reverted && /^session\.execution\.(succeeded|failed|interrupted)$/.test(ev.type)) compactAsks().delete(sid)
     // a switch to the Workbench agent names a session too: its blocks are there before its first request
     if (ev.type === 'session.agent.selected' && ev.data?.agent === AGENT && sid && !this.sessions.has(sid)) await this.learn(sid)
     const s = this.sessions.get(sid)
@@ -511,10 +636,22 @@ export class Upkeep {
     switch (ev.type) {
       case 'session.agent.selected':
         if (this.setAgent(s, String(ev.data?.agent ?? '')) || !s.put) await this.refresh(sid)
+        await this.report(sid, s).catch(() => {})
         return
-      case 'session.execution.started': s.busy = true; return
-      case 'session.step.ended': s.tokens = promptTokens(ev.data?.tokens); s.floor ??= s.tokens; return
-      case 'session.compaction.ended': s.tokens = 0; s.floor = undefined; s.keepNext = false; return
+      case 'session.execution.started': s.busy = true; return this.report(sid, s).catch(() => {})
+      // the first step measured since a compaction or this server's start is reported at once, and
+      // a compaction's end too (null): reported only at a turn's start and end, GET /api/usage said
+      // null for the whole turn after a compaction, or the fill from before it until its end (the
+      // batch's twelfth review, 2026-12-06). Later steps wait for the turn's end, as before.
+      case 'session.step.ended': {
+        const was = s.measured
+        s.tokens = promptTokens(ev.data?.tokens); s.floor ??= s.tokens; s.measured = true
+        if (!was) return this.report(sid, s).catch(() => {})
+        return
+      }
+      case 'session.compaction.ended':
+        s.tokens = 0; s.floor = undefined; s.keepNext = false; s.measured = false
+        return this.report(sid, s).catch(() => {})
       case 'session.execution.succeeded':
       case 'session.execution.failed':
       case 'session.execution.interrupted':
@@ -523,6 +660,13 @@ export class Upkeep {
     }
   }
 }
+
+// report()'s: an older wb's refusal of the flags (exit 2: the mod's), and the retries' waits
+export const RAN_UNKNOWN = /unrecognized arguments|invalid choice/
+export const REPORT_TRIES = 3
+export const REPORT_RETRY_MS = 2_000
+export const REPORT_BACKOFF_MS = 5_000
+export const REPORT_BACKOFF_MAX_MS = 60_000
 
 export const REFRESH_WAIT_MS = 3_000 // the most a hook waits for the blocks before the request goes
 
@@ -580,6 +724,10 @@ export async function upkeep(host: UpkeepHost, k?: Kernel, io?: Io): Promise<(()
     await host.session.hook('compaction', (input) => u.compaction(input)),
   ]
   upkeeps().add(u)
+  // a thread registered (or the claim taken) after its turn began: that turn reports now (the
+  // batch's second review, 2026-12-05)
+  const hosted = (sid: string) => { void u.hosted(sid).catch(() => {}) }
+  hostedHooks().add(hosted)
   const stop = new AbortController()
   void (async () => {
     while (!stop.signal.aborted) {
@@ -592,6 +740,8 @@ export async function upkeep(host: UpkeepHost, k?: Kernel, io?: Io): Promise<(()
   return async () => {
     stop.abort()
     upkeeps().delete(u)
+    hostedHooks().delete(hosted)
+    u.close()
     for (const r of regs) await r.dispose().catch(() => {})
   }
 }

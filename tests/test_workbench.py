@@ -34489,10 +34489,10 @@ class WebChat(Base):
                 if line.startswith(":"):
                     continue
                 if not line:
-                    # a write to messages.jsonl or listener.json is Connect's news too: its own small
-                    # `changed` event (live.py, 2026-12-04), not this test's; a listener coming is
-                    # `event: driver`'s news (its model and effort, every caller's: the driver API)
-                    if lines and lines[0] in ("event: changed", "event: driver"):
+                    # only the state and its patches are this test's: Connect's `changed` (live.py,
+                    # 2026-12-04), `driver` (a listener coming: its model and effort), `usage`,
+                    # `activity` and the rest are each their own small event, read elsewhere
+                    if lines and lines[0] not in ("event: state", "event: patch"):
                         lines = []
                     if lines:
                         return lines[0][7:], json.loads(lines[1][6:]), len(lines[1])

@@ -288,3 +288,110 @@ class DocsSayIt(Base):
                       f"{self.WORDS[len(seen['wbu-x'])]}", flat)
         for name in seen["wbu-x"]:
             self.assertIn(f"- `{name} {{", part, name)
+
+
+class WaitStub:
+    """GET /api/wait (and /api/v1/wait) answering from ``script``: the `after` id to its answer
+    (a list: one each wait, the last kept); /api/state and /api/health answer empty. ``seen``: each
+    wait's query."""
+
+    def __init__(self, test: unittest.TestCase, script: dict):
+        self.seen = []
+        stub = self
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                url = urlsplit(self.path)
+                query = {k: v[0] for k, v in parse_qs(url.query).items()}
+                if url.path.endswith("/wait"):
+                    stub.seen.append(query)
+                    body = script.get(query.get("after"), {"replies": [], "done": False, "listener": {}})
+                    body = (body.pop(0) if len(body) > 1 else body[0]) if isinstance(body, list) else body
+                else:
+                    body = {"messages": [], "listening": True}
+                data = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        t = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        t.start()
+        test.addCleanup(lambda: (self.srv.shutdown(), self.srv.server_close(), t.join(10)))
+        self.url = f"http://localhost:{self.srv.server_address[1]}"
+
+    def env(self, token: str = "wba-x") -> dict:
+        return {"PATH": os.environ.get("PATH", ""), "WORKBENCH_URL": self.url, "WORKBENCH_TOKEN": token, "TZ": "UTC"}
+
+
+LIMIT = "You've hit your 5-hour limit · resets 3:10pm"
+RESETS = 1800003000  # 2027-01-15 08:50 UTC
+
+
+def error_row(retry: str) -> dict:
+    return {"id": "e1", "from": "claude", "re": ["m1"], "to": "agent:x", "auto": True, "kind": "error",
+            "code": "usage_limit", "text": LIMIT, "resets_at": RESETS, "retry": retry}
+
+
+# the error row's wait (chat.wait_state answers it done), then the host's own run's answer
+FAILED_MANUAL = {"m1": {"replies": [error_row("manual")], "done": True, "listener": {}}}
+FAILED_AUTO = {"m1": {"replies": [error_row("auto")], "done": True, "listener": {}},
+               "e1": {"replies": [{"id": "r2", "from": "claude", "re": ["m1"], "text": "Fixed it."}],
+                      "done": False, "listener": {}},
+               "r2": {"replies": [], "done": True, "listener": {}}}
+
+
+class FailedTurn(Base):
+    """A turn that failed on the host (an error row, `kind: "error"`) is no answer to either client
+    (the batch's sixth review, 2026-12-05: ask_workbench.py printed the host's line as the reply and
+    exited 0, and get_reply said done with the row's code, retry and reset dropped)."""
+    ask = AskDriver.ask
+
+    def test_ask_workbench_exits_4_on_a_turn_failed_for_good_naming_its_code_and_when_to_send_again(self):
+        stub = WaitStub(self, FAILED_MANUAL)
+        p = self.ask(stub, "--after", "m1", "--timeout", "20")
+        self.assertEqual(p.returncode, 4, p.stderr)
+        self.assertNotIn(LIMIT, p.stdout)                             # the host's line is no report
+        self.assertIn(f"its turn failed on the host (usage_limit): {LIMIT}; nothing more comes of it: send it "
+                      "again after 2027-01-15 08:50 UTC", p.stderr)
+        self.assertIn("send the request again", p.stderr)
+        self.assertNotIn("[done", p.stderr)
+
+    def test_ask_workbench_waits_past_a_turn_the_host_runs_again_for_its_real_answer(self):
+        stub = WaitStub(self, FAILED_AUTO)
+        p = self.ask(stub, "--after", "m1", "--timeout", "20")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "Fixed it.")
+        self.assertIn("the host runs it again by itself after 2027-01-15 08:50 UTC", p.stderr)
+        self.assertEqual([(q["after"], q["until"]) for q in stub.seen], [("m1", "reply"), ("e1", "reply"), ("r2", "done")])
+
+    def test_get_reply_says_failed_or_retrying_with_the_error_rows_fields(self):
+        rpc = McpSetDriver.server(self, WaitStub(self, FAILED_MANUAL))
+        r = rpc("tools/call", {"name": "get_reply", "arguments": {"id": "m1", "wait": 0}})
+        got, text = r["structuredContent"], r["content"][0]["text"]
+        self.assertEqual(got["status"], "failed")
+        self.assertEqual(got["replies"], [{"id": "e1", "text": LIMIT, "driver": "", "kind": "error",
+                                           "code": "usage_limit", "retry": "manual", "resets_at": RESETS}])
+        self.assertEqual(got["error"], {"code": "usage_limit", "retry": "manual", "resets_at": RESETS, "text": LIMIT})
+        self.assertTrue(text.startswith("request m1: failed"), text)
+        self.assertIn("send it again after 2027-01-15 08:50 UTC", text)
+        self.assertNotIn("is done", text)
+        stub = WaitStub(self, {**FAILED_AUTO, "e1": {"replies": [], "done": False, "listener": {}}})
+        r = McpSetDriver.server(self, stub)("tools/call", {"name": "get_reply", "arguments": {"id": "m1", "wait": 2}})
+        self.assertEqual(r["structuredContent"]["status"], "retrying")
+        self.assertIn("Don't send it again", r["content"][0]["text"])
+        self.assertEqual(stub.seen[-1]["until"], "reply")           # held for the host's own run's reply
+        stub = WaitStub(self, FAILED_AUTO)                           # which comes: done, the error gone
+        r = McpSetDriver.server(self, stub)("tools/call", {"name": "get_reply", "arguments": {"id": "m1", "wait": 5}})
+        self.assertEqual(r["structuredContent"]["status"], "done")
+        self.assertEqual([x["id"] for x in r["structuredContent"]["replies"]], ["e1", "r2"])
+        self.assertNotIn("error", r["structuredContent"])
+        # with nobody listening the chat answers at once: retrying looks again, as still working does
+        late = {**FAILED_AUTO, "e1": [{"replies": [], "done": False, "listener": None}, FAILED_AUTO["e1"]]}
+        stub = WaitStub(self, late)
+        r = McpSetDriver.server(self, stub)("tools/call", {"name": "get_reply", "arguments": {"id": "m1", "wait": 8}})
+        self.assertEqual(r["structuredContent"]["status"], "done")

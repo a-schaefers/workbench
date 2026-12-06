@@ -149,13 +149,16 @@ class DriverApi(Served):
         s.sendall((f"GET /api/v1/stream HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
                    f"Authorization: Bearer {tok}\r\n\r\n").encode())
         got = b""
-        while b"event: state" not in got:
+        while b"event: driver" not in got:                                    # on connect, beside the state
             got += s.recv(65536)
+        self.assertIn(b"event: state", got)
+        first = json.loads(got.split(b"event: driver\ndata: ", 1)[1].split(b"\n", 1)[0])
+        self.assertEqual(first["driver"]["model"], "fixture-a")
         self.call("POST", "/api/v1/driver", {"repo": self.app, "effort": "low"})
         end = time.monotonic() + 10
-        while b"event: driver" not in got and time.monotonic() < end:
+        while got.count(b"event: driver") < 2 and time.monotonic() < end:
             got += s.recv(65536)
-        line = got.split(b"event: driver\ndata: ", 1)[1].split(b"\n", 1)[0]
+        line = got.split(b"event: driver\ndata: ")[2].split(b"\n", 1)[0]
         self.assertEqual(json.loads(line), {"thread": tid, "driver": {"tool": "claude", "model": "fixture-a", "effort": "low"}})
         self.assertNotIn(b"event: changed", got)                                  # an agent's stream has no views
 
@@ -169,17 +172,20 @@ class DriverApi(Served):
             h = type("Stream", (), {})()
             h.hub, h.agent, h.delegate = hub, agent, None
             h._driver_target = lambda repo, thread: chat.Handler._driver_target(h, repo, thread)
+            h._stream_driver = lambda target=None: chat.Handler._stream_driver(h, target)
             return h
+        def driver(h, v):  # the stream's driver event, worked out with its usage and activity (the batch)
+            return chat.Handler._stream_controls(h, v)["driver"]
         v = 10 ** 9
         with mock.patch.object(chat, "driver_view", wraps=chat.driver_view) as worked:
-            mine = [chat.Handler._stream_driver(stream(), v) for _ in range(3)]
+            mine = [driver(stream(), v) for _ in range(3)]
             self.assertEqual(worked.call_count, 1)                                    # three of the user's streams
             self.assertEqual(mine, [{"thread": tid, "driver": {"tool": "claude", "model": "fixture-a", "effort": None}}] * 3)
-            self.assertEqual(chat.Handler._stream_driver(stream("hermes"), v)["thread"], tid)
+            self.assertEqual(driver(stream("hermes"), v)["thread"], tid)
             self.assertEqual(worked.call_count, 2)                                    # an agent's reach is its own
             chat.driver_set({"thread": tid}, model="fixture-b")
             before = worked.call_count
-            self.assertEqual(chat.Handler._stream_driver(stream(), v + 1)["driver"]["model"], "fixture-b")
+            self.assertEqual(driver(stream(), v + 1)["driver"]["model"], "fixture-b")
             self.assertEqual(worked.call_count, before + 1)                           # the next wake reads again
         self.assertEqual({k[0] for k in hub.drivers}, {v + 1})                        # an older wake's are dropped
 
