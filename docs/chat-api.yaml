@@ -1641,14 +1641,16 @@ components:
       description: >-
         what a conversation's next turn runs on; null fields are its host's own defaults, unknown here.
         A setting its host refused reads as the model and effort the host runs instead, once the host
-        says so (on Claude Code, a model the engine refuses or says is not found, or one its model policy
-        keeps off (answered by the session's own), refused at once; any other failure, a rate limit or
-        an overload, leaves it reading as the setting). Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
+        says so (on Claude Code, a model the engine refuses or says is not found, refused at once; a model
+        its policy keeps off runs on the session's own with no error and reads as the setting, as any
+        other failure, a rate limit or an overload, leaves it). Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
         its service) reads as its own default, null, until its host reports a turn (an effort set
         meanwhile too). On OpenCode a model
         picked in its /models since the setting stands (after OpenCode restarts too, for a conversation
         on the roster; a setting kept for a listening session with no thread may be applied again after
-        a restart) and reads as refused likewise, within about a second
+        a restart) and reads as refused likewise, within about a second. A conversation Workbench runs
+        headless reads as refused likewise when the engine can't find the set model (that turn runs
+        again on the session's own), and an effort set after a refusal keeps it, until the model is set again
       required: [tool, model, effort]
       properties:
         tool:

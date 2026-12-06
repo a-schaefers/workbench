@@ -2016,6 +2016,55 @@ test('a setting waits while OpenCode\'s record has the session started in the mi
   expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big', variant: 'high' } })
 })
 
+test('a successor started in the millisecond its predecessor ended keeps its model when its started event arrives during the last read before the switch (the driver\'s eighth review, 2026-12-05)', async () => {
+  // its start and the end before it share a millisecond, so busy === idle, and `running` took the
+  // predecessor's end for its own: an empty wake, switched while it ran
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  const time = (busy: number, idle: number) => { (w.sessions.ses_root as Record<string, unknown>).time = { created: 1, busy, idle } }
+  const at = (id: string, type: string, created: number) =>
+    w.lane.event({ id, type: `session.${type}`, created, data: { sessionID: 'ses_root' } })
+  time(1_000, 500)
+  await at('s', 'execution.started', 1_000)
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([])                                           // its turn runs
+  time(2_000, 2_000)                                                     // it ended at 2000, its successor begins at 2000
+  await at('x', 'execution.succeeded', 2_000)
+  await flush()
+  const sessions = w.lane.sessions!, get = sessions.get
+  let looked = 0, fired = false
+  sessions.get = async input => {                                        // the successor's start, during the last read
+    if (input.sessionID === 'ses_root' && ++looked === 2 && !fired) { fired = true; await at('s2', 'execution.started', 2_000) }
+    return get(input)
+  }
+  await w.lane.driver()
+  expect(fired).toBe(true)
+  expect(w.lane.executing.has('ses_root')).toBe(true)
+  expect(switched).toEqual([])                                           // it keeps its model
+  sessions.get = get
+  time(2_000, 3_000)
+  await at('x2', 'execution.succeeded', 3_000)                           // its own end
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+})
+
+test('after a restart a setting applies to a session whose last execution started and ended in one millisecond, never held back a turn (the driver\'s eighth review, 2026-12-05)', async () => {
+  // the feed's starts and ends are memory: a fresh plugin knew neither, and counted equal times running for good
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  ;(w.sessions.ses_root as Record<string, unknown>).time = { created: 1, busy: 2_000, idle: 2_000 }
+  w.lane.startedAt.clear()
+  w.lane.endedAt.clear()
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+})
+
 test('a Stop made before the plugin wakes a parked message is the ended turn\'s and never stops the woken one; one made after the wake stops it (review round 14)', async () => {
   // a request made between the stopped turn's end and the wake read as newer than every known
   // start or end, and stopped the woken turn, its started event still queued (2026-12-05)

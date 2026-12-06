@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { stepFailure, sameModel, heldUntilAnswer, attemptSetModel, modelGone, CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, askText, ASK_SENT, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
+import { stepFailure, attemptSetModel, modelGone, CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, askText, ASK_SENT, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -8555,9 +8555,10 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   // streams, by an error that says neither the model nor another cause (the kit skips a test hook
   // that throws: its bottom's "no implementation for turn.step" comes up); one named `noreply-*` gets no response, its result as the
   // types say a failed request resolves. The API answers an alias with its full id (usage.model);
-  // one named `policy-*` is answered by the session's own (the engine's policy kept its model: the
-  // driver's sixth review, 2026-12-05). The kit takes no engine chunk from a test's hook (it pulled
-  // none): the engine's own failures are heldUntilAnswer's and attemptSetModel's tests. One named
+  // one named `policy-*`, or `best`, is answered by the session's own (the engine's policy kept its
+  // model, or its alias resolved to it: the driver's sixth and eighth reviews, 2026-12-05). The kit
+  // takes no engine chunk from a test's hook (it pulled none): the engine's own failures are
+  // attemptSetModel's tests. One named
   // `gone-*` gets no response too, and the engine's probe of it (`$.model.complete`, `probes`) says
   // `model_not_found`; of a `noreply-*` one, a rate limit (the driver's seventh review, 2026-12-05)
   const steps: { model: string; effort?: unknown; agentId?: string }[] = []
@@ -8566,7 +8567,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     if (String(e.model).startsWith('refused-')) throw new Error(`model ${e.model} not found`)
     if (/^(noreply|gone)-/.test(String(e.model))) return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
     yield { kind: 'text', index: 0, text: 'ok' }
-    const usage = { model: e.model === 'opus' ? 'claude-opus-test-1' : String(e.model).startsWith('policy-') ? MAIN.model : e.model }
+    const usage = { model: e.model === 'opus' ? 'claude-opus-test-1' : String(e.model).startsWith('policy-') || e.model === 'best' ? MAIN.model : e.model }
     return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage }
   })
   const probes: string[] = []
@@ -9435,55 +9436,36 @@ test('driver: a model set with no effort keeps the level the step carried, and t
   await clock.advance(3000)
 })
 
+test('driver: a model set with an effort equal to the step\'s own claims that effort only where the session\'s level is known, else null, its own', async ($, on) => {
+  // the driver's eighth review, 2026-12-05: the engine drops a hook's effort equal to the step's own
+  // and runs the new model at the session's level or its own default, but the claim said the set one
+  const { clock, files, steps } = await interruptSession($, on)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: MAIN.effort, ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)
+  expect(steps).toEqual([{ model: 'opus', effort: 'medium' }])
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: null, set_ts: ts })
+  try {
+    engine.env = { CLAUDE_CODE_EFFORT_LEVEL: 'medium' }               // the session's level, every model's
+    await driverStep($, 't1', 1)
+    await clock.advance(31_000)
+    expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'medium', set_ts: ts })
+  } finally {
+    engine.env = undefined
+  }
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+})
+
 // a step's stream as the engine's bottom gives it: chunks, maybe an error, then its result
 function engineStream(chunks: any[], result: any, fail?: Error) {
   const it = (async function* () { for (const c of chunks) yield c; if (fail) throw fail })()
   return Object.assign(it, { result: Promise.resolve(result) })
 }
-// what heldUntilAnswer passes on, returns or throws, and what it still holds
-async function drainHeld(stream: any) {
-  const st = { held: [] as any[], streamed: false }
-  const out: any[] = []
-  const g = heldUntilAnswer(stream, st)
-  let r: any, threw = ''
-  try {
-    for (let n = await g.next(); ; n = await g.next()) { if (n.done) { r = n.value; break } out.push(n.value) }
-  } catch (err) { threw = String((err as any)?.message ?? err) }
-  return { out, r, threw, st }
-}
 const NO_RESPONSE = { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: null, usage: null }
-
-test('driver: a set model the engine fails as it really does (engine chunks, then no response) never reads as answered, and its chunks stay held to the step\'s end', async () => {
-  // the driver's sixth review, 2026-12-05: the engine yields a failed request's retry markers and
-  // API error message (a typo'd model's 404) as engine chunks and resolves with no response; any
-  // chunk counted as an answer, so the set model was reported run on every turn and never left
-  const { out, r, threw, st } = await drainHeld(engineStream([{ kind: 'engine', ref: 1 }, { kind: 'engine', ref: 2 }], NO_RESPONSE))
-  expect(out).toEqual([])
-  expect(threw).toBe('')
-  expect(r).toEqual(NO_RESPONSE)
-  expect(st).toEqual({ held: [{ kind: 'engine', ref: 1 }, { kind: 'engine', ref: 2 }], streamed: false })
-})
-
-test('driver: a set model answered after engine chunks passes them on in order, before its text', async () => {
-  // the driver's sixth review, 2026-12-05: held engine chunks are never lost or reordered
-  const done = { ...NO_RESPONSE, answer: 'ok', stopReason: 'end_turn', usage: { model: 'm' } }
-  const { out, r, st } = await drainHeld(engineStream([{ kind: 'engine', ref: 1 }, { kind: 'text', index: 0, text: 'ok' },
-    { kind: 'engine', ref: 2 }, { kind: 'stop', stopReason: 'end_turn', usage: null }], done))
-  expect(out.map(c => c.ref ?? c.kind)).toEqual([1, 'text', 2, 'stop'])
-  expect(r).toEqual(done)
-  expect(st).toEqual({ held: [], streamed: true })
-})
-
-test('driver: the engine\'s fallback error after retry markers on the set model is no abort: it is judged as an error, its markers held to go up with it', async () => {
-  // the driver's sixth review, 2026-12-05: a retry marker counted as an answer, the fallback error
-  // read as an abort (tm.failed false), and the fallback step went back to the overloaded set model
-  const { out, threw, st } = await drainHeld(engineStream([{ kind: 'engine', ref: 7 }], NO_RESPONSE,
-    new Error('Model fallback triggered: set-model -> fallback-model')))
-  expect(out).toEqual([])
-  expect(threw).toContain('fallback triggered')
-  expect(st).toEqual({ held: [{ kind: 'engine', ref: 7 }], streamed: false })   // not streamed: stepFailure judges it
-  expect(stepFailure(new Error(threw))).toBe('other')                          // up, the engine's fallback kept
-})
 
 // what attemptSetModel passes on, returns or throws, and whether it asked the engine about the model
 async function drainAttempt(stream: any, notFound: boolean, aborted = false) {
@@ -9498,6 +9480,47 @@ async function drainAttempt(stream: any, notFound: boolean, aborted = false) {
 // a rate limit as the engine yields it: two retry markers, then its API error message, all opaque
 const RETRIED = [{ kind: 'engine', ref: 1 }, { kind: 'engine', ref: 2 }, { kind: 'engine', ref: 3 }]
 
+test('driver: a set model the engine fails as it really does (engine chunks, then no response) never reads as answered', async () => {
+  // the driver's sixth review, 2026-12-05: the engine yields a failed request's retry markers and
+  // API error message (a typo'd model's 404) as engine chunks and resolves with no response; any
+  // chunk counted as an answer, so the set model was reported run on every turn and never left
+  const { got, asked } = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }, { kind: 'engine', ref: 2 }], NO_RESPONSE), true)
+  expect([got, asked]).toEqual([{ gone: 'not found' }, 1])
+})
+
+test('driver: a set model answered after engine chunks passes them on in order, before its text', async () => {
+  // the driver's sixth review, 2026-12-05: engine chunks are never lost or reordered
+  const done = { ...NO_RESPONSE, answer: 'ok', stopReason: 'end_turn', usage: { model: 'm' } }
+  const { out, got, asked } = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }, { kind: 'text', index: 0, text: 'ok' },
+    { kind: 'engine', ref: 2 }, { kind: 'stop', stopReason: 'end_turn', usage: null }], done), true)
+  expect(out.map(c => c.ref ?? c.kind)).toEqual([1, 'text', 2, 'stop'])
+  expect([got, asked]).toEqual([{ r: done, gone: null }, 0])
+})
+
+test('driver: the engine\'s fallback error after retry markers on the set model is no abort: it goes up after its markers, judged as an error', async () => {
+  // the driver's sixth review, 2026-12-05: a retry marker counted as an answer, the fallback error
+  // read as an abort (tm.failed false), and the fallback step went back to the overloaded set model
+  const { out, threw, asked } = await drainAttempt(engineStream([{ kind: 'engine', ref: 7 }], NO_RESPONSE,
+    new Error('Model fallback triggered: set-model -> fallback-model')), true)
+  expect([out, asked]).toEqual([[{ kind: 'engine', ref: 7 }], 0])
+  expect(threw).toContain('fallback triggered')
+  expect(stepFailure(new Error(threw))).toBe('other')                          // up, the engine's fallback kept
+})
+
+test('driver: a set model\'s retry markers go up as they come, while the engine is still retrying, never held to the step\'s end', async () => {
+  // the driver's eighth review, 2026-12-05: the engine's chunks were held until the response began
+  // or the step ended, so a 429's "Retrying in Ns" markers all came up minutes later at once
+  let release!: () => void
+  const later = new Promise<void>(res => { release = res })
+  const it = (async function* () { yield { kind: 'engine', ref: 1 }; await later; yield { kind: 'engine', ref: 2 } })()
+  const g = attemptSetModel(Object.assign(it, { result: Promise.resolve(NO_RESPONSE) }), () => false, async () => false)
+  const first = await Promise.race([g.next(), new Promise(res => setTimeout(() => res('held'), 50))])
+  expect(first).toEqual({ done: false, value: { kind: 'engine', ref: 1 } })   // the retry still going
+  release()
+  expect(await g.next()).toEqual({ done: false, value: { kind: 'engine', ref: 2 } })
+  expect(await g.next()).toEqual({ done: true, value: { r: NO_RESPONSE, gone: null } })
+})
+
 test('driver: a set model\'s failure the engine yields for another cause (retry markers, its error message, no response) goes up in order with its result untouched', async () => {
   // the driver's seventh review, 2026-12-05 (the coordinator's ruling): such a failure was dropped and
   // sent again on the session's own, its retry markers hidden for the whole cycle, every rate limit,
@@ -9508,21 +9531,22 @@ test('driver: a set model\'s failure the engine yields for another cause (retry 
   expect([threw, asked]).toEqual(['', 1])
 })
 
-test('driver: a set model the engine says is not found has its failed attempt dropped, never shown, for the step to run again', async () => {
-  // the driver's seventh review, 2026-12-05: the one failure run again on the session's own
+test('driver: a set model the engine says is not found has its failed attempt shown as it came, and the step runs again', async () => {
+  // the driver's seventh review, 2026-12-05: the one failure run again on the session's own. The
+  // driver's eighth review, 2026-12-05: its engine chunks went up as they came, none held for it
   const { out, got, threw } = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }], NO_RESPONSE), true)
-  expect([out, got, threw]).toEqual([[], { gone: 'not found' }, ''])
+  expect([out, got, threw]).toEqual([[{ kind: 'engine', ref: 1 }], { gone: 'not found' }, ''])
 })
 
-test('driver: a set model\'s thrown failure goes up after its held chunks unless it names the model, and an answer or an abort is never asked about', async () => {
-  // the driver's seventh review, 2026-12-05: a thrown error is stepFailure's to sort, the held
-  // chunks before it never lost; only `model` drops them
+test('driver: a set model\'s thrown failure goes up after its chunks unless it names the model, and an answer or an abort is never asked about', async () => {
+  // the driver's seventh review, 2026-12-05: a thrown error is stepFailure's to sort, the chunks
+  // before it never lost; only `model` runs the step again
   const limit = await drainAttempt(engineStream(RETRIED, NO_RESPONSE, Object.assign(new Error('rate limit reached'), { status: 429 })), true)
   expect([limit.out, limit.threw, limit.asked]).toEqual([RETRIED, 'rate limit reached', 0])
   const odd = await drainAttempt(engineStream([], NO_RESPONSE, new Error('no implementation for turn.step')), true)
   expect([odd.threw, odd.asked]).toEqual(['no implementation for turn.step', 0])
   const gone = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }], NO_RESPONSE, Object.assign(new Error('not_found_error: model: x'), { status: 404 })), false)
-  expect([gone.out, gone.got, gone.threw]).toEqual([[], { gone: 'not_found_error: model: x' }, ''])
+  expect([gone.out, gone.got, gone.threw]).toEqual([[{ kind: 'engine', ref: 1 }], { gone: 'not_found_error: model: x' }, ''])
   const done = { ...NO_RESPONSE, answer: 'ok', stopReason: 'end_turn', usage: { model: 'm' } }
   const answered = await drainAttempt(engineStream([{ kind: 'engine', ref: 1 }, { kind: 'text', index: 0, text: 'ok' }], done), true)
   expect([answered.out.length, answered.got, answered.asked]).toEqual([2, { r: done, gone: null }, 0])
@@ -9550,21 +9574,28 @@ test('driver: the engine is asked whether a set model is gone only after a quick
   expect(await modelGone(fake(new Error('no implementation for model.complete')), 'm', 45_000)).toBe(false)
 })
 
-test('driver: a set model the engine\'s policy keeps off (the session\'s own answers, no error) is reported refused with what ran, said once, and tried again each step', async ($, on) => {
-  // the driver's sixth review, 2026-12-05: the engine sends a model its policy leaves out on the
-  // session's own with only a log line; the claim named the set model, which never ran
+test('driver: a set model answered by the session\'s own (an alias the engine resolves to it, a model its policy keeps off) is never reported refused, nor toasted', async ($, on) => {
+  // the driver's eighth review, 2026-12-05: `best` resolved by the engine to the session's model was
+  // read as the policy keeping it off: reported refused, with a toast blaming the policy. Only the
+  // engine's model_not_found or a thrown `model` failure refuses; what ran is the answering id
   const { clock, files, steps, toasts } = await interruptSession($, on)
   const ts = clock.now() / 1000 - 5
-  driverSet(files, 'threads', T1, { model: 'policy-model', effort: 'high', ts })
+  driverSet(files, 'threads', T1, { model: 'best', effort: 'high', ts })
   await clock.advance(1000)
   await $.turn.start({ text: '', turnId: 't1' })
   await driverStep($, 't1', 0)
-  await driverStep($, 't1', 1)
-  expect(steps).toEqual([{ model: 'policy-model', effort: 'high' }, { model: 'policy-model', effort: 'high' }])
-  expect(toasts.filter(t => t.includes('not the model policy-model'))).toHaveLength(1)
-  await clock.advance(31_000)
-  expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'high', set_ts: ts, refused: 'policy-model' })
   await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)
+  driverSet(files, 'threads', T1, { model: 'policy-model', effort: 'high', ts: ts + 1 })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await driverStep($, 't2', 0)
+  await driverStep($, 't2', 1)
+  expect(steps).toEqual([{ model: 'best', effort: 'high' }, { model: 'policy-model', effort: 'high' }, { model: 'policy-model', effort: 'high' }])
+  expect(toasts.filter(t => /best|policy-model/.test(t))).toEqual([])
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'high', set_ts: ts + 1 })
+  await $.turn.complete(endTurn('t2'))
   await clock.advance(3000)
 })
 
@@ -9583,14 +9614,6 @@ test('driver: a session on a full id with the alias it contains set is answered 
   expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
   await $.turn.complete(endTurn('t1'))
   await clock.advance(3000)
-})
-
-test('driver: an answering id names a model by its own id, an alias it spells out or a dated id, a context suffix and case aside', () => {
-  // the driver's sixth review, 2026-12-05 (sameModel: the engine's policy kept its own model)
-  expect(sameModel('claude-opus-test-1', 'opus')).toBe(true)
-  expect(sameModel('claude-x-1-20260101', 'Claude-X-1[1m]')).toBe(true)
-  expect(sameModel('default-model', 'policy-model')).toBe(false)
-  expect(sameModel('default-model', '')).toBe(false)
 })
 
 test('driver: a step the engine moved to its fallback model after a step that got no answer keeps it, with the set effort', async ($, on) => {

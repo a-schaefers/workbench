@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import os
 import secrets
 import shlex
@@ -481,6 +482,59 @@ def driver_args(t: dict, model: str) -> tuple[list[str], dict, str]:
     return flags, add, ""
 
 
+# A set model the engine can't find (the driver's eighth review, 2026-12-05): a typo'd model (Claude's
+# are free text) failed every headless turn, "Workbench couldn't run the turn: success.", while GET and
+# health said it ran next. The turn runs once more without it, on the session's own (Claude Code's
+# default, OpenCode's opencode_model()), its row says `refused` with the setting's `set_ts` (as the
+# hosts' reports do: chat.driver_ran), and later turns on that model skip it (_refused_before) until
+# the model is set again, as the mod's does. Claude Code 2.1.332's result for one: `is_error`,
+# `api_error_status` 404, "There's an issue with the selected model (…)"; OpenCode's `run`: an error
+# event, "Model unavailable: <id>" (or "Variant unavailable …"), before any step.
+OPENCODE_NO_MODEL = re.compile(r"(?i)\b(model|variant) unavailable\b|ModelNotFound")
+
+
+def _claude_no_model(out: str) -> bool:
+    """Whether claude -p's output ``out`` ends in the API's not-found for its model (a 404 result)."""
+    from . import bench
+    try:
+        result, _ = bench._self_result(_events(out))
+    except ValueError:
+        return False
+    return bool(result.get("is_error")) and result.get("api_error_status") == 404
+
+
+def _claude_ran_on(out: str) -> str:
+    """The model claude -p's output ``out`` says it ran on (its stream-json `system` `init` event), or ""."""
+    try:
+        evs = _events(out)
+    except ValueError:
+        return ""
+    return next((e["model"] for e in evs if isinstance(e, dict) and e.get("type") == "system"
+                 and e.get("subtype") == "init" and isinstance(e.get("model"), str) and e["model"]), "") \
+        if isinstance(evs, list) else ""
+
+
+def _opencode_no_model(row: dict) -> bool:
+    """Whether OpenCode's turn row ``row`` failed on its model before any step (OPENCODE_NO_MODEL)."""
+    return row.get("outcome") != "ran" and not (row.get("opencode") or {}).get("steps") \
+        and bool(OPENCODE_NO_MODEL.search(str(row.get("why") or "")))
+
+
+def _refused_before(tid: str, s: dict) -> str:
+    """The set model of setting ``s`` an earlier turn of thread ``tid`` found refused (its row's
+    `refused`, still standing: chat.refusal_stands), "" for none: never tried again until it is set again."""
+    r = next((r for r in reversed(turns(tid)) if r.get("set_ts") is not None), None)
+    return r["refused"] if r and chat.refusal_stands(s, r.get("refused"), r.get("set_ts")) else ""
+
+
+def _without_model(driver: str, flags: list[str], model: str, own: str) -> tuple[list[str], str]:
+    """A turn's flags and `-m` without the setting's model: Claude's `--model` dropped (its effort
+    kept), OpenCode's the session's own (``own``, no variant: the set one may be none of its)."""
+    if driver == "claude":
+        return ([*flags[:(i := flags.index("--model"))], *flags[i + 2:]] if "--model" in flags else flags), model
+    return flags, own
+
+
 def _claude_outcome(code: int, out: str, err: str) -> dict:
     """A Claude Code turn's row fields and its final text (`text`), from claude -p's result: the
     last `type: result` line of its stream-json (#1748), or `json`'s one object."""
@@ -800,15 +854,41 @@ def asking(tid: str) -> bool:
     return running(tid) and isinstance(cur, dict) and bool(cur.get("asking"))
 
 
-def _session_model(sid: str) -> str:
-    """The `provider/id` session ``sid`` runs on now (session.get's `model`, its variant left out),
-    "" when the service doesn't say."""
+def _session_model(sid: str, variant: bool = False) -> str:
+    """The `provider/id` session ``sid`` runs on now (session.get's `model`, its variant left out
+    unless ``variant``), "" when the service doesn't say."""
     try:
         m = (_svc("session.get", sessionID=sid).get("data") or {}).get("model")
     except ServiceError:
         return ""
     ok = isinstance(m, dict) and all(isinstance(m.get(k), str) and m[k] for k in ("providerID", "id"))
-    return f"{m['providerID']}/{m['id']}" if ok else ""
+    v = m.get("variant") if ok and variant and isinstance(m.get("variant"), str) and m["variant"] else ""
+    return f"{m['providerID']}/{m['id']}" + (f"#{v}" if v else "") if ok else ""
+
+
+def _unlisted(model: str, repo: str) -> str:
+    """Why OpenCode doesn't offer ``model`` (`provider/id#variant`) in ``repo`` (its model.list: the
+    model, and the variant among the model's), "" when it does or there is no list to tell (a failed
+    read, an empty list): the plugin's `unlisted`. OpenCode takes a switch to any id and then refuses
+    every prompt (the driver's third review); a headless service turn switched unchecked, and stayed
+    on the model (its eighth, 2026-12-05)."""
+    try:
+        p = _oc(["api", "model.list"], cwd=repo)
+        doc = json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ""
+    listed = doc.get("data") if isinstance(doc, dict) else None
+    if not isinstance(listed, list) or not listed:
+        return ""
+    ref, _, variant = model.partition("#")
+    provider, _, mid = ref.partition("/")
+    m = next((x for x in listed if isinstance(x, dict) and x.get("providerID") == provider and x.get("id") == mid), None)
+    if m is None:
+        return f"{ref} isn't a model OpenCode offers here"
+    if variant and isinstance(m.get("variants"), list) \
+            and not any(isinstance(v, dict) and v.get("id") == variant for v in m["variants"]):
+        return f"{ref} has no variant {variant}"
+    return ""
 
 
 def _session_exists(sid: str) -> bool:
@@ -833,26 +913,43 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
     if since is None:
         return {"why": f"the user's own turn in OpenCode still ran after {TURN_HOURS} h"}
     setting = chat.driver_setting({"thread": tid})
-    # the model the session runs on now: the last turn's on the service, as a session keeps its own
-    ran = next((r.get("model") for r in reversed(turns(tid)) if r.get("host") == "service" and r.get("model")), "")
+    wants = bool(setting.get("model") or setting.get("effort"))
+    # the model the session runs on now: the last turn's on the service, as a session keeps its own;
+    # `back`, what it ran before wb switched it to a setting, kept while it stays switched
+    last = next((r for r in reversed(turns(tid)) if r.get("host") == "service" and r.get("model")), {})
+    ran, back = last.get("model") or "", last.get("back") or ""
     if exists and setting.get("effort") and not setting.get("model"):
         # an effort alone goes on the model the session runs now (the plugin's driverApply puts it on
         # `prev`), never on the routes pin driver_args based it on: a session the user began on another
-        # model moved to the pin (the driver's fourth review, 2026-12-05); none known: no switch
-        base = _session_model(sid) or ran.partition("#")[0]
+        # model moved to the pin (the driver's fourth review, 2026-12-05); none known: no switch. A
+        # model cleared after a switch: on the one before it (`back`)
+        base = back.partition("#")[0] or _session_model(sid) or ran.partition("#")[0]
         model = f"{base}#{setting['effort']}" if base else ""
+    elif exists and not wants:
+        # the setting cleared after a switch: back to the session's model before it ("" for none). A
+        # clear left the session on the set model for good, an unusable one too (the driver's eighth
+        # review, 2026-12-05)
+        model = back
+    refused = ""
+    if wants and model and model != ran and _unlisted(model, repo):
+        # one OpenCode doesn't offer here (the plugin's check): the session keeps its own, the row says
+        # `refused` (chat.driver_ran), as the plugin's beat does (the driver's eighth review, 2026-12-05)
+        refused = setting.get("model") or model
+        model = "" if exists else opencode_model()
     applied: dict = {}
     if exists:
         _svc("session.update", {"permissions": rules}, sessionID=sid)
-        if model and (setting.get("model") or setting.get("effort")) and model != ran:
+        if model and model != ran and (wants or model == back):
             # the conversation's setting (chat.driver_set, 2026-12-05) on a session made before it:
             # session.create's model went to its first turn alone, and every later one ran on that
             # while its row said the setting (its review); switched as the plugin switches one
             with contextlib.suppress(ServiceError):
+                was = back or _session_model(sid, variant=True) or ran
                 _svc("session.switchModel", {"model": _model_ref(model)}, sessionID=sid)
+                back = "" if model == back else was
                 ran = model
         if ran:
-            applied = {"model": ran, **({"set_ts": setting["ts"]} if ran == model and setting else {})}
+            applied = {"model": ran, **({"set_ts": setting["ts"]} if (ran == model or refused) and setting else {})}
     else:
         _svc("session.create", {"id": sid, "agent": schedule.FIRE_AGENT,
                                 **({"model": _model_ref(model)} if model else {}),
@@ -860,6 +957,12 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
                                 "metadata": {"wb_thread": tid}, "permissions": rules})
         if model:
             applied = {"model": model, **({"set_ts": setting["ts"]} if setting else {})}
+            if wants and not refused and model != (own := opencode_model()):
+                back = own  # made on the setting: a clear goes to the session's own model, as off the service
+    if applied and refused:
+        applied["refused"] = refused
+    if applied and back and applied["model"] != back:
+        applied["back"] = back
     _mark(tid, since_ms=since)
     _svc("session.prompt", {"text": text, "metadata": {"wb": True}}, sessionID=sid)
     asks = _ServiceAsks(t, sid)
@@ -1278,9 +1381,14 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     began = store.now()
     row: dict = {"ts": began, "ids": ids, "driver": driver, "outcome": "error"}
     resumed = any(r.get("session") == session for r in turns(tid))
-    flags, set_env, model = driver_args(t, opencode_model() if driver == "opencode" else "")
-    if (st := chat.driver_setting({"thread": tid}).get("ts")) and not (driver == "opencode" and on_service(t)):
+    own = opencode_model() if driver == "opencode" else ""
+    flags, set_env, model = driver_args(t, own)
+    setting = chat.driver_setting({"thread": tid})
+    if (st := setting.get("ts")) and not (driver == "opencode" and on_service(t)):
         row["set_ts"] = st  # the setting this turn runs with (chat._ran_since); a service turn's once applied
+        if refused := _refused_before(tid, setting):  # its engine refused it already: the session's own
+            row["refused"] = refused
+            flags, model = _without_model(driver, flags, model, own)
     if driver == "claude":
         if "--model" in flags:
             row["model"] = flags[flags.index("--model") + 1]
@@ -1304,14 +1412,33 @@ def turn(t: dict, msgs: list[dict]) -> dict:
             row["model"] = model
         try:
             run = lambda a: _run(tid, a, {**env(chat._where(t), tid), **add}, chat._where(t))  # noqa: E731
-            p = run(argv)
-            if driver == "claude" and not resumed and p.returncode and "already in use" in (p.stderr or ""):
-                # the session exists (a first turn cut after Claude Code made it, or a terminal's
-                # /clear id): resumed instead, once (E15: a reused --session-id always fails so)
-                p = run([*argv[:(i := argv.index("--session-id"))], "--resume", *argv[i + 1:]])
+            def attempt(a: list[str]) -> subprocess.CompletedProcess:
+                p = run(a)
+                if driver == "claude" and "--session-id" in a and p.returncode and "already in use" in (p.stderr or ""):
+                    # the session exists (a first turn cut after Claude Code made it, or a terminal's
+                    # /clear id): resumed instead, once (E15: a reused --session-id always fails so)
+                    p = run([*a[:(i := a.index("--session-id"))], "--resume", *a[i + 1:]])
+                return p
+            p = attempt(argv)
+            if p.returncode and "refused" not in row and (setting.get("model") or setting.get("effort")) and (
+                    "--model" in argv and _claude_no_model(p.stdout or "") if driver == "claude"
+                    else model != own and _opencode_no_model(_opencode_outcome(p.returncode, p.stdout or "", ""))):
+                # the set model is none the engine has: once more on the session's own (OPENCODE_NO_MODEL)
+                row["refused"] = setting.get("model") or model
+                flags, retry = _without_model(driver, flags, model, own)
+                argv = ([*argv[:(i := argv.index("--model"))], *argv[i + 2:]] if driver == "claude"
+                        else [*argv[:(i := argv.index("-m") + 1)], retry, *argv[i + 1:]])
+                model = retry
+                if model:
+                    row["model"] = model
+                else:
+                    row.pop("model", None)
+                p = attempt(argv)
             row["exit"] = p.returncode
             row.update((_opencode_outcome if driver == "opencode" else _claude_outcome)(
                 p.returncode, p.stdout or "", p.stderr or ""))
+            if driver == "claude" and row.get("refused") and (on := _claude_ran_on(p.stdout or "")):
+                row["model"] = on  # what ran in its place: GET /api/driver's report (chat.driver_ran)
         except subprocess.TimeoutExpired:
             row["why"] = f"stopped after {TURN_HOURS} h"
         except OSError as e:

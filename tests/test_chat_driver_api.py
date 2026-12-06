@@ -285,6 +285,20 @@ class DriverApi(Served):
                                 "--set-ts", repr(ts), "--refused", "opsu").strip(), f"{rep} reported")
         self.assertEqual(chat.driver_view({"thread": rep})["model"], "fixture-r")
 
+    def test_an_effort_changed_after_a_refusal_keeps_the_refused_model_out_of_the_view(self):
+        # the driver's eighth review, 2026-12-05: the effort's new `ts` dropped the refusal, and GET,
+        # health and the note said the refused model ran next again
+        tid = self.listening(model="fixture-a", effort="medium")
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "opsu"})
+        ts = chat.driver_setting({"thread": tid})["ts"]
+        self.claim(model="fixture-a", effort="medium", set_ts=ts, refused="opsu")
+        code, got = self.call("POST", "/api/v1/driver", {"thread": tid, "effort": "high"})
+        self.assertEqual((code, got["driver"]), (200, {"tool": "claude", "model": "fixture-a", "effort": "high"}))
+        self.assertNotIn("opsu", self.said(tid)[-1])
+        self.assertEqual(chat.driver_setting({"thread": tid})["model_ts"], ts)
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "opsu"})      # set again: tried again
+        self.assertEqual(chat.driver_view({"thread": tid})["model"], "opsu")
+
     def test_a_refused_setting_reads_with_the_effort_the_host_runs_instead(self):
         # the driver's third review, 2026-12-05: OpenCode refused {p/gone, max} and switched the
         # session back to p/m#high, yet GET /api/driver and health said p/m · max; an effort alone
