@@ -1433,7 +1433,7 @@ test('a driver setting for a conversation registered here is its session\'s mode
   expect(switched.length).toBe(3)
 })
 
-test('a driver setting by listener key applies only with no thread known and this server\'s claim; a setting the session already runs changes nothing', async () => {
+test('a driver setting by listener key applies only with this server\'s claim and when newer than its thread\'s; a setting the session already runs changes nothing', async () => {
   const { w, switched, set, typedOver } = driverWorld({ thread: false })
   await typedOver('go')
   modelOf(w, 'ses_root', { providerID: 'p', id: 'm', variant: 'high' })
@@ -1448,12 +1448,50 @@ test('a driver setting by listener key applies only with no thread known and thi
   set('sessions', 'ses_root', { model: 'p/m#low', effort: null, ts: 1_800_000_009 }) // already so
   await w.lane.driver()
   expect(switched.length).toBe(1)
-  const t = driverWorld()                                                // a thread known: the key's setting is not its
+  const t = driverWorld()                                                // a thread known: the key's older setting is not its
   await t.typedOver('go')
   t.w.mine()
-  t.set('sessions', 'ses_root', { model: 'p/m' })
+  modelOf(t.w, 'ses_root', { providerID: 'p', id: 'm' })
+  t.set('threads', 'opencode:ses_root', { model: 'p/m', ts: 1_800_000_005 })
+  t.set('sessions', 'ses_root', { model: 'p/older', ts: 1_800_000_004 })
   await t.w.lane.driver()
   expect(t.switched).toEqual([])
+})
+
+test('a root that holds its thread takes the newer of its thread\'s row and its listener key\'s, a clear\'s tombstone included (the driver\'s thirteenth review, 2026-12-05)', async () => {
+  // wb writes a setting where it resolves the target and never moves it: the key's row, written while
+  // no thread of it was live, was skipped beside the thread's older row and never applied
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/old', ts: 1_800_000_001 })
+  set('sessions', 'ses_root', { model: 'p/new', effort: 'high', ts: 1_800_000_002 })
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'new', variant: 'high' } }])
+  set('threads', 'opencode:ses_root', { model: null, effort: null, cleared: 1_800_000_004, ts: 1_800_000_004 })
+  set('sessions', 'ses_root', { model: 'p/other', ts: 1_800_000_003 })
+  await w.lane.driver()                                                  // cleared by thread: the key's older row stays hidden
+  expect(switched.length).toBe(1)
+})
+
+test('a typed prompt whose turn began and ended with neither event on the feed lets go once that end is TYPED_STALE_MS old (the driver\'s thirteenth review, 2026-12-05)', async () => {
+  // a feed reconnect, or a first turn over before the feed began: the mark held every setting a turn
+  // late while wb said it ran next
+  const { w, switched, set } = driverWorld()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  const typedAt = w.now()
+  ;(w.sessions.ses_root as Record<string, unknown>).time = { created: 1, busy: typedAt + 10, idle: typedAt + 20 }
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  w.tick(TYPED_STALE_MS)
+  await w.lane.driver()
+  expect(switched).toEqual([])                                           // an end that young may still be queued
+  w.tick(TYPED_STALE_MS)
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+  expect(w.lane.executing.has('ses_root')).toBe(false)
 })
 
 test('a driver model OpenCode can\'t run is said once and the conversation goes back to what it ran on; a ref no OpenCode id is said and never applied', async () => {

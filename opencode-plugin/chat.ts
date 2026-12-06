@@ -818,7 +818,8 @@ export class ChatLane {
   }
 
   // The driver's model and effort set through wb (`wb driver --model/--effort`, POST /api/driver:
-  // chat/driver.json, `threads` by thread id, `sessions` by listener key when no thread is known):
+  // chat/driver.json, `threads` by thread id, `sessions` by listener key when wb found no live
+  // thread; the newer of a conversation's two rows is its setting, a clear's both-null row included):
   // each conversation here takes its setting as its session's model selection,
   // `provider/id#variant` with the effort as the variant (session.switchModel, what `wb driver
   // --model`'s pin does), once per setting, and only between turns: the running turn keeps its
@@ -859,12 +860,16 @@ export class ChatLane {
     }
     const claim = this.claim()
     const set = keyed[this.listening]
-    // the listening root counts as a thread here only while wb's record names this server: a
-    // record another server took kept the key's setting from it, and wb wrote it under the key (the
-    // driver's second review, 2026-12-05)
-    const hosted = this.threads.get(this.listening) === 'on' && this.hostsThread(`opencode:${this.listening}`)
-    if (this.listening && !targets.has(this.listening) && !hosted &&
-      set && typeof set === 'object' && claim.pid === this.deps.pid && claim.session === this.listening) targets.set(this.listening, set)
+    // the listening root: the newer (by `ts`) of its thread's row (only while wb's record names this
+    // server: the driver's second review) and its listener key's (this server's claim), the thread's
+    // on a tie. wb writes a setting where it resolves the target and never moves it, so a key's newer
+    // row beside the thread's was skipped and never applied (the driver's thirteenth review, 2026-12-05)
+    const at = (r: unknown) => r && typeof r === 'object' ? Number((r as Row).ts) || 0 : -1
+    if (this.listening && set && typeof set === 'object' && claim.pid === this.deps.pid && claim.session === this.listening &&
+      at(set) > at(byThread.has(this.listening) ? targets.get(this.listening) : undefined)) {
+      targets.set(this.listening, set)
+      byThread.delete(this.listening)
+    }
     for (const [root, s] of targets) await this.driverApply(root, s, byThread.has(root))
   }
 
@@ -962,8 +967,13 @@ export class ChatLane {
     if (at === undefined || this.deps.now() - at < TYPED_STALE_MS) return false
     const info = await this.sessions?.get({ sessionID: root }).catch(() => undefined)
     if (!info || this.typedAt.get(root) !== at || !this.executing.has(root)) return false // a prompt, a start or an end meanwhile
-    const busy = info.time?.busy
-    if ((typeof busy === 'number' && busy >= at) || running(info, this.startedAt.get(root), this.endedAt.get(root))) return false
+    const busy = info.time?.busy, idle = info.time?.idle
+    if (running(info, this.startedAt.get(root), this.endedAt.get(root))) return false
+    // one begun since and ended TYPED_STALE_MS ago, its end never handed over (a feed reconnect, a
+    // first turn over before the feed began): lost, not queued, and the mark held every setting a
+    // turn late while wb said "next" (the driver's thirteenth review, 2026-12-05)
+    if (typeof busy === 'number' && busy >= at &&
+      !(typeof idle === 'number' && idle >= busy && this.deps.now() - idle >= TYPED_STALE_MS)) return false
     this.typedAt.delete(root)
     this.executing.delete(root)
     return true

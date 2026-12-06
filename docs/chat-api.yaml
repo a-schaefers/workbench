@@ -952,7 +952,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
-                    description: the conversation the request resolved to; null for a listening session with none on the roster yet (its setting goes with its conversation once that registers)
+                    description: the conversation the request resolved to, else the one whose own setting was read; null for the listening session's setting kept under its key (a conversation's setting is the newer of its own and its listening session's)
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   models:
@@ -1028,7 +1028,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
-                    description: the conversation the request resolved to; null for a listening session with none on the roster yet (its setting goes with its conversation once that registers)
+                    description: the conversation the request resolved to, else the one whose own setting was read; null for the listening session's setting kept under its key (a conversation's setting is the newer of its own and its listening session's)
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   applies:

@@ -3606,12 +3606,10 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
     """Register the conversation a host runs (`wb chat thread`): (its thread, what was written:
     `open`, `alias`, `attach`, or `same` for nothing new). ``pid``: the Claude Code process, or
     the OpenCode server; ``events``: Claude Code's `wb events` child; ``follows``: the session an
-    OpenCode /new left (the thread it was). ValueError for a malformed session or pid. The thread
-    takes a driver setting kept under the listener key it holds (driver_adopt)."""
-    tid, kind = _thread_register(driver, session, pid, events, cwd, follows, title, headless, by)
-    with contextlib.suppress(OSError):  # a driver.json unreadable or unwritable never fails the registration
-        driver_adopt(tid)
-    return tid, kind
+    OpenCode /new left (the thread it was). ValueError for a malformed session or pid. A driver
+    setting kept under the listener key it holds stays there: every reader takes the newer of the
+    two rows (_driver_place), so nothing moves."""
+    return _thread_register(driver, session, pid, events, cwd, follows, title, headless, by)
 
 
 def _thread_register(driver: str, session: str, pid: int, events: int | None, cwd: str | None,
@@ -4389,6 +4387,12 @@ INTERRUPT_VERDICTS = ("stopped", "idle")
 INTERRUPTED = "Interrupted: the turn was stopped before it answered."
 
 
+def _theirs(t: dict, name: str | None, rec: dict) -> bool:
+    """Whether thread ``t`` is another token's conversation wb runs, for agent token ``name``
+    (``rec``, its record): never one it may reach (interrupt_target's, driver_setting's)."""
+    return _wbs(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or []))
+
+
 def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict | None = None) -> dict:
     """Which conversation an interrupt that names ``repo`` or ``thread`` stops: `{thread, session}`
     (`thread` None for a listener with no live conversation on the roster; `session` its claim's
@@ -4401,11 +4405,15 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
     agent = rec is not None and token_tier(rec) == "agent"
     lst = listener()
     def others(t: dict) -> bool:  # another token's conversation wb runs: never an agent's to stop
-        return agent and _wbs(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or []))
+        return agent and _theirs(t, name, rec)
     def theirs_listens() -> bool:
         # the listener is the Claude Code wb runs in tmux for another token: its key reaches that
-        # conversation as surely as its thread (its ninth review: the listener paths skipped _wbs)
-        return bool(lst) and any(others(x) for x in threads() if x.get("live") and _listens_in(x, lst))
+        # conversation as surely as its thread (its ninth review: the listener paths skipped _wbs).
+        # Live or not: one whose `wb events` child restarted, its registration not yet run again,
+        # still applies what reaches its key, and an agent's setting by key landed in it (the
+        # driver's thirteenth review, 2026-12-05)
+        return bool(lst) and any(others(x) for x in threads() if _listens_in(x, lst) and (
+            x.get("live") or x.get("state") == "on" and not dispatched(x) and _alive(x.get("pid"), x.get("start"))))
     if repo is not None and thread is not None:
         raise RouteRefused(400, "an interrupt names repo or thread, not both")
     if thread is not None:
@@ -4652,68 +4660,79 @@ def _text(v) -> str | None:
     return v if isinstance(v, str) and v else None
 
 
-def _listener_row(tid: str, doc: dict, lst: dict | None = None) -> tuple[str, dict] | None:
-    """(key, row): the setting kept under the listener key thread ``tid`` holds (a request made
-    while the conversation listened with no thread on the roster), None for none."""
-    if not doc["sessions"]:
-        return None
-    lst = listener() if lst is None else lst
-    key = lst.get("session") if lst else None
-    t = thread_record(tid) if isinstance(key, str) and key in doc["sessions"] else None
-    return (key, doc["sessions"][key]) if t and _listens_in(t, lst) else None
+DRIVER_TOMB_KEEP = 86400  # seconds a clear's row (both null, a tombstone) is kept: a day
 
 
-def _key_thread(key, lst: dict | None) -> str | None:
-    """The registered conversation listening with listener key ``key``, whose host reads its
-    setting under the thread from then on (the mod: `threads[mem.thread]`; the plugin: its hosted
-    root's), never under the key; None for none. Live or not: a Claude Code whose `wb events` child
-    was restarted and whose next `wb chat thread` failed still holds its thread (mem.thread), and
-    wb wrote and read the key's row while every turn ran on the thread's (the driver's twelfth
-    review, 2026-12-05)."""
+def _tomb(row: dict | None) -> bool:
+    """Whether driver.json row ``row`` is a clear's (model and effort both null): the host's own."""
+    return isinstance(row, dict) and not (_text(row.get("model")) or _text(row.get("effort")))
+
+
+def _key_thread(key, lst: dict | None, agent: str | None = None) -> str | None:
+    """The registered conversation listening with listener key ``key`` (state on, its process
+    alive, live or not: a Claude Code whose `wb events` child restarted still holds its thread), for
+    reading its row beside the key's (_driver_place); None for none, or for agent token ``agent``
+    one that is another token's (_theirs). Never where a setting is written."""
     if not (lst and isinstance(key, str) and key and lst.get("session") == key):
         return None
+    rec = (agent_tokens().get(agent) or {}) if agent else None
     mine = [t for t in threads(live=False) if t.get("state") == "on" and not dispatched(t)
-            and _listens_in(t, lst) and _alive(t.get("pid"), t.get("start"))]
+            and _listens_in(t, lst) and _alive(t.get("pid"), t.get("start"))
+            and not (rec is not None and _theirs(t, agent, rec))]
     return max(mine, key=lambda t: t.get("ts") or 0)["thread"] if mine else None
 
 
-def driver_adopt(tid: str) -> None:
-    """Thread ``tid``, just registered, takes the setting kept under the listener key it holds, its
-    `ts` kept (a setting already run never reads as new), under driver.lock. A request made while the
-    conversation listened with no thread (a failed `wb chat thread`, retried a minute later) went to
-    `sessions[key]`, and once the thread registered nothing read it: its next turn went back to the
-    session's own while the client had been told "from the next turn" (the driver's eleventh review,
-    2026-12-05). The thread's own row stays where it is the newer; the key's goes either way."""
-    if not driver_doc()["sessions"]:
-        return
-    path = chat_dir() / DRIVER_FILE
-    with store.locked(chat_dir() / "driver.lock"):
-        doc = driver_doc()
-        if not (got := _listener_row(tid, doc)):
-            return
-        key, row = got
-        mine = doc["threads"].get(tid)
-        if not mine or (row.get("ts") or 0) > (mine.get("ts") or 0):
-            doc["threads"][tid] = row
-        doc["sessions"].pop(key)
-        store.write_json(path, doc)
-
-
-def driver_setting(target: dict, doc: dict | None = None, lst: dict | None = None, kept: bool = False) -> dict:
-    """The setting for interrupt_target's ``target``: `{model, effort, ts, by}` (`model`/`effort`
-    None: the host's own), {} for none. The row a host reads, and only it: a thread's own; a
-    listener key's while no registered thread listens with it, else that thread's (_key_thread).
-    A key's row beside a registered thread was read for it while no host applied it (the driver's
-    twelfth review, 2026-12-05). ``kept``: a thread with no row reads the one kept under the
-    listener key it holds, the row driver_set starts from (driver_effort_model's)."""
-    doc = driver_doc() if doc is None else doc
+def _driver_places(target: dict, doc: dict, lst: dict | None) -> list[tuple[str, str]]:
+    """Where interrupt_target's ``target`` keeps its setting, `(bucket, id)`: its own place first
+    (`threads[tid]`, else `sessions[key]`, where driver_set writes), then the same conversation's
+    row in the other bucket: for a thread, its listener key's while the claim listens in it; for a
+    key, the thread registered with it (_key_thread; for an agent token only its own)."""
     tid, key = target.get("thread"), target.get("session")
-    if not tid and key and (doc["threads"] or key in doc["sessions"]):
-        tid = _key_thread(key, listener() if lst is None else lst)
-    row = doc["threads"].get(tid) if tid else doc["sessions"].get(key) if key else None
-    if kept and tid and not row and (got := _listener_row(tid, doc, lst)):
-        row = got[1]
-    if not row:
+    if tid:
+        k = lst.get("session") if lst else None
+        t = thread_record(tid) if isinstance(k, str) and k and k in doc["sessions"] else None
+        return [("threads", tid)] + ([("sessions", k)] if t and _listens_in(t, lst) else [])
+    if not key:
+        return []
+    t = _key_thread(key, lst, target.get("agent")) if doc["threads"] else None
+    return [("sessions", key)] + ([("threads", t)] if t else [])
+
+
+def _driver_place(target: dict, doc: dict, lst: dict | None) -> tuple[tuple[str, str] | None, dict | None]:
+    """The row ``target``'s next turn reads, and where: the newer (by `ts`) of its two places'
+    (_driver_places), the thread's on a tie. One rule every reader shares (the mod's readDriver,
+    the plugin's drivePass, this): a setting is written where its target resolves and never moved,
+    and a clear leaves a tombstone, so an older row in the other bucket never comes back (the
+    driver's thirteenth review, 2026-12-05: the moves between buckets wrote another token's thread,
+    and left a reloaded mod and another machine's host reading a row wb no longer wrote)."""
+    best: tuple[tuple[str, str] | None, dict | None] = (None, None)
+    for place in _driver_places(target, doc, lst):
+        row = doc[place[0]].get(place[1])
+        if not isinstance(row, dict):
+            continue
+        ts = row.get("ts") if isinstance(row.get("ts"), (int, float)) else 0
+        was = (best[1] or {}).get("ts") if isinstance((best[1] or {}).get("ts"), (int, float)) else 0
+        if best[1] is None or ts > was or (ts == was and place[0] == "threads"):
+            best = (place, row)
+    return best
+
+
+def driver_thread(target: dict, lst: dict | None = None, doc: dict | None = None) -> str | None:
+    """The conversation the answers name for ``target``: its thread, else the thread whose row its
+    setting was read from (_driver_place), else None (the listener key's own row, or none)."""
+    if target.get("thread"):
+        return target["thread"]
+    place, _ = _driver_place(target, driver_doc() if doc is None else doc, listener() if lst is None else lst)
+    return place[1] if place and place[0] == "threads" else None
+
+
+def driver_setting(target: dict, doc: dict | None = None, lst: dict | None = None) -> dict:
+    """The setting for interrupt_target's ``target``: `{model, effort, ts, by}` (`model`/`effort`
+    None: the host's own), {} for none or a clear's tombstone. The newer of the conversation's
+    thread row and its listener key's row (_driver_place), as every host reads it."""
+    doc = driver_doc() if doc is None else doc
+    _, row = _driver_place(target, doc, listener() if lst is None else lst)
+    if not row or _tomb(row):
         return {}
     was = row.get("was")
     return {"model": _text(row.get("model")), "effort": _text(row.get("effort")),
@@ -4841,7 +4860,7 @@ def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> st
     after a refusal was checked on the model the host ran instead, while the next turn tried the set
     model again at it, and one after a clear off the service was refused `no_effort` (the driver's
     eleventh review, 2026-12-05; a clear's, its tenth). GET's `efforts` are this model's."""
-    s, ran, tool = driver_setting(target, None, lst, kept=True), driver_ran(target, lst), driver_tool(target, lst)
+    s, ran, tool = driver_setting(target, None, lst), driver_ran(target, lst), driver_tool(target, lst)
     inf = float("inf")
     if model is not None:
         new = {"model": model or None, **({} if model else {"cleared": inf})}
@@ -4963,7 +4982,7 @@ def driver_choices(target: dict) -> dict:
         add(mid, "list")
     for mid, label in _catalog(tool):
         add(mid, "catalog", label)
-    return {"thread": target.get("thread"), "driver": view, "models": list(seen.values()),
+    return {"thread": driver_thread(target, lst), "driver": view, "models": list(seen.values()),
             "efforts": driver_efforts(tool, driver_effort_model(target, lst)), "free_text": True}
 
 
@@ -5026,19 +5045,13 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
     path, hpath = chat_dir() / DRIVER_FILE, chat_dir() / DRIVER_HISTORY
     with store.locked(chat_dir() / "driver.lock"):
         doc = driver_doc()
-        if not tid and (got := _key_thread(key, lst)):
-            # the conversation registered since the target was worked out (outside this lock): its
-            # host reads the thread's row from then on, and driver_adopt had already run with
-            # nothing to move, so the key's row was read by no host while GET, health and the note
-            # said it applied (the driver's twelfth review, 2026-12-05)
-            tid, target = got, {"thread": got, "session": None}
+        # written exactly where the target resolves, never re-resolved or moved: every reader takes
+        # the newer of the conversation's two rows (_driver_place), and a change starts from that one
+        # (the driver's thirteenth review, 2026-12-05)
         bucket, k = ("threads", tid) if tid else ("sessions", key)
-        had, now = doc[bucket].get(k, {}), store.now()
-        if tid and (got := _listener_row(tid, doc, lst)):
-            # its listener key's row: moved here where the thread has none (driver_adopt), dropped
-            # where it has, as no host reads it
-            kept = doc["sessions"].pop(got[0])
-            had = had or kept
+        places = _driver_places(target, doc, lst)
+        _, had = _driver_place(target, doc, lst)
+        had, now = ({} if not had or _tomb(had) else had), store.now()
         cur = {**{f: _text(had.get(f)) for f in ("model", "effort")},
                **({"was": had["was"]} if isinstance(had.get("was"), dict) else {}),
                **({"cleared": had["cleared"]} if isinstance(had.get("cleared"), (int, float)) else {})}
@@ -5058,9 +5071,17 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
         if effort is not None:
             cur["effort"] = effort or None
         if cur["model"] is None and cur["effort"] is None:
-            doc[bucket].pop(k, None)  # both the host's own again: nothing kept
+            # both the host's own again: a tombstone, never a pop, so an older row of the same
+            # conversation in the other bucket can't come back (the driver's thirteenth review)
+            doc[bucket][k] = {"model": None, "effort": None, "cleared": now, "ts": now, "by": str(by)[:80]}
+            if len(places) > 1 and all(_tomb(doc[b].get(i)) for b, i in places):
+                for b, i in places:  # both of the conversation's rows tombstones: nothing to hide
+                    doc[b].pop(i, None)
         else:
             doc[bucket][k] = {**cur, "ts": now, "by": str(by)[:80]}
+        for b in ("threads", "sessions"):  # a tombstone a day old hides nothing a host still reads
+            doc[b] = {i: r for i, r in doc[b].items()
+                      if not (_tomb(r) and isinstance(r.get("ts"), (int, float)) and r["ts"] < now - DRIVER_TOMB_KEEP)}
         store.write_json(path, doc)
         if model and repo:
             hist = store.read_json(hpath, None)
@@ -7634,7 +7655,9 @@ class Handler(BaseHTTPRequestHandler):
         if repo is not None and thread is not None:
             raise RouteRefused(400, "name the conversation by repo or by thread, not both")
         name = self.agent or self.delegate
-        return interrupt_target(repo, thread, name, agent_tokens().get(name) if name else None)
+        target = interrupt_target(repo, thread, name, agent_tokens().get(name) if name else None)
+        # an agent token reads a key's conversation only where it is its own (_key_thread)
+        return {**target, "agent": self.agent} if self.agent else target
 
     def _driver_get(self) -> None:
         """GET /api/driver `?repo=` or `?thread=` or neither: driver_choices of that conversation,
@@ -7668,7 +7691,7 @@ class Handler(BaseHTTPRequestHandler):
             view = driver_set(target, model, effort, by)
         except RouteRefused as e:
             return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
-        return self._json(200, {"thread": target.get("thread"), "driver": view, "applies": "next_turn"})
+        return self._json(200, {"thread": driver_thread(target), "driver": view, "applies": "next_turn"})
 
     def _stream_driver(self, version: int):
         """The driver of the conversation this stream's caller reaches with nothing named (its one
@@ -7684,7 +7707,7 @@ class Handler(BaseHTTPRequestHandler):
         except RouteRefused:
             got = None
         else:
-            got = {"thread": target.get("thread"), "driver": driver_view(target)}
+            got = {"thread": driver_thread(target), "driver": driver_view(target)}
         with hub.cond:
             if any(v < version for v, _ in hub.drivers):  # an older wake's: never read again
                 hub.drivers = {k: x for k, x in hub.drivers.items() if k[0] >= version}
