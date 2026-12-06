@@ -910,11 +910,13 @@ paths:
       responses:
         "200":
           description: >-
-            stopped true (answered true): the turn was stopped and the messages it owed got the
-            Interrupted reply. stopped false, answered true: nothing was stopped (nothing ran, it
-            finished as the Stop came, or its host refused). answered false: no host confirmed within
-            5 seconds; one may still stop it, and reply, up to 120 seconds after the request
-            (INTERRUPT_ANSWER_FOR)
+            stopped true (answered true): the turn was stopped, the messages it owed got the
+            Interrupted reply, the model is told with its next turn (a headless conversation's too
+            while Workbench runs it) that the request is cancelled, and a later reply to one is refused
+            unless a task the turn started still holds it. stopped false, answered true: nothing was
+            stopped (nothing ran, it finished as the Stop came, or its host refused). answered false:
+            no host confirmed within 5 seconds; one may still stop it, and reply, up to 120 seconds
+            after the request (INTERRUPT_ANSWER_FOR)
           content:
             application/json:
               schema:
@@ -944,7 +946,7 @@ paths:
       description: >-
         The conversation is chosen as POST /interrupt chooses it: by repo, by thread, or neither (the
         listening one; a token scoped to one repository, that one; to several, 400). Workbench names no model: the
-        models are the current one, those set before in the project (newest first, 20), the user's
+        models are the current one, those set before in the project on that conversation's driver (newest first, 20), the user's
         driver-models.json and, for OpenCode, its catalog's; any other name is taken (free_text). A
         Workbench before this route answers 404 not_found to a user's token and 403 agent_forbidden to
         an agent's: both mean it is older.
@@ -1968,12 +1970,14 @@ components:
       description: >-
         what a conversation's next turn runs on; null fields are its host's own defaults, unknown here.
         A setting its host refused reads as the model and effort the host runs instead, once the host
-        says so (on Claude Code, a model the engine refuses or says is not found, refused at once; a model
+        says so (on Claude Code, a model the engine refuses or says is not found, refused at once, and a
+        model picked at the terminal since (/model, the picker) or a level typed with /effort <level>:
+        the pick stands until the next POST, after Claude Code restarts too, and reads so at once; a model
         its policy keeps off runs on the session's own with no error and reads as the setting, as any
         other failure, a rate limit or an overload, leaves it). Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
         its service) reads as its own default, null, until its host reports a turn (an effort set
         meanwhile too); a session Workbench switched on that service reads as the model it ran on
-        before, which its next turn switches back to. On OpenCode a model
+        before, which its next turn switches back to. On OpenCode too a model
         picked in its /models since the setting stands (after OpenCode restarts too) until the next POST and reads as refused likewise, within about a second. A conversation Workbench runs
         headless reads as refused likewise when the engine can't find the set model (that turn runs
         again on the session's own). A refusal lasts until the next setting: any later POST (a model, an

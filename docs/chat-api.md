@@ -777,6 +777,19 @@ The answer is `200 {stopped, answered, thread}`:
   "Interrupted: the turn was stopped before it answered." (`auto`, `re` naming them), so none stays
   owed and a wait on one ends with that reply. A message that arrived behind the turn waits for the
   next one.
+  The conversation's model is told with its next turn (whatever starts it: a typed prompt, the next
+  message; a headless conversation's next turn while Workbench still runs it) that the request is
+  cancelled, so the next message starts fresh:
+  `[workbench] Your last turn was stopped by an interrupt (message <id>[, <id>…]). That request is
+  cancelled and its sender was told "Interrupted": don't continue or redo it unless asked again.`
+  A message the turn had already replied to, or one the user answered at the terminal during the
+  Stop, gets no Interrupted reply, and its line says only
+  `[workbench] Your last turn was stopped by an interrupt (message <id>[, <id>…]). That request is
+  cancelled: don't continue or redo it unless asked again.` A turn with no message to name (one
+  typed at the terminal) gets `[workbench] Your last turn was stopped by an interrupt. That request
+  is cancelled: don't continue or redo it unless asked again.` A reply to an interrupted message
+  (`wb chat reply --to <id>`) is refused: it is cancelled, not owed. One a task that turn started
+  still holds is answered as usual when the task ends.
 - `stopped: false, answered: true`: nothing was stopped: nothing was running, the turn finished
   as the Stop came, or its host couldn't stop it.
 - `answered: false` (and `stopped: false`): no host confirmed within 5 seconds. One busy may
@@ -826,7 +839,10 @@ no_thread`. The answer is `200`:
   host refused reads as the model and effort the host runs instead, once the host says so (on
   OpenCode, within about a second, and a model picked in its `/models` since the setting too: the
   pick stands until the next `POST`, after OpenCode restarts as well; on Claude Code, a model the engine refuses or
-  says is not found (a typo'd one: its turn runs on the session's own); a model its policy keeps
+  says is not found (a typo'd one: its turn runs on the session's own), and a model picked at the
+  terminal since (`/model`, the picker) or a level typed with `/effort <level>`: the pick stands
+  until the next `POST`, after Claude Code restarts as well (`claude --resume`), and reads so at
+  once; a model its policy keeps
   off goes on the session's own with no error and reads as the setting all the same, as does any
   other failure, a rate limit or an overload, which goes up as the engine gave it). Once
   a setting is cleared, a Claude Code conversation (or a headless OpenCode one off its service)
@@ -834,7 +850,7 @@ no_thread`. The answer is `200`:
   the model it was switched to, so it reads as that, but a session Workbench switched on OpenCode's
   background service reads as the model it ran on before, which its next turn switches back to.
 - `models`: each once, in this order: the current one (`source: "current"`), those set before in
-  this project, newest first, at most 20 (`history`), the user's own list
+  this project on this conversation's driver, newest first, at most 20 (`history`), the user's own list
   (`driver-models.json` beside the chat config: `$WB_CHAT_CONFIG`'s directory, else
   `~/.config/workbench/`; `{"claude": [...], "opencode": ["provider/id", ...]}`: `list`), and for OpenCode the models its config and catalog list (`catalog`, with `label`).
   Workbench names no model itself: `free_text: true` says any other name or id is taken.
@@ -891,7 +907,8 @@ anyone's message, never a reply a wait gets, pushed to no phone).
   `wb chat thread list` names the ids). An effort sent with a model clear is checked on the model the
   next turn runs once the clear applies (on the service the model the session goes back to; a
   headless OpenCode turn off it, its own), not the cleared one. Inside an orchestrator's own shell `--thread` defaults to
-  its own conversation.
+  its own conversation; stood by or closed there (out of workbench mode, the chat off), it exits 1
+  with `not_registered`'s line and writes nothing.
 
 A Workbench from before these routes answers `404 not_found` to a user's token, and `403
 agent_forbidden` (`agent tokens can't use /api/driver`) to an agent's, whose allow-list it checks

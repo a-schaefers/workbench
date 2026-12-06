@@ -99,7 +99,10 @@ _open = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Stay).open
 
 
 class Refused(Exception):
-    """The token was refused (401, 403)."""
+    """The token was refused (401, 403); ``code``, the chat's (`bad_token`, `not_yours`, …)."""
+    def __init__(self, text: str, code: str = ""):
+        super().__init__(text)
+        self.code = code
 
 
 class Unreachable(RuntimeError):
@@ -235,7 +238,7 @@ def _request(method: str, path: str, body=None, headers=None, timeout: float = 3
         except ValueError:
             got = {}
         if e.code in (401, 403):
-            raise Refused(got.get("error") or f"HTTP {e.code}") from None
+            raise Refused(got.get("error") or f"HTTP {e.code}", str(got.get("code") or "")) from None
         return e.code, got
 
 
@@ -309,6 +312,11 @@ DRIVER_SOURCES = {"current": "now", "history": "set before", "list": "your list"
 # call is refused as /api/driver; a 2.0 chat, with no /api/v1/ at all, says /api/v1/driver. Both
 # mean "update": the MCP server said "the token was refused" (the review, 2026-12-05)
 OLD_REFUSALS = ("agent tokens can't use /api/driver", "agent tokens can't use /api/v1/driver")
+# a 403 that refuses the conversation, not the token: one not lent to it (`not_yours`) or outside
+# its repositories (`out_of_scope`). Said as "the token was refused" (exit 3), it sent an agent to
+# ask the user for a new token over a conversation simply out of its reach (the driver's
+# twenty-third review, 2026-12-06)
+REACH = ("not_yours", "out_of_scope")
 NO_DRIVER = ("this Workbench can't set the orchestrator's model and effort (it is older than this "
              "client): the user updates it with `wb update`. Nothing was changed")
 
@@ -344,7 +352,8 @@ def driver_choices(got: dict) -> list[str]:
 def driver_call(place: dict, model=None, effort=None, api: str = "/api") -> tuple[int, dict]:
     """GET (neither ``model`` nor ``effort``) or POST ``api``/driver for the conversation ``place``
     names ({repo} or {thread}, else a scoped token's one project, else the one listening); (status, JSON), NO_DRIVER's 404 for an
-    older Workbench's refusal of the route."""
+    older Workbench's refusal of the route, the 403 itself for a conversation out of the token's
+    reach (REACH); Refused for the token's own refusal."""
     path = f"{api}/driver"
     try:
         if model is None and effort is None:
@@ -355,18 +364,22 @@ def driver_call(place: dict, model=None, effort=None, api: str = "/api") -> tupl
     except Refused as e:
         if str(e).startswith(OLD_REFUSALS):
             return 404, {"error": NO_DRIVER, "code": "not_found"}
+        if e.code in REACH:
+            return 403, {"error": str(e), "code": e.code}
         raise
 
 
 def driver(place: dict, model=None, effort=None) -> int:
     """`--driver` (show) or `--model`/`--effort` (set from the next turn): the line on stdout,
-    the choices after it when shown. Exit 2 for no conversation there (404 `no_thread`) or one not
-    on the roster yet (409 `not_registered`: set it again once it is), 1 for a choice refused (400:
-    `bad_effort`, `no_effort`, …) or an older Workbench."""
+    the choices after it when shown. Exit 2 for no conversation there (404 `no_thread`), one not
+    on the roster yet (409 `not_registered`: set it again once it is) or one out of the token's
+    reach (403 `not_yours`: not lent to it; `out_of_scope`: outside its repositories), 1 for a
+    choice refused (400: `bad_effort`, `no_effort`, …) or an older Workbench; the token itself
+    refused raises Refused (main's exit 3)."""
     code, got = driver_call(place, model, effort)
     if code == 404 and got.get("code") == "not_found":
         return _say(NO_DRIVER, 1)
-    if code == 404 or got.get("code") == "not_registered":
+    if code in (403, 404) or got.get("code") == "not_registered":
         return _say(str(got.get("error") or "no conversation there"), 2)
     if code != 200:
         return _say(str(got.get("error") or f"HTTP {code}"), 1)

@@ -236,9 +236,12 @@
         };
         if (way === 'A2A')
             lines.push(`- **Agent Card:** ${d.a2a.card} (no token); its endpoint ${d.a2a.endpoint}: SendMessage, SendStreamingMessage, GetTask, CancelTask`);
-        // the model and effort (2026-12-05): the shapes in full, so a tool handed this alone can build on them
+        // the model and effort (2026-12-05): the shapes in full, so a tool handed this alone can build on
+        // them, every refusal it can meet named by `code` (the driver's twenty-fourth review, 2026-12-06:
+        // 404 no_thread read as an older Workbench, and 403 agent_forbidden meant two things). This
+        // Workbench lets every token reach /api/driver (AGENT_MAY), so agent_forbidden there is an older one's
         if (way === 'the model and effort')
-            lines.push('- **Model and effort:** `GET /api/v1/driver?repo=<the project\'s absolute path>` (or `thread=<id>`, or neither: a token scoped to one project, that one\'s; else the conversation listening) answers `{thread, driver: {tool: "claude"|"opencode", model, effort}, models: [{id, source}], efforts, free_text}`; `POST /api/v1/driver` with `{repo|thread, model?, effort?}` sets either from that conversation\'s next turn (a turn running goes on as it began). Any model id the orchestrator agent takes is accepted, listed or not; a new model drops an effort set before it unless the same request names one: under Claude Code it then runs at the session\'s own level (`/effort`) where there is one, else at the model\'s default; on OpenCode, at the model\'s default variant. 400 `bad_effort` or `no_effort`: a level that model hasn\'t; 409 `not_registered`: that conversation isn\'t on the roster yet (it registers in workbench mode with the web chat on), set it again then; a Workbench older than this answers 404 `not_found` to a user\'s or delegate\'s token and 403 `agent_forbidden` to an agent\'s token: read either as "this Workbench can\'t do that yet" (the user updates it with `wb update`).');
+            lines.push('- **Model and effort:** `GET /api/v1/driver?repo=<the project\'s absolute path>` (or `thread=<id>`, or neither: a token scoped to one project, that one\'s; else the conversation listening) answers `{thread, driver: {tool: "claude"|"opencode", model, effort}, models: [{id, source}], efforts, free_text}`; `POST /api/v1/driver` with `{repo|thread, model?, effort?}` sets either from that conversation\'s next turn (a turn running goes on as it began). Any model id the orchestrator agent takes is accepted, listed or not; a new model drops an effort set before it unless the same request names one: under Claude Code it then runs at the session\'s own level (`/effort`) where there is one, else at the model\'s default; on OpenCode, at the model\'s default variant. 400 `bad_effort` or `no_effort`: a level that model hasn\'t; 409 `not_registered`: that conversation isn\'t on the roster yet (it registers in workbench mode with the web chat on), set it again then; 400 `bad_model`: an empty, over-long or placeholder model, or on OpenCode one that isn\'t `provider/id`; 404 `no_thread`: no conversation there (none runs in that project, or nothing listens); 403 `not_yours` or `out_of_scope`: that conversation is outside this token\'s reach (the token still works). Tell them apart by `code`, not status: a Workbench older than this answers 404 `not_found` to a user\'s or delegate\'s token and 403 `agent_forbidden` to an agent\'s token: read either as "this Workbench can\'t do that yet" (the user updates it with `wb update`).');
         // a conversation's controls (2026-12-05): the shapes in full, as the model and effort's
         // neither named: a scoped token's own project, as interrupt_target picks (the batch's third review, 2026-12-05)
         if (way === 'the controls')
@@ -247,7 +250,7 @@
             lines.push(`- **Tools:** ${d.tools.filter(t => t.tier === 'agent' || tier === 'user').map(t => `${t.name} (${t.says})`).join('; ')}`);
         lines.push('- **Example:**', '', '```', fill(ex[way] || d.blocks.curl), '```', '', 
         // a turn that failed on its host (2026-12-05): clients waited for good on one
-        '- **A failed turn:** a reply with `kind: "error"` means the turn holding your message failed on its host (`code`, the host\'s word such as `usage_limit`; `text`; `resets_at`, epoch seconds): show it as an error and stop waiting; send it again (after `resets_at`) unless its `retry` is `"auto"`, when the real answer follows.', '- **When refused:** 401 `bad_token`: ask the user for a token; 401 `token_revoked`: ask for a new one; 403 `agent_forbidden`: that call is the user\'s alone; 403 `not_local`: program tokens work only from this machine; 429: wait `retry_after` seconds.', `- **More:** ${d.links.api} (the API), ${d.links.openapi} (OpenAPI), ${d.links.skill} (the skill)`);
+        '- **A failed turn:** a reply with `kind: "error"` means the turn holding your message failed on its host (`code`, the host\'s word such as `usage_limit`; `text`; `resets_at`, epoch seconds): show it as an error and stop waiting; send it again (after `resets_at`) unless its `retry` is `"auto"`, when the real answer follows.', `- **When refused:** 401 \`bad_token\`: ask the user for a token; 401 \`token_revoked\`: ask for a new one; ${way === 'the model and effort' ? '' : '403 `agent_forbidden`: that call is the user\'s alone; '}403 \`not_local\`: program tokens work only from this machine; 429: wait \`retry_after\` seconds.`, `- **More:** ${d.links.api} (the API), ${d.links.openapi} (OpenAPI), ${d.links.skill} (the skill)`);
         return lines.join('\n');
     }
     const listening = (d, tool, out) => {
@@ -306,7 +309,7 @@
             live: (d, out) => {
                 const l = d.found.listening;
                 out.className = `cn-check ${l ? 'cn-ok' : 'cn-none'}`;
-                out.textContent = !l ? t('Nothing is listening now. A conversation named by its project still takes a setting, from its next turn.')
+                out.textContent = !l ? t('Nothing is listening now. By project, a setting reaches only a conversation Workbench runs there or one still live; otherwise it is 404 no_thread until one listens.')
                     : l.model && l.effort ? t('Now on {model}, effort {effort}.', { model: l.model, effort: l.effort })
                         : l.model ? t('Now on {model}.', { model: l.model }) : t('Listening.');
             } },

@@ -384,6 +384,12 @@
   // the server keeps it from their pushes (chat._for_user): it read as a reply to them, counted
   // in the tab's unread, with no addressee (#1128, 2026-11-23)
   const forUser = (m: Msg) => !Array.isArray(m.to) || !m.to.length || m.to.includes('user')
+  // news for the user: a row to them that is neither a mirrored answer nor a host's note (a change
+  // of the driver's model or effort, `note: "driver"`), which the server never pushes either
+  // (chat._for_user). The driver's twenty-second review, 2026-12-06: a commander's POST
+  // /api/driver put its note in the conversation's and the title's unread, the Chat tab's badge,
+  // and read it aloud
+  const news = (m: Msg) => forUser(m) && !m.mirror && !m.note
 
   // Whom the chat talks to (#1319): the driver, Claude Code ("Claude") or OpenCode. A reply is
   // named by its own row's `driver`, the rest by the listener's; with none listening, by the
@@ -887,8 +893,8 @@
     return list.filter(m => rowThread(m) === open
       || (listens && (m.from === 'user' || m.role === 'agent') && !rowThread(m) && !m.received && !m.expired))
   }
-  const unreadIn = (id: string) => state.messages.filter(m => m.from === 'claude' && m.role !== 'agent' && forUser(m)
-    && !m.mirror && rowThread(m) === id && !seen.has(m.id)).length
+  const unreadIn = (id: string) => state.messages.filter(m => m.from === 'claude' && m.role !== 'agent' && news(m)
+    && rowThread(m) === id && !seen.has(m.id)).length
   // the title's count with conversations: the rows of each unmuted one not seen here
   const threadsUnread = () => threadsOn() ? state.threads!.filter(t => !t.muted).reduce((n, t) => n + unreadIn(t.thread), 0) : 0
   const TH_STATUS: Record<string, string> = { terminal: t('waiting in the terminal'), working: t('working'), gpu: t('waiting for the GPU'),
@@ -1173,7 +1179,7 @@
       }
       if (w.m) {
         if (el.getAttribute('aria-label') !== rowName(w.m)) { el.setAttribute('role', 'group'); el.setAttribute('aria-label', rowName(w.m)) }
-        el.className = `row ${w.m.role === 'agent' ? 'agent' : w.m.from}${w.m.from === 'claude' && !forUser(w.m) && !w.m.mirror ? ' to-agent' : ''}${w.m.mirror ? ' mirrored' : ''}${w.same ? ' same' : ''}${w.m.local ? ' pending' : ''}${w.m.error ? ' failed' : ''}${w.m.kind === 'error' ? ' host-error' : ''}`
+        el.className = `row ${w.m.role === 'agent' ? 'agent' : w.m.from}${w.m.from === 'claude' && !forUser(w.m) && !w.m.mirror ? ' to-agent' : ''}${w.m.mirror ? ' mirrored' : ''}${w.m.note ? ' note' : ''}${w.same ? ' same' : ''}${w.m.local ? ' pending' : ''}${w.m.error ? ' failed' : ''}${w.m.kind === 'error' ? ' host-error' : ''}`
         // a row's line made anew only when it says something new: one made on every update was
         // read out again and took the focus from its buttons (#1408, #1409)
         const meta = metaFor(w.m), was = el.querySelector<HTMLElement>('.meta')!, key = meta.textContent + '\n' + (w.m.text || '')
@@ -1389,11 +1395,11 @@
     }
     if (m.files && m.files.length) row.append(makeFiles(m.files))
     if (m.from === 'user' || m.role === 'agent') b.textContent = m.text
-    else if (m.mirror) {  // a turn's answer from the terminal (#1706): quiet, never counted, read out or paced
+    else if (m.mirror || m.note) {  // a turn's answer from the terminal (#1706), a host's note: quiet, never counted, read out or paced
       rich(b, m.text)
       seen.add(m.id); save(K.seen, [...seen].slice(-500))
     } else if (seen.has(m.id) || firstVisit || document.hidden || reduced.matches) {
-      if (!seen.has(m.id) && !firstVisit && document.hidden && forUser(m)) { unread++; drawTitle() }
+      if (!seen.has(m.id) && !firstVisit && document.hidden && news(m)) { unread++; drawTitle() }
       rich(b, m.text)
       if (!seen.has(m.id) && !firstVisit) say(m.text)
       seen.add(m.id); save(K.seen, [...seen].slice(-500))
@@ -3059,7 +3065,7 @@
     if (curView !== 'chat' && leftAt === null && live) leftAt = stamp
     let n = 0
     if (curView !== 'chat' && leftAt !== null) {
-      for (const m of state.messages) if ((m.from === 'claude' || m.from === 'notice') && m.role !== 'agent' && forUser(m) && m.ts > leftAt) n++
+      for (const m of state.messages) if ((m.from === 'claude' || m.from === 'notice') && m.role !== 'agent' && news(m) && m.ts > leftAt) n++
     }
     tabBadge.hidden = !n
     tabBadge.textContent = n > 99 ? '99+' : String(n)

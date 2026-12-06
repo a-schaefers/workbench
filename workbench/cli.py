@@ -6037,6 +6037,13 @@ def _driver_line(v: dict) -> str:
     return (f"Model: {v['model'] or 'its own default'}" + (f" · effort: {v['effort']}" if v["effort"] else ""))
 
 
+def _driver_hosted(tid: str) -> bool:
+    """Whether the caller's own thread ``tid`` is on, so its host reads its setting: a stood-by or
+    closed one's row is applied by nothing (the driver's nineteenth review, 2026-12-06). One on whose
+    `wb events` restarted still is: the mod keeps reading its row."""
+    return (chat.thread_record(tid) or {}).get("state") == "on"
+
+
 def driver_setting(a) -> None:
     """`wb driver --model M --effort E [--thread T]` (2026-12-05): the model and effort a
     conversation runs on from its next turn, as POST /api/driver sets them (chat.driver_set):
@@ -6049,7 +6056,17 @@ def driver_setting(a) -> None:
             target = chat.interrupt_target(thread=a.thread)
         except chat.RouteRefused as e:
             die(f"wb driver: {e}")
+        # a headless conversation's or scheduled fire's shell sets only its own conversation's: with
+        # no token's record here, interrupt_target checks no scope, so another's was the way around
+        # the API's 403s (the driver's twentieth review, 2026-12-06); as `wb chat interrupt` refuses
+        if (a.model is not None or a.effort is not None) and target["thread"] != chat.writer_thread() \
+                and (refused := user_decides("setting another conversation's model", "wb driver")):
+            die(refused)
     elif own := chat.writer_thread():
+        # stood by or closed, no host applies it: POST's 409 (the driver's nineteenth review,
+        # 2026-12-06: a stood-by thread took the setting and said "from the next turn", run never)
+        if not _driver_hosted(own):
+            die(f"wb driver: {chat.DRIVER_NOT_REGISTERED}")
         target = {"thread": own, "session": None}
     elif store.caller_kind() in ("claude", "opencode"):
         # an orchestrator's own conversation not registered yet: POST /api/driver's 409
@@ -6104,7 +6121,8 @@ def cmd_driver(a):
         d = driver.claude_info()
         # its conversation's model and effort (2026-12-05): what was set, else what last ran
         own = chat.writer_thread()
-        v = chat.driver_view({"thread": own, "session": None}) if own else None
+        # never a stood-by or closed thread's row: nothing applies it (the driver's nineteenth review)
+        v = chat.driver_view({"thread": own, "session": None}) if own and _driver_hosted(own) else None
         if v:
             d.update(model=v["model"], effort=v["effort"])
         print(json.dumps(d) if a.json else f"driver: Claude Code · {_driver_line(v)} (wb driver --model/--effort "
@@ -10414,6 +10432,13 @@ def cmd_chat(a):
             if not (to := chat.owed(to, store.opencode_session())):
                 print("not owed: the session replied")
                 return
+        if to and (stopped := chat.interrupted(to)):
+            # a message an interrupt settled is cancelled, not owed (the owner's report, 2026-12-05:
+            # the next message's turn carried out the stopped request and replied to it); the others go
+            for i in stopped:
+                print(f"wb chat reply: {chat.REPLY_STOPPED.format(id=i)}", file=sys.stderr)
+            if not (to := [i for i in to if i not in stopped]):
+                sys.exit(1)
         try:  # what it answers (`re`, `to`): --to, else the messages this turn took (#1042)
             chat.reply(text, to, **auto, **_chat_writer(), **({"thread": a.thread} if a.thread else {}))
         except ValueError as e:

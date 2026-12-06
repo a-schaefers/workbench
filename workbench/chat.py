@@ -655,8 +655,10 @@ class RateLimit:
 
 def _for_user(r: dict) -> bool:
     """Whether a row of Claude's is news for the user: a reply only to agents is pushed to no phone,
-    nor a turn's mirrored answer (#1706: the terminal's own words, drawn quietly)."""
-    return "user" in (r.get("to") or ["user"]) and not r.get("mirror")
+    nor a turn's mirrored answer (#1706: the terminal's own words, drawn quietly), nor a note (a
+    driver change's: news() skipped it as seen, but latest() filled a push due meanwhile with it, the
+    driver's twenty-first review, 2026-12-06)."""
+    return "user" in (r.get("to") or ["user"]) and not r.get("mirror") and not r.get("note")
 
 
 def _inbound(r: dict) -> bool:
@@ -1163,13 +1165,20 @@ def thread(limit: int = 200, keep=None, stamps: bool | None = None) -> list[dict
 
 
 # A per-thread byte-offset index (#1702, 2026-12-03): chat/offsets.json, beside open.json,
-# `{key: [dev, inode], at: bytes read, threads: {<thread>: [offsets of its rows]}, ids: {<id>:
-# offset of that message to the driver}}`. With several threads the 4 MiB tail is the busiest
+# `{key: [dev, inode, OFFSETS_SHAPE], at: bytes read, threads: {<thread>: [offsets of its rows]},
+# ids: {<id>: offset of that message to the driver}, active: {<thread>: offset of its newest row
+# that isn't a host's note}}`. With several threads the 4 MiB tail is the busiest
 # threads' history: a quiet one's rows and an old `--to` id fell out of it. A cache of
 # messages.jsonl, which is only appended to: caught up when asked (`_offsets`), written whole
 # (store.write_json), rebuilt for another file or a shorter one, and never locked: two readers
-# write the same facts, and one that wrote less is caught up by the next.
+# write the same facts, and one that wrote less is caught up by the next. `active` is what
+# _active_at reads: a run of driver notes past any look-back hid a busy conversation's last
+# message, and a send or setting by repo went to another one (the driver's twenty-fourth review,
+# 2026-12-06). The key carries the shape, so an index from a wb before `active` is rebuilt, and a
+# wb from before still running (a wait begun before `wb update`) rebuilds its own: caught up by
+# that one, this file's `active` would have missed the rows it read and still read as current.
 OFFSETS = "offsets.json"
+OFFSETS_SHAPE = 2  # 2: `active`
 
 
 def _offsets() -> dict:
@@ -1178,13 +1187,13 @@ def _offsets() -> dict:
     try:
         st = p.stat()
     except FileNotFoundError:
-        return {"threads": {}, "ids": {}}
-    key = [st.st_dev, st.st_ino]
+        return {"threads": {}, "ids": {}, "active": {}}
+    key = [st.st_dev, st.st_ino, OFFSETS_SHAPE]
     idx = store.read_json(chat_dir() / OFFSETS, None)
     if not (isinstance(idx, dict) and idx.get("key") == key and isinstance(idx.get("at"), int)
             and 0 <= idx["at"] <= st.st_size and isinstance(idx.get("threads"), dict)
-            and isinstance(idx.get("ids"), dict)):
-        idx = {"key": key, "at": 0, "threads": {}, "ids": {}}
+            and isinstance(idx.get("ids"), dict) and isinstance(idx.get("active"), dict)):
+        idx = {"key": key, "at": 0, "threads": {}, "ids": {}, "active": {}}
     if idx["at"] == st.st_size:
         return idx
     with open(p, "rb") as f:
@@ -1198,6 +1207,8 @@ def _offsets() -> dict:
         if isinstance(r, dict):
             if isinstance(t := r.get("thread"), str) and store.THREAD_RE.fullmatch(t):
                 idx["threads"].setdefault(t, []).append(at)
+                if not r.get("note"):
+                    idx["active"][t] = at
             if _inbound(r) and isinstance(r.get("id"), str):
                 idx["ids"][r["id"]] = at
         at += len(line)
@@ -1667,9 +1678,9 @@ def in_view(row: dict, agent: str) -> bool:
                                       or addressed(row, agent))
 
 
-def agent_snapshot(agent: str) -> dict:
-    """What GET /api/state (and the stream) carries for an agent's token."""
-    return {"api": API_VERSION, "messages": thread(keep=lambda r: in_view(r, agent)), "listener": listener_view(listener()),
+def agent_snapshot(agent: str, drv: dict | None = None) -> dict:
+    """What GET /api/state (and the stream) carries for an agent's token; ``drv`` as listener_view's."""
+    return {"api": API_VERSION, "messages": thread(keep=lambda r: in_view(r, agent)), "listener": listener_view(listener(), drv),
             "uploads": upload_limits(), "expire": MESSAGE_EXPIRE, "now": store.now()}
 
 
@@ -1699,14 +1710,15 @@ def _push_key_or_none() -> str | None:
 _no_key: set[str] = set()
 
 
-def snapshot() -> dict:
+def snapshot(drv: dict | None = None) -> dict:
+    """The state for the user's page and a delegate; ``drv`` as listener_view's."""
     roster = threads()
     # the threads' stamps and list, only with two that can take a message (#1702, #1703), or a
     # headless one (#1713)
     shown = _shown([t for t in roster if t["live"]])
     rows, lst = thread(stamps=shown), listener()
     tasks = open_tasks(shown)
-    return {"api": API_VERSION, "messages": rows, "listener": listener_view(lst), "driver": driver_state(lst, rows),
+    return {"api": API_VERSION, "messages": rows, "listener": listener_view(lst, drv), "driver": driver_state(lst, rows),
             "push": {"key": _push_key_or_none(), "test": (store.read_json(chat_dir() / "push-test.json", None)
                                                  or {}).get("ts")},
             "spend": week_spend(), "uploads": upload_limits(), "build": build(), "expire": MESSAGE_EXPIRE,
@@ -3967,16 +3979,15 @@ def _created(t: dict, name: str | None) -> bool:
     return bool(name) and name not in AGENT_RESERVED and name in (t.get("by"), t.get("dispatch"))
 
 
-ACTIVE_SKIP = 20  # a conversation's newest rows _active_at looks through for one that isn't a note
-
-
 def _active_at(t: dict, idx: dict) -> tuple:
     """How recently thread ``t`` was active, to pick the newest of several: its newest row's time,
     else its roster's newest; then when it opened, then its id (one answer every time). A host's note
     (`note`: a driver change's) is no activity: setting an idle conversation's model made it the
-    newest, and the next send or Stop by repo went there (the driver's fifth review, 2026-12-05)."""
-    offs = idx["threads"].get(t["thread"]) or []
-    r = next((x for o in reversed(offs[-ACTIVE_SKIP:]) if (x := _row_at(o)) and not x.get("note")), None)
+    newest, and the next send or Stop by repo went there (the driver's fifth review, 2026-12-05).
+    The index keeps each thread's newest row that isn't one (`active`), however many notes came
+    after: twenty in a row hid a look-back's worth (the driver's twenty-fourth review)."""
+    o = (idx.get("active") or {}).get(t["thread"])
+    r = _row_at(o) if o is not None else None
     num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0  # noqa: E731
     return max(num((r or {}).get("ts")), num(t.get("ts"))), num(t.get("opened")), t["thread"]
 
@@ -4446,6 +4457,28 @@ INTERRUPT_WAIT = 5.0                  # seconds the asker waits for the host's a
 INTERRUPT_KEEP = 20                   # requests kept at once
 INTERRUPT_VERDICTS = ("stopped", "idle")
 INTERRUPTED = "Interrupted: the turn was stopped before it answered."
+# The line a stopped conversation's next turn carries (the owner's report, 2026-12-05: an
+# interrupted request resumed on the next message): mod/hooks/deliver.ts's STOPPED_TOLD,
+# STOPPED_ACKED and STOPPED_BARE word for word (tests/test_chat_interrupt.py reads them there), for
+# headless.py's own turns; the hosts say deliver.ts's. `<ids>`: the messages. TOLD for those this
+# reply answered, ACKED for those the turn had replied to before the stop (the stop note's first
+# review, 2026-12-05); BARE for a turn with neither (a carry-on turn's empty batch: its third review).
+STOPPED_TOLD = ('[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled '
+                'and its sender was told "Interrupted": don\'t continue or redo it unless asked again.')
+STOPPED_ACKED = ("[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled: "
+                 "don't continue or redo it unless asked again.")
+STOPPED_BARE = "[workbench] Your last turn was stopped by an interrupt. That request is cancelled: don't continue or redo it unless asked again."
+
+
+def stopped_note(told=(), acked=()) -> str:
+    """deliver.ts's stoppedNote: the line(s) for ``told`` and ``acked`` ids, STOPPED_BARE for
+    neither (a stopped turn is always told)."""
+    return "\n".join(t.replace("<ids>", ", ".join(ids)) for t, ids in ((STOPPED_TOLD, list(told)),
+                                                                       (STOPPED_ACKED, list(acked))) if ids) or STOPPED_BARE
+
+
+# `wb chat reply`'s refusal of a message an interrupt settled (`interrupted`), one line per id
+REPLY_STOPPED = "message {id} was stopped by an interrupt; it is cancelled, not owed (answer only if it was asked again)"
 
 
 def _theirs(t: dict, name: str | None, rec: dict) -> bool:
@@ -4625,6 +4658,32 @@ def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict
     return {"stopped": bool(got) and got.get("verdict") == "stopped", "answered": bool(got), "thread": tid}
 
 
+def interrupted(ids) -> list[str]:
+    """Which of messages ``ids`` an interrupt settled: an `auto` row of Claude's naming it (`re`)
+    that opens with INTERRUPTED (interrupt_answered's for a host's stopped turn, headless.kill's for
+    one wb ran). `wb chat reply` refuses them: the stopped request is cancelled, not owed (the
+    owner's report, 2026-12-05: the next message's turn carried it out and replied to it). Never
+    one a task records (`chat`) that owed_list still counts (open, or closed under MESSAGE_EXPIRE):
+    the stopped turn had started that task, which runs on and is owed its outcome, and its notice
+    says to reply (the stop note's first review, 2026-12-05)."""
+    want = [i for i in dict.fromkeys(ids or ()) if isinstance(i, str) and i != "user"]
+    now = store.now()
+    held = {i for t in store.all_tasks() if isinstance(t.spec.get("chat"), list)
+            and (t.status.get("phase") not in store.CLOSED
+                 or now - float(t.status.get("updated_at") or 0) <= MESSAGE_EXPIRE)
+            for i in t.spec["chat"]}
+    want = [i for i in want if i not in held]
+    if not want:
+        return []
+    rows = store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
+    # a quiet thread's past the tail: its own rows (thread_rows, by the index)
+    tids = {m.get("thread") for i in want if (m := inbound_at(i)) and isinstance(m.get("thread"), str)}
+    rows = [*rows, *(r for tid in tids for r in thread_rows(tid, 1000))]
+    hit = {i for r in rows if isinstance(r, dict) and r.get("from") == "claude" and r.get("auto")
+           and str(r.get("text") or "").startswith(INTERRUPTED) for i in (r.get("re") or [])}
+    return [i for i in want if i in hit]
+
+
 def interrupt_answer(rid: str) -> dict | None:
     """The host's answer to interrupt request ``rid`` (its first), else None."""
     return next((r for r in store.read_jsonl_tail(chat_dir() / INTERRUPTS, 1 << 16)
@@ -4700,8 +4759,12 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
 # names no model: the choices are what the user set before, their own list and OpenCode's catalog,
 # and any other id is passed as given (the engine refuses one it doesn't know, which its host says).
 DRIVER_FILE = "driver.json"            # {threads: {<tid>: {model, effort, ts, by}}}: an older file's `sessions` unread
-DRIVER_HISTORY = "driver-history.json"  # {<repo>: [model, …]}, newest first
-DRIVER_HISTORY_KEEP = 20               # models kept per project
+# {<repo>: {<driver>: [model, …]}}, newest first. Per driver: one list per project offered a
+# Claude Code conversation the OpenCode one's provider/id, and the other way round, picks POST
+# refused or the engine couldn't run (the driver's twenty-fourth review, 2026-12-06). A project's
+# flat list from before says no driver: it is read as none and replaced on the next write.
+DRIVER_HISTORY = "driver-history.json"
+DRIVER_HISTORY_KEEP = 20               # models kept per project and driver
 DRIVER_MODELS = "driver-models.json"   # beside chat.json: {"claude": [...], "opencode": ["provider/id", ...]}
 DRIVER_MODEL_MAX = 200                 # characters of a model id a request may name
 # Claude Code's levels, as `claude --help` lists them for --effort: the engine lowers one silently
@@ -4779,8 +4842,12 @@ def driver_report(tid: str, model: str | None, effort: str | None, set_ts=None, 
     with store.locked(chat_dir() / "driver.lock"):
         doc = store.read_json(chat_dir() / DRIVER_RAN, None)
         doc = doc if isinstance(doc, dict) else {}
-        if {k: v for k, v in (doc.get(tid) or {}).items() if k != "ts"} != {k: v for k, v in row.items() if k != "ts"}:
-            doc[tid] = row  # written only on a change: every write wakes the streams
+        old = doc.get(tid) if isinstance(doc.get(tid), dict) else {}
+        # written only on a change: every write wakes the streams; and again over a row older than wb's
+        # newest turn there, which driver_ran reads ahead of it (the driver's eighteenth review, 2026-12-06)
+        if {k: v for k, v in old.items() if k != "ts"} != {k: v for k, v in row.items() if k != "ts"} \
+                or not _report_newer(old, _headless_last(tid)):
+            doc[tid] = row
             store.write_json(chat_dir() / DRIVER_RAN, doc)
     return row
 
@@ -4813,16 +4880,13 @@ def driver_ran(target: dict, lst: dict | None = None) -> dict:
         return got
     if t["driver"] == "opencode" and (got := beat(t.get("pid"), t.get("session"))):
         return got
+    last = _headless_last(tid)
     rep_ = (store.read_json(chat_dir() / DRIVER_RAN, None) or {}).get(tid)  # a host's own report (driver_report)
-    if isinstance(rep_, dict) and (got := _ran(rep_, rep_.get("set_ts"), rep_.get("refused"))):
+    # only one newer than wb's own newest turn there: a host's report from before wb took the thread
+    # back (an OpenCode plugin's, of wb's own service switch read as a /models pick) said a model the
+    # next service turn switched away from (the driver's eighteenth review, 2026-12-06)
+    if isinstance(rep_, dict) and _report_newer(rep_, last) and (got := _ran(rep_, rep_.get("set_ts"), rep_.get("refused"))):
         return got
-    from . import headless
-    # the newest turn wb ran, with whatever it carried: a model cleared since ran on the engine's own,
-    # and an older turn's read as still running (its review). One whose engine refused the set model
-    # (`refused`: run again on the session's own, headless.turn) counts, run or not, as the hosts'
-    # reports do: a typo'd model read as what every next turn ran on (the driver's eighth review, 2026-12-05)
-    last = next((r for r in reversed(headless.turns(tid))
-                 if r.get("outcome") in ("ran", "stopped", "interrupted") or _text(r.get("refused"))), None)
     if last:
         model, _, variant = (last.get("model") or "").partition("#")
         # `reverts`: a turn off the service runs `-m opencode_model()` again once the setting is cleared
@@ -4834,6 +4898,27 @@ def driver_ran(target: dict, lst: dict | None = None) -> dict:
                 **({"reverts": True} if t["driver"] == "opencode" and not service else {}),
                 **({"back": last["back"]} if service and _text(last.get("back")) else {})}
     return {}
+
+
+def _headless_last(tid: str) -> dict | None:
+    """The newest turn wb ran in thread ``tid``, with whatever it carried: a model cleared since ran
+    on the engine's own, and an older turn's read as still running (its review). One whose engine
+    refused the set model (`refused`: run again on the session's own, headless.turn) counts, run or
+    not, as the hosts' reports do: a typo'd model read as what every next turn ran on (the driver's
+    eighth review, 2026-12-05). None when wb ran none."""
+    from . import headless
+    return next((r for r in reversed(headless.turns(tid))
+                 if r.get("outcome") in ("ran", "stopped", "interrupted") or _text(r.get("refused"))), None)
+
+
+def _report_newer(rep_: dict, last: dict | None) -> bool:
+    """Whether a host's DRIVER_RAN row ``rep_`` was written after wb's turn ``last`` ended (its
+    `end`, else its start): with no turn, any row is."""
+    if not last:
+        return True
+    at = rep_.get("ts")
+    return isinstance(at, (int, float)) and not isinstance(at, bool) \
+        and at > float(last.get("end") or last.get("ts") or 0)
 
 
 def _ran_since(s: dict, ran: dict) -> bool:
@@ -5015,9 +5100,17 @@ def driver_efforts(tool: str, model: str | None) -> list[str] | None:
     return list(CLAUDE_EFFORTS) if tool == "claude" else driver_variants(model)
 
 
+def _driver_history(repo: str | None, doc=None) -> dict:
+    """driver-history.json's lists for project ``repo``, by driver; {} for a flat list from before."""
+    doc = store.read_json(chat_dir() / DRIVER_HISTORY, None) if doc is None else doc
+    got = doc.get(repo) if isinstance(doc, dict) and repo else None
+    return {k: v for k, v in got.items() if k in DRIVER_TOOLS and isinstance(v, list)} \
+        if isinstance(got, dict) else {}
+
+
 def driver_choices(target: dict) -> dict:
     """GET /api/driver's answer for ``target``: `{thread, driver, models, efforts, free_text}`.
-    `models`: the current one, those set before in its project (newest first), the user's list
+    `models`: the current one, those set before in its project for its driver (newest first), the user's list
     (driver-models.json, by tool), and for OpenCode the configured ones from its catalog, each
     once, `{id, label?, source}`."""
     lst = listener()
@@ -5028,8 +5121,7 @@ def driver_choices(target: dict) -> dict:
         if isinstance(mid, str) and mid and len(mid) <= DRIVER_MODEL_MAX and mid not in seen:
             seen[mid] = {"id": mid, **({"label": label} if label and label != mid else {}), "source": source}
     add(view["model"], "current")
-    hist = store.read_json(chat_dir() / DRIVER_HISTORY, None)
-    for mid in ((hist.get(repo) if isinstance(hist, dict) and repo else None) or [])[:DRIVER_HISTORY_KEEP]:
+    for mid in _driver_history(repo).get(tool, [])[:DRIVER_HISTORY_KEEP]:
         add(mid, "history")
     mine = store.read_json(driver_models_path(), None)
     for mid in (mine.get(tool) if isinstance(mine, dict) and isinstance(mine.get(tool), list) else []):
@@ -5130,8 +5222,9 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
         if model and repo:
             hist = store.read_json(hpath, None)
             hist = hist if isinstance(hist, dict) else {}
-            was = [m for m in hist.get(repo) or [] if isinstance(m, str) and m != model]
-            hist[repo] = [model, *was][:DRIVER_HISTORY_KEEP]
+            mine = _driver_history(repo, hist)
+            was = [m for m in mine.get(tool) or [] if isinstance(m, str) and m != model]
+            hist[repo] = {**mine, tool: [model, *was][:DRIVER_HISTORY_KEEP]}
             store.write_json(hpath, hist)
     view = driver_view(target, lst)
     text = DRIVER_SAID.format(model=view["model"] or "its own default",
@@ -5146,8 +5239,10 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
 
 def listening_driver(lst: dict) -> dict:
     """listener_driver with the listening conversation's setting over it (driver_view): what its
-    next turn runs on, as the page's header, /api/health and the commander show it. Read only when
-    driver.json holds a setting: nobody else pays for the lookup."""
+    next turn runs on, as the page's header, /api/health and the commander show it. The lookup runs
+    only while driver.json holds a row, and rows stay until cleared (a closed conversation's too), so
+    after a first setting every call pays for it: a stream's snapshot takes it once a wake from
+    Handler._listening, shared by every stream (the driver's twenty-first review, 2026-12-06)."""
     d = listener_driver(lst)
     doc = driver_doc()
     def own() -> dict:  # no setting: a Claude claim of a step on one cleared since is the session's own again
@@ -5615,10 +5710,11 @@ def listener_driver(lst: dict) -> dict:
     return _driver_row({"tool": "opencode", **(row if isinstance(row, dict) else {})})
 
 
-def listener_view(lst: dict | None) -> dict | None:
+def listener_view(lst: dict | None, drv: dict | None = None) -> dict | None:
     """The listener as the API serves it: the claim, with its `driver` ({tool, model?, effort?}:
-    what its next turn runs on, a setting over the host's report, listening_driver)."""
-    return {**lst, "driver": listening_driver(lst)} if lst else None
+    what its next turn runs on, a setting over the host's report, listening_driver; ``drv`` that,
+    already worked out this wake: Handler._listening)."""
+    return {**lst, "driver": drv if drv is not None else listening_driver(lst)} if lst else None
 
 
 # The driver's state (#1355): the one line the page keeps at the top of the chat, from the facts
@@ -5746,6 +5842,9 @@ class Hub:
         # never once a stream (sixteen streams each ran two roster folds a wake for it: the driver's
         # sixth review, 2026-12-05)
         self.drivers: dict = {}
+        # the snapshots' listening_driver by version, the same way: every stream's snapshot ran it
+        # again (the driver's twenty-first review, 2026-12-06)
+        self.listening: dict = {}
         self.open: list = []  # the open streams' handlers, oldest first
         # the directory it started with: resolved again on each restart, a hub outliving its
         # server (a test's) made the next WB_HOME's chat/ before that test's setUp did (#134)
@@ -6729,7 +6828,10 @@ def connect_data(port: int) -> dict:
             "links": {"api": blob + "docs/chat-api.md", "openapi": raw + "docs/chat-api.yaml",
                       "skill": blob + "skill/agents/ask-workbench/SKILL.md",
                       "architecture": blob + "ARCHITECTURE.md#the-web-chat", "a2a": blob + "docs/chat-api.md#a2a"},
-            "found": {"wb": shutil.which("wb") is not None, "listening": listener_driver(lst) if lst else None}}
+            "found": {"wb": shutil.which("wb") is not None,
+                      # what the next turn runs on, as health and the stream say it: the host's
+                      # last report alone named a model set over it (the driver's twenty-first review)
+                      "listening": listening_driver(lst) if lst else None}}
 
 
 def driver_pids(lst: dict | None) -> list[int]:
@@ -7547,12 +7649,30 @@ class Handler(BaseHTTPRequestHandler):
         return {"tier": "user", **({"name": self.delegate} if self.delegate else {}),
                 **({"driver_pids": pids} if pids else {})}
 
-    def _snap(self) -> dict:
+    def _snap(self, version: int | None = None) -> dict:
         """The state for whoever calls: the whole of it for the user and a delegate (its cards
-        too: it answers them as the user, #1724), an agent's own view (#1042)."""
+        too: it answers them as the user, #1724), an agent's own view (#1042). A stream's, at hub
+        ``version``, takes the listener's driver worked out once that wake (_listening)."""
+        drv = self._listening(version) if version is not None else None
         if self.agent:
-            return agent_snapshot(self.agent)
-        return snapshot()
+            return agent_snapshot(self.agent, drv)
+        return snapshot(drv)
+
+    def _listening(self, version: int) -> dict | None:
+        """listening_driver of the listener at hub ``version`` (None with no listener), worked out
+        once a wake for every stream, as _stream_driver's: it reads no caller (the driver's
+        twenty-first review, 2026-12-06: each stream's snapshot ran interrupt_target and driver_view
+        again on every wake once driver.json had held a row)."""
+        hub = self.hub
+        with hub.cond:
+            if version in hub.listening:
+                return hub.listening[version]
+        lst = listener()
+        got = listening_driver(lst) if lst else None
+        with hub.cond:
+            hub.listening = {v: x for v, x in hub.listening.items() if v >= version}  # an older wake's: never read again
+            hub.listening[version] = got
+        return got
 
     def _gate(self, method: str, path: str) -> bool:
         """Every /api/ request and every PUT and POST, before its path's own handler: a web page
@@ -7816,7 +7936,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.evicted or self._revoked() or hub.closed.is_set():
                     return
                 if woke:
-                    snap = self._snap()
+                    snap = self._snap(seen)
                     if had is None:  # the first: the whole state, recorded for the patches
                         had = {}
                         patch(had, snap)

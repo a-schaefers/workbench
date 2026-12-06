@@ -3,8 +3,9 @@
 // a steer: it enters a running turn at its next step, or opens one), the driver answers with the
 // `workbench_chat_reply` tool (wb chat reply as that session), and the listener is this OpenCode server,
 // by its pid and heartbeat (chat.listener). wb stays the system of record: every write goes
-// through a `wb chat` command; the plugin reads only chat/open.json (what waits) and the size of
-// messages.jsonl, as the Claude Code mod reads them. The same outcomes as the mod's (ARCHITECTURE.md,
+// through a `wb chat` command; the plugin reads chat/open.json (what waits) and the size of
+// messages.jsonl, as the Claude Code mod reads them, and the files ARCHITECTURE.md's *The web chat on
+// OpenCode* lists (listener, interrupt, driver, driver-ran, threads.jsonl, headless/index.json). The same outcomes as the mod's (ARCHITECTURE.md,
 // *The web chat listener*), OpenCode-native, with #1340's simplifications: no relay of any dialog
 // (the page's one line while one waits in the terminal; with Settings' Web app row on, a permission
 // ask or question is a card the web answers through OpenCode's own reply path: answers.ts, #1708), no handoff between sessions (the listener
@@ -26,7 +27,7 @@ import { findWb, NAMESPACE_DESCRIPTION, wbEnv, wbHome } from './wb.ts'
 import { AGENT } from './agent.ts'
 import type { ChatMsg, ChatOpen, ListenerClaim } from '../mod/types/wire.d.ts'
 import { sameWait, waitingFact, type Waiting } from '../mod/hooks/waiting.ts'
-import { addressedTo, lateNote } from '../mod/hooks/deliver.ts'
+import { addressedTo, lateNote, stoppedNote } from '../mod/hooks/deliver.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { opencodeApi, tail, WebAnswers, type PermissionReplies } from './answers.ts'
 import { parseRef, refText, variantOf, type ModelRef } from './driver.ts' // a cycle: used only at call time
@@ -138,6 +139,10 @@ export interface ChatSessions {
   // request is then refused, never left unanswered
   compact?(input: { sessionID: string; delivery?: 'steer' | 'queue' }): Promise<unknown>
   switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
+  // client `SessionSyntheticInput` (notices.ts's): a steer with `resume: false` is published with
+  // the session's next prompt and starts no turn of its own; the stopped turn's line (stoppedNote)
+  synthetic?(input: { sessionID: string; text: string; description?: string; metadata?: Row
+    delivery?: 'steer' | 'queue'; resume?: boolean }): Promise<unknown>
 }
 export interface ChatContext {
   readonly options: ServerContext['options']
@@ -278,7 +283,8 @@ const conflict = (e: unknown) => {
   return x?.status === 409 || /conflict|409/i.test(`${String(x?._tag ?? x?.name ?? '')} ${String(x?.message ?? '')}`)
 }
 
-type Owed = { session: string; sender: string; answer: string }
+// ``replied``: the session's reply tool answered it this turn (an "On it"): a stop then told its sender nothing
+type Owed = { session: string; sender: string; answer: string; replied?: boolean }
 // a driver setting applied to a session: its driver.json `ts`, and the `provider/id` and variant it named;
 // ``refused``: the setting's model, which OpenCode refused: the session runs what it ran before, and
 // the beat says so with this ts, so wb reports that, never the refused model (the driver's second
@@ -408,6 +414,18 @@ export class ChatLane {
   // chat/threads.jsonl's fold for the driver, read again only when the file's size moves: each
   // thread's host pid and state (chat.threads)
   threadHosts: { size: number; hosts: Map<string, { pid?: number; state: string }> } | undefined
+  // sessions whose stopped turn's end is under way (its line, stoppedNote, then wb's answer and the
+  // parked message's wake): nothing is delivered into them until it is over, so no turn runs
+  // without the line (the stop note's first review, 2026-12-05)
+  readonly noting = new Set<string>()
+  // each session's user messages a prompt typed in its TUI settled while its stop was under way:
+  // the stop's line names them as cancelled, wb's answer never (typed(), ended())
+  readonly settledAtStop = new Map<string, string[]>()
+  settled(sid: string): string[] {
+    let got = this.settledAtStop.get(sid)
+    if (!got) this.settledAtStop.set(sid, got = [])
+    return got
+  }
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -608,7 +626,15 @@ export class ChatLane {
     const root = await this.root(e.sessionID)
     if (!root || root !== e.sessionID) return
     if (!(await this.whenShown(root, this.shownWaitMs, true))) return
-    for (const [id, o] of [...this.owed]) if (o.sender === 'user') this.owed.delete(id)
+    for (const [id, o] of [...this.owed]) {
+      if (o.sender !== 'user') continue
+      // typed while a stop of this session is under way: the user settled their message, so wb
+      // tells them nothing ("Interrupted" goes to no debt), and the stop's line says only that it
+      // is cancelled (the stop note's second review, 2026-12-05: it said nothing, and the typed
+      // prompt's turn resumed the request)
+      if (o.session === root && (this.stopQueue(root).length || this.noting.has(root)) && !o.answer) this.settled(root).push(id)
+      this.owed.delete(id)
+    }
     await this.check()
     if (this.on) await this.deps.run(['chat', 'back'], { session: root })
     // the prompt's agent, as OpenCode has it now, is the terminal's choice (the TUI switches the
@@ -793,6 +819,11 @@ export class ChatLane {
   // One message into session ``sid`` as a steer, after wb's claim: the listener's (#1340), or one
   // sent to that conversation (``thread``, #1704). ``late``: its age, said after the opening
   async deliver(m: Partial<ChatMsg>, id: string, sid: string, late = '', thread = '') {
+    // a stop of that session under way, or its line still on its way: the message waits for a
+    // later poll, unclaimed. Prompted now, it woke the stopped session into a turn with no line,
+    // which resumed the cancelled request, and the line landed in that turn as a steer whose
+    // acknowledgement went out as the message's answer (the stop note's first review, 2026-12-05)
+    if (this.noting.has(sid) || this.stopQueue(sid).length) return
     const agent = agentOf(m)
     const now = this.deps.now()
     // under wb's lock: one session submits it (#84), never one too old (#536), never another conversation's (#1704)
@@ -910,7 +941,12 @@ export class ChatLane {
     const at = queue.indexOf(stop)
     if (at < 0) return // its turn ended as stopped meanwhile: answered there
     queue.splice(at, 1)
-    if (!queue.length) this.stops.delete(root)
+    if (!queue.length) {
+      this.stops.delete(root)
+      // no stop left: what a prompt typed meanwhile settled was in no stopped turn (the stop note's
+      // third review, 2026-12-05: kept, a later stop's line named it)
+      this.settledAtStop.delete(root)
+    }
     const earlier = queue[at - 1]
     if (earlier) { earlier.rids.push(...stop.rids); return }
     await this.stopAnswer(root, stop.rids, 'idle', stop.thread)
@@ -1109,6 +1145,19 @@ export class ChatLane {
 
   // one pass of driver(): every conversation here and its setting
   async drivePass() {
+    // a root wb's record no longer names this server for (wb took it back with a `dispatch` row, or
+    // another server hosts it) forgets what was applied and tried here: kept, wb's own service switch
+    // read as a /models pick and a refusal of wb's turn switched wb's conversation back (the driver's
+    // eighteenth review, 2026-12-06); a takeover later starts clean. This server's own standby is
+    // no takeover: purged there, a /models pick made in Build was lost and the setting switched back
+    // in over it, and a refusal there never reverted (the driver's nineteenth review, 2026-12-06)
+    for (const root of new Set([...this.driverMeta.keys(), ...this.driverTried.keys(), ...this.driverSet.keys(), ...this.driverDone.keys()])) {
+      if (!this.takenAway(root)) continue
+      this.driverMeta.delete(root)
+      this.driverTried.delete(root)
+      this.driverSet.delete(root)
+      this.driverDone.delete(root)
+    }
     let file: Row = {}
     try { file = JSON.parse(this.deps.read(this.path('driver.json')) ?? '{}') } catch { return }
     const threads: Row = file?.threads && typeof file.threads === 'object' ? file.threads : {}
@@ -1256,7 +1305,11 @@ export class ChatLane {
   // listener-key setting has no thread to keep it under: a restart may apply it again.
   driverReport(root: string) {
     const set = this.driverSet.get(root)
-    if (!set?.ts || this.threads.get(root) !== 'on') return
+    // only while wb's record names this server: never a report of a conversation wb runs (the
+    // driver's eighteenth review, 2026-12-06); stood by here it still does, a pick made in Build
+    // kept by wb (the driver's nineteenth review, 2026-12-06)
+    const state = this.threads.get(root)
+    if (!set?.ts || (state !== 'on' && state !== 'standby') || this.takenAway(root)) return
     void this.deps.run(['chat', 'thread', '--model', set.model, '--effort', set.variant ?? '', '--set-ts', String(set.ts),
       ...(set.refused ? ['--refused', set.refused] : []), '--thread', `opencode:${root}`, '--pid', String(this.deps.pid)],
     { session: root }).catch(() => undefined)
@@ -1300,9 +1353,13 @@ export class ChatLane {
   // until the next POST (the driver's third review, 2026-12-05). The setting picked again is put
   // back. One published before the plugin's own switch returned (``at``, its event's `created`) is
   // that switch's or older.
+  // Only while wb's record names this server: a switch in a conversation wb runs on this server (its
+  // service turn's) is wb's own, never the user's pick (the driver's eighteenth review, 2026-12-06).
+  // Stood by here (Build) it is the user's: recorded (the driver's nineteenth review, 2026-12-06).
   modelSelected(sid: string, m: ModelRef | undefined, at?: number) {
     const meta = this.driverMeta.get(sid)
     if (!meta || !m?.providerID || !m.id || (at !== undefined && at <= meta.at)) return
+    if (this.takenAway(sid)) return
     const set = meta.left ?? this.driverSet.get(sid)
     if (!set || set.refused) return
     if (refText(m) === set.model && (variantOf(m) ?? '') === (set.variant ?? '')) {
@@ -1319,6 +1376,15 @@ export class ChatLane {
   hostsThread(tid: string): boolean {
     const t = this.threadHost(tid)
     return t?.state === 'on' && t.pid === this.deps.pid
+  }
+
+  // Whether wb's record of root ``root``'s thread says someone else has it: another server's pid,
+  // none (a `dispatch` drops it: wb runs it), or closed. This server's own standby is not: a
+  // conversation left for Build here is still this host's to record and revert (the driver's
+  // nineteenth review, 2026-12-06); applying a setting still asks hostsThread
+  takenAway(root: string): boolean {
+    const t = this.threadHost(`opencode:${root}`)
+    return !t || t.pid !== this.deps.pid || t.state === 'closed'
   }
 
   // wb's record of thread ``tid``, folded (hostsThread), or undefined when it names none
@@ -1346,9 +1412,12 @@ export class ChatLane {
   // model it ran on, so the next turn runs; the heartbeat reports that one. Not applied again until
   // the setting changes. Any other failure ran the setting (OpenCode resolved it): its model is the
   // way back from the next one, never the model before it (the driver's tenth review, 2026-12-05)
+  // A turn of a conversation wb runs (its record no longer names this server) is wb's to revert,
+  // never this host's (the driver's eighteenth review, 2026-12-06); one stood by here is this
+  // host's, and the way back kept until then (the driver's nineteenth review, 2026-12-06).
   driverRefused(sid: string, message: string) {
     const tried = this.driverTried.get(sid)
-    if (!tried) return
+    if (!tried || this.takenAway(sid)) return
     this.driverTried.delete(sid)
     if (!/Model unavailable|Variant unavailable|No model is available/.test(message)) return
     // a later setting refused before any switch (driverApply leaves the way back alone then) keeps
@@ -1503,20 +1572,69 @@ export class ChatLane {
       stop = { ...stop, rids: [...stop.rids, ...more.rids] }
     }
     if (!queue.length) this.stops.delete(sid)
-    // the receipts begun before this end land first on every end, a stopped one's or not: a reply
-    // posted before its message's receipt read as still owed for hours (review round 18, 2026-12-05)
-    await Promise.all(acks.map(a => a.catch(() => undefined)))
+    // the stopped turn's line before anything else awaits: OpenCode starts the next execution the
+    // moment one is woken, and this end's receipts are wb's, not the session's (the stop note's
+    // first review, 2026-12-05). `noting` holds deliveries into it meanwhile
+    let dropped: string[] = []
     if (stop) {
-      const dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
+      this.noting.add(sid)
+      dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
+      const acked = dropped.filter(id => this.owed.get(id)?.replied)
       for (const id of dropped) { this.owed.delete(id); debts.delete(id) }
-      await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
-      await this.wakeParked(sid)
+      const settled = (this.settledAtStop.get(sid) ?? []).filter(id => !dropped.includes(id))
+      this.settledAtStop.delete(sid)
+      await this.stoppedNote(sid, dropped.filter(id => !acked.includes(id)), [...acked, ...settled])
+    } else if (!queue.length) this.settledAtStop.delete(sid) // no stop left: no line. One still queued
+    // (an earlier execution's late end, the user's own Escape) keeps them for its stopped end (the
+    // stop note's third review, 2026-12-05: cleared, the stopped turn's line lost them)
+    try {
+      // the receipts begun before this end land first on every end, a stopped one's or not: a reply
+      // posted before its message's receipt read as still owed for hours (review round 18, 2026-12-05)
+      await Promise.all(acks.map(a => a.catch(() => undefined)))
+      if (stop) {
+        await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
+        await this.wakeParked(sid)
+      }
+    } finally {
+      if (stop) this.noting.delete(sid) // a message held meanwhile goes at the next poll, after the parked one
     }
     if (failure !== undefined && !stop) await this.failed(sid, failure, debts, t)
     if (t) await this.answered(sid, t, done, debts)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)
+  }
+
+  // The stopped session is told so with its next prompt (the owner's report, 2026-12-05: an
+  // interrupted request resumed on the next message): Claude Code's Escape writes "[Request
+  // interrupted by user]" into the conversation, `session.interrupt` nothing, so the next message's
+  // turn read the request unfinished, carried it out and replied to the stopped message after its
+  // sender was told "Interrupted". OpenCode can record it itself: a synthetic steer that doesn't
+  // resume goes into that session alone and is published with its next prompt (typed in the TUI, a
+  // web message, a wake), once, kept by OpenCode across a reload of this plugin. Before wb's
+  // answer, whose reply an agent may follow with its next message at once, and before wakeParked,
+  // whose turn must read it; before this end's receipts too, and nothing is delivered into the
+  // session until it is in (`noting`). ``told``: the messages wb answers "Interrupted"; ``acked``,
+  // those the turn had replied to (its reply tool, `replied`), whose sender wb tells nothing (the
+  // stop note's first review, 2026-12-05); neither (a prompt typed in the TUI), the bare line: that
+  // turn's request resumed just the same (its third review). The words are deliver.ts's.
+  async stoppedNote(sid: string, told: string[], acked: string[] = []) {
+    if (!this.sessions?.synthetic) return
+    await this.sessions.synthetic({ sessionID: sid, text: stoppedNote(told, acked), description: 'Workbench: the last turn was stopped',
+      metadata: { source: SOURCE, interrupted: [...told, ...acked] }, delivery: 'steer', resume: false }).catch(() => undefined)
+  }
+
+  // The reply tool answered ``to`` for session ``sid``: the debts that reply settles as wb settles
+  // them (interrupt_answered: named in its `re`, or of a sender in its `to`; `wb chat reply` with no
+  // `to` names what the turn took, the user's alone when it took one) were replied to, so a stop's
+  // line says wb told their sender nothing. Marked by the named id alone, an agent's message the
+  // reply answered with no `to` read as told "Interrupted" (the stop note's second review, 2026-12-05)
+  replied(sid: string, to: string[]) {
+    const mine = [...this.owed].filter(([, o]) => o.session === sid)
+    const whose = new Set(to.length
+      ? [...(to.includes('user') ? ['user'] : []), ...mine.filter(([id]) => to.includes(id)).map(([, o]) => o.sender)]
+      : mine.some(([, o]) => o.sender === 'user') ? ['user'] : mine.map(([, o]) => o.sender))
+    for (const [id, o] of mine) if (to.includes(id) || whose.has(o.sender)) o.replied = true
   }
 
   // A stopped session's web messages still parked in OpenCode's inbox (the stop's `resume: false`
@@ -1754,6 +1872,7 @@ export function replyTool(lane: ChatLane, run: Run) {
       const sid = (await lane.root(context.sessionID)) || context.sessionID
       const { ok, out } = await run(['chat', 'reply', `--text=${text}`, ...to.map(t => `--to=${t}`)], { session: sid })
       if (!ok) throw new Error(out || 'wb chat reply failed')
+      lane.replied(sid, to)
       return { content: out }
     },
   }

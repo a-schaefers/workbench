@@ -48,9 +48,11 @@ Do small, local edits yourself: a round trip costs more than they do.
 
 ## How
 1. **Check that a driver is listening.** `GET /api/health` returns `{"api": 1, "listening":
-   bool, "driver": {"tool": "claude" | "opencode", "model"?: "<provider>/<id>"}}` (`driver` only
-   while one listens, from workbench 2.2). Not listening means no session will read your message
-   soon: do the work yourself, or try later.
+   bool, "driver": {"tool": "claude" | "opencode", "model"?, "effort"?}}` (`driver` only while one
+   listens, from workbench 2.2): the model and effort the listening conversation's next turn runs
+   on (OpenCode's model `<provider>/<id>`, its effort the variant; Claude Code's model an alias or
+   API id, its effort a level; *The orchestrator's model and effort* below). Not listening means no
+   session will read your message soon: do the work yourself, or try later.
 2. **Send one request.** The client script does the rest:
 
    ```sh
@@ -85,7 +87,9 @@ Do small, local edits yourself: a round trip costs more than they do.
      A send unreachable for two minutes may have landed: stderr names its key, and the same
      request (and files) again with `--key <key>` is answered with that message if it did,
      never sent twice.
-   - `3`: your token was refused (revoked: ask the user for a new one).
+   - `3`: your token was refused (revoked: ask the user for a new one). A conversation outside
+     your token's reach (`not_yours`, `out_of_scope`) is no refused token: `--driver`, `--model`
+     and `--effort` exit 2 for it, saying why.
    - `4`: the driver's turn failed on its host (a usage or rate limit, an outage): stderr names
      the host's code and line, and when the limit resets. Nothing more comes of it: send the
      request again, after that time. When the host runs it again by itself, the script says so
@@ -177,7 +181,9 @@ its default variant. Over MCP, `set_driver`; over HTTP, `GET /api/v1/driver?repo
 effort}, models: [{id, source}], efforts, free_text}`) and `POST /api/v1/driver` with `{"repo":
 "<path>", "model": "<id>"}`, `{"effort": "<level>"}` or both (`400 bad_effort` or `no_effort` for
 a level it hasn't; `409 not_registered`, the client's exit 2, for a conversation not on the roster
-yet: it registers in workbench mode with the web chat on, so set it again then). A Workbench older than this answers your token `403 agent_forbidden` (`agent
+yet: it registers in workbench mode with the web chat on, so set it again then; `403 not_yours` or
+`out_of_scope`, exit 2 too, `set_driver`'s "not changed", for one not lent to your token or outside
+its repositories: your token still works). A Workbench older than this answers your token `403 agent_forbidden` (`agent
 tokens can't use /api/driver`), a user's token `404 not_found`: either means the user updates it
 (`wb update`), not that you may not.
 

@@ -8522,6 +8522,8 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   const toasts: string[] = []
   on('ui.toast', (_: any, e: any) => { toasts.push(String(e.text ?? '')); return { value: undefined } })
   const sess = { id: 'sess-1' }                                       // a /resume in this process moves it
+  // the conversation (a /clear or a resume moves it): the same id as `sess`, by the stop note's name
+  const sid = { get value() { return sess.id }, set value(v: string) { sess.id = v } }
   on('session.id', () => ({ value: sess.id }))
   const calls: string[][] = []
   // hold: `wb chat reply` answers only once it settles (a slow post)
@@ -8557,7 +8559,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   on('session.send', async (_: any, e: any) => {
     into.sent.push(e.text)
     if (into.hold) await into.hold
-    return into.delivers ? { isDelivered: true } : { isDelivered: false, reason: 'no turn took it' }
+    return into.delivers ? { isDelivered: true } : { isDelivered: false, reason: 'the turn took no message' }
   })
   on('classic.ElicitationResult', () => ({}))
   on('classic.PermissionRequest', () => ({}))                         // no settings hook decides: the dialog
@@ -8595,7 +8597,16 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     return { value: { isAnswered: false, reason: 'api-error', status: gone ? 404 : 429, error: gone ? 'model_not_found' : 'rate_limit', usage: zero } }
   })
   const asked: string[] = []
-  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  const told: (readonly string[])[] = []                              // each entered prompt's context
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); told.push(e.context ?? []); return { text: e.text, context: e.context } })
+  // rows appended to the conversation (`append.refuse`: refused, as an older Claude Code or a policy),
+  // each with the count of wb calls made before it
+  const append = { refuse: false, rows: [] as { text: string; calls: number }[] }
+  on('session.append', (_: any, e: any, next: any) => {
+    if (append.refuse) return { deny: 'policy' }
+    append.rows.push({ text: e.message.content[0].text, calls: calls.length })
+    return next(e)
+  })
   on('tool.call', () => ({ result: { stdout: '' }, text: '' }))
   await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
   await $.turn.start({ text: '', turnId: 't0' })
@@ -8616,7 +8627,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   const aborts = (turnId: string, answer = '') => $.turn.complete({ ...endTurn(turnId), answer, isAborted: true, reason: 'aborted' })
   const key = JSON.parse(files['/wb/chat/listener.json']).session as string
   const line = async () => { wake(); await clock.advance(10) }       // a watcher's line: a poll
-  return { clock, files, calls, aborted, asked, request, requests, answers, aborts, key, failing, line, steps, toasts, into, sess, probes }
+  return { clock, files, calls, aborted, asked, told, sid, request, requests, answers, aborts, key, failing, line, steps, toasts, into, sess, probes, append }
 }
 const T1 = 'claude:sess-1'
 const THREAD = ['--thread', T1]
@@ -8733,6 +8744,124 @@ test('wb chat interrupt: the stopped turn\'s messages go to wb\'s Interrupted re
   expect(posted()).toEqual([])
 })
 
+// the owner's report, 2026-12-05: an interrupted request resumed on the next message. The abort
+// wrote nothing into the conversation (Escape writes "[Request interrupted by user]"), so the next
+// message's turn read the request unfinished, carried it out and replied to the stopped message.
+// The stop note's second review, 2026-12-05: the line rode prompts and a send into the next turn,
+// which missed that turn's first request or told a turn that had answered; it is a row now.
+const STOP_TOLD = (id: string) => `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is ` +
+  'cancelled and its sender was told "Interrupted": don\'t continue or redo it unless asked again.'
+const STOP_ACKED = (id: string) => `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is ` +
+  'cancelled: don\'t continue or redo it unless asked again.'
+const webMessage = (files: Record<string, string>, id: string, text: string, ts: number) => {
+  files['/wb/chat/messages.jsonl'] = (files['/wb/chat/messages.jsonl'] ?? '') + JSON.stringify({ id, ts, from: 'user', text }) + '\n'
+}
+
+test('wb chat interrupt: the stopped turn\'s end appends the interrupt line once, as a row the next request carries, before wb\'s answer', async ($, on) => {
+  const { clock, files, asked, told, calls, requests, answers, aborts, append } = await interruptSession($, on, 'hold')
+  const composer = { kind: 'composer' }
+  webMessage(files, 'm1', 'play some music', 1_800_000_040)
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await requests({ id: 'i1', thread: T1 })
+  expect(append.rows).toEqual([])                                     // decided, not yet confirmed
+  await aborts('t1', 'Playing')
+  await clock.advance(3000)
+  expect(append.rows.map(r => r.text)).toEqual([STOP_TOLD('m1')])
+  const answered = calls.findIndex(a => a[0] === 'chat' && a[1] === 'interrupt')
+  expect(append.rows[0].calls).toBeLessThanOrEqual(answered)          // before wb's answer
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD])
+  // nothing in the prompts after it: the row is the model's
+  await $.prompt.submit({ text: 'Hello', origin: composer } as any)
+  expect(told.at(-1)).toEqual([])
+  webMessage(files, 'm2', 'Hello again', clock.now() / 1000)
+  await clock.advance(31_000)
+  expect(asked.at(-1)).toMatch(/^\[web chat\] Hello again/)
+  expect(asked.at(-1)).not.toContain('stopped by an interrupt')
+  expect(append.rows).toHaveLength(1)                                 // once
+})
+
+test('wb chat interrupt: a message sent while the stop\'s abort is under way goes as itself, and the line is the stop\'s row', async ($, on) => {
+  const { clock, files, asked, requests, answers, aborts, append } = await interruptSession($, on, 'hold')
+  webMessage(files, 'm1', 'play some music', 1_800_000_040)
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await requests({ id: 'i1', thread: T1 })                           // the abort is held: t1 runs on
+  webMessage(files, 'm2', 'play jazz instead', clock.now() / 1000)
+  await clock.advance(31_000)
+  expect(asked.at(-1)).toMatch(/^\[web chat\] play jazz instead/)
+  expect(asked.at(-1)).not.toContain('stopped by an interrupt')
+  await aborts('t1', 'Playing')
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD])
+  expect(append.rows.map(r => r.text)).toEqual([STOP_TOLD('m1')])     // m2's turn's first request carries it
+})
+
+test('wb chat interrupt: a turn that ends on its own after its stop was decided gets no interrupt line', async ($, on) => {
+  const { clock, files, asked, requests, answers, append } = await interruptSession($, on, 'hold')
+  webMessage(files, 'm1', 'play some music', 1_800_000_040)
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await requests({ id: 'i1', thread: T1 })
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Playing it now.' })
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i1', 'idle', ...THREAD])
+  expect(append.rows).toEqual([])
+})
+
+test('wb chat interrupt: a stopped turn whose message was replied to, or settled by a prompt typed during the stop, is told it is cancelled, never that its sender was told Interrupted', async ($, on) => {
+  const { clock, files, asked, requests, answers, aborts, append } = await interruptSession($, on, 'hold')
+  const composer = { kind: 'composer' }
+  webMessage(files, 'm1', 'play some music', 1_800_000_040)
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  files['/wb/chat/messages.jsonl'] += JSON.stringify({ id: 'r1', ts: clock.now() / 1000, from: 'claude', text: 'On it.', re: ['m1'] }) + '\n'
+  await requests({ id: 'i1', thread: T1 })
+  await aborts('t1', 'Playing')
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i1', 'stopped', ...THREAD])  // no Interrupted for m1
+  expect(append.rows.map(r => r.text)).toEqual([STOP_ACKED('m1')])
+  // the user's own prompt at the terminal during the abort settles the user's message (#767): wb
+  // tells no one, and neither does the line
+  webMessage(files, 'm2', 'queue more', clock.now() / 1000)
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't2' })
+  await requests({ id: 'i2', thread: T1 })
+  await $.prompt.submit({ text: 'never mind', origin: composer } as any)
+  await aborts('t2', 'Queuing')
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i2', 'stopped', ...THREAD])
+  expect(append.rows.map(r => r.text)).toEqual([STOP_ACKED('m1'), STOP_ACKED('m2')])
+})
+
+// the stop note's third review, 2026-12-05: a turn no web or agent message opened (a prompt typed at
+// the terminal) stopped by a client's interrupt had no ids, so nothing was said, and it resumed
+test('wb chat interrupt: a stopped turn with no message of the chat\'s is told with the line that names none', async ($, on) => {
+  const { clock, requests, answers, aborts, append } = await interruptSession($, on, 'hold')
+  await $.prompt.submit({ text: 'refactor the parser', origin: { kind: 'composer' } } as any)
+  await $.turn.start({ text: 'refactor the parser', turnId: 't1' })
+  await requests({ id: 'i1', thread: T1 })
+  await aborts('t1', 'Refactoring')
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i1', 'stopped', ...THREAD])
+  expect(append.rows.map(r => r.text)).toEqual(['[workbench] Your last turn was stopped by an interrupt. That request is ' +
+    'cancelled: don\'t continue or redo it unless asked again.'])
+})
+
+test('wb chat interrupt: an interrupt line the conversation refuses as a row goes as a turn of its own', async ($, on) => {
+  const { clock, files, asked, requests, answers, aborts, append } = await interruptSession($, on, 'hold')
+  append.refuse = true
+  webMessage(files, 'm1', 'play some music', 1_800_000_040)
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await requests({ id: 'i1', thread: T1 })
+  await aborts('t1', 'Playing')
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD])
+  await clock.advance(31_000)
+  expect(asked.filter(a => a.startsWith(STOP_TOLD('m1')))).toHaveLength(1)
+})
+
 test('wb chat interrupt: a message Claude answered in the stopped turn with a reply naming no id is not named for wb\'s Interrupted reply', async ($, on) => {
   // the fourth review, 2026-12-05: `wb chat reply --to user` settles a debt at a turn's end
   // (owedAtTurnEnd), but the stopped path never looked, and wb called the answered message Interrupted
@@ -8755,7 +8884,7 @@ test('wb chat interrupt: a message Claude answered in the stopped turn with a re
 // and the turn already over (not busy), a poll meanwhile gave a message to the next turn: a
 // stopped end named it for "Interrupted", a finished one posted its own answer to it
 async function debtDuringTurnEnd($: any, on: any, stopped: boolean) {
-  const { clock, files, calls, request, asked, answers, aborts, line } = await interruptSession($, on, 'hold')
+  const { clock, files, calls, request, asked, answers, aborts, line, append } = await interruptSession($, on, 'hold')
   const msg = (id: string, ts: number) => ({ id, ts, from: 'user', text: `Status ${id}`, thread: T1 })
   const open = (...ms: any[]) => { files['/wb/chat/open.json'] = JSON.stringify({ messages: Object.fromEntries(ms.map(m => [m.id, m])) }) }
   files['/wb/chat/messages.jsonl'] = JSON.stringify(msg('m1', 1_800_000_040)) + '\n'
@@ -8778,6 +8907,8 @@ async function debtDuringTurnEnd($: any, on: any, stopped: boolean) {
   const posted = () => calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))
   if (stopped) expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD]])
   else expect(posted()).toEqual([['--text=Answer one.', '--to=m1']])
+  // the line is the stop's row, m2's text its own (the stop note's second review, 2026-12-05)
+  expect(append.rows.map(r => r.text)).toEqual(stopped ? [STOP_TOLD('m1')] : [])
   await $.turn.start({ text: asked.at(-1)!, turnId: 't2' })           // m2's own turn answers it
   await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
   await clock.advance(3000)
@@ -9298,6 +9429,220 @@ test('driver: a refusal stands until the next setting, an effort set alone too, 
   expect(claimed(files)).toEqual({ tool: 'claude', model: 'default-model', effort: 'low', set_ts: ts2, refused: 'gone-model' })
   await $.turn.complete(endTurn('t3'))
   await clock.advance(3000)
+})
+
+test('driver: a model the user picks at the terminal after a setting applied stands, the claim saying the setting refused with its set_ts, a typed /effort level too, and a new setting applies again (the driver\'s twenty-first review, 2026-12-06)', async ($, on) => {
+  // the mod rewrote every step back to the set model until a clear or the next POST, while the
+  // OpenCode plugin lets a /models pick stand
+  on('classic.PostModelSwitch', () => ({}))
+  on('command.run', { command: 'effort' }, () => ({ text: 'Set effort level' }))
+  const { clock, files, steps, line } = await interruptSession($, on)
+  const pick = (source: string, to: string) => $.classic.PostModelSwitch({ hook_event_name: 'PostModelSwitch', from_model: MAIN.model,
+    to_model: to, requested_model: to, source, context_tokens: 0, prompt_cache_warm: false, cache_ttl: '5m',
+    estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
+  const turn = async (id: string, engine: Record<string, unknown> = {}) => {
+    await $.turn.start({ text: '', turnId: id })
+    await driverStep($, id, 0, undefined, engine)
+    await $.turn.complete(endTurn(id))
+    await clock.advance(3000)
+    return steps.at(-1)
+  }
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('auto', 'fallback-model')                                 // the engine's own move decides nothing
+  await pick('resume', 'fallback-model')
+  expect(await turn('t2')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('command', 'picked-model')                                // /model at the terminal
+  expect(await turn('t3', { model: 'picked-model' })).toEqual({ model: 'picked-model', effort: 'high' })
+  expect(await turn('t4', { model: 'picked-model' })).toEqual({ model: 'picked-model', effort: 'high' })  // it stands
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  // a new setting is a new word: it applies again, until a typed /effort level picks over its effort
+  const ts2 = clock.now() / 1000
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: ts2 })
+  await line()
+  await clock.advance(31_000)
+  expect(await turn('t5', { model: 'picked-model' })).toEqual({ model: 'opus', effort: 'low' })
+  await $.command.run({ command: 'effort', args: 'max', origin: { kind: 'composer' } } as any)
+  expect(await turn('t6', { model: 'picked-model', effort: 'max' })).toEqual({ model: 'opus', effort: 'max' })
+  await clock.advance(31_000)
+  expect(claimed(files)).toMatchObject({ tool: 'claude', model: 'claude-opus-test-1', set_ts: ts2 })
+  expect(claimed(files).refused).toBeUndefined()
+})
+
+// The driver's twenty-second review, 2026-12-06: a terminal pick waited for the next answered step
+// to be claimed, was lost when Claude Code restarted (an atom, the process's alone), and a typo'd
+// `/effort` counted as a pick
+// the store's picks, `driverPicked:<thread>` keys
+const picks = (kept: Record<string, unknown>) => Object.fromEntries(Object.entries(kept).filter(([k]) => k.startsWith('driverPicked')))
+async function pickSession($: any, on: any, kept: Record<string, unknown>) {
+  on('store.get', (_: any, e: any) => ({ value: kept[e.key] }))
+  on('store.set', (_: any, e: any) => { kept[e.key] = e.value; return { value: undefined } })
+  on('store.delete', (_: any, e: any) => { delete kept[e.key]; return { value: undefined } })
+  on('classic.PostModelSwitch', () => ({}))
+  on('command.run', { command: 'effort' }, (_: any, e: any) =>
+    ({ text: /^(low|medium|high|max|auto)$/.test(String(e.args)) ? 'Set effort level' : 'Invalid effort level' }))
+  const got = await interruptSession($, on)
+  const pick = (source: string, to: string, requested = to) => $.classic.PostModelSwitch({ hook_event_name: 'PostModelSwitch',
+    from_model: MAIN.model, to_model: to, requested_model: requested, source, context_tokens: 0, prompt_cache_warm: false,
+    cache_ttl: '5m', estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
+  const effort = (args: string) => $.command.run({ command: 'effort', args, origin: { kind: 'composer' } } as any)
+  const turn = async (id: string, engine: Record<string, unknown> = {}) => {
+    await $.turn.start({ text: '', turnId: id })
+    await driverStep($, id, 0, undefined, engine)
+    await $.turn.complete(endTurn(id))
+    await got.clock.advance(3000)
+    return got.steps.at(-1)
+  }
+  return { ...got, pick, effort, turn }
+}
+
+test('driver: a model picked or a level typed at the terminal is claimed at once, before any step, as the next turn runs it (the driver\'s twenty-second review, 2026-12-06)', async ($, on) => {
+  // the claim changed only at an answered step: GET, `event: driver` and the Connect card named the
+  // set model until the next prompt, while OpenCode's beat says a /models pick at once
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick, effort, turn } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  await pick('command', 'picked-model')                                // no step since
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  await effort('max')
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'max', set_ts: ts, refused: 'opus' })
+  expect(kept[`driverPicked:${T1}`]).toEqual([`model|${ts}:opus`, `effort|${ts}:opus`])  // kept beyond the process
+  await pick('command', 'claude-opus-test-1', 'opus')                 // the setting's own again: it applies again
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'max', set_ts: ts })
+  expect(await turn('t2', { model: 'claude-opus-test-1', effort: 'max' })).toEqual({ model: 'opus', effort: 'max' })
+})
+
+test('driver: a terminal pick outlives a Claude Code restart, kept in the store by thread, and a new setting prunes it (the driver\'s twenty-second review, 2026-12-06)', async ($, on) => {
+  // the pick lived in a $.state atom: after `claude --resume` the new process rewrote every step
+  // back to the set model over the model the user had picked
+  const ts = 1_800_000_000 - 5                                        // interruptSession's clock, less 5 s
+  const kept: Record<string, unknown> = { [`driverPicked:${T1}`]: [`model|${ts}:opus`], 'driverPicked:claude:sess-old': ['model|1:haiku'] }
+  on('session.model', () => ({ value: 'picked-model' }))              // the resume restored the pick
+  const { clock, files, turn } = await pickSession($, on, kept)      // a fresh process: the last one's store
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(31_000)                                          // the first poll reads it
+  // claimed as the load reads the setting, before any turn: GET and the Connect card say the pick
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  expect(await turn('t1', { model: 'picked-model' })).toEqual({ model: 'picked-model', effort: 'high' })
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  const ts2 = clock.now() / 1000
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: ts2 })  // a new word: it applies, the pick pruned
+  await clock.advance(31_000)
+  expect(picks(kept)).toEqual({ 'driverPicked:claude:sess-old': ['model|1:haiku'] })  // the thread's key gone, another's untouched
+  expect(await turn('t2', { model: 'picked-model' })).toEqual({ model: 'opus', effort: 'low' })
+})
+
+test('driver: a typed /effort the engine doesn\'t take leaves the setting\'s effort applied (the driver\'s twenty-second review, 2026-12-06)', async ($, on) => {
+  // `/effort hgih` (the engine refuses it, the session's level unchanged) was recorded as picked
+  // over, and the commander's effort stopped applying until a new POST
+  const kept: Record<string, unknown> = {}
+  const { clock, files, effort, turn } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await effort('bogus')                                                // no level at all
+  await effort('xhigh')                                                // a level this engine answers as invalid
+  expect(await turn('t2')).toEqual({ model: 'opus', effort: 'high' })
+  expect(picks(kept)).toEqual({})
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  await effort('auto')                                                 // the engine's reset word: the model's own level
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: null, set_ts: ts })
+  expect(await turn('t3')).toEqual({ model: 'opus', effort: MAIN.effort })
+})
+
+// The driver's twenty-fourth review, 2026-12-06: settings told apart by object, so a pick while a
+// turn runs (the turn's pinned copy and readDriver's fresh one share a key) changed the copy only
+test('driver: a model picked while a turn runs over the setting in force is claimed at once, not at the next turn (the driver\'s twenty-fourth review, 2026-12-06)', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)                                         // the turn pins the setting
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  await pick('command', 'picked-model')                                // mid-turn, its last step done
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  expect(kept[`driverPicked:${T1}`]).toEqual([`model|${ts}:opus`])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)                                            // the turn's end settles before the file's
+})
+
+// The driver's twenty-third review, 2026-12-06: the picks' one store map, a map held across a
+// prune, and a prune between a turn's start and its first step
+test('driver: two terminals share one store, and one\'s save or prune leaves the other\'s thread\'s pick in place (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {
+  // one `driverPicked` map for every thread, read once a load and written back whole: a terminal's
+  // save put its stale copy back over a pick another had saved since, lost at that one's next resume
+  const kept: Record<string, unknown> = {}
+  on('store.keys', () => ({ value: Object.keys(kept) }))
+  const { clock, files, pick } = await pickSession($, on, kept)       // this terminal hosts T1, its picks read
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(31_000)
+  kept['driverPicked:claude:sess-2'] = ['model|1:haiku']              // the other terminal's pick, saved since
+  await pick('command', 'picked-model')                                // this one's save
+  expect(picks(kept)).toEqual({ [`driverPicked:${T1}`]: [`model|${ts}:opus`], 'driverPicked:claude:sess-2': ['model|1:haiku'] })
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: clock.now() / 1000 })
+  await clock.advance(31_000)                                          // and its prune
+  expect(picks(kept)).toEqual({ 'driverPicked:claude:sess-2': ['model|1:haiku'] })
+})
+
+test('driver: a pick made while its own read prunes the last one is kept (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {
+  // driverPick held the picks' map from before its readDriver; the prune's save swapped in a new
+  // one, and the pick went into the old map, dropped: the claim said the pick, the turn the set model
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick, turn } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('command', 'picked-model')
+  const ts2 = clock.now() / 1000
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: ts2 })  // the commander's effort, not yet read
+  await pick('command', 'picked-model')                                // its read prunes `model|<ts>`, then picks over the new row
+  expect(picks(kept)).toEqual({ [`driverPicked:${T1}`]: [`model|${ts2}:opus`] })
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'low', set_ts: ts2, refused: 'opus' })
+  expect(await turn('t2', { model: 'picked-model' })).toEqual({ model: 'picked-model', effort: 'low' })
+})
+
+test('driver: a pick over the setting a turn began under survives a read between its start and its first step (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {
+  // a row written while the prompt hooks ran pruned the pick over the setting pinDriver then pinned
+  // (the turn's), and the turn ran on the set model: neither the pick nor the new row
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick, turn, steps, line } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('command', 'picked-model')
+  await $.turn.start({ text: '', turnId: 't2' })
+  await clock.advance(1000)
+  driverSet(files, 'threads', T1, { model: 'haiku', effort: 'high', ts: clock.now() / 1000 })  // the commander's, after the start
+  await line()                                                         // a poll reads it before the first step
+  await driverStep($, 't2', 0, undefined, { model: 'picked-model' })
+  expect(steps.at(-1)).toEqual({ model: 'picked-model', effort: 'high' })  // the turn's setting, picked over
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(31_000)
+  expect(picks(kept)).toEqual({})                                      // that turn over: pruned
+  expect(await turn('t3', { model: 'picked-model' })).toEqual({ model: 'haiku', effort: 'high' })
 })
 
 test('driver: a setting changed or cleared while a turn runs leaves that turn on the setting it began with', async ($, on) => {

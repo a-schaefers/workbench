@@ -132,6 +132,9 @@ export type ChatMsg = {
   /** a turn that failed on its host (`wb chat reply --error`, 2026-12-05): `kind: "error"`, `code` the
    * host's word for it, `retry` manual (settled) or auto (the host runs it again), `resets_at` epoch s */
   kind?: string; code?: string; retry?: 'manual' | 'auto'; resets_at?: number
+  /** a host's note (`driver`: a change of the driver's model or effort, chat.set_driver): shown
+   * quietly in its conversation, never news (pushes, /api/latest, the page's unread or speech) */
+  note?: string
 }
 /** chat/listener.json: the session listening (the mod's `listen`, or an OpenCode server's claim,
  * chat.hold: `tool: "opencode"`, `driver: "opencode"`); `{}` for none */

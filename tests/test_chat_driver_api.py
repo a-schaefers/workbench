@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import chat, headless, models, store  # noqa: E402
+from workbench import chat, cli, headless, models, store  # noqa: E402
 from tests.test_chat_route import Served  # noqa: E402
 from tests.test_workbench import run_wb  # noqa: E402
 
@@ -188,6 +188,49 @@ class DriverApi(Served):
             self.assertEqual(driver(stream(), v + 1)["driver"]["model"], "fixture-b")
             self.assertEqual(worked.call_count, before + 1)                           # the next wake reads again
         self.assertEqual({k[0] for k in hub.drivers}, {v + 1})                        # an older wake's are dropped
+
+    def test_the_snapshots_listening_driver_is_worked_out_once_a_wake_across_every_stream(self):
+        # the driver's twenty-first review, 2026-12-06: once driver.json had held a row, every open
+        # stream's snapshot ran interrupt_target and driver_view again on every wake
+        tid = self.listening(model="fixture-a")
+        chat.driver_set({"thread": tid}, model="fixture-b")
+        chat.agent_add("hermes", repos=[self.app])
+        hub = self.srv.RequestHandlerClass.hub
+        def stream(agent=None):
+            h = type("Stream", (), {})()
+            h.hub, h.agent, h.delegate = hub, agent, None
+            h._listening = lambda version: chat.Handler._listening(h, version)
+            return h
+        v = 10 ** 9
+        with mock.patch.object(chat, "listening_driver", wraps=chat.listening_driver) as worked:
+            snaps = [chat.Handler._snap(stream(), v), chat.Handler._snap(stream("hermes"), v)]
+            self.assertEqual(worked.call_count, 1)                                    # two streams, one lookup
+            self.assertEqual([x["listener"]["driver"]["model"] for x in snaps], ["fixture-b"] * 2)
+            chat.driver_set({"thread": tid}, model="fixture-c")
+            self.assertEqual(chat.Handler._snap(stream(), v + 1)["listener"]["driver"]["model"], "fixture-c")
+            self.assertEqual(worked.call_count, 2)                                    # the next wake reads again
+            chat.Handler._snap(stream())                                              # a state that is no stream's: its own
+            self.assertEqual(worked.call_count, 3)
+        self.assertEqual(set(hub.listening), {v + 1})                                 # an older wake's are dropped
+
+    def test_the_connect_pages_listening_names_the_setting_over_the_hosts_report(self):
+        # the driver's twenty-first review, 2026-12-06: the card said the host's last report ("Now on
+        # fixture-a, effort high") while health and the stream said the model set since
+        tid = self.listening(model="fixture-a", effort="high")
+        self.assertEqual(chat.connect_data(self.port)["found"]["listening"],
+                         {"tool": "claude", "model": "fixture-a", "effort": "high"})
+        chat.driver_set({"thread": tid}, model="fixture-b")
+        self.assertEqual(chat.connect_data(self.port)["found"]["listening"], {"tool": "claude", "model": "fixture-b"})
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude", "model": "fixture-b"})
+
+    def test_a_driver_note_never_fills_a_push(self):
+        # the driver's twenty-first review, 2026-12-06: marked seen, news() never pushed it, but
+        # /api/latest (the push's words) took the newest row of Claude's, the note a POST had just made
+        tid = self.listening(model="fixture-a")
+        reply = chat.send("Two tasks run.", "claude")
+        chat.driver_set({"thread": tid}, model="fixture-b")
+        self.assertEqual(self.said(tid)[-1], "Model: fixture-b, from the next turn (by you)")
+        self.assertEqual([m["id"] for m in chat.latest()["messages"]], [reply["id"]])
 
     def test_wb_driver_sets_a_named_conversation_clears_it_and_never_runs_in_an_agents_shell(self):
         tid = self.listening(model="fixture-a", effort="high")
@@ -440,6 +483,24 @@ class DriverApi(Served):
             self.assertEqual(chat.driver_set({"thread": tid}, effort="high"),
                              {"tool": "opencode", "model": "prov/x", "effort": "high"})
 
+    def test_a_hosts_report_older_than_wbs_newest_turn_in_the_thread_is_not_what_get_reads(self):
+        # the driver's eighteenth review, 2026-12-06: an OpenCode plugin still holding a conversation wb
+        # had taken back read wb's own service switch as a /models pick and reported it to driver-ran.json,
+        # which was read ahead of wb's newer turns: GET said a model the next service turn switched away from
+        tid = chat.thread_register("opencode", "ses_back", self.proc(), cwd=self.app)[0]
+        now = store.now()
+        store.write_json(chat.chat_dir() / chat.DRIVER_RAN, {tid: {
+            "model": "prov/pick", "set_ts": 5, "refused": "prov/set", "ts": now - 60}})
+        log = headless.thread_dir(tid) / "turns.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(json.dumps({"outcome": "ran", "model": "prov/set", "set_ts": 5, "host": "service",
+                                   "back": "prov/back", "ts": now - 30, "end": now - 20}) + "\n")
+        code, got = self.call("GET", f"/api/v1/driver?thread={tid}")
+        self.assertEqual((code, got["driver"]["model"]), (200, "prov/back"))
+        # a host's report after that turn is read, even one saying what the old row said
+        chat.driver_report(tid, "prov/pick", None, set_ts=5, refused="prov/set")
+        self.assertEqual(chat.driver_view({"thread": tid})["model"], "prov/pick")
+
     def test_an_effort_alone_after_a_model_clear_off_the_service_is_checked_on_the_model_the_turn_runs(self):
         # the driver's eleventh review, 2026-12-05: a headless OpenCode conversation off its service goes
         # back to opencode_model() once the model is cleared, yet an effort sent after the clear was
@@ -488,6 +549,52 @@ class DriverApi(Served):
         code, got = self.call("POST", "/api/v1/driver", {"model": "fixture-b"})   # registered: set
         self.assertEqual((code, got["thread"]), (200, tid))
         self.assertEqual(list(chat.driver_doc()["threads"]), [tid])
+
+    def test_wb_driver_from_a_stood_by_conversations_own_shell_is_not_registered_and_its_row_never_shown(self):
+        # the driver's nineteenth review, 2026-12-06: a Claude Code session out of workbench mode (its
+        # thread stood by, the mod reading no row) took `wb driver --model` from its own Bash, said
+        # "from the next turn" and wrote a row nothing applies; the show read that row as its driver
+        claude, events = self.proc(), self.proc()
+        tid = chat.thread_register("claude", "s-own", claude, events=events, cwd=self.app)[0]
+        chat.driver_set({"thread": tid}, model="fixture-a")
+        env = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-own", "CLAUDE_PID": "", "OPENCODE_SESSION_ID": ""}
+        with mock.patch.dict(os.environ, env):
+            self.assertIn("Model: fixture-a", run_wb("driver"))               # on: its row
+            self.assertEqual(chat.thread_mark("standby", "claude", "s-own", claude), tid)
+            self.assertEqual(chat.thread_record(tid)["state"], "standby")
+            before = (chat.chat_dir() / chat.DRIVER_FILE).read_bytes()
+            err = io.StringIO()
+            with self.assertRaises(SystemExit) as out, mock.patch("sys.stderr", err):
+                run_wb("driver", "--model", "fixture-x")
+            self.assertEqual((out.exception.code, err.getvalue().strip()), (1, f"wb: wb driver: {chat.DRIVER_NOT_REGISTERED}"))
+            self.assertEqual((chat.chat_dir() / chat.DRIVER_FILE).read_bytes(), before)   # nothing written
+            self.assertEqual(run_wb("driver").strip(), "driver: Claude Code (fixed)")   # never the stood-by row
+
+    def test_a_headless_conversations_shell_sets_only_its_own_conversations_model(self):
+        # the driver's twentieth review, 2026-12-06: a headless turn's shell (CLAUDECODE, no WB_TASK)
+        # ran `wb driver --thread <the user's conversation> --model`, and with no token's record
+        # interrupt_target checked no scope: another agent's words set any conversation's model
+        other = self.listening(model="fixture-a")
+        claude, events = self.proc(), self.proc()
+        own = chat.thread_register("claude", "s-own", claude, events=events, cwd=self.app)[0]
+        chat.driver_set({"thread": other}, model="fixture-b")
+        env = {"CLAUDECODE": "1", "WB_HEADLESS": own, "CLAUDE_CODE_SESSION_ID": "s-own", "CLAUDE_PID": "",
+               "OPENCODE_SESSION_ID": ""}
+        refused = "wb: " + cli.USER_DECIDES.format(who=f"a headless conversation ({own})",
+                                                   what="setting another conversation's model", command="wb driver")
+        with mock.patch.dict(os.environ, env):
+            before = (chat.chat_dir() / chat.DRIVER_FILE).read_bytes()
+            for argv in (("--model", "fixture-x"), ("--effort", "max"), ("--model", "")):
+                err = io.StringIO()
+                with self.assertRaises(SystemExit) as out, mock.patch("sys.stderr", err):
+                    run_wb("driver", "--thread", other, *argv)
+                self.assertEqual((out.exception.code, err.getvalue().strip()), (1, refused), argv)
+                self.assertEqual((chat.chat_dir() / chat.DRIVER_FILE).read_bytes(), before)   # nothing written
+            self.assertTrue(run_wb("driver", "--thread", other).startswith(f"{other}: Model: fixture-b"))  # shown
+            self.assertEqual(run_wb("driver", "--model", "fixture-own").strip(), f"{own}: Model: fixture-own, from the next turn")
+            self.assertEqual(run_wb("driver", "--thread", own, "--effort", "high").strip(),
+                             f"{own}: Model: fixture-own · effort: high, from the next turn")
+        self.assertEqual(chat.driver_doc()["threads"][other]["model"], "fixture-b")
 
     def test_while_a_mods_events_restart_get_names_the_setting_it_runs_and_post_is_409(self):
         # the driver's fourteenth review, 2026-12-05: a restarted `wb events` leaves the thread not live
@@ -671,6 +778,55 @@ class DriverApi(Served):
         self.assertEqual(child[headless.EFFORT_ENV], "max")
         self.assertEqual(row.get("effort"), "max")
 
+    def test_a_service_turn_runs_on_a_model_set_while_it_waited_on_the_users_turn_with_that_settings_ts(self):
+        # the driver's twenty-second review, 2026-12-06: the model was worked out before _service_hold
+        # and the setting read after it, so a model set during the wait switched the session to the
+        # routes pin while its row said the new setting's ts, and every read said the set model ran
+        tid = "opencode:ses_hold"
+        t = {"thread": tid, "driver": "opencode", "session": "ses_hold", "repo": self.app}
+        f = chat.chat_dir() / chat.DRIVER_FILE
+
+        def hold(sid):  # the user's own turn runs; the commander sets a model meanwhile
+            store.write_json(f, {"threads": {tid: {"model": "deepx/set", "effort": None, "ts": 7, "by": "user"}},
+                                 "sessions": {}})
+            return 1
+        svc = mock.Mock(return_value={})
+        with mock.patch.object(headless, "_svc", svc), \
+                mock.patch.object(headless, "_service_hold", side_effect=hold), \
+                mock.patch.object(headless, "opencode_model", return_value="deepx/pin"), \
+                mock.patch.object(headless, "turns", return_value=[{"host": "service", "model": "deepx/users"}]), \
+                mock.patch.object(headless, "_unlisted", return_value=False), \
+                mock.patch.object(headless, "unavailable", return_value=""), \
+                mock.patch.object(headless, "_session_model", return_value="deepx/users"), \
+                mock.patch.object(headless, "_service_wait", return_value={"outcome": "ran"}), \
+                mock.patch.object(headless, "_ServiceAsks"), mock.patch.object(headless, "_mark"):
+            got = headless._service_turn(t, "status?", True, "deepx/pin")   # turn() read no setting: the pin
+        switched = [c.args[1]["model"] for c in svc.call_args_list if c.args[0] == "session.switchModel"]
+        self.assertEqual(switched, [headless._model_ref("deepx/set")])          # never the pin
+        self.assertEqual((got["model"], got["set_ts"]), ("deepx/set", 7))
+
+    def test_a_setting_changed_mid_turn_start_never_splits_a_headless_turns_argv_from_its_set_ts(self):
+        # the driver's twenty-second review, 2026-12-06: turn() read the setting twice, so a POST
+        # between driver_args and set_ts ran model A with B's ts, and GET reported B as having run
+        t = {"thread": "claude:s-two", "driver": "claude", "session": "s-two"}
+        f = chat.chat_dir() / chat.DRIVER_FILE
+        store.write_json(f, {"threads": {"claude:s-two": {"model": "fixture-a", "effort": None, "ts": 1, "by": "user"}},
+                             "sessions": {}})
+        real = headless.driver_args
+
+        def args_then_post(*a, **k):
+            out = real(*a, **k)
+            store.write_json(f, {"threads": {"claude:s-two": {"model": "fixture-b", "effort": None, "ts": 2,
+                                                              "by": "user"}}, "sessions": {}})
+            return out
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(headless, "driver_args", side_effect=args_then_post), \
+                mock.patch.object(headless, "_run", return_value=done) as run:
+            row = headless.turn(t, [{"id": "m-two", "from": "user", "text": "status?"}])
+        argv = run.call_args.args[1]
+        self.assertEqual(argv[argv.index("--model") + 1], "fixture-a")
+        self.assertEqual((row.get("model"), row.get("set_ts")), ("fixture-a", 1))
+
     def test_the_claude_help_decides_between_the_effort_flag_and_its_variable(self):
         d = Path(self.tmp.name) / "bin"
         d.mkdir()
@@ -712,6 +868,52 @@ class DriverApi(Served):
         with mock.patch.object(store, "now", lambda: time.time() + 30):               # its own word still counts
             chat.send("back to it", "claude", thread=idle)
         self.assertEqual(chat.route(self.app)["thread"], idle)
+
+    def test_a_run_of_driver_notes_never_hides_the_busy_conversations_last_message(self):
+        # the driver's twenty-fourth review, 2026-12-06: _active_at looked back 20 rows for one that
+        # wasn't a note; ten /model plus /effort pairs left none, the busy conversation read as its
+        # registration, and a send, a Stop or the next setting by repo went to the idle one
+        busy = self.live("s-busy", self.app)
+        idle = self.live("s-idle", self.app)
+        with mock.patch.object(store, "now", lambda: time.time() + 5):
+            chat.send("idle's last word", "claude", thread=idle)
+        with mock.patch.object(store, "now", lambda: time.time() + 10):
+            chat.send("working on it", "claude", thread=busy)
+        with mock.patch.object(store, "now", lambda: time.time() + 20):
+            for i in range(13):
+                chat.driver_set({"thread": busy}, model=f"fixture-{i}", effort="high")
+                chat.driver_set({"thread": busy}, effort="low")
+        self.assertGreater(sum(1 for r in chat.thread_rows(busy, 100) if r.get("note")), 20)
+        self.assertEqual(chat.route(self.app)["thread"], busy)
+        self.assertEqual(chat.interrupt_target(self.app)["thread"], busy)
+        # an index from a wb before `active` (its key, and a map it carried along without adding
+        # to), or one without the map, is rebuilt, never read as no activity
+        f = chat.chat_dir() / chat.OFFSETS
+        idx = json.loads(f.read_text())
+        for old in ({**idx, "key": idx["key"][:2], "active": {}}, {k: v for k, v in idx.items() if k != "active"}):
+            f.write_text(json.dumps(old))
+            self.assertEqual(chat.interrupt_target(self.app)["thread"], busy)
+            self.assertEqual(json.loads(f.read_text()), idx)
+
+    def test_a_projects_history_offers_each_driver_only_the_models_set_on_that_driver(self):
+        # the driver's twenty-fourth review, 2026-12-06: one list per project offered the OpenCode
+        # conversation a Claude alias (POST then refused it, 400 bad_model) and the Claude one a
+        # provider/id its engine couldn't run; a flat list from before names no driver
+        cc = self.live("s-cc", self.app)
+        oc = chat.thread_register("opencode", "ses_hist", self.proc(), cwd=self.app)[0]
+        hist = chat.chat_dir() / chat.DRIVER_HISTORY
+        repo = chat.driver_repo({"thread": cc}, None)
+        hist.write_text(json.dumps({repo: ["fixture-old"]}))
+        ids = lambda tid: [(m["id"], m["source"]) for m in chat.driver_choices({"thread": tid})["models"]]  # noqa: E731
+        with mock.patch.object(chat, "_catalog", return_value=[]), \
+                mock.patch.object(chat, "driver_variants", return_value=None):
+            self.assertEqual(ids(oc), [])                                      # the flat list: neither's
+            for tid, model in ((cc, "fixture-cc"), (oc, "prov/oc"), (cc, "fixture-cc2"), (oc, "prov/oc2")):
+                chat.driver_set({"thread": tid}, model=model)
+            self.assertEqual(ids(cc), [("fixture-cc2", "current"), ("fixture-cc", "history")])
+            self.assertEqual(ids(oc), [("prov/oc2", "current"), ("prov/oc", "history")])
+        self.assertEqual(json.loads(hist.read_text()),
+                         {repo: {"claude": ["fixture-cc2", "fixture-cc"], "opencode": ["prov/oc2", "prov/oc"]}})
 
     def test_agents_may_read_and_set_it_and_the_connect_page_names_both_routes(self):
         self.assertTrue(chat.agent_may("GET", "/api/driver") and chat.agent_may("POST", "/api/driver"))

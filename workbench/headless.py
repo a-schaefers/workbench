@@ -88,6 +88,10 @@ What it had been asked:
 {said}
 
 """
+# what an interrupt stopped (kill, `wb chat interrupt`): {told, acked, ts}, the next turn's line
+# (chat.stopped_note), first in its prompt, once (the stop note's first review, 2026-12-05); written
+# only while wb runs the conversation, and never said once a terminal took it since (_held_since)
+STOPPED_FILE = "stopped.json"
 FIRST_CLAUDE = "First read the /workbench skill, {skill}, and its reference/driving.md."
 B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -387,26 +391,32 @@ def prompt_of(m: dict) -> str:
     return f"{head} {said}{files}{tail}"
 
 
-def prompt(t: dict, msgs: list[dict], first: bool, cut: dict | None = None, host: str = "") -> str:
+def prompt(t: dict, msgs: list[dict], first: bool, cut: dict | None = None, host: str = "",
+           stopped: dict | None = None) -> str:
     """A turn's prompt: its messages; on the first turn what this conversation is (and, in a
     project wb made for it, its CLAUDE.md first); after a cut turn (``cut``, interrupted.json),
-    what that turn had been asked, first. ``host`` "service": an OpenCode turn on the service."""
+    what that turn had been asked, first; after a turn an interrupt stopped (``stopped``,
+    STOPPED_FILE), the hosts' line saying that request is cancelled, before all of it, the first
+    turn's opening too (a stopped first turn writes no session, so the next is a first turn again:
+    the stop note's third review, 2026-12-05). ``host`` "service": an OpenCode turn on the service."""
     from .runner import PKG_ROOT
     body = "\n\n".join(prompt_of(m) for m in msgs)
+    note = chat.stopped_note(*(stopped.get(k) or [] for k in ("told", "acked"))) if stopped is not None else ""
     if cut:
         doing = f" while {cut['doing']}" if cut.get("doing") else ""
         tasks = f"; its tasks stopped with it: wb resume {' '.join(cut['tasks'])}" if cut.get("tasks") else ""
         said = "\n\n".join(prompt_of(m) for m in cut.get("messages") or []) or "(nothing left to quote)"
         body = CUT.format(why=cut.get("why") or "restart", doing=doing + tasks, said=said) + body
+    lead = (lambda text: f"{note}\n\n{text}") if note else (lambda text: text)
     if not first:
-        return body
+        return lead(body)
     who = ", ".join(dict.fromkeys(f"agent {m['from']}" if m.get("role") == "agent" else "the user"
                                   for m in msgs or (cut or {}).get("messages") or [])) or "the user"
-    lead = (schedule._opencode_first() if t["driver"] == "opencode"
-            else FIRST_CLAUDE.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md"))
+    opening = (schedule._opencode_first() if t["driver"] == "opencode"
+               else FIRST_CLAUDE.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md"))
     source = SOURCE_WEB if t.get("by") == "user" else SOURCE.format(who=who)
-    return FIRST.format(repo=chat._where(t), source=source, how=HOW[host or t["driver"]], first=lead) \
-        + (NEW_PROJECT if t.get("created") else "") + body
+    return lead(FIRST.format(repo=chat._where(t), source=source, how=HOW[host or t["driver"]], first=opening)
+                + (NEW_PROJECT if t.get("created") else "") + body)
 
 
 def claude_permissions(d: Path, mode: str, thread: str = "") -> list[str]:
@@ -465,10 +475,13 @@ def _claude_has_effort(binary: str) -> bool:
     return _HELP[path][1]
 
 
-def driver_args(t: dict, model: str) -> tuple[list[str], dict, str]:
+def driver_args(t: dict, model: str, setting: dict | None = None) -> tuple[list[str], dict, str]:
     """What thread ``t``'s setting adds to its turn: Claude's flags and environment, and OpenCode's
-    `-m` (``model``, the turn's own, when nothing is set)."""
-    s = chat.driver_setting({"thread": t["thread"]})
+    `-m` (``model``, the turn's own, when nothing is set). ``setting``: the turn's one read of it
+    (chat.driver_setting), read here when not given; a turn passes its own, so its argv, row and
+    `set_ts` describe one setting (the driver's twenty-second review, 2026-12-06: a POST between two
+    reads ran A while the row said B's ts, and GET reported B)."""
+    s = chat.driver_setting({"thread": t["thread"]}) if setting is None else setting
     m, e = s.get("model"), s.get("effort")
     if t["driver"] == "opencode":
         if e:
@@ -1016,7 +1029,15 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
     since = _service_hold(sid) if exists else int(time.time() * 1000)
     if since is None:
         return {"why": f"the user's own turn in OpenCode still ran after {TURN_HOURS} h"}
+    # the setting read once after the hold, the model worked out again from that read: a setting
+    # made while the user's turn ran sent the turn to the routes pin turn() had worked out before it,
+    # stamped with the new setting's ts, so every read said the set model ran (the driver's
+    # twenty-second review, 2026-12-06)
     setting = chat.driver_setting({"thread": tid})
+    if (fresh := driver_args(t, opencode_model(), setting)[2]) != model:
+        if why := unavailable("opencode", fresh):  # judged as turn() judges a turn's model
+            return {"why": why}
+        model = fresh
     wants = bool(setting.get("model") or setting.get("effort"))
     # the model the session runs on now: the last turn's on the service, as a session keeps its own;
     # `back`, what it ran before wb switched it to a setting, kept while it stays switched
@@ -1497,8 +1518,8 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     row: dict = {"ts": began, "ids": ids, "driver": driver, "outcome": "error"}
     resumed = any(r.get("session") == session for r in turns(tid))
     own = opencode_model() if driver == "opencode" else ""
-    flags, set_env, model = driver_args(t, own)
-    setting = chat.driver_setting({"thread": tid})
+    setting = chat.driver_setting({"thread": tid})  # read once: the argv, set_ts and refusals all from it
+    flags, set_env, model = driver_args(t, own, setting)
     if (st := setting.get("ts")) and not (driver == "opencode" and on_service(t)):
         row["set_ts"] = st  # the setting this turn runs with (chat._ran_since); a service turn's once applied
         if refused := _refused_before(tid, setting):  # its engine refused it already: the session's own
@@ -1512,14 +1533,23 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     cut_at = thread_dir(tid) / "interrupted.json"
     cut = store.read_json(cut_at, None)
     cut_at.unlink(missing_ok=True)  # quoted once, run or not
+    stop_at = thread_dir(tid) / STOPPED_FILE
+    stopped = store.read_json(stop_at, None)
+    stopped = stopped if isinstance(stopped, dict) and not _held_since(tid, float(stopped.get("ts") or 0)) else None
     (thread_dir(tid) / permit.FAILED).unlink(missing_ok=True)
-    if why := unavailable(driver, model if driver == "opencode" else None):
+    why = unavailable(driver, model if driver == "opencode" else None)
+    if not why or stopped is None:
+        # said once, by a turn that sends its prompt; a stale one goes unsaid. A turn that can't run
+        # keeps it for the next (the stop note's third review, 2026-12-05: unlinked first, the line
+        # was lost for good)
+        stop_at.unlink(missing_ok=True)
+    if why:
         row["why"] = why
     elif driver == "opencode" and on_service(t):  # live on OpenCode's background service (#1748)
-        row.update(_service_row(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, "service"),
+        row.update(_service_row(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, "service", stopped),
                                 resumed, model))
     else:
-        argv, add = _argv(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None), resumed, model)
+        argv, add = _argv(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, stopped=stopped), resumed, model)
         if flags:  # before `--` and the prompt
             argv[-2:-2] = flags
         add = {**add, **set_env}
@@ -1795,11 +1825,28 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})
             msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
-            if t and (owed := _owed(tid, msgs, began)):
+            owed = _owed(tid, msgs, began) if t else []
+            if owed:
                 # `handed`: the stop reply answers none of those, so it and this turn's end never
                 # make a wait on one done (chat.wait_state): that is the next turn's answer
                 chat.reply(said, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
                            driver={"tool": t.get("driver")}, handed=later_ids)
+            if t and why == "interrupted" and chat.dispatched(t):
+                # an interrupt's: the next turn resumes this session, whose transcript holds the
+                # request unfinished (a SIGTERMed -p run records no "[Request interrupted by
+                # user]"), and it carried it out (the stop note's first review, 2026-12-05): the
+                # hosts' line goes first in that turn's prompt. What the model read only: a batch
+                # this stop took before it ran is no request it knows of. Only while wb runs the
+                # conversation, whose next turn is its own (turn() alone reads the file): stood by
+                # for a terminal, the line waited for a -p turn days later (the stop note's second
+                # review, 2026-12-05)
+                # with no id (a carry-on turn's empty batch) still told: it resumed just the same
+                # (the stop note's third review, 2026-12-05); never for a turn that ran nothing (all
+                # it had was a batch this stop took before it ran, a tmux host booting)
+                told = [i for i in owed if i not in took]
+                acked = [i for i in ids if i not in owed and i not in took]
+                if told or acked or not (took or starting):
+                    _note_stopped(tid, told, acked)
             if ids:
                 chat.turn_ended(ids, by=t.get("session"), thread=tid)
         _hand_off(handed)
@@ -1811,6 +1858,29 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     # never cut: "answered", still true for `wb attach --stop`, which asks only whether one ran;
     # POST /api/interrupt read it as stopped (the interrupt's thirteenth review, 2026-12-05)
     return True if cut else "answered"
+
+
+def _held_since(tid: str, ts: float) -> bool:
+    """Whether a terminal or a tmux host took thread ``tid`` after ``ts``: a registration (`open`,
+    `attach`) or a stand-by row of it since. Its turns ran there, so a stop's line recorded before
+    is stale by wb's next turn (the stop note's second review, 2026-12-05)."""
+    return any(isinstance(r, dict) and r.get("thread") == tid and r.get("kind") in ("open", "attach", "standby")
+               and float(r.get("ts") or 0) > ts for r in store.read_jsonl_tail(chat.chat_dir() / chat.THREADS, THREADS_TAIL))
+
+
+THREADS_TAIL = 1 << 20  # threads.jsonl's tail _held_since reads: a stop's line waits for the next turn, not for weeks
+
+
+def _note_stopped(tid: str, told: list[str], acked: list[str]) -> None:
+    """Thread ``tid``'s next turn is told its last one was stopped (STOPPED_FILE): ``told``, the
+    messages answered INTERRUPTED, ``acked``, those it had replied to (neither: STOPPED_BARE's line);
+    added to a line still unsaid."""
+    path = thread_dir(tid) / STOPPED_FILE
+    had = store.read_json(path, None)
+    had = had if isinstance(had, dict) else {}
+    told = list(dict.fromkeys([*(had.get("told") or []), *told]))
+    store.write_json(path, {"told": told, "ts": store.now(),
+                            "acked": [i for i in dict.fromkeys([*(had.get("acked") or []), *acked]) if i not in told]})
 
 
 def tmux_starting(tid: str) -> bool:
