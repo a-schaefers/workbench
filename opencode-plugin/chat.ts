@@ -181,13 +181,16 @@ export const EVENTS = [
 // run-coordinator.ts settle()) is often stamped in the millisecond the end before it was, and the
 // projector moves `idle` past the last idle only, never past `busy`, so `busy > idle` read that
 // turn as idle and it was switched after its first step (the driver's seventh review, 2026-12-05).
-// They count as running unless the feed saw this very execution start and end then (``started``,
-// ``ended``: the lane's newest of each), an empty wake, which would otherwise wait forever.
+// They count as running only when the feed saw an end in that millisecond and no start in it
+// (``started``, ``ended``: the lane's newest of each), that pending successor; an empty wake the
+// feed saw start and end then, or a record it never saw (both maps are memory: after a restart they
+// held a setting back a whole turn), is idle, and a successor whose start the feed has handed over
+// is ``executing``'s (the driver's eighth review, 2026-12-05).
 export function running(info?: { time?: { busy?: unknown; idle?: unknown } }, started?: number, ended?: number): boolean {
   const busy = info?.time?.busy, idle = info?.time?.idle
   if (typeof busy !== 'number') return false
   if (typeof idle !== 'number' || busy > idle) return true
-  return busy === idle && !(started === busy && (ended ?? -Infinity) >= busy)
+  return busy === idle && ended === busy && started !== busy
 }
 
 // Another agent's name, as wb makes them, else '' (the mod's agentOf)
@@ -1123,6 +1126,9 @@ export class ChatLane {
     // Escape with a steer pending, a late doorbell: no prompt hook marks those), so a setting made
     // meanwhile switched that turn after its first step (the driver's sixth review, 2026-12-05)
     const now = await this.sessions!.get({ sessionID: root }).catch(() => undefined)
+    // a successor's started event handed over during that read, stamped in the millisecond its
+    // predecessor ended, read as an empty wake and was switched (the driver's eighth review, 2026-12-05)
+    if (this.executing.has(root) || (root === this.listening && this.busy)) { this.driverDone.delete(root); return }
     if (running(now, this.startedAt.get(root), this.endedAt.get(root))) { this.driverDone.delete(root); return }
     try {
       await this.sessions!.switchModel!({ sessionID: root, model: ref })

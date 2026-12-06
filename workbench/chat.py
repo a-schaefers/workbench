@@ -4714,7 +4714,21 @@ def driver_setting(target: dict, doc: dict | None = None) -> dict:
     return {"model": _text(row.get("model")), "effort": _text(row.get("effort")),
             "ts": row.get("ts") if isinstance(row.get("ts"), (int, float)) else 0, "by": str(row.get("by") or ""),
             **({"was": _ran(was)} if isinstance(was, dict) else {}),
-            **({"cleared": row["cleared"]} if isinstance(row.get("cleared"), (int, float)) else {})}
+            **({"cleared": row["cleared"]} if isinstance(row.get("cleared"), (int, float)) else {}),
+            **({"model_ts": row["model_ts"]} if isinstance(row.get("model_ts"), (int, float)) else {})}
+
+
+def refusal_stands(s: dict, refused, st) -> bool:
+    """Whether a host's refusal (``refused``, the model it reported refused on the setting of time
+    ``st``) is of setting ``s`` still: of its set model, on a setting made since that model was set
+    (`model_ts`: an effort changed after keeps the model's time, so the refusal stands, where the
+    refused model came back into GET, health and the header after any effort change: the driver's
+    eighth review, 2026-12-05), or for an effort set alone (any refusal) on this setting's `ts`."""
+    if not (s and _text(refused) and isinstance(st, (int, float)) and not isinstance(st, bool)):
+        return False
+    if s.get("model"):
+        return refused == s["model"] and st >= s.get("model_ts", s.get("ts", 0))
+    return st == s.get("ts")
 
 
 def _ran(d: dict, set_ts=None, refused=None) -> dict:
@@ -4775,13 +4789,16 @@ def driver_ran(target: dict, lst: dict | None = None) -> dict:
         return got
     from . import headless
     # the newest turn wb ran, with whatever it carried: a model cleared since ran on the engine's own,
-    # and an older turn's read as still running (its review)
-    last = next((r for r in reversed(headless.turns(tid)) if r.get("outcome") in ("ran", "stopped", "interrupted")), None)
+    # and an older turn's read as still running (its review). One whose engine refused the set model
+    # (`refused`: run again on the session's own, headless.turn) counts, run or not, as the hosts'
+    # reports do: a typo'd model read as what every next turn ran on (the driver's eighth review, 2026-12-05)
+    last = next((r for r in reversed(headless.turns(tid))
+                 if r.get("outcome") in ("ran", "stopped", "interrupted") or _text(r.get("refused"))), None)
     if last:
         model, _, variant = (last.get("model") or "").partition("#")
         # `reverts`: a turn off the service runs `-m opencode_model()` again once the setting is cleared
         # (driver_view), as a Claude turn runs the session's own; a service session keeps its model
-        return {**_ran({"model": model, "effort": last.get("effort") or variant}, last.get("set_ts")),
+        return {**_ran({"model": model, "effort": last.get("effort") or variant}, last.get("set_ts"), last.get("refused")),
                 **({"reverts": True} if t["driver"] == "opencode" and last.get("host") != "service" else {})}
     return {}
 
@@ -4823,8 +4840,9 @@ def driver_view(target: dict, lst: dict | None = None, doc: dict | None = None) 
 
 def _driver_next(s: dict, ran: dict, reverts: bool) -> tuple[str | None, str | None]:
     """The (model, effort) the next turn runs on, from setting ``s`` and the host's report ``ran``.
-    - The host refused the setting (its report's `refused` is the set model, or any for a setting of an
-      effort alone, on this setting's `ts`): what it runs instead, its effort too. The effort stayed the
+    - The host refused the setting (refusal_stands: its report's `refused` is the set model, since that
+      model was set, or any for a setting of an effort alone, on this setting's `ts`): what it runs
+      instead, its effort too (an effort set since the refusal: that one). The effort stayed the
       setting's after OpenCode had reverted the session to its previous model and variant (the driver's
       third review, 2026-12-05).
     - ``reverts`` (Claude's turns, OpenCode's off the service: a cleared setting runs the session's
@@ -4836,8 +4854,8 @@ def _driver_next(s: dict, ran: dict, reverts: bool) -> tuple[str | None, str | N
       a model switched on it, so its report stands.
     - Else the setting over the report; a model set but not yet run keeps no effort of the one before."""
     st = ran.get("set_ts")
-    if s and _text(ran.get("refused")) and st == s.get("ts") and (not s.get("model") or ran["refused"] == s["model"]):
-        return ran.get("model"), ran.get("effort")
+    if refusal_stands(s, ran.get("refused"), st):
+        return ran.get("model"), ran.get("effort") if st == s.get("ts") else s.get("effort") or ran.get("effort")
     if reverts and isinstance(st, (int, float)) and not s.get("model") and (not s or st < s.get("cleared", float("-inf"))):
         return ran.get("model") if ran.get("refused") else None, s.get("effort")
     moved = bool(s.get("model")) and not _ran_since(s, ran)
@@ -4977,13 +4995,15 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
         cur = {**{f: _text(had.get(f)) for f in ("model", "effort")},
                **({"was": had["was"]} if isinstance(had.get("was"), dict) else {}),
                **({"cleared": had["cleared"]} if isinstance(had.get("cleared"), (int, float)) else {})}
+        if cur["model"] and isinstance(mt := had.get("model_ts", had.get("ts")), (int, float)):
+            cur["model_ts"] = mt  # when the model was set: an effort changed after keeps it (refusal_stands)
         if model is not None:
             # what the host reported as the model changed (`was`): a report that differs is of a turn
             # run on this setting, whatever name the host gives the model (_ran_since); a clear's time
             # (`cleared`): a report of a step before it is of a model no longer set (_driver_next)
             cur = {"model": model or None, "effort": None,
                    "was": {f: v for f, v in driver_ran(target, lst).items() if f in ("model", "effort")},
-                   **({} if model else {"cleared": now})}
+                   **({"model_ts": now} if model else {"cleared": now})}
         elif not had:
             # an effort alone on no row: a model cleared before it had popped the row (both null), and
             # the report of a step on the cleared model read again as what runs next (the driver's
