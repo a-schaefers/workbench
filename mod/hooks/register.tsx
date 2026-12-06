@@ -2071,7 +2071,7 @@ const mem = {
   driverRan: null as DriverRan | null, // what the main loop's last step ran on: the listener claim's `driver` (driverStep)
   driverRefused: new Set<string>(), // set models the engine refused (`ts:model`): not tried again, said once
   pickLoadClaimed: '', // the setting whose stored pick this load has claimed before any step (pickLoadClaim)
-  driverPicked: null as Map<string, Set<string>> | null, // what the user picked over at the terminal, by thread (`model|<key>`, `effort|<key>`): $.store's driverPicked, read once a load (pickedLoad)
+  driverPicked: new Map<string, Set<string>>(), // what the user picked over at the terminal, by thread (`model|<key>`, `effort|<key>`): $.store's `driverPicked:<thread>`, each read once a load (pickedLoad)
   // the setting the running turn started under, pinned at its first step (driverStep): a newer row
   // waits for the next turn
   turnSet: { turn: '', s: null as DriverSetting | null },
@@ -3884,33 +3884,33 @@ const EFFORT_REFUSED = /invalid|usage:/i // Claude Code's answer to a level it d
 // applies again; a new setting (a new `ts`, a new key) applies again.
 // The driver's twenty-second review, 2026-12-06: the pick lived in a `$.state` atom, the process's
 // alone, so after `claude --resume` the set model overrode the user's pick again. It is kept in
-// `$.store` (`driverPicked`: {[thread]: ['model|<key>', …]}, the newest DRIVER_PICKED_THREADS
-// threads), each thread's keys only for its settings in force (pickedPrune drops the rest once a
-// read shows the setting changed); mem.driverPicked is this load's copy
-const DRIVER_PICKED_THREADS = 32
+// `$.store`, each thread's keys only for its settings in force (pickedPrune drops the rest once a
+// read shows the setting changed).
+// The driver's twenty-third review, 2026-12-06: one `driverPicked` map for every thread, read once a
+// load and written back whole, let one terminal's save put back its stale copy over another's pick
+// (the store is one file for every Claude Code process), lost at that one's next `claude --resume`.
+// Each thread has its own key, `driverPicked:<thread>` (['model|<key>', …]), read and written only
+// by the session that hosts it, deleted once its picks are pruned: nothing rewrites another's.
+// mem.driverPicked is this load's copy by thread, each Set changed in place (a caller holding one
+// across an await sees the prune and the pick alike)
 const PICKED_STORE = 'driverPicked'
-async function pickedLoad($: any): Promise<Map<string, Set<string>>> {
-  if (!mem.driverPicked) {
-    const got: unknown = await $.store.get(PICKED_STORE).catch(() => undefined)
-    const rows = got && typeof got === 'object' && !Array.isArray(got) ? Object.entries(got as Record<string, unknown>) : []
-    mem.driverPicked ??= new Map(rows.filter(([, v]) => Array.isArray(v))
-      .map(([conv, v]) => [conv, new Set((v as unknown[]).filter((x): x is string => typeof x === 'string'))]))
-  }
-  return mem.driverPicked
+const pickedKey = (conv: string) => `${PICKED_STORE}:${conv}`
+async function pickedLoad($: any, conv: string): Promise<Set<string>> {
+  const had = mem.driverPicked.get(conv)
+  if (had) return had
+  const got: unknown = await $.store.get(pickedKey(conv)).catch(() => undefined)
+  const mine = mem.driverPicked.get(conv) ?? new Set(Array.isArray(got) ? got.filter((x): x is string => typeof x === 'string') : [])
+  mem.driverPicked.set(conv, mine)
+  return mine
 }
-// this load's picks into the store, thread `conv` the newest (no store: this load's alone)
+// thread `conv`'s picks into its own key, the key deleted when none is left (no store: this load's alone)
 async function pickedSave($: any, conv: string) {
-  const all = mem.driverPicked ?? new Map<string, Set<string>>()
-  const mine = all.get(conv)
-  all.delete(conv)
-  if (mine?.size) all.set(conv, mine)
-  const kept = [...all].filter(([, v]) => v.size).slice(-DRIVER_PICKED_THREADS)
-  mem.driverPicked = new Map(kept)
-  await $.store.set(PICKED_STORE, Object.fromEntries(kept.map(([k, v]) => [k, [...v]]))).catch(() => {})
+  const mine = mem.driverPicked.get(conv)
+  await (mine?.size ? $.store.set(pickedKey(conv), [...mine]) : $.store.delete(pickedKey(conv))).catch(() => {})
 }
 // thread `conv`'s picks over settings no longer in force (`keys`, the settings' keys) dropped
 async function pickedPrune($: any, conv: string, keys: ReadonlySet<string>) {
-  const mine = mem.driverPicked?.get(conv)
+  const mine = mem.driverPicked.get(conv)
   if (!mine) return
   const stale = [...mine].filter(k => !keys.has(k.slice(k.indexOf('|') + 1)))
   if (!stale.length) return
@@ -3920,9 +3920,10 @@ async function pickedPrune($: any, conv: string, keys: ReadonlySet<string>) {
 // The settings a pick at the terminal decides against: the running turn's and the newest row made
 // before the pick (a row made after it is a new word, applied again). `kind` what was picked, `to`
 // the model or level picked, `same` whether it is the setting's own (picked again: the setting
-// applies again)
+// applies again). Each thread's picks taken after readDriver, which may have pruned them (the
+// driver's twenty-third review, 2026-12-06: a map taken before it, then replaced by the prune's
+// save, took the pick and was dropped)
 async function driverPick($: any, kind: 'model' | 'effort', to: string, same: (s: DriverSetting) => boolean) {
-  const all = await pickedLoad($)
   await readDriver($).catch(() => {})
   const now = await $.clock.now()
   const next = mem.driverSet && mem.driverSet.ts * 1000 <= now ? mem.driverSet : null
@@ -3930,10 +3931,9 @@ async function driverPick($: any, kind: 'model' | 'effort', to: string, same: (s
   const changed = new Set<DriverSetting>()
   for (const s of ins) {
     if (!s || !s.conv || !(kind === 'model' ? s.model : s.effort)) continue
-    const picked = all.get(s.conv) ?? new Set<string>()
+    const picked = await pickedLoad($, s.conv)
     const k = `${kind}|${s.key}`
     if (same(s) ? picked.delete(k) : !picked.has(k) && !!picked.add(k)) changed.add(s)
-    all.set(s.conv, picked)
   }
   for (const conv of new Set([...changed].map(s => s.conv))) await pickedSave($, conv)
   if (next && changed.has(next)) await pickClaim($, next, kind, to)
@@ -3945,7 +3945,7 @@ async function driverPick($: any, kind: 'model' | 'effort', to: string, same: (s
 // the model picked (or, for an effort, the one the next step goes on), the setting's effort where it
 // still applies (else the level typed, `auto` the model's own: null), and `refused` as driverStep's
 async function pickClaim($: any, s: DriverSetting, kind: 'model' | 'effort', to: string) {
-  const picked = mem.driverPicked?.get(s.conv)
+  const picked = mem.driverPicked.get(s.conv)
   const off = mem.driverRefused.has(s.key) || !!picked?.has(`model|${s.key}`)
   const effortOff = !!picked?.has(`effort|${s.key}`)
   const last = mem.driverRan
@@ -3967,12 +3967,12 @@ async function pickClaim($: any, s: DriverSetting, kind: 'model' | 'effort', to:
 // under a clear's tombstone a day later, and ran in a mod no longer listening, which wb didn't read.
 // An older file's `sessions` is never read.
 async function readDriver($: any) {
-  await pickedLoad($) // driverStep reads it, with no await
   const got = await readJson<{ threads: Record<string, Row> }>($, `${mem.root}/chat/driver.json`)
   const sid = mem.thread ? await $.session.id().catch(() => '') : ''
   const other = !!sid && !mem.threadKey.startsWith(`${sid}|`)
   const conv = other ? `?${sid}` : mem.thread
   mem.driverConv = conv
+  if (conv && !other) await pickedLoad($, conv) // driverStep reads it, with no await
   const rows = got?.threads && typeof got.threads === 'object' ? got.threads : {}
   const row = other || !mem.thread ? undefined : rows[mem.thread]
   const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : null
@@ -3982,11 +3982,16 @@ async function readDriver($: any) {
     const at = Number(row.ts) || 0
     mem.driverSet = { model: text(row.model), effort: effort && EFFORTS.has(effort) ? effort : null, ts: at, key: `${at}:${text(row.model) ?? ''}`, conv }
   }
-  // a pick stands only over the settings in force: the thread's newest row and the running turn's
-  // (a file torn or missing says nothing: kept)
+  // a pick stands only over the settings in force: the thread's newest row, the running turn's and,
+  // between a turn's start and its first step, the one it began under (the driver's twenty-third
+  // review, 2026-12-06: a row written in that window pruned the pick over the setting pinDriver then
+  // pinned, and the turn ran on the set model, neither the pick nor the new row) (a file torn or
+  // missing says nothing: kept)
   if (conv && !other && got?.threads && typeof got.threads === 'object') {
-    const turn = mem.turnSet.turn && mem.turnSet.turn === mem.turnId && mem.turnSet.s?.conv === conv ? mem.turnSet.s.key : null
-    await pickedPrune($, conv, new Set([mem.driverSet?.key, turn].filter((k): k is string => !!k)))
+    const ours = (s: DriverSetting | null) => s?.conv === conv ? s.key : null
+    const turn = mem.turnSet.turn && mem.turnSet.turn === mem.turnId ? ours(mem.turnSet.s) : null
+    const coming = mem.turnId && mem.turnSet.turn !== mem.turnId && mem.preTurn.turn === mem.turnId ? ours(mem.preTurn.s) : null
+    await pickedPrune($, conv, new Set([mem.driverSet?.key, turn, coming].filter((k): k is string => !!k)))
   }
   await pickLoadClaim($)
 }
@@ -3998,7 +4003,7 @@ async function readDriver($: any) {
 async function pickLoadClaim($: any) {
   const s = mem.driverSet
   if (!s || mem.driverRan || mem.pickLoadClaimed === s.key) return
-  const picked = mem.driverPicked?.get(s.conv)
+  const picked = mem.driverPicked.get(s.conv)
   const model = !!s.model && !!picked?.has(`model|${s.key}`)
   if (!model && !(s.effort && picked?.has(`effort|${s.key}`))) return
   mem.pickLoadClaimed = s.key
@@ -4069,7 +4074,7 @@ function driverStep<E extends { turnId: string; model: string; effort?: unknown 
   const fallback = mem.turnModel.turn === e.turnId && !!mem.turnModel.fell && e.model === mem.turnModel.fell
   const wanted = !!s.model && !fallback && s.model !== e.model
   // refused by the engine, or picked over at the terminal (driverPick, the twenty-first review)
-  const picked = mem.driverPicked?.get(s.conv)
+  const picked = mem.driverPicked.get(s.conv)
   const off = mem.driverRefused.has(s.key) || !!picked?.has(`model|${s.key}`)
   const model = wanted && !off ? s.model : null
   const effort = s.effort && !picked?.has(`effort|${s.key}`) ? s.effort : null

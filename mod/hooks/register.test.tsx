@@ -9327,9 +9327,12 @@ test('driver: a model the user picks at the terminal after a setting applied sta
 // The driver's twenty-second review, 2026-12-06: a terminal pick waited for the next answered step
 // to be claimed, was lost when Claude Code restarted (an atom, the process's alone), and a typo'd
 // `/effort` counted as a pick
+// the store's picks, `driverPicked:<thread>` keys
+const picks = (kept: Record<string, unknown>) => Object.fromEntries(Object.entries(kept).filter(([k]) => k.startsWith('driverPicked')))
 async function pickSession($: any, on: any, kept: Record<string, unknown>) {
   on('store.get', (_: any, e: any) => ({ value: kept[e.key] }))
   on('store.set', (_: any, e: any) => { kept[e.key] = e.value; return { value: undefined } })
+  on('store.delete', (_: any, e: any) => { delete kept[e.key]; return { value: undefined } })
   on('classic.PostModelSwitch', () => ({}))
   on('command.run', { command: 'effort' }, (_: any, e: any) =>
     ({ text: /^(low|medium|high|max|auto)$/.test(String(e.args)) ? 'Set effort level' : 'Invalid effort level' }))
@@ -9365,7 +9368,7 @@ test('driver: a model picked or a level typed at the terminal is claimed at once
   await effort('max')
   await clock.advance(1000)
   expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'max', set_ts: ts, refused: 'opus' })
-  expect(kept.driverPicked).toEqual({ [T1]: [`model|${ts}:opus`, `effort|${ts}:opus`] })  // kept beyond the process
+  expect(kept[`driverPicked:${T1}`]).toEqual([`model|${ts}:opus`, `effort|${ts}:opus`])  // kept beyond the process
   await pick('command', 'claude-opus-test-1', 'opus')                 // the setting's own again: it applies again
   await clock.advance(1000)
   expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'max', set_ts: ts })
@@ -9376,7 +9379,7 @@ test('driver: a terminal pick outlives a Claude Code restart, kept in the store 
   // the pick lived in a $.state atom: after `claude --resume` the new process rewrote every step
   // back to the set model over the model the user had picked
   const ts = 1_800_000_000 - 5                                        // interruptSession's clock, less 5 s
-  const kept: Record<string, unknown> = { driverPicked: { [T1]: [`model|${ts}:opus`], 'claude:sess-old': ['model|1:haiku'] } }
+  const kept: Record<string, unknown> = { [`driverPicked:${T1}`]: [`model|${ts}:opus`], 'driverPicked:claude:sess-old': ['model|1:haiku'] }
   on('session.model', () => ({ value: 'picked-model' }))              // the resume restored the pick
   const { clock, files, turn } = await pickSession($, on, kept)      // a fresh process: the last one's store
   driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
@@ -9389,7 +9392,7 @@ test('driver: a terminal pick outlives a Claude Code restart, kept in the store 
   const ts2 = clock.now() / 1000
   driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: ts2 })  // a new word: it applies, the pick pruned
   await clock.advance(31_000)
-  expect(kept.driverPicked).toEqual({ 'claude:sess-old': ['model|1:haiku'] })
+  expect(picks(kept)).toEqual({ 'driverPicked:claude:sess-old': ['model|1:haiku'] })  // the thread's key gone, another's untouched
   expect(await turn('t2', { model: 'picked-model' })).toEqual({ model: 'opus', effort: 'low' })
 })
 
@@ -9405,13 +9408,73 @@ test('driver: a typed /effort the engine doesn\'t take leaves the setting\'s eff
   await effort('bogus')                                                // no level at all
   await effort('xhigh')                                                // a level this engine answers as invalid
   expect(await turn('t2')).toEqual({ model: 'opus', effort: 'high' })
-  expect(kept.driverPicked).toBeUndefined()
+  expect(picks(kept)).toEqual({})
   await clock.advance(31_000)
   expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
   await effort('auto')                                                 // the engine's reset word: the model's own level
   await clock.advance(1000)
   expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: null, set_ts: ts })
   expect(await turn('t3')).toEqual({ model: 'opus', effort: MAIN.effort })
+})
+
+// The driver's twenty-third review, 2026-12-06: the picks' one store map, a map held across a
+// prune, and a prune between a turn's start and its first step
+test('driver: two terminals share one store, and one\'s save or prune leaves the other\'s thread\'s pick in place (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {
+  // one `driverPicked` map for every thread, read once a load and written back whole: a terminal's
+  // save put its stale copy back over a pick another had saved since, lost at that one's next resume
+  const kept: Record<string, unknown> = {}
+  on('store.keys', () => ({ value: Object.keys(kept) }))
+  const { clock, files, pick } = await pickSession($, on, kept)       // this terminal hosts T1, its picks read
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(31_000)
+  kept['driverPicked:claude:sess-2'] = ['model|1:haiku']              // the other terminal's pick, saved since
+  await pick('command', 'picked-model')                                // this one's save
+  expect(picks(kept)).toEqual({ [`driverPicked:${T1}`]: [`model|${ts}:opus`], 'driverPicked:claude:sess-2': ['model|1:haiku'] })
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: clock.now() / 1000 })
+  await clock.advance(31_000)                                          // and its prune
+  expect(picks(kept)).toEqual({ 'driverPicked:claude:sess-2': ['model|1:haiku'] })
+})
+
+test('driver: a pick made while its own read prunes the last one is kept (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {
+  // driverPick held the picks' map from before its readDriver; the prune's save swapped in a new
+  // one, and the pick went into the old map, dropped: the claim said the pick, the turn the set model
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick, turn } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('command', 'picked-model')
+  const ts2 = clock.now() / 1000
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'low', ts: ts2 })  // the commander's effort, not yet read
+  await pick('command', 'picked-model')                                // its read prunes `model|<ts>`, then picks over the new row
+  expect(picks(kept)).toEqual({ [`driverPicked:${T1}`]: [`model|${ts2}:opus`] })
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'low', set_ts: ts2, refused: 'opus' })
+  expect(await turn('t2', { model: 'picked-model' })).toEqual({ model: 'picked-model', effort: 'low' })
+})
+
+test('driver: a pick over the setting a turn began under survives a read between its start and its first step (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {
+  // a row written while the prompt hooks ran pruned the pick over the setting pinDriver then pinned
+  // (the turn's), and the turn ran on the set model: neither the pick nor the new row
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick, turn, steps, line } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  expect(await turn('t1')).toEqual({ model: 'opus', effort: 'high' })
+  await pick('command', 'picked-model')
+  await $.turn.start({ text: '', turnId: 't2' })
+  await clock.advance(1000)
+  driverSet(files, 'threads', T1, { model: 'haiku', effort: 'high', ts: clock.now() / 1000 })  // the commander's, after the start
+  await line()                                                         // a poll reads it before the first step
+  await driverStep($, 't2', 0, undefined, { model: 'picked-model' })
+  expect(steps.at(-1)).toEqual({ model: 'picked-model', effort: 'high' })  // the turn's setting, picked over
+  await $.turn.complete(endTurn('t2'))
+  await clock.advance(31_000)
+  expect(picks(kept)).toEqual({})                                      // that turn over: pruned
+  expect(await turn('t3', { model: 'picked-model' })).toEqual({ model: 'haiku', effort: 'high' })
 })
 
 test('driver: a setting changed or cleared while a turn runs leaves that turn on the setting it began with', async ($, on) => {

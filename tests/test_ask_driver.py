@@ -28,7 +28,10 @@ class Stub:
     naming the path as /api/ (chat.Handler._versioned rewrites /api/v1/ first, then _gate refuses:
     a stub that named /api/v1/driver hid the MCP server saying "the token was refused", the review,
     2026-12-05), any other token 404 not_found; the thread "gone" is 404 no_thread, "fresh" 409
-    not_registered (listening, not on the roster yet), an effort not in EFFORTS 400 bad_effort. ``seen``: each request as (method, path, query, body)."""
+    not_registered (listening, not on the roster yet), "notmine" 403 not_yours (not lent to the
+    token), "far" 403 out_of_scope (outside its repositories), an effort not in EFFORTS 400
+    bad_effort; the token "wba-revoked" 401 token_revoked, as chat.REVOKED. ``seen``: each request
+    as (method, path, query, body)."""
 
     def __init__(self, test: unittest.TestCase, mode: str = ""):
         self.mode, self.seen = mode, []
@@ -57,7 +60,16 @@ class Stub:
                     return self._answer(403, {"error": f"agent tokens can't use {path}", "code": "agent_forbidden"})
                 if stub.mode == "old":
                     return self._answer(404, {"error": "not found", "code": "not_found"})
+                if self.headers.get("Authorization") == "Bearer wba-revoked":
+                    return self._answer(401, {"error": "this token was revoked: ask the user for a new one "
+                                                       "(wb server token add)", "code": "token_revoked"})
                 where = (body or query).get("thread")
+                if where == "notmine":
+                    return self._answer(403, {"error": "conversation notmine isn't this token's: the user lends one "
+                                                       "with wb server token lend x --thread <id>", "code": "not_yours"})
+                if where == "far":
+                    return self._answer(403, {"error": "conversation far is outside this token's repositories",
+                                              "code": "out_of_scope"})
                 if where == "gone":
                     return self._answer(404, {"error": "no conversation gone of this token's", "code": "no_thread"})
                 if where == "fresh":
@@ -161,6 +173,21 @@ class AskDriver(Base):
             self.assertEqual(p.returncode, 2, argv)  # argparse's: nothing sent
         self.assertEqual(len(stub.seen), 3)
 
+    def test_ask_workbench_driver_says_a_conversation_out_of_the_tokens_reach_as_no_conversation_there_never_a_refused_token(self):
+        # the driver's twenty-third review, 2026-12-06: every 401 and 403 was "the token was refused"
+        # (exit 3), and an agent following the skill asked the user for a new token over a
+        # conversation simply not lent to it or outside its repositories
+        stub = Stub(self)
+        for thread, words in (("notmine", "isn't this token's"), ("far", "outside this token's repositories")):
+            for argv in (("--driver",), ("--model", "MODEL-B")):
+                p = self.ask(stub, *argv, "--thread", thread)
+                self.assertEqual(p.returncode, 2, (thread, argv, p.stderr))
+                self.assertIn(words, p.stderr, (thread, argv))
+                self.assertNotIn("token was refused", p.stderr, (thread, argv))
+        p = self.ask(stub, "--driver", "--thread", "t1", token="wba-revoked")  # the token itself: still 3
+        self.assertEqual(p.returncode, 3, p.stderr)
+        self.assertIn("the token was refused: this token was revoked", p.stderr)
+
 
 class McpSetDriver(Base):
     """The MCP server's set_driver."""
@@ -225,6 +252,20 @@ class McpSetDriver(Base):
             self.assertIn("can't set the orchestrator's model and effort", r["content"][0]["text"], token)
             self.assertIn("wb update", r["content"][0]["text"], token)
             self.assertNotIn("refused", r["content"][0]["text"], token)
+
+    def test_the_mcp_servers_set_driver_says_a_conversation_out_of_the_tokens_reach_as_not_changed_never_a_refused_token(self):
+        # the driver's twenty-third review, 2026-12-06: a 403 not_yours or out_of_scope was "the
+        # token was refused", which sends an agent to ask the user for a new token
+        rpc = self.server(Stub(self))
+        for thread, words in (("notmine", "isn't this token's"), ("far", "outside this token's repositories")):
+            r = rpc("tools/call", {"name": "set_driver", "arguments": {"thread": thread, "model": "MODEL-B"}})
+            self.assertTrue(r["isError"], thread)
+            self.assertTrue(r["content"][0]["text"].startswith("set_driver: not changed: conversation"), r)
+            self.assertIn(words, r["content"][0]["text"], thread)
+            self.assertNotIn("token was refused", r["content"][0]["text"], thread)
+        r = self.server(Stub(self), "wba-revoked")("tools/call", {"name": "set_driver", "arguments": {"model": "M"}})
+        self.assertTrue(r["isError"])
+        self.assertIn("the token was refused: this token was revoked", r["content"][0]["text"])
 
 
 class DocsSayIt(Base):

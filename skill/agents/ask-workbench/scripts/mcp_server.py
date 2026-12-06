@@ -624,6 +624,8 @@ def set_driver(repo, thread, model, effort) -> dict:
         # a 2.0 chat's 403 on /api/v1/driver comes back as the not_found below (client.OLD_REFUSALS):
         # NO_DRIVER, whose advice (update) is NO_V1's (the driver's twenty-second review, 2026-12-06:
         # a NO_V1 branch here could never see it)
+        # a conversation out of the token's reach (403 not_yours, out_of_scope) comes back as itself:
+        # "not changed: <why>", never "the token was refused" (the driver's twenty-third review)
         code, got = client.driver_call(place, model, effort, API)
     except client.Refused as e:
         raise Refusal(f"the token was refused: {e}") from None
