@@ -789,7 +789,9 @@ no_thread`. The answer is `200`:
 - `thread`: the conversation the request resolved to (by `repo`, `thread` or neither, as above),
   `null` for a listening session not on the roster yet (it registers in workbench mode with the web
   chat on, at its first prompt, or a few seconds after it starts). Settings are per registered conversation: one not on the roster has
-  none, and `driver` is what its host reports.
+  none, and `driver` is what its host reports; a Claude Code conversation registered before but
+  whose events child restarted, not registered again yet, reads its thread's setting, the one its
+  next turn runs on (`POST` there is still `409 not_registered`).
 - `driver`: what its next turn runs on. `model` and `effort` are the setting where one is set,
   else what its host last reported running, else `null` (a model set but not run yet has no
   effort of the model before it: its own default, `null`, unless one is set; once the host reports

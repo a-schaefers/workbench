@@ -952,7 +952,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
-                    description: the conversation the request resolved to; null for a listening session not on the roster yet, which has no setting (settings are per registered conversation), its driver what its host reports
+                    description: the conversation the request resolved to; null for a listening session not on the roster yet, which has no setting (settings are per registered conversation), its driver what its host reports (a Claude Code conversation registered before whose events child restarted reads its thread's setting, the one its next turn runs on)
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   models:

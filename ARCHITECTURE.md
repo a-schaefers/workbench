@@ -10991,12 +10991,14 @@ conversation, and the conversation's host applies it natively from its next turn
   as an older Workbench.
 - **The answer.** `chat.driver_choices`: `{thread, driver: {tool, model, effort}, models, efforts,
   free_text: true}`. `thread` (`chat.driver_thread`, POST's and `event: driver`'s too): the target's,
-  else null (a listener not on the roster yet, whatever was named: no setting is read for it, and
-  its host's report is read as it is while the listener's own thread (its process alive) has a
-  row, a setting replaced since the report too, as the session's own once it hasn't; with no such
-  thread, while a row holds the report's `set_ts` (`chat._reverts`: a mod whose `wb events`
-  restarted runs its thread's setting on, the driver's fourteenth review; a replaced row read as
-  its own default, its fifteenth).
+  else null (a listener not on the roster yet, whatever was named: no setting is written for it.
+  A Claude one whose own thread is registered, state on, its process alive (a mod whose `wb events`
+  restarted, not registered again) reads that thread's row as its setting, under the thread's rule,
+  the row the mod's `readDriver` runs on: a replaced row is what it says, the session's own once
+  cleared (`chat._driver_read`, shared by `driver_view`, `driver_effort_model` and `_reverts`; POST
+  there is still 409. The driver's fourteenth review read its own default; its fifteenth, the
+  report of the step before the replaced row; its sixteenth, the row). With no such thread its
+  host's report is read as it is while a row holds the report's `set_ts`, else as the session's own).
   `interrupt_target` refuses an agent 404 `no_thread` when the listener is another
   token's conversation wb runs, live or registered and running (its `wb events` restarted: the
   driver's thirteenth review). `driver` (`chat.driver_view`) is the setting where one is set, else what the
@@ -13876,7 +13878,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   three beats after the last TUI's, a child session's say keeping its root, a stale say waited
   past, a wake's new window, #1696; a thread registered once, standing by and back, #1702, and again
   at each typed prompt in a conversation wb runs, #1748, or after a registration that failed but by an
-  older wb, the driver's fifteenth review; a message sent to a conversation into its own
+  older wb, the driver's fifteenth review, one wb's record still names this server for keeping 'on'
+  through a failed one, its sixteenth; a message sent to a conversation into its own
   session, listening or not, waiting while no TUI shows it, its age said, #1704; a delegate's as the
   user's via its name, never away, #1724; a claim renewed while OpenCode holds the message, #1760; the
   mirror's post, and none with it off, #1706; *Interrupting a turn*: a request for its listening or
@@ -14278,7 +14281,9 @@ model and effort*) and `messages.jsonl`'s size.
   takes back once no TUI shows it, so each registration hands it to the user again, #1748); an older
   wb's refusal (`refused`: `invalid choice: 'thread'`) is never asked again; a call that failed
   otherwise (a timeout under load) is tried again at the next typed prompt (the driver's fifteenth
-  review, 2026-12-05).
+  review, 2026-12-05), and one of a root already `on` that wb's record still names this server for
+  (`hostsThread`, a headless root's at each typed prompt) keeps its `on`: dropping it ignored the
+  settings, messages and stops wb still routed here (the driver's sixteenth review, 2026-12-05).
   The beat marks the sessions a TUI shows now `shown` (`showingHere`: `onScreen`, said
   within `SHOWN_NOW_MS` and none arrived since; `driver.ts` `beatOf`, a beat at once when they
   change, `SHOWN_CHECK_MS`), which makes the thread live.

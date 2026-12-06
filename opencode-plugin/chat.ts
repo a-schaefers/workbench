@@ -570,10 +570,13 @@ export class ChatLane {
     // refused for good only by a wb without the action, as the mod's olderWb: one that failed
     // otherwise (a timeout under load) is tried again at the next typed prompt, or the conversation
     // never registered and every driver setting for it was 409 not_registered (the driver's
-    // fifteenth review, 2026-12-05)
+    // fifteenth review, 2026-12-05). One wb's record still names this server for keeps its 'on': a
+    // headless root registers again at each typed prompt, and a failure there dropped a conversation
+    // wb still routes here, its settings, messages and stops ignored until the next typed prompt
+    // (the driver's sixteenth review, 2026-12-05)
     if (ok) this.threads.set(root, 'on')
     else if (/invalid choice: 'thread'/.test(out)) this.threads.set(root, 'refused')
-    else this.threads.delete(root)
+    else if (!(was === 'on' && this.hostsThread(`opencode:${root}`))) this.threads.delete(root)
   }
 
   // Whether wb runs ``sid`` for an agent: chat/headless/index.json names it (#1748)
