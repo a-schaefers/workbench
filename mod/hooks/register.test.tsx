@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { stepFailure, attemptSetModel, modelGone, CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, askText, ASK_SENT, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
+import { compactFate, turnRefused, stepFailure, attemptSetModel, modelGone, CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, askText, ASK_SENT, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -8550,7 +8550,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   on('session.send', async (_: any, e: any) => {
     into.sent.push(e.text)
     if (into.hold) await into.hold
-    return { isDelivered: into.delivers }
+    return into.delivers ? { isDelivered: true } : { isDelivered: false, reason: 'no turn took it' }
   })
   on('classic.ElicitationResult', () => ({}))
   on('classic.PermissionRequest', () => ({}))                         // no settings hook decides: the dialog
@@ -10314,6 +10314,42 @@ test("failed turns: a turn this load heard neither start nor step of tells a mes
   expect(errors()).toEqual([])
 })
 
+// The batch's seventh review, 2026-12-05: the sixth review's step past covered only a failed end: a
+// successful end of a turn this load never heard posted its answer, to the prompt before, to a
+// message queued behind it and ended that message's record, whose own answer then never went; and a
+// turn known from its step alone took a message as a prompt of its own with no grace, the same way
+test("a turn this load heard neither start nor step of, ending with an answer, posts it to no message given meanwhile and ends none; one known from its step alone takes the message into it; the next turn answers each (the batch's seventh review, 2026-12-05)", async ($, on) => {
+  const { clock, files, calls, line, asked, into } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't0' })                      // nothing submitted since: m2 waits on no other prompt
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(10)
+  await messageTo(files, line, 'm2')                                  // no turn known: a prompt of its own
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Answer one.' })  // the running turn's, to the prompt before m2
+  await clock.advance(3000)
+  const answered = () => calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(answered()).toEqual([])
+  expect(ended()).toEqual([])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m2']])
+  for await (const _ of $.turn.step({ turnId: 't3', index: 2, model: 'm', messageCount: 5 })) { /* no turn.start heard */ }
+  await messageTo(files, line, 'm3')
+  expect(into.sent.filter(t => t.includes('Status m3'))).toHaveLength(1) // into the running turn: refused, queued behind it
+  await $.turn.complete({ ...endTurn('t3'), answer: 'Answer three.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m2']])
+  await $.turn.start({ text: '', turnId: 't4' })
+  await $.turn.complete({ ...endTurn('t4'), answer: 'Answer four.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2'], ['--text=Answer four.', '--to=m3']])
+  expect(ended()).toEqual([['m2'], ['m3']])
+})
+
 test("failed turns: a debt whose error row is still posting is never told again by a second failure's end meanwhile (the batch's sixth review, 2026-12-05)", async ($, on) => {
   on('classic.StopFailure', () => ({}))
   const { clock, files, calls, line, failing } = await interruptSession($, on)
@@ -10349,7 +10385,7 @@ test("failed turns: a failure no turn's end took is dropped when the next turn s
 // The batch's sixth review, 2026-12-05: a compaction asked in a turn this load knew only from its
 // step (reloaded mid-turn: busy not yet), or heard nothing of, was answered `now`, and the engine's
 // refusal ("a turn is running") dropped it: the client was told of a compaction that never came
-test("controls: a compaction asked in a turn known only from its step is answered next_turn and run once the turn is over; one refused with no turn known is tried once more at the next turn's end; none is tried into a turn still posting its end (the batch's sixth review, 2026-12-05)", async ($, on) => {
+test("controls: a compaction asked in a turn known only from its step is answered next_turn and run once the turn is over; one refused with no turn known in other words than the engine's running-turn ones is never tried again; none is tried into a turn still posting its end (the batch's sixth review, 2026-12-05)", async ($, on) => {
   on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 40_000, window: 200_000, percent: 0 } } }))
   const compactions: (string | undefined)[] = []
   let running = ''
@@ -10387,7 +10423,9 @@ test("controls: a compaction asked in a turn known only from its step is answere
   running = ''
   await $.turn.complete(endTurn('t2'))
   await clock.advance(10)
-  expect(compactions).toEqual(['from the step', 'unheard'])           // but once more at the turn's end
+  // the kit's refusal is its own words, never the engine's running-turn ones: not tried again at
+  // the turn's end either (turnRefused, the seventh review); the engine's are turnRefused's test's
+  expect(compactions).toEqual(['from the step'])
   // a turn's end still posting its answer: no poll it wakes compacts into it, the one after does
   files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'hermes', role: 'agent', text: 'Status' }) + '\n'
   await clock.advance(31_000)
@@ -10405,7 +10443,69 @@ test("controls: a compaction asked in a turn known only from its step is answere
   posted()
   await done
   await clock.advance(10)
-  expect(compactions).toEqual(['from the step', 'unheard', 'at the end'])
+  expect(compactions).toEqual(['from the step', 'at the end'])
+})
+
+// The batch's seventh review, 2026-12-05: compactNow's catch retried every rejection that came with
+// no turn known at the next turn's end, in whatever conversation that was: a summary request failed
+// at the usage limit compacted, hours on, the conversation a /resume had opened, with the first
+// one's instructions; and a retry whose next turn had already begun was dropped, the client told
+// `now`. The kit's refusals are its own words, never the engine's (a test hook that rejects is
+// skipped): the running-turn words are turnRefused's, read below as Claude Code 2.1.337 says them
+test("controls: a compaction refused for any cause but a running turn is never tried again at a turn's end, and one asked in another conversation never runs in this one (the batch's seventh review, 2026-12-05)", async ($, on) => {
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 40_000, window: 200_000, percent: 0 } } }))
+  const compactions: (string | undefined)[] = []
+  let fail = ''
+  let attempts = 0
+  on('session.compact', (_: any, e: any) => {
+    attempts++
+    if (fail) return Promise.reject(new Error(`$.session.compact: ${fail}`))
+    compactions.push(e.instructions)
+    return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] }
+  })
+  const { clock, files, calls, line, sess } = await interruptSession($, on)
+  const ask = async (id: string, instructions: string) => {
+    files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id, kind: 'compact', ts: clock.now() / 1000, thread: T1,
+      session: null, pid: null, by: 'web', instructions }] })
+    await line()
+    await clock.advance(10)
+  }
+  const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'control').map(a => a[3])
+  fail = 'the summary request failed (rate_limit)'                    // idle at the usage limit
+  await ask('c1', 'failed')
+  expect(answers()).toEqual(['now'])
+  expect(attempts).toBe(1)
+  fail = ''
+  await $.turn.complete(endTurn('t1'))                                // even a turn's end this load never heard
+  await clock.advance(10)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete(endTurn('t2'))
+  await line()
+  expect(attempts).toBe(1)                                            // the engine's own line: never tried again
+  expect(compactions).toEqual([])
+  await $.turn.start({ text: '', turnId: 't3' })
+  await ask('c2', 'asked in A')
+  expect(answers()).toEqual(['now', 'next_turn'])
+  sess.id = 'sess-2'                                                  // an in-process /resume B before that turn's end
+  await $.turn.complete(endTurn('t3'))
+  await line()
+  await clock.advance(10)
+  expect(compactions).toEqual([])                                     // B was never asked
+  expect(attempts).toBe(1)
+})
+
+test("controls: only the engine's running-turn refusal is tried again, and one kept for a turn's end whose next turn already began waits for that one's end (the batch's seventh review, 2026-12-05)", () => {
+  expect(turnRefused(new Error('wb: $.session.compact: a turn is running (R7f3); the conversation compacts between turns, so call it from turn.complete or later'))).toBe(true)
+  expect(turnRefused(new Error('wb: $.session.compact: compaction is switched off in this session (DISABLE_COMPACT), for /compact and plugins alike'))).toBe(false)
+  expect(turnRefused(new Error('wb: $.session.compact: 529 {"type":"overloaded_error"}'))).toBe(false)
+  expect(turnRefused(new Error('wb: $.session.compact: You\'ve hit your 5-hour limit'))).toBe(false)
+  expect(turnRefused('test: next() passed an argument with messages that are not a list')).toBe(false)
+  const kept = { instructions: 'keep the plan', session: 'sess-1' }
+  expect(compactFate(kept, false, false)).toBe('run')
+  expect(compactFate(kept, true, false)).toBe('keep')                 // the next turn already begun: at its end
+  expect(compactFate(kept, true, true)).toBe('keep')
+  expect(compactFate(kept, false, true)).toBe('drop')                 // one under way meanwhile is that compaction
+  expect(compactFate(null, false, false)).toBe('drop')
 })
 
 // A turn that failed tells its senders (2026-12-05): the 5-hour limit left an agent's messages owed

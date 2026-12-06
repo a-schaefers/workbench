@@ -11246,10 +11246,14 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   batch's third review; a switch made in the terminal meanwhile stands), idle by the session's own
   record too (`running()`: `time.busy` after `time.idle` waits for that execution's end, as OpenCode
   starts the next one by itself, a parked item's wake or a turn begun before the feed subscribed: the
-  batch's fourth review; equal times wait too unless the feed saw that execution start and end then,
-  an empty wake, the lane's `startedAt` and `endedAt` passed as `driverApply` passes them: without
-  them a mode after an empty wake waited for the next real turn, which ran on the old agent, the
-  batch's sixth review), posted as an `auto` row
+  batch's fourth review; equal times wait only when the feed saw an end in that millisecond and no
+  start in it, a successor stamped in its predecessor's millisecond: an empty wake the feed saw start
+  and end then, or a record it never saw (after a restart), is idle, the lane's `startedAt` and
+  `endedAt` passed as `driverApply` passes them: without them a mode after an empty wake waited for
+  the next real turn, which ran on the old agent, the batch's sixth review; and a successor whose
+  start the feed handed over is caught by `executing`, read again after `modeApply`'s
+  `session.get`, as `driverApply` does: one handed over during that read was switched mid-turn, the
+  batch's seventh review), posted as an `auto` row
   `Mode: <m>, from the next prompt (by <token name or you>)` (`MODE_SAID`, `note: "mode"`, marked seen,
   answering no message as the driver's note). The plugin remembers the agent it switched the root to
   (`ChatLane.chatAgent`, set before the call, its event may come first; `chatSwitches`, its own
@@ -11271,10 +11275,16 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   still awaits its answer's post (`ending`; `turnRunning`), and one refused with no turn known (maybe
   a turn this load never heard) is tried once more at the next turn's end (`compactAfter`): answered
   `now` there, the refusal dropped a compaction the client was told of (the batch's sixth review,
-  2026-12-05). The plugin
+  2026-12-05). Only the engine's own running-turn refusal (`turnRefused`, its words) is tried again,
+  and only in the conversation it was asked in (`compactDue` and `compactAfter` carry its session
+  id; a session start drops both): a summary request failed at the usage limit compacted, at a later
+  turn's end, the conversation a /clear or /resume had opened since (the seventh review). A next turn
+  already begun at that end (its start not held for the hook's post) runs it at its own end
+  (`compactFate`). The plugin
   answers `now` (`next_turn` behind a running turn, by the session's own record too, `running()`: a
   successor OpenCode started by itself was answered `now`, the batch's fifth review; with the feed's
-  `startedAt` and `endedAt`, so an empty wake's equal times are idle: the sixth review) and, once wb took it, calls `session.compact` with
+  `startedAt` and `endedAt`, so an empty wake's equal times are idle and a successor's in its
+  predecessor's millisecond `next_turn`: the sixth review) and, once wb took it, calls `session.compact` with
   `delivery: "queue"`, never `nothing` (OpenCode finds nothing to compact only when it runs:
   `compaction.unavailable`; a refusal then is the user's warning); a session with an undo staged
   (`revert`) is refused: OpenCode's compact commits it first, and /redo could never bring the turn
@@ -11349,9 +11359,11 @@ fails on its host posts an error row to each sender of the messages it held:
   2026-12-05). A StopFailure with no turn known is kept too, and tells every debt (grace or not) only
   when no turn's end took it within `FAILURE_ALONE_MS` (2 s; refused before it began): a module
   reloaded inside a step's retries hears neither start nor step, and the turn's `turn.complete`
-  (`reason: "error"`) follows 1-4 ms later. A failed turn this load heard nothing of took none of
-  its messages (each went in as a prompt of its own, queued behind it): `unseenAtStop`'s `unheard`
-  steps every debt past its end once more. `failedAtTurnEnd` claims its ids before its first await
+  (`reason: "error"`) follows 1-4 ms later. A turn this load heard nothing of, failed or not, took
+  none of its messages (each went in as a prompt of its own, queued behind it): `unseenAtStop`'s
+  `unheard` steps every debt past its end once more (a successful one's answer went to a message
+  queued behind it, whose own then never went: the seventh review), and a message given in a turn
+  known from its step alone goes into it, as into a busy one. `failedAtTurnEnd` claims its ids before its first await
   (`telling`), so two calls at once never post one twice (both told at once: two error rows a
   message, the batch's sixth review, 2026-12-05). `failedCode` adds the full window's kind and
   reset to the line.

@@ -2514,7 +2514,7 @@ test('a compaction asked while the session runs by its own record, unseen by the
 // feed saw that execution start and end then, and the mode and the compaction never passed the feed's
 // record, so after an empty wake a mode waited for the next real turn (which ran on the old agent)
 // and an idle session's compaction was answered next_turn
-test('after an empty wake, its start and end in one millisecond, a mode switches at once and a compaction is answered now; equal times whose end the feed saw with no start then keep the mode waiting', async () => {
+test('after an empty wake, its start and end in one millisecond, a mode switches at once and a compaction is answered now; equal times whose end the feed saw with no start then keep the mode waiting and the compaction for the next turn', async () => {
   const w = world()
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
   await ev(w, 'x0', 'execution.succeeded')
@@ -2537,6 +2537,12 @@ test('after an empty wake, its start and end in one millisecond, a mode switches
   await flush()
   expect(switched).toEqual([])
   expect(w.lane.modePending.get('ses_root')).toBe('build')
+  // and a compaction asked then waits for it too: without the feed's record these equal times read
+  // idle, answered now (the batch's seventh review, 2026-12-05: no test held the compaction's half)
+  ask('nnnnnnnnnnnnnn04', { kind: 'compact' })
+  await w.lane.poll()
+  await flush()
+  expect(controls().at(-1)).toBe('nnnnnnnnnnnnnn04 next_turn')
   w.lane.modePending.delete('ses_root')
   // an empty wake: the feed hands over its start and its end, both at 4000
   w.sessions.ses_root!.time = { busy: 4_000, idle: 3_000 }
@@ -2553,6 +2559,47 @@ test('after an empty wake, its start and end in one millisecond, a mode switches
   await w.lane.poll()
   await flush()
   expect(controls().at(-1)).toBe('nnnnnnnnnnnnnn03 now')
+})
+
+// the batch's seventh review, 2026-12-05: modeApply decided by running() alone after its read, and a
+// successor stamped in its predecessor's millisecond, its started event handed over during that
+// read, has equal times that running() leaves to `executing`: switched while it ran
+test('a pending mode waits for a successor started in the millisecond its predecessor ended, whose started event arrives during the read before the switch', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  const switched: string[] = []
+  w.lane.sessions!.switchAgent = async ({ sessionID, agent }) => { switched.push(agent); w.sessions[sessionID]!.agent = agent }
+  const time = (busy: number, idle: number) => { w.sessions.ses_root!.time = { busy, idle } }
+  const at = (id: string, type: string, created: number) =>
+    w.lane.event({ id, type: `session.${type}`, created, data: { sessionID: 'ses_root' } })
+  time(1_000, 500)
+  await at('s', 'execution.started', 1_000)
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'oooooooooooooo01', { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  expect(w.lane.modePending.get('ses_root')).toBe('plan')            // its turn runs
+  time(2_000, 2_000)                                                   // it ended at 2000, its successor began at 2000
+  await at('x', 'execution.succeeded', 2_000)
+  for (let i = 0; i < 5; i++) await flush()
+  expect(switched).toEqual([])
+  const sessions = w.lane.sessions!, get = sessions.get
+  let fired = false
+  sessions.get = async input => {                                      // the successor's start, during modeApply's read
+    if (input.sessionID === 'ses_root' && !fired && !w.lane.modePending.has('ses_root')) { fired = true; await at('s2', 'execution.started', 2_000) }
+    return get(input)
+  }
+  await w.lane.poll()
+  for (let i = 0; i < 5; i++) await flush()
+  expect(fired).toBe(true)
+  expect(w.lane.executing.has('ses_root')).toBe(true)
+  expect(switched).toEqual([])                                         // the successor keeps its agent
+  expect(w.lane.modePending.get('ses_root')).toBe('plan')
+  sessions.get = get
+  time(2_000, 3_000)
+  await at('x2', 'execution.succeeded', 3_000)                         // its own end
+  for (let i = 0; i < 5; i++) await flush()
+  expect(switched).toEqual(['plan'])
 })
 
 // A turn that failed tells its senders (2026-12-05): the usage limit left an agent's messages owed

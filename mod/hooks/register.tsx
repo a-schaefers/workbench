@@ -2088,9 +2088,9 @@ const mem = {
   hostFails: 0, // reports failed in a row: each retried at the next poll, after HOST_TRIES backing off (hostRetry)
   hostRetry: { key: '', at: 0 }, // the report that failed last and when (clock ms) to try it again; a new one goes at once
   controlSeen: new Set<string>(), // chat/control.json requests this load acted on: each once
-  compactDue: null as { instructions: string } | null, // a compaction asked for mid-turn: run once the turn is over
+  compactDue: null as Compaction | null, // a compaction asked for mid-turn: run once the turn is over
   compacting: false, // that compaction under way
-  compactAfter: null as { instructions: string } | null, // one refused with no turn known: tried once more at the next turn's end (compactNow)
+  compactAfter: null as Compaction | null, // one the engine refused for a turn this load never knew: tried once more at a turn's end (compactNow)
   ending: 0, // turn.complete hooks still in their awaits: the turn is over for no poll's compaction yet (turnRunning)
   telling: new Set<string>(), // debts a failed turn's error rows are being posted for: no second post tells them again (failedAtTurnEnd)
   turnFailure: null as { error: string; details: string } | null, // the main loop's turn failed on the host (StopFailure): its error rows at its end
@@ -2840,7 +2840,7 @@ async function poll($: any) {
     await readDriver($) // the model and effort set for this conversation (2026-12-05)
     await readInterrupt($) // the web chat's Stop, in or out of workbench mode: its target alone acts (2026-12-05)
     await readControl($) // a compaction asked from a client (POST /api/compact, 2026-12-05)
-    if (!turnRunning() && mem.compactDue && !mem.compacting) void compactNow($, mem.compactDue.instructions)
+    if (!turnRunning() && mem.compactDue && !mem.compacting) void compactNow($, mem.compactDue.instructions, false, mem.compactDue.session)
     const now = await $.clock.now()
     const list = await scan($, mem.root, now)
     const drawn = JSON.stringify(list)
@@ -3611,14 +3611,17 @@ async function listen($: any, now: number) {
     }
     const text = chatPrompt(m, elsewhereNote + about + deep)
     // Mid-turn, into the running turn, as a message typed mid-turn would be; else, or if that is
-    // refused, as a prompt of its own (which waits for the turn to end). A turn a web Stop is
+    // refused, as a prompt of its own (which waits for the turn to end). Mid-turn includes a turn
+    // known from its step alone (reloaded mid-turn, busy only at its first tool call): given as a
+    // prompt of its own with no grace, its answer was the turn's, to the prompt before it (the
+    // batch's seventh review, 2026-12-05). A turn a web Stop is
     // ending takes nothing: sent into it, the message rode its abort, wb answered it
     // "Interrupted" though Claude never read it, and the turn Claude Code then ran for it owed
     // nothing (wb chat interrupt's thirteenth review, 2026-12-05): queued, it is its own turn's.
     if (stopping()) {
       void sendWeb($, id, text, 'queued', st.key, agentOf(m) ? 'into' : 'now')
       mem.chatOwed.set(id, { at: now, grace: 1, answer: '', agent: agentOf(m) })
-    } else if (mem.busy) {
+    } else if (mem.busy || mem.turnId) {
       const r = await $.session.send({ to: { sessionId: await $.session.id() }, text: `${text}\n\n${agentOf(m) ? AGENT_NOTE : WEB_NOTE}` })
         .catch(() => ({ isDelivered: false }))
       // when it went in, not the poll's start: a step that began meanwhile never had it, and read
@@ -4291,7 +4294,7 @@ function turnRunning(): boolean {
 async function compactFor($: any, id: string, instructions: string) {
   if (turnRunning() || mem.compacting) {
     if (!await answerControl($, id, 'next_turn')) return
-    if (turnRunning() || mem.compacting) mem.compactDue = { instructions }
+    if (turnRunning() || mem.compacting) mem.compactDue = { instructions, session: await $.session.id().catch(() => '') }
     else await compactNow($, instructions)                            // the turn ended while wb answered
     return
   }
@@ -4304,15 +4307,36 @@ async function compactFor($: any, id: string, instructions: string) {
 // line, never retried at a poll: retrying it would call compact at every one. Refused with no turn
 // known, it may be a turn this load never heard (reloaded inside a step), so it is tried once more
 // at the next turn's end (compactAfter), and only once: dropped there, the client had been told
-// `now` of a compaction that never came (the batch's sixth review, 2026-12-05)
-async function compactNow($: any, instructions: string, last = false) {
+// `now` of a compaction that never came (the batch's sixth review, 2026-12-05). Only the engine's
+// running-turn refusal is retried, and only in the conversation it was asked in (`session`): any
+// rejection retried at a later turn's end, a summary request failed at the usage limit compacted
+// the conversation a /clear or /resume had opened since, with the first one's instructions (the
+// batch's seventh review, 2026-12-05)
+type Compaction = { instructions: string; session: string }
+// the engine's running-turn refusal, in its own words (Claude Code 2.1.337: "<plugin>: $.session.compact:
+// a turn is running (<turnId>); the conversation compacts between turns, …")
+const TURN_REFUSAL = /\$\.session\.compact: a turn is running\b/
+export const turnRefused = (err: unknown) => TURN_REFUSAL.test(String((err as Error)?.message ?? err))
+// What a turn's end does with the compaction kept for it (compactAfter): run it; keep it for the
+// next turn's end, that turn already begun (its start not held for the end's post: dropped, the
+// client had been told `now`, the batch's seventh review, 2026-12-05); drop it, a compaction
+// under way meanwhile being that one
+export function compactFate(after: Compaction | null, running: boolean, compacting: boolean): 'run' | 'keep' | 'drop' {
+  return !after ? 'drop' : running ? 'keep' : compacting ? 'drop' : 'run'
+}
+async function compactNow($: any, instructions: string, last = false, asked = '') {
   mem.compactDue = null
   mem.compacting = true
   try {
-    await $.session.compact(instructions ? { instructions } : {})
-  } catch {
-    if (turnRunning()) mem.compactDue = { instructions }
-    else if (!last) mem.compactAfter = { instructions }
+    const session = await $.session.id().catch(() => '')
+    if (asked && session !== asked) return // asked in another conversation: dropped with it
+    try {
+      await $.session.compact(instructions ? { instructions } : {})
+    } catch (err) {
+      if (!turnRefused(err)) return // the engine's own line, as a veto's: the summary request failed, compaction off
+      if (turnRunning()) mem.compactDue = { instructions, session }
+      else if (!last) mem.compactAfter = { instructions, session }
+    }
   } finally {
     mem.compacting = false
   }
@@ -4327,8 +4351,8 @@ async function compactNow($: any, instructions: string, last = false) {
 // message given into it before its first step was in no request either (it went into --to and was
 // called Interrupted: the fifteenth review), while its own prompt, given before the start, was
 // read. 0, a module reloaded mid-turn with no step heard: what it had is unknown, none unseen.
-// `unheard`, a failed turn this load heard neither start nor step of (reloaded inside a step's
-// retries): every message this load gave went in as a prompt of its own, queued behind it, so each
+// `unheard`, a turn this load heard neither start nor step of (reloaded inside a step, or its
+// retries), failed or not (the seventh review): every message this load gave went in as a prompt of its own, queued behind it, so each
 // debt steps past this end once more; told the failure, it ran as the next turn all the same, its
 // answer never posted (the batch's sixth review, 2026-12-05)
 function unseenAtStop(owedIds: string[], unheard = false): Set<string> {
@@ -4910,6 +4934,7 @@ export const register: Register = (on, options) => {
     const commands = await $.env.get('WB_COMMANDS')
     mem.commandsFile = commands ? abs(commands) : `${home}/.config/workbench/commands.json`
     mem.startedAt = await $.clock.now()
+    mem.compactDue = mem.compactAfter = null // a conversation's start: one asked in another is never its own (compactNow)
     // No /workbench skill: a fresh install (#1190; `setUp`), or a copy updated across 2026-11-17,
     // when /delegate became /workbench, with only the old skill link, which leads nowhere. wb
     // setup makes the link (and drops the old one). A fresh install's only with a person there:
@@ -5463,8 +5488,11 @@ export const register: Register = (on, options) => {
         // a failed turn's last request never read a message given after it began either: Claude Code
         // runs it as the next turn, as after a Stop, so it is that turn's to answer, never told the
         // failure; it was, and the agent resent it (the batch's fourth review, 2026-12-05). Its grace
-        // of 1 makes failedAtTurnEnd (or owedAtTurnEnd, an answer said) step past it as owedStopped does
-        const unseen = stopped || failure ? unseenAtStop(owedIds, !!failure && unheard) : new Set<string>() // before the record below takes its ids
+        // of 1 makes failedAtTurnEnd (or owedAtTurnEnd, an answer said) step past it as owedStopped does.
+        // A turn this load never heard steps past them however it ended: a successful one's answer,
+        // to the prompt before them, went to a message queued behind it and ended its record, and
+        // that message's own answer never went (the batch's seventh review, 2026-12-05)
+        const unseen = stopped || failure || unheard ? unseenAtStop(owedIds, unheard) : new Set<string>() // before the record below takes its ids
         mem.stepAt = 0 // its steps are over: what a later turn's model read is that turn's own
         // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's
         // subagents ended with it, and one left open here would hold every later notice back.
@@ -5487,10 +5515,15 @@ export const register: Register = (on, options) => {
       } finally {
         mem.ending--
       }
-      // one refused with no turn known: this end is the turn that refused it, its last try (compactNow)
+      // one refused with no turn known: this end is the turn that refused it, its last try (compactNow).
+      // The next turn already begun (its start not held for this hook's post), it waits for that
+      // turn's end instead: dropped, the client had been told `now` (the batch's seventh review,
+      // 2026-12-05); one under way meanwhile is that compaction
       const after = mem.compactAfter
       mem.compactAfter = null
-      if (after && !turnRunning() && !mem.compacting) void compactNow($, after.instructions, true)
+      const fate = compactFate(after, turnRunning(), mem.compacting)
+      if (fate === 'keep') mem.compactAfter = after
+      else if (fate === 'run') void compactNow($, after!.instructions, true, after!.session)
       void poll($) // held wakes and chat messages go now, not at the next tick
     }
     return next(e)

@@ -908,7 +908,7 @@ agent_forbidden` to an agent's: read either as not supported.
 `{repo|thread, instructions?}` → `200 {thread, compacted, applies}`. `instructions`: what the
 summary must keep, a string of up to 2,000 characters, as typed after `/compact`; longer, or not a
 string: `400 {"error": "instructions are what the summary must keep: text of up to 2,000
-characters", "code": "bad_instructions"}`. `applies: "now"`: the host is compacting it (Claude Code, finding then a turn it hadn't seen running, compacts once that turn ends); `"next_turn"`: a turn runs, and it compacts
+characters", "code": "bad_instructions"}`. `applies: "now"`: the host is compacting it (Claude Code, finding then a turn it hadn't seen running, compacts once that turn ends, or the next one if that began first; one it then fails, its summary request refused, is seen only in its terminal, never tried again); `"next_turn"`: a turn runs, and it compacts
 once that turn ends (Claude Code compacts only between turns; OpenCode queues it behind the turn).
 `compacted: false` (`applies: "now"`): nothing to compact yet, said only by Claude Code. OpenCode
 answers `true` as it takes the request and starts the compaction only once Workbench has that

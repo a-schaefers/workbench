@@ -980,8 +980,12 @@ export class ChatLane {
     const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
     // the feed's record too, as driver() passes it: without it an empty wake's equal times read as
     // running for good, and the switch waited for the next real turn, which ran on the old agent
-    // (the batch's sixth review, 2026-12-05)
-    if (running(info, this.startedAt.get(root), this.endedAt.get(root))) { this.modePending.set(root, agent); return }
+    // (the batch's sixth review, 2026-12-05); and `executing` re-read after that read, as driverApply
+    // does: a successor stamped in its predecessor's millisecond, its started event handed over
+    // during the get, is idle by running()'s equal times and was switched after its first step (the
+    // batch's seventh review, 2026-12-05)
+    if (this.executing.has(root) || (root === this.listening && this.busy) ||
+      running(info, this.startedAt.get(root), this.endedAt.get(root))) { this.modePending.set(root, agent); return }
     const was = this.chatAgent.get(root)
     if (agent === AGENT) this.chatAgent.delete(root)
     else this.chatAgent.set(root, agent)
