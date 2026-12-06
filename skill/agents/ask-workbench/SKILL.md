@@ -48,9 +48,11 @@ Do small, local edits yourself: a round trip costs more than they do.
 
 ## How
 1. **Check that a driver is listening.** `GET /api/health` returns `{"api": 1, "listening":
-   bool, "driver": {"tool": "claude" | "opencode", "model"?: "<provider>/<id>"}}` (`driver` only
-   while one listens, from workbench 2.2). Not listening means no session will read your message
-   soon: do the work yourself, or try later.
+   bool, "driver": {"tool": "claude" | "opencode", "model"?, "effort"?}}` (`driver` only while one
+   listens, from workbench 2.2): the model and effort the listening conversation's next turn runs
+   on (OpenCode's model `<provider>/<id>`, its effort the variant; Claude Code's model an alias or
+   API id, its effort a level; *The orchestrator's model and effort* below). Not listening means no
+   session will read your message soon: do the work yourself, or try later.
 2. **Send one request.** The client script does the rest:
 
    ```sh

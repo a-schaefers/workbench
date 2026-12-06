@@ -801,7 +801,8 @@ no_thread`. The answer is `200`:
   pick stands until the next `POST`, after OpenCode restarts as well; on Claude Code, a model the engine refuses or
   says is not found (a typo'd one: its turn runs on the session's own), and a model picked at the
   terminal since (`/model`, the picker) or a level typed with `/effort <level>`: the pick stands
-  until the next `POST`; a model its policy keeps
+  until the next `POST`, after Claude Code restarts as well (`claude --resume`), and reads so at
+  once; a model its policy keeps
   off goes on the session's own with no error and reads as the setting all the same, as does any
   other failure, a rate limit or an overload, which goes up as the engine gave it). Once
   a setting is cleared, a Claude Code conversation (or a headless OpenCode one off its service)

@@ -772,6 +772,55 @@ class DriverApi(Served):
         self.assertEqual(child[headless.EFFORT_ENV], "max")
         self.assertEqual(row.get("effort"), "max")
 
+    def test_a_service_turn_runs_on_a_model_set_while_it_waited_on_the_users_turn_with_that_settings_ts(self):
+        # the driver's twenty-second review, 2026-12-06: the model was worked out before _service_hold
+        # and the setting read after it, so a model set during the wait switched the session to the
+        # routes pin while its row said the new setting's ts, and every read said the set model ran
+        tid = "opencode:ses_hold"
+        t = {"thread": tid, "driver": "opencode", "session": "ses_hold", "repo": self.app}
+        f = chat.chat_dir() / chat.DRIVER_FILE
+
+        def hold(sid):  # the user's own turn runs; the commander sets a model meanwhile
+            store.write_json(f, {"threads": {tid: {"model": "deepx/set", "effort": None, "ts": 7, "by": "user"}},
+                                 "sessions": {}})
+            return 1
+        svc = mock.Mock(return_value={})
+        with mock.patch.object(headless, "_svc", svc), \
+                mock.patch.object(headless, "_service_hold", side_effect=hold), \
+                mock.patch.object(headless, "opencode_model", return_value="deepx/pin"), \
+                mock.patch.object(headless, "turns", return_value=[{"host": "service", "model": "deepx/users"}]), \
+                mock.patch.object(headless, "_unlisted", return_value=False), \
+                mock.patch.object(headless, "unavailable", return_value=""), \
+                mock.patch.object(headless, "_session_model", return_value="deepx/users"), \
+                mock.patch.object(headless, "_service_wait", return_value={"outcome": "ran"}), \
+                mock.patch.object(headless, "_ServiceAsks"), mock.patch.object(headless, "_mark"):
+            got = headless._service_turn(t, "status?", True, "deepx/pin")   # turn() read no setting: the pin
+        switched = [c.args[1]["model"] for c in svc.call_args_list if c.args[0] == "session.switchModel"]
+        self.assertEqual(switched, [headless._model_ref("deepx/set")])          # never the pin
+        self.assertEqual((got["model"], got["set_ts"]), ("deepx/set", 7))
+
+    def test_a_setting_changed_mid_turn_start_never_splits_a_headless_turns_argv_from_its_set_ts(self):
+        # the driver's twenty-second review, 2026-12-06: turn() read the setting twice, so a POST
+        # between driver_args and set_ts ran model A with B's ts, and GET reported B as having run
+        t = {"thread": "claude:s-two", "driver": "claude", "session": "s-two"}
+        f = chat.chat_dir() / chat.DRIVER_FILE
+        store.write_json(f, {"threads": {"claude:s-two": {"model": "fixture-a", "effort": None, "ts": 1, "by": "user"}},
+                             "sessions": {}})
+        real = headless.driver_args
+
+        def args_then_post(*a, **k):
+            out = real(*a, **k)
+            store.write_json(f, {"threads": {"claude:s-two": {"model": "fixture-b", "effort": None, "ts": 2,
+                                                              "by": "user"}}, "sessions": {}})
+            return out
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(headless, "driver_args", side_effect=args_then_post), \
+                mock.patch.object(headless, "_run", return_value=done) as run:
+            row = headless.turn(t, [{"id": "m-two", "from": "user", "text": "status?"}])
+        argv = run.call_args.args[1]
+        self.assertEqual(argv[argv.index("--model") + 1], "fixture-a")
+        self.assertEqual((row.get("model"), row.get("set_ts")), ("fixture-a", 1))
+
     def test_the_claude_help_decides_between_the_effort_flag_and_its_variable(self):
         d = Path(self.tmp.name) / "bin"
         d.mkdir()

@@ -465,10 +465,13 @@ def _claude_has_effort(binary: str) -> bool:
     return _HELP[path][1]
 
 
-def driver_args(t: dict, model: str) -> tuple[list[str], dict, str]:
+def driver_args(t: dict, model: str, setting: dict | None = None) -> tuple[list[str], dict, str]:
     """What thread ``t``'s setting adds to its turn: Claude's flags and environment, and OpenCode's
-    `-m` (``model``, the turn's own, when nothing is set)."""
-    s = chat.driver_setting({"thread": t["thread"]})
+    `-m` (``model``, the turn's own, when nothing is set). ``setting``: the turn's one read of it
+    (chat.driver_setting), read here when not given; a turn passes its own, so its argv, row and
+    `set_ts` describe one setting (the driver's twenty-second review, 2026-12-06: a POST between two
+    reads ran A while the row said B's ts, and GET reported B)."""
+    s = chat.driver_setting({"thread": t["thread"]}) if setting is None else setting
     m, e = s.get("model"), s.get("effort")
     if t["driver"] == "opencode":
         if e:
@@ -918,7 +921,15 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
     since = _service_hold(sid) if exists else int(time.time() * 1000)
     if since is None:
         return {"why": f"the user's own turn in OpenCode still ran after {TURN_HOURS} h"}
+    # the setting read once after the hold, the model worked out again from that read: a setting
+    # made while the user's turn ran sent the turn to the routes pin turn() had worked out before it,
+    # stamped with the new setting's ts, so every read said the set model ran (the driver's
+    # twenty-second review, 2026-12-06)
     setting = chat.driver_setting({"thread": tid})
+    if (fresh := driver_args(t, opencode_model(), setting)[2]) != model:
+        if why := unavailable("opencode", fresh):  # judged as turn() judges a turn's model
+            return {"why": why}
+        model = fresh
     wants = bool(setting.get("model") or setting.get("effort"))
     # the model the session runs on now: the last turn's on the service, as a session keeps its own;
     # `back`, what it ran before wb switched it to a setting, kept while it stays switched
@@ -1396,8 +1407,8 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     row: dict = {"ts": began, "ids": ids, "driver": driver, "outcome": "error"}
     resumed = any(r.get("session") == session for r in turns(tid))
     own = opencode_model() if driver == "opencode" else ""
-    flags, set_env, model = driver_args(t, own)
-    setting = chat.driver_setting({"thread": tid})
+    setting = chat.driver_setting({"thread": tid})  # read once: the argv, set_ts and refusals all from it
+    flags, set_env, model = driver_args(t, own, setting)
     if (st := setting.get("ts")) and not (driver == "opencode" and on_service(t)):
         row["set_ts"] = st  # the setting this turn runs with (chat._ran_since); a service turn's once applied
         if refused := _refused_before(tid, setting):  # its engine refused it already: the session's own

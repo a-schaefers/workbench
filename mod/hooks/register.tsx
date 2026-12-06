@@ -2070,7 +2070,8 @@ const mem = {
   driverConv: '', // the conversation that read was for (its thread, `?<session id>` unregistered, '' none)
   driverRan: null as DriverRan | null, // what the main loop's last step ran on: the listener claim's `driver` (driverStep)
   driverRefused: new Set<string>(), // set models the engine refused (`ts:model`): not tried again, said once
-  driverPicked: null as Set<string> | null, // what the user picked over at the terminal (`model|<key>`, `effort|<key>`): the driverPicked atom, read once a load (pickedLoad)
+  pickLoadClaimed: '', // the setting whose stored pick this load has claimed before any step (pickLoadClaim)
+  driverPicked: null as Map<string, Set<string>> | null, // what the user picked over at the terminal, by thread (`model|<key>`, `effort|<key>`): $.store's driverPicked, read once a load (pickedLoad)
   // the setting the running turn started under, pinned at its first step (driverStep): a newer row
   // waits for the next turn
   turnSet: { turn: '', s: null as DriverSetting | null },
@@ -3871,6 +3872,8 @@ async function owedStopped($: any, owedIds: string[], unseen: ReadonlySet<string
 type DriverSetting = { model: string | null; effort: string | null; ts: number; key: string; conv: string }
 type DriverRan = { tool: 'claude'; model: string; effort: string | null; set_ts?: number; refused?: string }
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']) // the engine's levels: a number a public build refuses
+const EFFORT_TYPED = new Set([...EFFORTS, 'auto']) // what a typed /effort sets: a level, or `auto` (the model's own)
+const EFFORT_REFUSED = /invalid|usage:/i // Claude Code's answer to a level it doesn't take ("Invalid effort level")
 // The driver's twenty-first review, 2026-12-06: a model the user picked at the terminal (/model,
 // the picker) after a setting applied was rewritten back to the set model at every step until a
 // clear or the next POST, while the OpenCode plugin let a /models pick stand. A pick (PostModelSwitch
@@ -3878,36 +3881,81 @@ const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']) // the engine
 // now decide against the setting in force when they came, its model or its effort (`model|<key>`,
 // `effort|<key>`): driverStep sends the step without it, and the claim says `refused: <the set
 // model>` with the setting's `set_ts`, as for a refused model. The setting's model picked again
-// applies again; a new setting (a new `ts`, a new key) applies again. An atom, so a reload keeps it.
-const DRIVER_PICKED_KEEP = 32
-const driverPickedState = atom({ plugin: 'workbench', key: 'driverPicked' } as const, [] as string[], { shape: 'driver-picked-1' })
-async function pickedLoad($: any): Promise<Set<string>> {
+// applies again; a new setting (a new `ts`, a new key) applies again.
+// The driver's twenty-second review, 2026-12-06: the pick lived in a `$.state` atom, the process's
+// alone, so after `claude --resume` the set model overrode the user's pick again. It is kept in
+// `$.store` (`driverPicked`: {[thread]: ['model|<key>', …]}, the newest DRIVER_PICKED_THREADS
+// threads), each thread's keys only for its settings in force (pickedPrune drops the rest once a
+// read shows the setting changed); mem.driverPicked is this load's copy
+const DRIVER_PICKED_THREADS = 32
+const PICKED_STORE = 'driverPicked'
+async function pickedLoad($: any): Promise<Map<string, Set<string>>> {
   if (!mem.driverPicked) {
-    const got = await read($, driverPickedState).catch(() => [] as string[])
-    mem.driverPicked ??= new Set(Array.isArray(got) ? got.filter(x => typeof x === 'string') : [])
+    const got: unknown = await $.store.get(PICKED_STORE).catch(() => undefined)
+    const rows = got && typeof got === 'object' && !Array.isArray(got) ? Object.entries(got as Record<string, unknown>) : []
+    mem.driverPicked ??= new Map(rows.filter(([, v]) => Array.isArray(v))
+      .map(([conv, v]) => [conv, new Set((v as unknown[]).filter((x): x is string => typeof x === 'string'))]))
   }
   return mem.driverPicked
 }
+// this load's picks into the store, thread `conv` the newest (no store: this load's alone)
+async function pickedSave($: any, conv: string) {
+  const all = mem.driverPicked ?? new Map<string, Set<string>>()
+  const mine = all.get(conv)
+  all.delete(conv)
+  if (mine?.size) all.set(conv, mine)
+  const kept = [...all].filter(([, v]) => v.size).slice(-DRIVER_PICKED_THREADS)
+  mem.driverPicked = new Map(kept)
+  await $.store.set(PICKED_STORE, Object.fromEntries(kept.map(([k, v]) => [k, [...v]]))).catch(() => {})
+}
+// thread `conv`'s picks over settings no longer in force (`keys`, the settings' keys) dropped
+async function pickedPrune($: any, conv: string, keys: ReadonlySet<string>) {
+  const mine = mem.driverPicked?.get(conv)
+  if (!mine) return
+  const stale = [...mine].filter(k => !keys.has(k.slice(k.indexOf('|') + 1)))
+  if (!stale.length) return
+  for (const k of stale) mine.delete(k)
+  await pickedSave($, conv)
+}
 // The settings a pick at the terminal decides against: the running turn's and the newest row made
-// before the pick (a row made after it is a new word, applied again). `kind` what was picked, `same`
-// whether it is the setting's own (picked again: the setting applies again)
-async function driverPick($: any, kind: 'model' | 'effort', same: (s: DriverSetting) => boolean) {
-  const picked = await pickedLoad($)
+// before the pick (a row made after it is a new word, applied again). `kind` what was picked, `to`
+// the model or level picked, `same` whether it is the setting's own (picked again: the setting
+// applies again)
+async function driverPick($: any, kind: 'model' | 'effort', to: string, same: (s: DriverSetting) => boolean) {
+  const all = await pickedLoad($)
   await readDriver($).catch(() => {})
   const now = await $.clock.now()
-  const ins = [mem.turnSet.turn && mem.turnSet.turn === mem.turnId ? mem.turnSet.s : null,
-    mem.driverSet && mem.driverSet.ts * 1000 <= now ? mem.driverSet : null]
-  let changed = false
+  const next = mem.driverSet && mem.driverSet.ts * 1000 <= now ? mem.driverSet : null
+  const ins = [mem.turnSet.turn && mem.turnSet.turn === mem.turnId ? mem.turnSet.s : null, next]
+  const changed = new Set<DriverSetting>()
   for (const s of ins) {
-    if (!s || !(kind === 'model' ? s.model : s.effort)) continue
+    if (!s || !s.conv || !(kind === 'model' ? s.model : s.effort)) continue
+    const picked = all.get(s.conv) ?? new Set<string>()
     const k = `${kind}|${s.key}`
-    if (same(s)) changed = picked.delete(k) || changed
-    else if (!picked.has(k)) { picked.add(k); changed = true }
+    if (same(s) ? picked.delete(k) : !picked.has(k) && !!picked.add(k)) changed.add(s)
+    all.set(s.conv, picked)
   }
-  if (!changed) return
-  const kept = [...picked].slice(-DRIVER_PICKED_KEEP)
-  mem.driverPicked = new Set(kept)
-  await update($, driverPickedState, () => kept).catch(() => {}) // mem has it for this load either way
+  for (const conv of new Set([...changed].map(s => s.conv))) await pickedSave($, conv)
+  if (next && changed.has(next)) await pickClaim($, next, kind, to)
+}
+// What the claim says at once after a pick over the setting the next turn runs (the driver's
+// twenty-second review, 2026-12-06): the claim changed only at an answered step, so GET, `event:
+// driver` and the Connect card named the set model as what the next turn runs until the user's
+// next prompt, while OpenCode's beat says a /models pick at once. Worked out as driverStep will:
+// the model picked (or, for an effort, the one the next step goes on), the setting's effort where it
+// still applies (else the level typed, `auto` the model's own: null), and `refused` as driverStep's
+async function pickClaim($: any, s: DriverSetting, kind: 'model' | 'effort', to: string) {
+  const picked = mem.driverPicked?.get(s.conv)
+  const off = mem.driverRefused.has(s.key) || !!picked?.has(`model|${s.key}`)
+  const effortOff = !!picked?.has(`effort|${s.key}`)
+  const last = mem.driverRan
+  const model = kind === 'model' ? to
+    : s.model && !off ? (last && last.set_ts === s.ts && !last.refused ? last.model : s.model)
+    : last?.model || String((await $.session.model().catch(() => '')) ?? '')
+  if (!model) return
+  const effort = s.effort && !effortOff ? s.effort : kind === 'effort' ? (EFFORTS.has(to) ? to : null) : last?.effort ?? null
+  const refused = s.model && off ? s.model : !s.model && s.effort && effortOff ? model : null
+  driverRan($, model, effort, s.ts, refused)
 }
 // The driver's fourth review, 2026-12-05: after an in-process /resume, until the new conversation
 // registered (keepThread), mem.thread still named the last one, and its row was read for the new
@@ -3928,10 +3976,34 @@ async function readDriver($: any) {
   const rows = got?.threads && typeof got.threads === 'object' ? got.threads : {}
   const row = other || !mem.thread ? undefined : rows[mem.thread]
   const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : null
-  if (!row || typeof row !== 'object') { mem.driverSet = null; return }
-  const effort = text(row.effort)
-  const at = Number(row.ts) || 0
-  mem.driverSet = { model: text(row.model), effort: effort && EFFORTS.has(effort) ? effort : null, ts: at, key: `${at}:${text(row.model) ?? ''}`, conv }
+  if (!row || typeof row !== 'object') mem.driverSet = null
+  else {
+    const effort = text(row.effort)
+    const at = Number(row.ts) || 0
+    mem.driverSet = { model: text(row.model), effort: effort && EFFORTS.has(effort) ? effort : null, ts: at, key: `${at}:${text(row.model) ?? ''}`, conv }
+  }
+  // a pick stands only over the settings in force: the thread's newest row and the running turn's
+  // (a file torn or missing says nothing: kept)
+  if (conv && !other && got?.threads && typeof got.threads === 'object') {
+    const turn = mem.turnSet.turn && mem.turnSet.turn === mem.turnId && mem.turnSet.s?.conv === conv ? mem.turnSet.s.key : null
+    await pickedPrune($, conv, new Set([mem.driverSet?.key, turn].filter((k): k is string => !!k)))
+  }
+  await pickLoadClaim($)
+}
+// A pick kept from the last process claimed once its thread's setting is read, before any step
+// (the driver's twenty-second review, 2026-12-06: after `claude --resume` GET, `event: driver` and
+// the Connect card named the set model until the first step answered): the model the session runs
+// now (the pick, restored by the resume) for a model picked over, else the setting's model or the
+// session's for an effort; once a load per setting, and never over a step's own claim
+async function pickLoadClaim($: any) {
+  const s = mem.driverSet
+  if (!s || mem.driverRan || mem.pickLoadClaimed === s.key) return
+  const picked = mem.driverPicked?.get(s.conv)
+  const model = !!s.model && !!picked?.has(`model|${s.key}`)
+  if (!model && !(s.effort && picked?.has(`effort|${s.key}`))) return
+  mem.pickLoadClaimed = s.key
+  const now = model ? String((await $.session.model().catch(() => '')) ?? '') : ''
+  await pickClaim($, s, model ? 'model' : 'effort', now)
 }
 // Whether the conversation a step's setting is read for is known: session.start has run (its
 // start time, whether a person is there) and, where a thread will be registered (workbench mode,
@@ -3997,9 +4069,10 @@ function driverStep<E extends { turnId: string; model: string; effort?: unknown 
   const fallback = mem.turnModel.turn === e.turnId && !!mem.turnModel.fell && e.model === mem.turnModel.fell
   const wanted = !!s.model && !fallback && s.model !== e.model
   // refused by the engine, or picked over at the terminal (driverPick, the twenty-first review)
-  const off = mem.driverRefused.has(s.key) || !!mem.driverPicked?.has(`model|${s.key}`)
+  const picked = mem.driverPicked?.get(s.conv)
+  const off = mem.driverRefused.has(s.key) || !!picked?.has(`model|${s.key}`)
   const model = wanted && !off ? s.model : null
-  const effort = s.effort && !mem.driverPicked?.has(`effort|${s.key}`) ? s.effort : null
+  const effort = s.effort && !picked?.has(`effort|${s.key}`) ? s.effort : null
   const sent = effort ? { ...e, effort } : e
   // an effort set alone and picked over runs nothing of the setting: refused names the model it
   // would have gone with, as the OpenCode plugin's names the session's own with the variant
@@ -4906,19 +4979,24 @@ export const register: Register = (on, options) => {
     const r = await next(e)
     if (e.source === 'command' || e.source === 'picker') {
       const asked = [e.requested_model, e.to_model].filter((x): x is string => typeof x === 'string' && !!x)
-      await driverPick($, 'model', s => asked.includes(s.model!)).catch(() => {})
+      if (asked.length) await driverPick($, 'model', asked.at(-1)!, s => asked.includes(s.model!)).catch(() => {})
     }
     return r
   })
   // and so does a level typed with /effort (the person's: the composer, Remote Control, or a queued
   // line the engine left unstamped; never another plugin's run). /effort alone opens a picker whose
-  // choice the mod never sees (no event says the level): it leaves the setting's effort as it was
+  // choice the mod never sees (no event says the level): it leaves the setting's effort as it was.
+  // Only a level the engine takes counts (EFFORT_TYPED: its levels and `auto`, the model's own), and
+  // never one its answer refuses: a typo (`/effort hgih`, which the engine rejects, the session's
+  // level unchanged) undid the commander's effort until a new POST (the driver's twenty-second
+  // review, 2026-12-06)
   on('command.run', { command: 'effort' }, async ($, e, next) => {
     const r = await next(e)
     const level = String(e.args ?? '').trim().toLowerCase()
     const kind = e.origin?.kind
-    if (level && (!kind || kind === 'composer' || kind === 'bridge' || kind === 'unclassified'))
-      await driverPick($, 'effort', s => s.effort === level).catch(() => {})
+    if (EFFORT_TYPED.has(level) && !EFFORT_REFUSED.test(String(r?.text ?? '')) &&
+      (!kind || kind === 'composer' || kind === 'bridge' || kind === 'unclassified'))
+      await driverPick($, 'effort', level, s => s.effort === level).catch(() => {})
     return r
   })
 

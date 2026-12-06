@@ -621,10 +621,11 @@ def set_driver(repo, thread, model, effort) -> dict:
     place = {"repo": repo} if repo else {"thread": thread} if thread else {}
     config()
     try:
+        # a 2.0 chat's 403 on /api/v1/driver comes back as the not_found below (client.OLD_REFUSALS):
+        # NO_DRIVER, whose advice (update) is NO_V1's (the driver's twenty-second review, 2026-12-06:
+        # a NO_V1 branch here could never see it)
         code, got = client.driver_call(place, model, effort, API)
     except client.Refused as e:
-        if str(e).startswith(f"agent tokens can't use {API}/"):  # a 2.0 chat: /api/v1/ is off its allow-list
-            raise Refusal(NO_V1) from None
         raise Refusal(f"the token was refused: {e}") from None
     if code == 404 and got.get("code") == "not_found":
         raise Refusal(client.NO_DRIVER)
