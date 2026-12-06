@@ -3,6 +3,7 @@ integrations other than his own must find how to set them): ask_workbench.py's `
 `--model` and `--effort`, and the MCP server's `set_driver`, against a stub of GET and POST
 /api/driver that answers in the shapes docs/chat-api.md gives and records what each client sent.
 The routes themselves, on the real server, are chat.py's tests'."""
+import ast
 import json
 import os
 import subprocess
@@ -116,8 +117,10 @@ class AskDriver(Base):
         p = self.ask(stub, "--model", "MODEL-B", "--thread", "t1")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(stub.seen[-1], ("POST", "/api/driver", {}, {"thread": "t1", "model": "MODEL-B"}))
-        # a new model goes back to its default effort: the line says so, not the old level
-        self.assertEqual(p.stdout.strip(), "Claude Code in t1: model MODEL-B, its default effort, from the next turn")
+        # a new model drops the effort set before: the line says so, not the old level, and names
+        # the session's own effort, never "its default effort", which read as the model's default
+        # where Claude Code runs it at the session's /effort (the driver's seventh review, 2026-12-05)
+        self.assertEqual(p.stdout.strip(), "Claude Code in t1: model MODEL-B, the session's own effort, from the next turn")
         p = self.ask(stub, "--effort", "max")
         self.assertEqual(stub.seen[-1][3], {"effort": "max"})
         self.assertEqual(p.stdout.strip(), "Claude Code in t1: model MODEL-B, effort max, from the next turn")
@@ -230,7 +233,3 @@ class DocsSayIt(Base):
                       f"{self.WORDS[len(seen['wbu-x'])]}", flat)
         for name in seen["wbu-x"]:
             self.assertIn(f"- `{name} {{", part, name)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -2071,12 +2071,8 @@ const mem = {
   driverRan: null as DriverRan | null, // what the main loop's last step ran on: the listener claim's `driver` (driverStep)
   driverRefused: new Set<string>(), // set models the engine refused (`ts:model`): not tried again, said once
   // the setting the running turn started under, pinned at its first step (driverStep): a newer row
-  // waits for the next turn; `reverted`: a step of it got no response on the set model, the rest of
-  // the turn runs on the session's own (the driver's second review, 2026-12-05)
-  // `again`: the setting's model got none on the turn before too (driverMissed): reported refused
-  turnSet: { turn: '', s: null as DriverSetting | null, reverted: false, again: false },
-  // set models that got no response on the last turn that tried them (`ts:model`), until one answers
-  driverMissed: new Set<string>(),
+  // waits for the next turn
+  turnSet: { turn: '', s: null as DriverSetting | null },
   // the setting last read when that turn began (turn.start, before its awaits): the one in force,
   // when a newer row replaced it before the turn's first step (pinDriver)
   preTurn: { turn: '', s: null as DriverSetting | null },
@@ -3993,7 +3989,11 @@ async function convKnown($: any) {
 //   2026-12-05: it was left out for the model's own default, but the engine takes a hook's effort
 //   only when it names another level, and works the request's out again from the session's level
 //   (/effort, CLAUDE_CODE_EFFORT_LEVEL, a turn's own), the new model's default only where it has
-//   none: the claim said effort null while the session's level ran. It says the step's level now
+//   none: the claim said effort null while the session's level ran. The driver's seventh review,
+//   2026-12-05: the step's level is the old model's default where the session has none, and the
+//   claim said it while the new model's default ran. The claim names the step's level only where
+//   the session's level is known (CLAUDE_CODE_EFFORT_LEVEL, the one this process can read), else
+//   null, its own: the session's level where it has one, else the model's default (`claimed`)
 // The driver's second review, 2026-12-05: every step read the newest row (each poll's readDriver),
 // so a setting changed or cleared mid-turn sent the rest of the turn to the session's own model
 // and effort, neither the old setting nor the new: the turn's setting is pinned at its first step
@@ -4005,22 +4005,29 @@ async function convKnown($: any) {
 //   switch halfway the page promises never to make. A changed model is the fallback only right
 //   after a step that got no answer (`mem.turnModel.failed`: the engine's fallback follows a failed
 //   request), and only steps naming that model keep it (`fell`)
-// - a turn that got no response on the set model reported it `refused`, so wb named the session's
-//   model as the next turn's, though the next tries the setting again: `refused` only for a model
-//   refused for the load, or one that got no response on the turn before too (`again`: a lasting
-//   failure, as a typo'd model resolves, no error thrown)
 // `ts`: the setting's, when it is in force for the step (null: none), the claim's `set_ts`;
 // `refused`: the set model the step was sent without, the engine having refused it (the claim's).
-function driverStep<E extends { turnId: string; model: string; effort?: unknown }>(e: E): { sent: E; model: string | null; ts: number | null; refused: string | null } {
+// `known`: the step's own level is the one the sent model runs at (none was set with a model the
+// step was moved to): the claim may name it
+function driverStep<E extends { turnId: string; model: string; effort?: unknown }>(e: E): { sent: E; model: string | null; ts: number | null; refused: string | null; known: boolean } {
   const s = mem.turnSet.turn === e.turnId ? mem.turnSet.s : null
-  if (!s) return { sent: e, model: null, ts: null, refused: null } // none, or set during this turn: the next one's
+  if (!s) return { sent: e, model: null, ts: null, refused: null, known: true } // none, or set during this turn: the next one's
   const fallback = mem.turnModel.turn === e.turnId && !!mem.turnModel.fell && e.model === mem.turnModel.fell
   const wanted = !!s.model && !fallback && s.model !== e.model
-  const out = mem.driverRefused.has(s.key) || mem.turnSet.reverted
-  const model = wanted && !out ? s.model : null
+  const model = wanted && !mem.driverRefused.has(s.key) ? s.model : null
   const sent = s.effort ? { ...e, effort: s.effort } : e
-  const refused = wanted && (mem.driverRefused.has(s.key) || mem.turnSet.again) ? s.model : null
-  return { sent: (model ? { ...sent, model } : sent) as E, model, ts: s.ts, refused }
+  const refused = wanted && mem.driverRefused.has(s.key) ? s.model : null
+  return { sent: (model ? { ...sent, model } : sent) as E, model, ts: s.ts, refused, known: !model || !!s.effort }
+}
+// The effort the claim names for a step: its own where known (driverStep's `known`), else, for a
+// model set alone, the step's only where CLAUDE_CODE_EFFORT_LEVEL names a level (the engine runs
+// every model at it), and null where the session's level can't be read here (/effort's, kept by
+// the engine): its own, the session's level where it has one, else the model's default (the
+// driver's seventh review, 2026-12-05)
+async function claimed($: any, effort: unknown, known: boolean) {
+  if (known) return effort
+  const env = String((await $.env.get('CLAUDE_CODE_EFFORT_LEVEL').catch(() => '')) ?? '').trim().toLowerCase()
+  return EFFORTS.has(env) ? effort : null
 }
 // Whether the API's answering id `id` is model `name`: the same id or one naming it (an alias the
 // id spells out, a dated id), a context suffix (`[1m]`) and case aside (the driver's sixth review)
@@ -4036,8 +4043,12 @@ export function sameModel(id: string, name: string) {
 // overloads come up as engine chunks, and the result has no stopReason or usage. Any chunk counted
 // as an answer, so a set model that never answered was reported run on every turn, and the
 // engine's fallback error read as an abort sent its step back to the overloaded model. What is
-// still held at the end (`st.held`) the caller passes on (an answer, an error that goes up) or
-// drops (the step run again on the session's own: the failed attempt never reaches the transcript)
+// still held at the step's end (`st.held`) goes up in order (attemptSetModel), with the result
+// untouched, for every failure but the model itself being the problem; only that one's chunks are
+// dropped, the step run again on the session's own. The driver's seventh review, 2026-12-05: every
+// failure with no response was run again so, its held error dropped and its retry markers hidden
+// for the whole retry cycle: a rate limit, an overload, an expired login, low credit or a prompt
+// too long sent twice, the toast blaming the model, the rest of the turn moved to the session's
 export async function* heldUntilAnswer<C, R>(stream: AsyncIterable<C> & { result: PromiseLike<R> }, st: { held: C[]; streamed: boolean }): AsyncGenerator<C, R> {
   for await (const c of stream) {
     if (!st.streamed && (c as any)?.kind === 'engine') { st.held.push(c); continue }
@@ -4045,6 +4056,46 @@ export async function* heldUntilAnswer<C, R>(stream: AsyncIterable<C> & { result
     yield c
   }
   return await stream.result
+}
+// A step sent to the set model, as it goes up: `gone` (why) when the model itself is the problem,
+// its held chunks dropped for the step to run again on the session's own; else the result (`r`),
+// the held chunks passed on in order before it, or the error thrown after them, untouched. The
+// model is the problem only where the engine says so: a thrown error stepFailure sorts as
+// `model`, or no response and `notFound()` (modelGone: the engine's own word for that model). The
+// driver's seventh review, 2026-12-05 (the coordinator's ruling): every other failure, a rate
+// limit, an overload, a login, credit, a prompt too long or a retry cycle, stands as the engine
+// gave it, the setting kept: no toast, no fallback, no turn moved to the session's model
+export async function* attemptSetModel<C, R>(stream: AsyncIterable<C> & { result: PromiseLike<R> }, aborted: () => boolean,
+  notFound: () => Promise<boolean>): AsyncGenerator<C, { r?: R; gone: string | null }> {
+  const st = { held: [] as C[], streamed: false }
+  let r: R
+  try {
+    r = yield* heldUntilAnswer(stream, st)
+  } catch (err) {
+    if (!st.streamed && !aborted() && !isAbort(err) && stepFailure(err) === 'model')
+      return { gone: brief(String((err as any)?.message ?? err)).split('\n')[0] }
+    yield* st.held.splice(0)
+    throw err
+  }
+  const answered = st.streamed || !!(r as any)?.usage || (r as any)?.stopReason != null || aborted()
+  if (!answered && await notFound().catch(() => false)) return { gone: 'not found' }
+  yield* st.held.splice(0)
+  return { r, gone: null }
+}
+// Whether the set model is what failed a step that got no response. The engine's chunks are opaque
+// (its API error message among them: TurnStepEngineChunk), so the engine is asked in its own words:
+// a one-token completion on that model, whose `error` is Claude Code's class of the API's failure
+// (`model_not_found`, a 404). A failure that took longer than PROBE_WITHIN_MS was retried (the engine
+// retries rate limits, overloads and outages, never a missing model) and isn't asked about, nor is
+// the probe let run longer: either way the failure stands
+const PROBE_WITHIN_MS = 10_000
+export async function modelGone($: any, model: string, began: number, signal?: AbortSignal) {
+  if ((await $.clock.now()) - began > PROBE_WITHIN_MS) return false
+  // a rejection (a request the engine won't send, an engine without the call: "no implementation
+  // for model.complete" names a model all the same) says nothing of the model: the failure stands
+  const r = await $.model.complete({ model, prompt: '.', maxTokens: 1, timeoutMs: PROBE_WITHIN_MS }, signal ? { signal } : undefined)
+    .catch(() => null)
+  return !r?.isAnswered && r?.reason === 'api-error' && (r.error === 'model_not_found' || r.status === 404)
 }
 // The turn's setting, at its first step (or the first this load hears): the row just read, if it
 // was made before the turn began (or before this load, for a turn whose start it never heard).
@@ -4062,15 +4113,15 @@ function pinDriver(turn: string, writtenAt = 0) {
   const before = (s: DriverSetting | null) => s && s.ts * 1000 < start ? s : null
   const was = mem.preTurn.turn === turn ? mem.preTurn.s : null
   const pre = was && was.conv === mem.driverConv && (mem.driverSet || !writtenAt || writtenAt >= start) ? was : null
-  mem.turnSet = { turn, s: before(mem.driverSet) ?? before(pre), reverted: false, again: false }
+  mem.turnSet = { turn, s: before(mem.driverSet) ?? before(pre) }
 }
 // Why a step on the set model failed before a chunk (the driver's second review, 2026-12-05: an
 // expired login, a credit balance too low or a prompt too long, any request that failed so, was
 // taken for a refusal and disabled a valid setting until a new one was written). `model`: the
 // error says the model is the problem (a 404, or a 400 or no status naming the model or a
 // not-found): refused for the load. `other`: it says another (an HTTP status, or the words of a
-// login, credit, size or rate failure): it goes up untouched. `unknown`: neither, as a result with
-// no response: this turn runs on the session's own, the next tries the setting again.
+// login, credit, size or rate failure): it goes up untouched. `unknown`: neither: it goes up
+// untouched too (the driver's seventh review, 2026-12-05: it ran the turn on the session's own).
 // The driver's fifth review, 2026-12-05: the engine's own fallback ("Model fallback triggered: X ->
 // Y", after overloads) named a model and refused the setting for the load, the fallback never run:
 // it goes up, the engine's to take (driverStep keeps the model it moves the step to).
@@ -5281,9 +5332,10 @@ export const register: Register = (on, options) => {
     const tm = mem.turnModel
     const answered = (r: any) => !!(r?.usage || r?.stopReason != null || next.signal?.aborted)
     // what ran is said only from a response's usage: a step with none got no answer (the
-    // driver review, 2026-12-05: the claim named a model that never answered)
-    const said = (r: any, sent: typeof e, ts: number | null, refused: string | null) => {
-      if (r?.usage) driverRan($, r.usage.model || sent.model, sent.effort, ts, refused)
+    // driver review, 2026-12-05: the claim named a model that never answered); its effort as
+    // `claimed` has it (the driver's seventh review, 2026-12-05)
+    const said = async (r: any, sent: typeof e, ts: number | null, refused: string | null, known: boolean) => {
+      if (r?.usage) driverRan($, r.usage.model || sent.model, await claimed($, sent.effort, known), ts, refused)
     }
     // a step's own run, its answer or failure kept for the next step's fallback check
     async function* run(x: typeof e) {
@@ -5296,67 +5348,49 @@ export const register: Register = (on, options) => {
         throw err
       }
     }
-    const { sent, model, ts, refused } = driverStep(e)
+    const { sent, model, ts, refused, known } = driverStep(e)
     if (!model) {
       const r = yield* run(sent)
-      said(r, sent, ts, refused)
+      await said(r, sent, ts, refused, known)
       return r
     }
-    // a model the engine refuses fails the step before anything streams, by an error that says
-    // the model is the problem (stepFailure): said once, not tried again this load, and the step
-    // runs again on the session's own. An error that says another goes up untouched, the setting
-    // kept (the driver's second review, 2026-12-05). One that says neither, or a result with no
-    // response (stopReason and usage null, as the types say any failed request resolves: the
-    // driver review, 2026-12-05), can't say why: the step runs again on the session's own, as
-    // does the rest of this turn, and the next turn tries the setting again. An abort (the user's
-    // Esc, a Stop: the hook's signal, or the error's own word) is no refusal, never run again
+    // a step on the set model goes up as the engine gave it (attemptSetModel), its failures too,
+    // the setting kept, unless the model itself is the problem (a thrown error stepFailure sorts
+    // as `model`, or no response and the engine's `model_not_found` for it: modelGone): said once,
+    // not tried again this load, and the step runs again on the session's own (the driver's
+    // seventh review, 2026-12-05). An abort (the user's Esc, a Stop: the hook's signal, or the
+    // error's own word) is no refusal, never run again
     const s = mem.turnSet.s!
-    // this turn on the session's own; reported refused when the turn before got none on it too
-    const revert = () => {
-      mem.turnSet.reverted = true
-      mem.turnSet.again = mem.driverMissed.has(s.key)
-      mem.driverMissed.add(s.key)
-    }
-    // engine chunks held until the response's own first one (heldUntilAnswer: the sixth review)
-    const st = { held: [] as any[], streamed: false }
-    const { held } = st
-    let why: string
+    const began = await $.clock.now()
+    let got: { r?: any; gone: string | null }
     try {
-      const r = yield* heldUntilAnswer(next(sent), st)
-      const streamed = st.streamed
-      if (streamed || answered(r)) {
-        yield* held.splice(0)
-        tm.failed = false
-        if (streamed || r?.usage) mem.driverMissed.delete(s.key) // it answered: no lasting failure
-        // the engine sends a model its policy doesn't allow (an availableModels list leaving it
-        // out, an id it won't take) on the session's own, with no error, only its log's warning:
-        // the claim named the set model all the same (the driver's sixth review, 2026-12-05). The
-        // API's answering id names the engine's model and not the set one: what ran is reported,
-        // the set model refused, said once; each step tries it again, never a failed request
-        // (the set model could be the one that answered: equal to its id, a part of it as an alias
-        // is, `opus` of the full id, or the session's own string: never refused)
-        const kept = !!r?.usage?.model && sameModel(r.usage.model, e.model) && !sameModel(r.usage.model, model) &&
-          !sameModel(e.model, model) && !sameModel(model, e.model)
-        if (kept) warnOnce($, `driver-kept:${s.key}`, `Claude Code ran this conversation on ${e.model}, not the model ${model} set for it (its model policy may not allow that one); wb driver --model sets another`)
-        said(r, sent, ts, kept ? model : null)
-        return r
-      }
-      why = 'no response'
-      revert()
+      got = yield* attemptSetModel(next(sent), () => !!next.signal?.aborted, () => modelGone($, model, began, next.signal))
     } catch (err) {
-      const kind = st.streamed || next.signal?.aborted || isAbort(err) ? 'abort' : stepFailure(err)
-      tm.failed = kind === 'other' // the engine's fallback may follow: its model kept (driverStep)
-      if (kind === 'abort' || kind === 'other') { yield* held.splice(0); throw err }
-      why = brief(String((err as any)?.message ?? err)).split('\n')[0]
-      if (kind === 'model') mem.driverRefused.add(s.key)
-      else revert()
+      tm.failed = !(next.signal?.aborted || isAbort(err)) // the engine's fallback may follow: its model kept (driverStep)
+      throw err
     }
-    warnOnce($, `driver:${s.key}`, mem.driverRefused.has(s.key)
-      ? `Claude Code refused the model ${model} set for this conversation (${why}); it runs on ${e.model}. wb driver --model sets another`
-      : `Claude Code couldn't run the model ${model} set for this conversation (${why}); this turn runs on ${e.model}, the next tries it again`)
+    if (got.gone === null) {
+      const r = got.r
+      tm.failed = !answered(r)
+      if (tm.failed) return r // a failure that isn't the model's: the engine's, untouched
+      // the engine sends a model its policy doesn't allow (an availableModels list leaving it
+      // out, an id it won't take) on the session's own, with no error, only its log's warning:
+      // the claim named the set model all the same (the driver's sixth review, 2026-12-05). The
+      // API's answering id names the engine's model and not the set one: what ran is reported,
+      // the set model refused, said once; each step tries it again, never a failed request
+      // (the set model could be the one that answered: equal to its id, a part of it as an alias
+      // is, `opus` of the full id, or the session's own string: never refused)
+      const kept = !!r?.usage?.model && sameModel(r.usage.model, e.model) && !sameModel(r.usage.model, model) &&
+        !sameModel(e.model, model) && !sameModel(model, e.model)
+      if (kept) warnOnce($, `driver-kept:${s.key}`, `Claude Code ran this conversation on ${e.model}, not the model ${model} set for it (its model policy may not allow that one); wb driver --model sets another`)
+      await said(r, sent, ts, kept ? model : null, known || kept)
+      return r
+    }
+    mem.driverRefused.add(s.key)
+    warnOnce($, `driver:${s.key}`, `Claude Code refused the model ${model} set for this conversation (${got.gone}); it runs on ${e.model}. wb driver --model sets another`)
     const back = driverStep(e) // the refused model left out: the session's, at the setting's effort or its own
     const r = yield* run(back.sent)
-    said(r, back.sent, ts, back.refused) // run under the setting all the same: its model refused
+    await said(r, back.sent, ts, back.refused, back.known) // run under the setting all the same: its model refused
     return r
   })
   on('turn.complete', async ($, e, next) => {

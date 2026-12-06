@@ -16,9 +16,11 @@ conversation the command that opens it in a terminal.
 --driver prints the model and reasoning effort the conversation's next turn runs on (Claude Code
 or OpenCode), then the models offered and the effort levels; --model and --effort (one or both)
 set them from its next turn, a turn running now going on as it began. Any model id the driver
-takes is accepted, listed or not; a new model goes back to its own default effort unless --effort
-names one. With --repo or --thread, that conversation's; else, for a token scoped to one project,
-that project's (one scoped to several names one), else the one listening.
+takes is accepted, listed or not; a new model drops an effort set before it unless --effort names
+one: under Claude Code it then runs at the session's own level (/effort) where there is one, else at
+the model's default; on OpenCode, at the model's default variant. With --repo or --thread, that
+conversation's; else, for a token scoped to one project, that project's (one scoped to several
+names one), else the one listening.
 
 Environment: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090) and WORKBENCH_TOKEN
 (this agent's token, from `wb server token add <name>`), or WORKBENCH_TOKEN_FILE, a file holding it
@@ -311,12 +313,14 @@ NO_DRIVER = ("this Workbench can't set the orchestrator's model and effort (it i
 
 def driver_line(got: dict) -> str:
     """A driver answer ({thread, driver: {tool, model, effort}}) in words: "Claude Code in
-    <thread>: model M, effort E"; a null model or effort is the driver's own default."""
+    <thread>: model M, effort E"; a null model is the driver's own default, a null effort its own
+    level: under Claude Code the session's (/effort) where it has one, else the model's default (the driver's seventh review,
+    2026-12-05: "its default effort" read as the model's default, which a session's level overrides)."""
     d = got.get("driver") if isinstance(got.get("driver"), dict) else {}
     name = DRIVERS.get(d.get("tool"), "The orchestrator")
     where = f" in {got['thread']}" if got.get("thread") else ""
     model = f"model {d['model']}" if d.get("model") else "its default model"
-    effort = f"effort {d['effort']}" if d.get("effort") else "its default effort"
+    effort = f"effort {d['effort']}" if d.get("effort") else "the session's own effort"
     return f"{name}{where}: {model}, {effort}"
 
 

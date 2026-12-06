@@ -177,9 +177,17 @@ export const EVENTS = [
 // newest end (schema session.ts `time.busy`, `time.idle`, projected with the events themselves;
 // OpenCode's own test, core compaction-subagents.ts `isBusy`); an older server's info has neither:
 // idle, as before (the driver's setting and the batch's pending mode both read it)
-export function running(info?: { time?: { busy?: unknown; idle?: unknown } }): boolean {
+// Equal times are undecided: a successor (an Escape with a steer pending, a doorbell during cleanup:
+// run-coordinator.ts settle()) is often stamped in the millisecond the end before it was, and the
+// projector moves `idle` past the last idle only, never past `busy`, so `busy > idle` read that
+// turn as idle and it was switched after its first step (the driver's seventh review, 2026-12-05).
+// They count as running unless the feed saw this very execution start and end then (``started``,
+// ``ended``: the lane's newest of each), an empty wake, which would otherwise wait forever.
+export function running(info?: { time?: { busy?: unknown; idle?: unknown } }, started?: number, ended?: number): boolean {
   const busy = info?.time?.busy, idle = info?.time?.idle
-  return typeof busy === 'number' && (typeof idle !== 'number' || busy > idle)
+  if (typeof busy !== 'number') return false
+  if (typeof idle !== 'number' || busy > idle) return true
+  return busy === idle && !(started === busy && (ended ?? -Infinity) >= busy)
 }
 
 // Another agent's name, as wb makes them, else '' (the mod's agentOf)
@@ -1109,7 +1117,8 @@ export class ChatLane {
     // feed, which hands a successor's started event over only after the slow ended() before it (an
     // Escape with a steer pending, a late doorbell: no prompt hook marks those), so a setting made
     // meanwhile switched that turn after its first step (the driver's sixth review, 2026-12-05)
-    if (running(await this.sessions!.get({ sessionID: root }).catch(() => undefined))) { this.driverDone.delete(root); return }
+    const now = await this.sessions!.get({ sessionID: root }).catch(() => undefined)
+    if (running(now, this.startedAt.get(root), this.endedAt.get(root))) { this.driverDone.delete(root); return }
     try {
       await this.sessions!.switchModel!({ sessionID: root, model: ref })
     } catch (e) {

@@ -1981,6 +1981,41 @@ test('a setting waits while OpenCode\'s own record has the session in an executi
   expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
 })
 
+test('a setting waits while OpenCode\'s record has the session started in the millisecond its last turn ended, a successor the feed hasn\'t handed over, and applies when the feed saw that execution start and end then (the driver\'s seventh review, 2026-12-05)', async () => {
+  // a successor (an Escape with a steer pending, a doorbell during cleanup) is often stamped in the
+  // millisecond its predecessor ended, so busy === idle while it runs, and `busy > idle` switched it
+  // after its first step; an empty wake starts and ends in one millisecond too, and must not wait forever
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  const time = (busy: number, idle: number) => { (w.sessions.ses_root as Record<string, unknown>).time = { created: 1, busy, idle } }
+  const at = (id: string, type: string, created: number) =>
+    w.lane.event({ id, type: `session.${type}`, created, data: { sessionID: 'ses_root' } })
+  time(1_000, 500)
+  await at('s', 'execution.started', 1_000)
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([])                                           // its turn runs
+  time(2_000, 2_000)                                                     // it ended at 2000, its successor began at 2000
+  await at('x', 'execution.succeeded', 2_000)
+  await flush()
+  await w.lane.driver()
+  expect(switched).toEqual([])                                           // the successor keeps its model
+  time(2_000, 3_000)
+  await at('x2', 'execution.succeeded', 3_000)                           // the successor's end
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+  // an empty wake: the feed hands over its start and its end, both in one millisecond
+  set('threads', 'opencode:ses_root', { model: 'p/big', effort: 'high', ts: 1_800_000_002 })
+  time(4_000, 3_000)
+  await at('s3', 'execution.started', 4_000)
+  time(4_000, 4_000)
+  await at('x3', 'execution.succeeded', 4_000)
+  await flush()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big', variant: 'high' } })
+})
+
 test('a Stop made before the plugin wakes a parked message is the ended turn\'s and never stops the woken one; one made after the wake stops it (review round 14)', async () => {
   // a request made between the stopped turn's end and the wake read as newer than every known
   // start or end, and stopped the woken turn, its started event still queued (2026-12-05)
