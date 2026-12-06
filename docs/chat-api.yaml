@@ -1250,8 +1250,8 @@ paths:
         beyond OpenCode's build and plan and the Workbench agent (workbench); 409 not_here (headless), refused (the host's why) or
         no_answer. The conversation gets an auto row "Mode: <m>, from the next prompt (by <token name
         or you>)". On OpenCode the conversation stays in the chat on the agent this switched it to;
-        only a switch made in its terminal to another agent stands it by until someone types in it on
-        the Workbench agent again.
+        only a switch made in its terminal to another agent (a prompt typed there on one, after a
+        restart too) stands it by until someone types in it on the Workbench agent again.
       requestBody:
         required: true
         content:

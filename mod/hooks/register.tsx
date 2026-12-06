@@ -3529,7 +3529,7 @@ async function listen($: any, now: number) {
     // one was answering, pushed to no phone (#1129, 2026-11-23)
     const body = JSON.stringify({ session: st.key, cwd: mem.cwd, pid: mem.eventsPid,
       ...(mem.eventsStart ? { start: mem.eventsStart } : {}), ...(mem.machine ? { machine: mem.machine } : {}),
-      ...(mem.claudePid ? { parent: mem.claudePid } : {}), busy: mem.busy, ...(waiting ? { waiting } : {}),
+      ...(mem.claudePid ? { parent: mem.claudePid } : {}), busy: turnKnown(), ...(waiting ? { waiting } : {}),
       ...(mem.driverRan ? { driver: mem.driverRan } : {}), // what the last step ran on (driverRan, 2026-12-05)
       // a conversation's controls (2026-12-05): its usage and permission mode (reportHost's), and
       // since when it is busy or idle (GET /api/activity's `since`, seconds)
@@ -4191,9 +4191,15 @@ export function usageOf(e: { context?: { tokens?: number; window?: number; perce
   const rows = (Array.isArray(e?.rateLimits) ? e.rateLimits : []).filter(r => r && typeof r.kind === 'string' && r.kind && Number.isFinite(r.percentUsed))
   return { context, limits: rows.length ? rows.map(r => ({ kind: r.kind, percent: r.percentUsed, resets_at: r.resetsAt ?? null })) : null }
 }
+// A turn runs: busy, or known only from its step (a module reloaded mid-turn: turnId set, busy not
+// until a tool call). The claim's busy and `--working` read this: on mem.busy alone, every report
+// between a reloaded turn's step and its first tool call said idle, to its end if it made none, and
+// GET /api/activity with it (the batch's ninth review, 2026-12-05). Not turnRunning(): its `ending`
+// would hold back the turn end's idle report
+const turnKnown = (): boolean => mem.busy || !!mem.turnId
 // since when the main loop is busy or idle (ms; 0 unknown: a reload, no turn heard), in seconds
 const activeSince = (): number => {
-  const ms = mem.busy ? mem.turnStartedAt : mem.turnEndedAt
+  const ms = turnKnown() ? mem.turnStartedAt : mem.turnEndedAt
   return Number.isFinite(ms) && ms > 0 ? Math.round(ms) / 1000 : 0
 }
 // the mode a main-loop classic hook names (a subagent's hooks carry `agent_id`: its own run)
@@ -4225,7 +4231,7 @@ function reportHost($: any): Promise<void> {
 async function sendHost($: any) {
   if (mem.hostOff || mem.listening || !mem.thread || !mem.claudePid) return
   const usage = mem.usage ? JSON.stringify(mem.usage) : ''
-  const working = mem.workingOff ? '' : mem.busy ? '1' : '0'
+  const working = mem.workingOff ? '' : turnKnown() ? '1' : '0'
   if (!usage && !mem.mode && !working) return
   const key = `${mem.thread}|${usage}|${mem.mode}|${working}`
   if (key === mem.hostSaid) return
@@ -5381,6 +5387,8 @@ export const register: Register = (on, options) => {
       mem.turnId = e.turnId
       mem.turnStartedAt = 0 // its start unheard: any fresh Stop may stop it
       stepLoose() // the messages given before it showed itself wait behind it (busy or not: a tool call stepped them)
+      void reportHost($) // working, at once (turnKnown): not at the next measure or poll
+      void poll($)
     }
     mem.stepAt = await $.clock.now() // what a stopped turn's model had read (owedStopped)
     // a reloaded module's first step reads it too: its turn's setting, applied from the step on

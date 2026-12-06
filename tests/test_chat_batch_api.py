@@ -136,6 +136,18 @@ class ControlsApi(Served):
         run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--chat-mode", "")
         self.assertEqual(row(), {"mode": "plan", "usage": {"context": None, "limits": None}})
 
+    def test_a_chat_mode_reported_under_the_listener_key_goes_with_the_thread_that_conversation_registers(self):
+        # the batch's ninth review, 2026-12-05: the chat's switch, reported as the listening session
+        # before its thread was on the roster, stayed under sessions[ses_a]; the thread's first report
+        # made a row without it, and a restarted plugin read only that row: cut off the web chat again
+        self.opencode(chat_mode="plan", mode="plan")
+        tid = chat.thread_register("opencode", "ses_a", ME, cwd=self.app)[0]
+        chat.host_report(tid, None, mode="build", busy=False)
+        doc = chat.hosts_doc()
+        self.assertEqual(doc["sessions"], {})
+        self.assertEqual({k: v for k, v in doc["threads"][tid].items() if k not in ("ts", "since")},
+                         {"chat_mode": "plan", "mode": "build", "busy": False})  # a later report merges beside it
+
     def test_another_terminals_turn_reads_working_from_its_hosts_busy_report_while_that_host_lives(self):
         # the batch's first review, 2026-12-05: a second terminal's conversation (not the listener)
         # read idle for its whole turn: only the listener's claim and wb's headless turns said busy

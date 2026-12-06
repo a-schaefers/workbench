@@ -521,13 +521,6 @@ export class ChatLane {
     return !!this.listening && this.mode && this.showing(this.listening)
   }
 
-  // Whether ``sid`` is on the Workbench agent (or the one the chat switched it to: chatAgent), as
-  // OpenCode has it now: the TUI switches a session's agent before it sends the prompt typed there
-  // (tui prompt/index.tsx `prepareAgent`)
-  async workbench(sid: string): Promise<boolean> {
-    return this.reaches(sid, (await this.sessions?.get({ sessionID: sid }).catch(() => undefined))?.agent)
-  }
-
   // Whether the chat reaches ``sid`` on ``agent``: the Workbench agent, or the one the chat itself
   // switched it to (chatAgent)
   reaches(sid: string, agent: string | undefined): boolean {
@@ -605,7 +598,20 @@ export class ChatLane {
     for (const [id, o] of [...this.owed]) if (o.sender === 'user') this.owed.delete(id)
     await this.check()
     if (this.on) await this.deps.run(['chat', 'back'], { session: root })
-    if (!(await this.workbench(root))) {
+    // the prompt's agent, as OpenCode has it now, is the terminal's choice (the TUI switches the
+    // session's agent before it sends the prompt: tui prompt/index.tsx `prepareAgent`): one
+    // other than the chat's kept switch forgets it, as selected() does, unless a switch of the
+    // chat's own is still on its way. After a restart nothing listened, so the session.agent.selected
+    // of that choice never reached selected(): the record read back stayed, and the user's own later
+    // switch to that agent handed the conversation to the web chat (the batch's ninth review, 2026-12-05)
+    const agent = (await this.sessions?.get({ sessionID: root }).catch(() => undefined))?.agent
+    const chat = this.chatMode(root)
+    if (agent && chat !== undefined && chat !== agent
+        && !(this.chatSwitches.get(root) ?? []).some(x => this.deps.now() - x.at < CHAT_SWITCH_MS)) {
+      this.chatAgent.delete(root)
+      await this.chatModeKeep(root, '')
+    }
+    if (!this.reaches(root, agent)) {
       if (root === this.listening) this.mode = false // left the mode: the poll lets the claim go
       return
     }

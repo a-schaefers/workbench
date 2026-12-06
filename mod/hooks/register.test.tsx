@@ -10197,6 +10197,30 @@ test("controls: a conversation that doesn't listen says working at its turn's st
   expect(working()).toEqual(['0', '1', '0'])
 })
 
+test("controls: a turn known only from its step, after a reload, reads working in the claim and in wb chat thread --working before any tool call (the batch's ninth review, 2026-12-05)", async ($, on) => {
+  // turn.step set turnId but never busy: every report until the turn's first tool call said idle,
+  // to its end if it made none, and GET /api/activity with it
+  const { clock, files, calls, line } = await interruptSession($, on)
+  const claim = () => JSON.parse(files['/wb/chat/listener.json'])
+  await line()
+  expect(claim().busy).toBe(false)
+  for await (const _ of $.turn.step({ turnId: 't1', index: 2, model: 'm', messageCount: 5 })) { /* its start unheard */ }
+  await clock.advance(10)
+  expect(claim().busy).toBe(true)
+  expect(claim().since).toBeUndefined()                               // its start unknown: no since
+  await $.turn.complete(endTurn('t1'))
+  await line()
+  expect(claim().busy).toBe(false)
+  // a conversation that stands by says it with `--working 1`, at the step
+  files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+  await line()
+  const working = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--working')).map(a => a[a.indexOf('--working') + 1])
+  expect(working().at(-1)).toBe('0')
+  for await (const _ of $.turn.step({ turnId: 't2', index: 2, model: 'm', messageCount: 7 })) { /* its start unheard */ }
+  await clock.advance(10)
+  expect(working().at(-1)).toBe('1')
+})
+
 test("controls: a compaction whose answer wb refused, the request withdrawn and its asker told no_answer, is never carried out, idle or mid-turn (the batch's second review, 2026-12-05)", async ($, on) => {
   // compactFor compacted whatever `wb chat control` said: a late `now` after wb's 5 s wait ran a
   // compaction the client had been told no host answered

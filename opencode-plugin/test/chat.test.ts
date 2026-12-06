@@ -2341,6 +2341,22 @@ test('a mode the chat switched survives a restart: the next prompt typed on that
   expect(w.calls.filter(c => c.args.includes('--chat-mode')).map(c => c.args.join(' ')).at(-1)).toBe('chat thread --chat-mode  --pid 4242')
 })
 
+// the batch's ninth review, 2026-12-05: after a restart nothing listened, so the session.agent.selected
+// of the terminal's switch away from the chat's kept agent never reached selected(): the record stayed,
+// and the user's own later switch back to that agent handed the conversation to the web chat
+test('after a restart a prompt typed on another agent than the chat\'s kept switch forgets it, and a later prompt on that agent stands by', async () => {
+  const kept = { threads: { 'opencode:ses_root': { mode: 'plan', chat_mode: 'plan' } }, sessions: {} }
+  const r = world({ 'hosts.json': JSON.stringify(kept) })
+  r.sessions.ses_root!.agent = 'build'
+  await r.lane.typed({ sessionID: 'ses_root', prompt: { text: 'work' } })
+  expect(r.said().filter(c => c.includes('--chat-mode'))).toEqual(['chat thread --chat-mode  --pid 4242'])
+  expect(r.lane.chatAgent.has('ses_root')).toBe(false)
+  r.sessions.ses_root!.agent = 'plan'
+  await r.lane.typed({ sessionID: 'ses_root', prompt: { text: 'now plan' } })
+  expect([r.lane.holding, r.lane.mode, r.said().some(c => c.startsWith('chat listener ses_root')), r.said().includes('chat thread --pid 4242')])
+    .toEqual([false, false, false, false])
+})
+
 // the batch's third review, 2026-12-05: OpenCode's compact commits a staged revert before it
 // compacts, so a client's (or an agent token's) POST /api/compact threw away the user's /undo
 test('a compaction asked of a session with an undo staged is refused and never run', async () => {

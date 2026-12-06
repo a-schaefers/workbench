@@ -3666,10 +3666,13 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
     `open`, `alias`, `attach`, or `same` for nothing new). ``pid``: the Claude Code process, or
     the OpenCode server; ``events``: Claude Code's `wb events` child; ``follows``: the session an
     OpenCode /new left (the thread it was). ValueError for a malformed session or pid. The thread
-    takes a driver setting kept under the listener key it holds (driver_adopt)."""
+    takes a driver setting kept under the listener key it holds (driver_adopt), and that key's host
+    report (hosts_adopt)."""
     tid, kind = _thread_register(driver, session, pid, events, cwd, follows, title, headless, by)
     with contextlib.suppress(OSError):  # a driver.json unreadable or unwritable never fails the registration
         driver_adopt(tid)
+    with contextlib.suppress(OSError):  # nor a hosts.json
+        hosts_adopt(tid)
     return tid, kind
 
 
@@ -4712,8 +4715,9 @@ def _text(v) -> str | None:
 
 
 def _listener_row(tid: str, doc: dict, lst: dict | None = None) -> tuple[str, dict] | None:
-    """(key, row): the setting kept under the listener key thread ``tid`` holds (a request made
-    while the conversation listened with no thread on the roster), None for none."""
+    """(key, row): the row of ``doc`` (driver.json's or hosts.json's) kept under the listener key
+    thread ``tid`` holds (written while the conversation listened with no thread on the roster),
+    None for none."""
     if not doc["sessions"]:
         return None
     lst = listener() if lst is None else lst
@@ -5248,6 +5252,25 @@ def host_report(tid: str | None, key: str | None, **fields) -> dict:
             doc[bucket][k] = {**new, "ts": store.now()}
             store.write_json(chat_dir() / HOSTS_FILE, doc)
         return doc[bucket].get(k) or {}
+
+
+def hosts_adopt(tid: str) -> None:
+    """Thread ``tid``, just registered, takes the host report kept under the listener key it holds
+    (each field its own row lacks), under hosts.lock, and the key's row goes. OpenCode's plugin
+    reported the chat's mode switch (`chat_mode`) as the listening session while no thread was on
+    the roster, the thread's first report made a row without it, and after a restart the plugin read
+    only the thread's: the conversation was cut off the web chat again (the batch's ninth review,
+    2026-12-05), as driver_adopt for driver.json."""
+    if not hosts_doc()["sessions"]:
+        return
+    with store.locked(chat_dir() / "hosts.lock"):
+        doc = hosts_doc()
+        if not (got := _listener_row(tid, doc)):
+            return
+        key, row = got
+        doc["threads"][tid] = {**row, **(doc["threads"].get(tid) or {})}
+        doc["sessions"].pop(key)
+        store.write_json(chat_dir() / HOSTS_FILE, doc)
 
 
 def hosts_doc() -> dict:

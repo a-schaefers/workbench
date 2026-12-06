@@ -973,7 +973,8 @@ answer, pushed to no phone).
 - On OpenCode the conversation stays in the web chat on the agent this switched it to: its
   messages go in, its turns' answers come back, and the `GET` routes keep answering. Only a switch
   made in its terminal to another agent stands it by for the chat (its messages wait, `GET` routes
-  answer `404 no_thread`) until someone types in it on the Workbench agent again.
+  answer `404 no_thread`) until someone types in it on the Workbench agent again; a prompt typed
+  there on another agent is such a switch, after OpenCode restarts too.
 
 ### `PUT /api/upload/<id>`
 Store a file under an id of yours (`[A-Za-z0-9-]{8,64}`), once: the same id again stores nothing
