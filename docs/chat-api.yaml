@@ -990,7 +990,8 @@ paths:
       summary: Set the model or effort a conversation's next turn runs on.
       description: >-
         Accepted while a turn runs: it applies from the next. A model change resets the effort to
-        that model's own unless the same request names one; on OpenCode provider/id#variant sets the
+        that model's own unless the same request names one (under Claude Code the session's level
+        where it has one, the model's default where not); on OpenCode provider/id#variant sets the
         variant as the effort. The conversation gets an auto row (note "driver", never a reply, nor activity a send by repo is routed by) "Model:
         <m> · effort: <e>, from the next turn (by <token name or you>)". A Workbench before this route
         answers 404 not_found to a user's token and 403 agent_forbidden to an agent's. 400 bad_effort ("<level> is no effort level here: …"),
@@ -1644,8 +1645,9 @@ components:
         row; after one such turn it reads as the setting, the next turn trying it again). Once a setting is cleared, a Claude Code conversation (or a headless OpenCode one off
         its service) reads as its own default, null, until its host reports a turn (an effort set
         meanwhile too). On OpenCode a model
-        picked in its /models since the setting stands (after OpenCode restarts too) and reads as
-        refused likewise, within about a second
+        picked in its /models since the setting stands (after OpenCode restarts too, for a conversation
+        on the roster; a setting kept for a listening session with no thread may be applied again after
+        a restart) and reads as refused likewise, within about a second
       required: [tool, model, effort]
       properties:
         tool:

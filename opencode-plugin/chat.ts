@@ -105,7 +105,7 @@ export type Run = (args: string[], opts?: { session?: string; cwd?: string }) =>
 // `Context`; session.ts, tool.ts, event.ts there; the client's generated types for the inputs).
 export interface ChatSessions {
   get(input: { sessionID: string }): Promise<{ id: string; parentID?: string; agent?: string; revert?: unknown; location?: { directory?: string }
-    time?: { created?: number }; model?: ModelRef }>
+    time?: { created?: number; busy?: number; idle?: number }; model?: ModelRef }>
   // the driver's model and effort set through wb (chat/driver.json): plugin/src/promise/session.ts
   // `SessionDomain.switchModel` (core session.ts: publishes session.model.selected, which the next
   // turn's model selection reads; it checks nothing, so a ref OpenCode can't run fails that turn)
@@ -230,6 +230,14 @@ const when = (map: Map<string, number>, sid: string, at: number) => {
   map.delete(sid)
   map.set(sid, at)
   if (map.size > 500) map.delete(map.keys().next().value!)
+}
+
+// Whether OpenCode's record has a session in an execution: its newest start after its last end
+// (schema session.ts `time.busy`, `time.idle`, projected with the events themselves; OpenCode's own
+// test, core compaction-subagents.ts `isBusy`). An older server's info has neither: not running
+const running = (info?: { time?: { busy?: number; idle?: number } }) => {
+  const busy = info?.time?.busy, idle = info?.time?.idle
+  return typeof busy === 'number' && (typeof idle !== 'number' || busy > idle)
 }
 
 const conflict = (e: unknown) => {
@@ -895,6 +903,11 @@ export class ChatLane {
     // a turn begun during the awaits above (a prompt typed, a delivery) keeps its model: the
     // setting waits for its end, which looks again (the driver's fifth review, 2026-12-05)
     if (this.executing.has(root) || (root === this.listening && this.busy)) { this.driverDone.delete(root); return }
+    // and OpenCode's own record decides, read just before the switch: `executing` is built from the
+    // feed, which hands a successor's started event over only after the slow ended() before it (an
+    // Escape with a steer pending, a late doorbell: no prompt hook marks those), so a setting made
+    // meanwhile switched that turn after its first step (the driver's sixth review, 2026-12-05)
+    if (running(await this.sessions!.get({ sessionID: root }).catch(() => undefined))) { this.driverDone.delete(root); return }
     try {
       await this.sessions!.switchModel!({ sessionID: root, model: ref })
     } catch (e) {
@@ -1179,8 +1192,13 @@ export class ChatLane {
     // the wake starts the next execution: a Stop made before it was for the turn that ended, and
     // stopped the woken one, its started event not yet seen (review round 14, 2026-12-05)
     when(this.endedAt, sid, this.deps.now())
+    // in an execution from here: OpenCode takes the message as already admitted and wakes the
+    // session without the prompt hook (core session.ts: reconcile skips prepare), so typed() never
+    // marks it, its started event waits behind the rest of ended(), and a setting made meanwhile
+    // switched the woken turn halfway through (the driver's sixth review, 2026-12-05); its end clears it
+    this.executing.add(sid)
     await this.sessions.prompt({ sessionID: sid, id: inbox, text: f.text, metadata: { source: SOURCE, chat: f.id }, delivery: 'steer' })
-      .catch(() => undefined) // delivered meanwhile, or gone: nothing parked to wake
+      .catch(() => { this.executing.delete(sid) }) // delivered meanwhile, or gone: nothing parked to wake
   }
 
   // ``only``: the debts the turn's end found (ended's), never one delivered since

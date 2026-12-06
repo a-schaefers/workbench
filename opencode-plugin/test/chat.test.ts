@@ -1904,6 +1904,83 @@ test('a delivery\'s prompt marks its session in an execution, and a turn begun w
   expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } })
 })
 
+test('the turn a stopped end wakes for a parked message is in an execution at once, and a setting made during the rest of that end waits for it (the driver\'s sixth review, 2026-12-05)', async () => {
+  // OpenCode wakes it without the prompt hook (the message already admitted), its started event
+  // waited behind the end's wb calls, and a setting made meanwhile switched it halfway through
+  const a = '1800000000000-abc123', p = '1800000000010-abc12d'
+  const w = await busyTurn(a)
+  w.files['threads.jsonl'] = JSON.stringify({ kind: 'open', thread: 'opencode:ses_root', session: 'ses_root', pid: 4242, ts: 1 }) + '\n'
+  w.grow()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  const switched: unknown[] = []
+  w.lane.sessions!.switchModel = async input => { switched.push(input); modelOf(w, input.sessionID, input.model) }
+  hostStop(w)
+  stopReqs(w, rq(w, 'wwwwwwwwwwwwwww1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  w.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_010 }))
+  await w.lane.poll()                                                    // parked behind the stopping turn
+  const deps = w.lane.deps as { run: Run }, run = deps.run
+  let made = false
+  deps.run = async (args, opts) => {                                     // the poll, after the wake, during the end
+    if (!made && w.prompts.filter(q => q.id === inboxId(p)).length === 2) { // its delivery, then the wake
+      made = true
+      w.files['driver.json'] = JSON.stringify({ threads: { 'opencode:ses_root': { by: 'you', ts: 1_800_000_001, model: 'p/big' } } })
+      await w.lane.driver()
+    }
+    return run(args, opts)
+  }
+  await w.lane.event({ id: 'x', type: 'session.execution.interrupted', created: w.now(), data: { sessionID: 'ses_root', reason: 'user' } })
+  deps.run = run
+  expect(made).toBe(true)
+  expect(switched).toEqual([])                                           // the woken turn keeps its model
+  expect(w.lane.executing.has('ses_root')).toBe(true)
+  await ev(w, 's2', 'execution.started')
+  await ev(w, 'x2', 'execution.succeeded')
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+  // nothing parked after all (delivered meanwhile, or gone): no mark left behind
+  const v = await busyTurn(a)
+  hostStop(v)
+  stopReqs(v, rq(v, 'wwwwwwwwwwwwwww1', { session: 'ses_root' }))
+  await v.lane.poll()
+  await flush()
+  v.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_010 }))
+  await v.lane.poll()
+  v.lane.sessions!.prompt = async () => { throw new Error('not parked') }
+  await v.lane.event({ id: 'x', type: 'session.execution.interrupted', created: v.now(), data: { sessionID: 'ses_root', reason: 'user' } })
+  expect(v.lane.executing.has('ses_root')).toBe(false)
+})
+
+test('a setting waits while OpenCode\'s own record has the session in an execution whose started event the feed hasn\'t handed over, read again just before the switch (the driver\'s sixth review, 2026-12-05)', async () => {
+  // an Escape with a steer pending, or a late doorbell, starts a successor no prompt hook marks;
+  // its started event waited behind the slow end before it, and the setting switched it after its first step
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  const time = (busy: number, idle: number) => { (w.sessions.ses_root as Record<string, unknown>).time = { created: 1, busy, idle } }
+  time(2_000, 1_000)                                                     // a successor running, unseen
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([])
+  time(2_000, 3_000)                                                     // idle at the first lookup
+  const sessions = w.lane.sessions!, get = sessions.get
+  let looked = 0
+  sessions.get = async input => {                                        // the successor starts during the awaits
+    if (input.sessionID === 'ses_root' && ++looked === 2) time(4_000, 3_000)
+    return get(input)
+  }
+  await w.lane.driver()
+  expect(looked).toBe(2)
+  expect(switched).toEqual([])                                           // read again: it keeps its model
+  sessions.get = get
+  time(4_000, 5_000)                                                     // its end
+  await ev(w, 'x', 'execution.succeeded')
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+})
+
 test('a Stop made before the plugin wakes a parked message is the ended turn\'s and never stops the woken one; one made after the wake stops it (review round 14)', async () => {
   // a request made between the stopped turn's end and the wake read as newer than every known
   // start or end, and stopped the woken turn, its started event still queued (2026-12-05)

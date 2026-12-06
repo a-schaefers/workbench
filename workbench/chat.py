@@ -5163,6 +5163,10 @@ class Hub:
         self.cond = threading.Condition()
         self.version = 0
         self.revs = {v: 0 for v in live.VIEWS}  # each view's changes seen, under cond (live.py, 2026-12-04)
+        # `event: driver`'s value per caller at the newest version, under cond: worked out once a wake,
+        # never once a stream (sixteen streams each ran two roster folds a wake for it: the driver's
+        # sixth review, 2026-12-05)
+        self.drivers: dict = {}
         self.open: list = []  # the open streams' handlers, oldest first
         # the directory it started with: resolved again on each restart, a hub outliving its
         # server (a test's) made the next WB_HOME's chat/ before that test's setUp did (#134)
@@ -7208,7 +7212,7 @@ class Handler(BaseHTTPRequestHandler):
                     first, revs = revs is None, now_revs
                     if moved and not self.agent:
                         event = (event or "") + f"event: changed\ndata: {json.dumps({'topics': moved})}\n\n"
-                    now_drv = self._stream_driver()
+                    now_drv = self._stream_driver(seen)
                     if not first and now_drv is not None and now_drv != drv:
                         event = (event or "") + f"event: driver\ndata: {json.dumps(now_drv)}\n\n"
                     drv = now_drv if now_drv is not None else drv
@@ -7539,14 +7543,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
         return self._json(200, {"thread": target.get("thread"), "driver": view, "applies": "next_turn"})
 
-    def _stream_driver(self):
+    def _stream_driver(self, version: int):
         """The driver of the conversation this stream's caller reaches with nothing named (its one
-        repository's, else the listener's), `{thread, driver}`; None when there is none."""
+        repository's, else the listener's), `{thread, driver}`; None when there is none. Worked out
+        once per hub ``version`` for each caller (Hub.drivers): every stream of the same caller
+        woken by the same change reads the same files (the driver's sixth review, 2026-12-05)."""
+        hub, who = self.hub, self.agent or self.delegate or ""
+        with hub.cond:
+            if (version, who) in hub.drivers:
+                return hub.drivers[version, who]
         try:
             target = self._driver_target(None, None)
         except RouteRefused:
-            return None
-        return {"thread": target.get("thread"), "driver": driver_view(target)}
+            got = None
+        else:
+            got = {"thread": target.get("thread"), "driver": driver_view(target)}
+        with hub.cond:
+            if any(v < version for v, _ in hub.drivers):  # an older wake's: never read again
+                hub.drivers = {k: x for k, x in hub.drivers.items() if k[0] >= version}
+            hub.drivers[version, who] = got
+        return got
 
     def _send_once(self, body: dict, text: str, cid, key: str) -> None:
         """POST /api/send with an Idempotency-Key (#1138): the first answer's message again for a

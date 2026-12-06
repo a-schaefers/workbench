@@ -156,6 +156,30 @@ class DriverApi(Served):
         self.assertEqual(json.loads(line), {"thread": tid, "driver": {"tool": "claude", "model": "fixture-a", "effort": "low"}})
         self.assertNotIn(b"event: changed", got)                                  # an agent's stream has no views
 
+    def test_the_streams_driver_is_worked_out_once_a_wake_for_each_caller_not_once_a_stream(self):
+        # the driver's sixth review, 2026-12-05: every open stream ran interrupt_target and driver_view
+        # (two roster folds, liveness checks) on every wake, sixteen streams sixteen times over
+        tid = self.listening(model="fixture-a")
+        chat.agent_add("hermes", repos=[self.app])
+        hub = self.srv.RequestHandlerClass.hub
+        def stream(agent=None):
+            h = type("Stream", (), {})()
+            h.hub, h.agent, h.delegate = hub, agent, None
+            h._driver_target = lambda repo, thread: chat.Handler._driver_target(h, repo, thread)
+            return h
+        v = 10 ** 9
+        with mock.patch.object(chat, "driver_view", wraps=chat.driver_view) as worked:
+            mine = [chat.Handler._stream_driver(stream(), v) for _ in range(3)]
+            self.assertEqual(worked.call_count, 1)                                    # three of the user's streams
+            self.assertEqual(mine, [{"thread": tid, "driver": {"tool": "claude", "model": "fixture-a", "effort": None}}] * 3)
+            self.assertEqual(chat.Handler._stream_driver(stream("hermes"), v)["thread"], tid)
+            self.assertEqual(worked.call_count, 2)                                    # an agent's reach is its own
+            chat.driver_set({"thread": tid}, model="fixture-b")
+            before = worked.call_count
+            self.assertEqual(chat.Handler._stream_driver(stream(), v + 1)["driver"]["model"], "fixture-b")
+            self.assertEqual(worked.call_count, before + 1)                           # the next wake reads again
+        self.assertEqual({k[0] for k in hub.drivers}, {v + 1})                        # an older wake's are dropped
+
     def test_wb_driver_sets_a_named_conversation_clears_it_and_never_runs_in_an_agents_shell(self):
         tid = self.listening(model="fixture-a", effort="high")
         self.assertEqual(run_wb("driver", "--thread", tid, "--model", "fixture-b").strip(),
