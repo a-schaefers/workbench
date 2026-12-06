@@ -909,7 +909,8 @@ OpenCode's `build` and `plan` and the Workbench agent (`workbench`) is the user'
 What the hosts report comes from them after each turn (the Claude Code mod: `session.measure`'s
 figures and the permission mode its hooks see at each prompt, turn end and permission dialog; the
 OpenCode plugin: the last step's tokens, the model's window and the session's agent), so a `GET`
-never waits on a host and says nothing new until a turn has run. A compaction or a mode switch is
+never waits on a host and says nothing new until its host reports again (after a turn, a compaction
+or a `/clear`). A compaction or a mode switch is
 asked of the conversation's host, which carries it out natively and answers within 5 seconds:
 `409 no_answer` when none does (a host older than these routes, or none; the request is
 withdrawn, never carried out after; a host whose plugin predates the routes answers every request so, until it is reloaded), `409 refused` with the host's reason, `409 not_here` for a conversation Workbench runs
@@ -936,8 +937,11 @@ undo permanent.
 #### `GET /api/usage`
 `200 {thread, context: {used, limit, percent}|null, limits: [{kind, percent, resets_at|null}]|null}`.
 `context`: the last request's input tokens (`used`) over the model's window (`limit`), `percent`
-0 to 100; `null` before its host reported a turn, and from a compaction to the next turn's first
-request (Claude Code says the size after it when it knows it), and after a `/clear`. `limits`: the rate-limit windows the last
+0 to 100; `null` before its host reported a turn; from a compaction until the next report (OpenCode:
+the next turn's first request; Claude Code: at once, the size after the compaction when the engine
+says it, else `null` until the next turn ends); and after a `/clear` until that conversation's first
+turn ends. On Claude Code a report between turns carrying no context size (a rate-limit window
+moving) updates `limits` only. `limits`: the rate-limit windows the last
 response reported, `kind` as the host names it (Claude Code says `five_hour`, `seven_day`, or a
 gateway's `spend_limit`: show it as given), `percent` used (past 100 on an exceeded spend limit),
 `resets_at` ISO 8601 or `null`; `null` off a subscription, on OpenCode, and with no report. The

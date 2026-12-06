@@ -11267,8 +11267,13 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   after a compaction (its `session.compact` hook on the main loop: the client's, the person's
   /compact, the engine's own) is `tokensAfter` over the window last measured, else null, and after a
   /clear or an in-process /resume (the poll's `noteSession` sees the id move from the one measured,
-  `usageSid`) null, each reported at once (`afterCompaction`, `usageMoved`): it kept the fill from
-  before till the next turn ended, the batch's tenth review. A headless conversation wb runs reports none: nulls.
+  `usageSid`) null, each reported at once (`afterCompaction`, `usageMoved`; `usageSaid`: a listening
+  session polls, so its claim says it then, not at the next safety poll, the batch's eleventh review):
+  it kept the fill from before till the next turn ended, the batch's tenth review. A `session.measure`
+  with no tokens (the engine's context from a compaction or /clear to the live window's first
+  response, which a rate-limit measure between turns carries) is no fill (`usageOf`: null, never 0%),
+  and in the same conversation it replaces only `limits`, the figure after the compaction (or null)
+  standing (the batch's eleventh review). A headless conversation wb runs reports none: nulls.
 - **Activity** (`chat.activity_view`): `{thread, state: idle|working|waiting, line, tool, what,
   since}` in the page's own words (`chat.driver_state`'s line; `""` while idle): the listening
   conversation's from its claim (`busy`, `waiting`, and `since`, the claim's: the mod's turn start or
@@ -11361,9 +11366,14 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   back (the batch's third review, 2026-12-05). It hands the instructions to its `compaction` hook (`compactAsks`),
   which adds them to every compaction of that session (an automatic one ahead of it too) until the
   manual one queued after them ends or fails (`session.compaction.started`/`ended`/`failed`,
-  `reason: manual`), or a revert committed before it started (`session.revert.committed`: an /undo
-  and the next prompt delete the queued compaction unrun, and no compaction event comes, the batch's
-  tenth review); a held precomputed summary OpenCode swaps in runs no hook and ignores them.
+  `reason: manual`), or a revert committed before it started dropped it unrun (an /undo and the next
+  prompt delete inbox rows queued after the revert's boundary, and no compaction event comes, the
+  batch's tenth review). No event says whether it did (a revert to a message steered in after the
+  compaction was queued leaves it, the batch's eleventh review), so `session.revert.committed` marks
+  the ask (`reverted`), and it goes at the session's next `session.execution.succeeded`/`failed`/
+  `interrupted` unless a manual compaction started first (a surviving one is the oldest queued row,
+  run before anything else); an automatic compaction in that next turn may still get them, once. A
+  held precomputed summary OpenCode swaps in runs no hook and ignores them.
 - **Asked of the host.** Compact and a mode switch go to `chat/control.json` (`chat.control_ask`:
   `{id, kind, ts, thread, session, pid, by, instructions?, mode?}`, the `pid` as an interrupt's, live
   `CONTROL_FOR` 30 s, `CONTROL_KEEP` 20), read in each host's poll as `interrupt.json` is (its own
@@ -18179,7 +18189,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   `readControl`/`compactFor`/`compactNow` in `register.tsx` and the OpenCode plugin's
   `control()`/`controlOne` in `chat.ts` (each id once, its own conversation only, by thread when one
   is named, the `pid` its own); `chat.CONTROL_WAIT` ↔ the mod's and the plugin's `CONTROL_STALE_S` (under it, with
-  room to answer); `compactAsks` ↔ `upkeep.ts`'s `compaction` hook, its compaction events and `session.revert.committed`; `wb chat thread
+  room to answer); `compactAsks` ↔ `upkeep.ts`'s `compaction` hook, its compaction events, `session.revert.committed` and the execution ends after it; `wb chat thread
   --usage/--mode/--modes/--working` and `chat.usage_of`'s shape ↔ the mod's `reportHost`/`usageOf` (and its
   claim's `usage`, `mode`, `since`) and `upkeep.ts`'s `report`/`primaryAgents`; `chat.CLAUDE_MODES`
   ↔ Claude Code's `permission_mode` names; `NOT_SETTABLE` ↔ the mod's refusal; `AGENT_MODES` ↔

@@ -4189,11 +4189,16 @@ async function reportRan($: any) {
 // Claude Code itself (409 not_settable), and a request reaching here anyway is refused.
 export type HostUsage = { context: { used: number; limit: number; percent: number } | null
   limits: { kind: string; percent: number; resets_at: string | null }[] | null }
+// A context without tokens (the engine's from a compaction or a /clear to the live window's first
+// response, which a rate-limit measure can carry between turns) is unknown, null: read as 0 it said
+// 0% (the batch's eleventh review, 2026-12-05).
 export function usageOf(e: { context?: { tokens?: number; window?: number; percent?: number }
   rateLimits?: readonly { kind: string; percentUsed: number; resetsAt?: string }[] }): HostUsage {
   const c = e?.context
-  const window = Number(c?.window) || 0, used = Math.max(0, Math.round(Number(c?.tokens) || 0))
-  const context = window > 0 ? { used, limit: window, percent: Math.round(c?.percent ?? 100 * used / window) } : null
+  const tokens = c?.tokens
+  const window = Number(c?.window) || 0, used = Math.max(0, Math.round(Number(tokens) || 0))
+  const context = window > 0 && typeof tokens === 'number' && Number.isFinite(tokens)
+    ? { used, limit: window, percent: Math.round(c?.percent ?? 100 * used / window) } : null
   const rows = (Array.isArray(e?.rateLimits) ? e.rateLimits : []).filter(r => r && typeof r.kind === 'string' && r.kind && Number.isFinite(r.percentUsed))
   return { context, limits: rows.length ? rows.map(r => ({ kind: r.kind, percent: r.percentUsed, resets_at: r.resetsAt ?? null })) : null }
 }
@@ -4330,7 +4335,15 @@ function compacted($: any, r: any) {
   const usage = afterCompaction(mem.usage, r)
   if (usage === mem.usage) return
   mem.usage = usage
+  usageSaid($)
+}
+// A usage changed outside a turn, said now: reportHost for a conversation that doesn't listen, and
+// for the listener a poll (its claim, listen's). reportHost alone left the listener's claim, GET
+// /api/usage and the stream at the fill before a compaction until the next safety poll, up to
+// SAFETY_MS later (the batch's eleventh review, 2026-12-05). Inside a poll, its own listen says it.
+function usageSaid($: any) {
   void reportHost($)
+  if (mem.listening && !mem.polling) void poll($)
 }
 // A /clear (or an in-process /resume) is another conversation: the fill measured in the last one is
 // unknown here (null) until its own turn ends. session.start never fires for it: the poll sees the id
@@ -4340,7 +4353,7 @@ function usageMoved($: any, id: string) {
   mem.usageSid = id
   if (!mem.usage?.context) return
   mem.usage = { ...mem.usage, context: null }
-  void reportHost($)
+  usageSaid($)
 }
 // One compaction, the person's /compact's call: a turn begun meanwhile rejects it, and it waits
 // for that turn's end; any other refusal (a hook's veto, nothing to compact) is the engine's own
@@ -5297,9 +5310,15 @@ export const register: Register = (on, options) => {
   // that delegated in this load, with a task of its own open. Any session's compaction got it
   // (the 2026-11-16 audit).
   // a conversation's controls (2026-12-05): the usage and permission mode it reports (reportHost)
+  // A measure without tokens in the same conversation (a rate-limit point moved before the live
+  // window's first response) replaces only the limits: the context after a compaction (or a /clear's
+  // null) stands, where it wrote 0% (the batch's eleventh review, 2026-12-05). The id is read before
+  // both fields are set, so a poll's usageMoved meanwhile can't null a fresh measure.
   on('session.measure', async ($, e, next) => {
-    mem.usage = usageOf(e)
-    mem.usageSid = await $.session.id().catch(() => '')
+    const u = usageOf(e)
+    const sid = await $.session.id().catch(() => '')
+    mem.usage = !u.context && sid === mem.usageSid ? { ...u, context: mem.usage?.context ?? null } : u
+    mem.usageSid = sid
     void reportHost($)
     return next(e)
   })

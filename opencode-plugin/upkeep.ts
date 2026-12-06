@@ -613,13 +613,20 @@ export class Upkeep {
     // a client's compaction instructions (compactAsks) last until the manual compaction queued
     // after them ends or fails, whatever this server knows of the session
     const ask = ev.type.startsWith('session.compaction.') && ev.data?.reason === 'manual' ? compactAsks().get(sid) : undefined
-    if (ask && ev.type === 'session.compaction.started') ask.started = true
+    if (ask && ev.type === 'session.compaction.started') { ask.started = true; ask.reverted = false }
     else if (ask?.started) compactAsks().delete(sid)
     // or until a revert committed drops the queued one unrun: OpenCode deletes the inbox rows queued
     // after its boundary and says nothing of them (core projector.ts RevertEvent.Committed), so an
     // /undo of the running turn and the next prompt left the client's text in every later compaction
-    // of the session (the batch's tenth review, 2026-12-05)
-    if (ev.type === 'session.revert.committed' && compactAsks().get(sid)?.started === false) compactAsks().delete(sid)
+    // of the session (the batch's tenth review, 2026-12-05). Whether it dropped it no event says: a
+    // revert to a message steered in after the compaction was queued leaves it, and dropped at the
+    // commit, the compaction ran without the text the client was answered next_turn for (the batch's
+    // eleventh review, 2026-12-05). So the commit marks the ask, and it goes at the session's next
+    // execution end only when no manual compaction started since: a surviving one is the oldest
+    // queued row, run (and started) before anything else that wakes
+    const queued = compactAsks().get(sid)
+    if (ev.type === 'session.revert.committed' && queued?.started === false) queued.reverted = true
+    if (queued?.reverted && /^session\.execution\.(succeeded|failed|interrupted)$/.test(ev.type)) compactAsks().delete(sid)
     // a switch to the Workbench agent names a session too: its blocks are there before its first request
     if (ev.type === 'session.agent.selected' && ev.data?.agent === AGENT && sid && !this.sessions.has(sid)) await this.learn(sid)
     const s = this.sessions.get(sid)

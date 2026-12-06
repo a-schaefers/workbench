@@ -1830,8 +1830,9 @@ export function errorCode(err: unknown, now = Date.now()): { code: string; text:
 // its session.compaction.started (`reason: manual`) came. Never taken by the first hook to run: an
 // automatic compaction ahead of it took them and the one asked got none, and one that never ran
 // the hook (nothing to compact, a held precomputed summary swapped in) left them for an unrelated
-// compaction hours later (the batch's first review, 2026-12-05)
-export interface CompactAsk { text: string; started: boolean }
+// compaction hours later (the batch's first review, 2026-12-05). `reverted`: a revert committed
+// before it started, which may have dropped it unrun (upkeep's event, the batch's eleventh review)
+export interface CompactAsk { text: string; started: boolean; reverted?: boolean }
 const COMPACT_ASKS = '__workbenchCompactAsks'
 export function compactAsks(): Map<string, CompactAsk> {
   const g = globalThis as Record<string, unknown>

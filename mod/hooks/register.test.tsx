@@ -10149,7 +10149,8 @@ test('controls: the usage session.measure reports and the main loop\'s permissio
   expect(calls.filter(a => a.includes('--usage') || a.includes('--mode'))).toEqual([]) // the listener: its claim says it
   await $.session.measure({ context: { window: 200_000 }, rateLimits: [], changed: ['context'] } as any)
   await clock.advance(31_000)
-  expect(JSON.parse(files['/wb/chat/listener.json']).usage).toEqual({ context: { used: 0, limit: 200_000, percent: 0 }, limits: null })
+  // no tokens is no fill measured: the context before stands, never 0% (the batch's eleventh review, 2026-12-05)
+  expect(JSON.parse(files['/wb/chat/listener.json']).usage).toEqual({ context: { used: 50_000, limit: 200_000, percent: 25 }, limits: null })
 })
 
 test('controls: a compaction asked while idle is answered nothing with no context, else now and run with its instructions; mid-turn next_turn, run once the turn is over', async ($, on) => {
@@ -10212,8 +10213,68 @@ test("controls: a compaction, the client's or the person's, reports the context 
   expect(usage()).toEqual({ context: null, limits })                                          // the person's /compact: unknown
   await measure(184_000)
   sess.id = 'sess-2'                                                                         // /clear: another conversation
-  await clock.advance(31_000)
+  await line()                                                                               // the next poll sees it
   expect(usage()).toEqual({ context: null, limits })
+})
+
+test("controls: the listener's claim says the context after a compaction at once, the client's or the person's, never at the next safety poll (the batch's eleventh review, 2026-12-05)", async ($, on) => {
+  // compacted() only called reportHost, which a listening session skips: its claim, GET
+  // /api/usage and the stream kept 92% up to SAFETY_MS after the compaction, and a client
+  // compacting at a threshold asked again
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 184_000, window: 200_000, percent: 92 } } }))
+  let summarized = () => {}
+  let after: number | undefined = 30_000
+  on('session.compact', async () => {
+    await new Promise<void>(r => { summarized = r })                 // the summary request takes its time
+    return { messages: [{ role: 'user', text: 'summary', toolUses: [] }], ...(after != null ? { tokensAfter: after } : {}) }
+  })
+  const { clock, files, line } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id: 'c1', kind: 'compact', ts: clock.now() / 1000, thread: T1,
+    session: null, pid: null, by: 'web' }] })
+  await line()                                                        // answered now: the poll's claim still says 92%
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  summarized()
+  await clock.advance(10)
+  expect(usage().context).toEqual({ used: 30_000, limit: 200_000, percent: 15 })     // the client's: at once
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  after = undefined
+  const person = $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await clock.advance(10)
+  summarized()
+  await person
+  await clock.advance(10)
+  expect(usage().context).toBe(null)                                                  // the person's /compact: at once
+})
+
+test("controls: a measure without tokens after a compaction or a /clear keeps the context after it and replaces only the limits, never 0% (the batch's eleventh review, 2026-12-05)", async ($, on) => {
+  // the engine's context has no tokens from a compaction to the live window's first response, and a
+  // rate-limit point moved between turns measures it: usageOf read it as 0, and GET /api/usage said
+  // 0% where the tenth review's figure after the compaction (or null) stood
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 184_000, window: 200_000, percent: 92 } } }))
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensAfter: 30_000 }))
+  const { clock, files, sess } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  const measure = async (context: Record<string, number>, percentUsed: number) => {
+    await $.session.measure({ context, changed: ['rateLimits'], rateLimits: [{ kind: 'five_hour', percentUsed }] } as any)
+    await clock.advance(31_000)
+  }
+  await measure({ tokens: 184_000, window: 200_000 }, 10)
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await measure({ window: 200_000 }, 11)
+  expect(usage()).toEqual({ context: { used: 30_000, limit: 200_000, percent: 15 }, limits: [{ kind: 'five_hour', percent: 11, resets_at: null }] })
+  sess.id = 'sess-2'                                                                 // /clear: another conversation
+  await clock.advance(31_000)
+  await measure({ window: 200_000 }, 12)
+  expect(usage()).toEqual({ context: null, limits: [{ kind: 'five_hour', percent: 12, resets_at: null }] })
+  await measure({ tokens: 20_000, window: 200_000 }, 12)                             // its first response: measured
+  expect(usage().context).toEqual({ used: 20_000, limit: 200_000, percent: 10 })
 })
 
 test("controls: a turn's end is the claim's since at once, while its answer still posts, never the turn before's end (the batch's first review, 2026-12-05)", async ($, on) => {

@@ -587,11 +587,36 @@ test('a client\'s instructions go with the queued compaction a committed revert 
     compactAsks().set('s1', { text: 'keep the plan', started: false })
     compactAsks().set('s2', { text: 'keep the tests', started: false })
     await u.event({ type: 'session.revert.committed', data: { sessionID: 's1', to: 'msg_1' } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })   // the next prompt's turn: none started
     expect(hook('s1')).toEqual([])                                                       // the next automatic one
     expect(hook('s2')).toEqual(['keep the tests'])                                       // another session's stands
     await u.event({ type: 'session.compaction.started', data: { sessionID: 's2', reason: 'manual' } })
     await u.event({ type: 'session.revert.committed', data: { sessionID: 's2', to: 'msg_2' } })
     expect(hook('s2')).toEqual(['keep the tests'])                                       // under way: its own end clears it
+  } finally {
+    compactAsks().clear()
+  }
+})
+
+test('a client\'s instructions stay with a queued compaction a committed revert left in place, and go with it when it runs (the batch\'s eleventh review, 2026-12-05)', async () => {
+  // an /undo of a message steered in after the compaction was queued: the revert's boundary is past
+  // its row, which OpenCode keeps and runs next, and the commit dropped the text all the same
+  const w = world({})
+  const u = new Upkeep(core, entriesHost().host, w.io, HOME)
+  const hook = (sessionID: string) => {
+    const system: { type: 'text'; text: string }[] = []
+    u.compaction({ sessionID, system })
+    return system.map(p => p.text)
+  }
+  try {
+    compactAsks().set('s1', { text: 'keep the plan', started: false })
+    await u.event({ type: 'session.revert.committed', data: { sessionID: 's1', to: 'msg_steered' } })
+    await u.event({ type: 'session.compaction.started', data: { sessionID: 's1', reason: 'manual' } })
+    expect(hook('s1')).toEqual(['keep the plan'])                                        // the one asked, run after the commit
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    expect(hook('s1')).toEqual(['keep the plan'])                                        // under way: its own end clears it
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } })
+    expect(hook('s1')).toEqual([])
   } finally {
     compactAsks().clear()
   }
