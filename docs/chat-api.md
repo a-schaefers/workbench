@@ -814,9 +814,11 @@ no_thread`. The answer is `200`:
   a turn run on the setting, whatever it calls the model, its effort is reported). A setting its
   host refused reads as the model and effort the host runs instead, once the host says so (on
   OpenCode, within about a second, and a model picked in its `/models` since the setting too: the
-  pick stands, after OpenCode restarts as well; on Claude Code, a model the engine refuses, or one
-  that got no response on two turns in a row: after one such turn it still reads as the setting,
-  which the next turn tries again). Once
+  pick stands, after OpenCode restarts as well for a conversation on the roster (a setting kept for a
+  listening session with no thread may be applied again after a restart); on Claude Code, a model the engine refuses, one
+  its model policy keeps off (answered by the session's own), or one that got no response (its API
+  error, a typo'd model's included) on two turns in a row: after one such turn it still reads as
+  the setting, which the next turn tries again). Once
   a setting is cleared, a Claude Code conversation (or a headless OpenCode one off its service)
   reads as its own default, `null`, until its host reports a turn (an effort set meanwhile too); a live OpenCode session keeps
   the model it was switched to, so it reads as that.
@@ -839,7 +841,9 @@ turn (by <the token's name, or "you">)` (`auto` and `note: "driver"`: a note, ne
 anyone's message, never a reply a wait gets, pushed to no phone).
 
 - A model change resets the effort to that model's own default unless the same request names one.
-  On OpenCode a model is `provider/id`; `provider/id#variant` sets the variant as the effort.
+  Under Claude Code "its own" is the session's level where it has one (`/effort`,
+  `CLAUDE_CODE_EFFORT_LEVEL`): the engine works a request's effort out from it, the model's default
+  only where there is none; once a turn ran, `effort` names the level it ran at. On OpenCode a model is `provider/id`; `provider/id#variant` sets the variant as the effort.
 - `400 bad_effort`: `<level> is no effort level here: low, medium, high, xhigh or max` (on OpenCode,
   the model's variants). `400 no_effort`: `<model> has no effort levels`. Each `error` reads well
   alone.

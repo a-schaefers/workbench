@@ -8838,13 +8838,15 @@ client; the server needs no browser.
   owner, 2026-12-04: "The connect tab also needs a top bar menu and natural headings with divisions"), then three
   sections, each a heading and a line saying what it is for: Programs connected (`tokens`: Tokens, then Check a token),
   Connect a program (`ways`: the HTTP API, MCP, A2A and the skill) and The orchestrator agent (`agent`: the wb CLI, the
-  Claude Code plugin and the OpenCode plugin), each its cards in `.cn-cols`. Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
+  Claude Code plugin, the OpenCode plugin and Set the model and effort, `driver`, drawn only when the server sends
+  `driver_curl`, its handoff's way `the model and effort` with the routes' shapes in full), each its cards in `.cn-cols`. Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
   with `agent_may` and `owner_only` per route (`chat.route_table`, its line from `ROUTE_SAYS`,
   which a test holds to `ROUTES`, with no issue numbers), and the MCP server's own `TOOLS`, `TIER` and `TOOL_ROUTES`
   (`chat.mcp_tools`, the script loaded by its path; each tool's line the page's own, `chat.TOOL_SAYS`,
   as a tool's description is written for a model, else that description's first sentence); its blocks are `chat.connect_blocks`
   (curl, Python, the environment, `claude mcp add`, OpenCode's `opencode.json` `mcp`, an
-  `mcpServers` map, the skill's link and client line, wb, the mod's and the plugin's installs),
+  `mcpServers` map, the skill's link and client line, wb, the mod's and the plugin's installs, and `driver_curl`: GET the
+  choices, POST a model, POST an effort, by the project's `$PWD`, `MODEL` the user's to fill),
   each reading the token from `WORKBENCH_TOKEN_FILE` (`chat.TOKEN_FILE_HINT`), never holding it;
   and the A2A way (`a2a`: the card's URL, the endpoint, the versions; `a2a_card`, `a2a_send`: curl).
 - **A2A** (#1724's addition of 2026-12-04; the spec read at the source that day: A2A 1.0.0, and a
@@ -11037,7 +11039,10 @@ conversation, and the conversation's host applies it natively from its next turn
   `variant`); a Claude Code reply's `driver` is `{tool}` alone. The stream sends `event:
   driver`, `{thread, driver}`, whenever the conversation its caller reaches with nothing named
   changes its view (`Handler._stream_driver`), and on connect after the first state (the Emacs
-  commander's question, 2026-12-05: a client needs no GET to start from); agents too.
+  commander's question, 2026-12-05: a client needs no GET to start from); agents too. The driver, usage and
+  activity events are worked out once a wake for each caller and shared by its streams
+  (`Hub.drivers`, keyed by the hub's version and the caller: sixteen streams each ran two roster
+  folds a wake for the driver alone, the driver's sixth review).
 - **The Claude Code mod** (`readDriver` in its poll, by `mem.thread`, else its listener key's
   `sessions` row) rewrites the main loop's `turn.step` (`e.agentId` undefined) with the setting's
   model and effort (`driverStep`), only once a turn started after the setting's `ts`: the turn's
@@ -11076,7 +11081,21 @@ conversation, and the conversation's host applies it natively from its next turn
   setting's `set_ts` when the model is refused for the load, or got no response on the turn
   before too (`mem.driverMissed`, until it answers: a lasting failure, as a typo'd model resolves);
   a first miss reports what ran with `set_ts` alone, as the next turn tries the setting again (the
-  driver's fifth review: wb named the session's model as the next turn's).
+  driver's fifth review: wb named the session's model as the next turn's). The engine fails a
+  request by yielding, not throwing (its retry markers, its API error message, a typo'd model's
+  404 among them, its fallback's trigger after overloads, then a result with no stopReason or
+  usage): only the response's own chunks (text, thinking, a tool call, the stop) count as an
+  answer, engine chunks before the first held (`heldUntilAnswer`) and passed on once one comes, dropped when the step
+  runs again on the session's own (any chunk once counted, and a set model that never answered was
+  reported run: the driver's sixth review). A model the engine's policy won't send (an
+  availableModels list leaving it out, an id it won't take) goes on the session's own with no
+  error: an answering id (`usage.model`) naming the engine's model and not the set one
+  (`sameModel`), the set one not that model (not its id, a part of it as `opus` is of the full id,
+  nor the session's own string), reports `refused: <the set model>` beside what ran, said once, each step trying it
+  again. A model set alone keeps the step's effort: the engine takes a hook's effort only when it
+  names another level and works the request's out again from the session's (`/effort`,
+  `CLAUDE_CODE_EFFORT_LEVEL`, a turn's own), the new model's default only where it has none; the
+  claim says the step's level (it said `null` while the session's ran: the sixth review).
 - **The OpenCode plugin** (`driver()` in its poll, `driverApply`) takes each of its `on`
   conversations' setting (`threads["opencode:<root>"]` while wb's record names this server, or its
   listener key's `sessions` row while none does: a root another server's TUI took is registered
@@ -11088,6 +11107,10 @@ conversation, and the conversation's host applies it natively from its next turn
   at that prompt's hold(), after OpenCode published the turn's start, and a new server's first turn
   was switched halfway: the driver's third review; every prompt the hook sees, the lane's own
   deliveries too, and a turn begun during `driverApply`'s lookups waits likewise, the fifth review;
+  a parked message's wake after a Stop marks it too, which OpenCode wakes without the hook, and
+  just before the switch `session.get` is read again and a session whose `time.busy` is past its
+  `time.idle` waits (a successor no hook marks, an Escape with a steer pending or a late doorbell,
+  its started event behind the slow end before it: the sixth review);
   a turn's end calls `driver()` too, and one made
   while a pass runs asks it for another pass, never lost to the next poll: the fourth review). A model or variant the session's location
   doesn't list (`ChatLane.unlisted`, the instance's `ctx.model.list`, the list the TUI sends a
@@ -12850,7 +12873,7 @@ turn, also after a reload; a null field the engine's own, a cleared setting no l
 listener key's; a set model's failed step (no stated reason, or no response) said once and the turn run on the
 session's own, the next turn trying it again; only an error naming the model refuses it; a session that isn't the
 listener reporting a refused model with the setting's `ts`, and what ran to the roster once a change; a resumed
-conversation claiming nothing of the last one's; a model set alone at its own default effort; a fallback model kept). Not covered: the race itself in a real Claude Code (probe E1), check-in
+conversation claiming nothing of the last one's; a model set alone keeping the step's effort, the claim saying it; a fallback model kept; as the real engine fails, engine chunks then no response run again on the session's own with those chunks dropped, an answer's held engine chunks passed on in order, the fallback error after retry markers going up and its model kept, a model its policy keeps off reported refused beside what ran). Not covered: the race itself in a real Claude Code (probe E1), check-in
 wakes, the one-hour cutoff, scrolling, `WB_COMPACT_AT`.
 
 **Troubleshooting.** With `wb` missing from Claude Code's PATH (and no `~/.local/bin/wb`, `findWb`)
@@ -13113,6 +13136,7 @@ drivers on one machine: *Both drivers on one machine*.
 | Whose task: `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`, `claude-sessions/` | `OPENCODE_SESSION_ID` and the server's heartbeat (`drivers/`), task.json `driver` | *The OpenCode driver: whose task it is* |
 | The driver's own edits in `claude-calls/` | `execute.after` writes the same rows | `calls.ts` |
 | The driver is Claude Code (fixed) | `/models`, a standing pin (`wb route driver`, the web app's `driver` row), the once-only notes; a GPU driver held beside the agents | *The driver*, *A local driver on the GPU* |
+| The driver's model and effort, set per conversation from any client (`wb driver --model --effort`, `POST /api/driver`): the main loop's `turn.step` rewritten from the next turn (`readDriver`, `driverStep`) | the session's model switched between turns (`driverApply`, `session.switchModel`, the variant its effort), `/models` and the pin beside it | `register.tsx`, `chat.ts`, *Setting the driver's model and effort* |
 | The web chat: listener, turns, replies, the waiting line | the same over `session.prompt`/`synthetic` and `workbench_chat_reply` | `chat.ts`, *The web chat on OpenCode* |
 | The conversation's thread (#1702), messages sent to it (#1704), the mirror (#1706), `wb attach`'s hint (#1748) | the same: `ChatLane.thread`, `addressed`, `mirrored`, `headlessHints` | `chat.ts`, `pane.ts`, *Threads* |
 | A permission answered from the web (#1712, opt-in) | permission asks and the question tool's forms on cards (#1708) | `answers.ts`, *OpenCode's prompts answered from the web* |

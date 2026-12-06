@@ -5582,6 +5582,10 @@ class Hub:
         self.cond = threading.Condition()
         self.version = 0
         self.revs = {v: 0 for v in live.VIEWS}  # each view's changes seen, under cond (live.py, 2026-12-04)
+        # `event: driver`'s value per caller at the newest version, under cond: worked out once a wake,
+        # never once a stream (sixteen streams each ran two roster folds a wake for it: the driver's
+        # sixth review, 2026-12-05)
+        self.drivers: dict = {}
         self.open: list = []  # the open streams' handlers, oldest first
         # the directory it started with: resolved again on each restart, a hub outliving its
         # server (a test's) made the next WB_HOME's chat/ before that test's setUp did (#134)
@@ -7661,7 +7665,7 @@ class Handler(BaseHTTPRequestHandler):
                     if moved and not self.agent:
                         event = (event or "") + f"event: changed\ndata: {json.dumps({'topics': moved})}\n\n"
                     # driver, usage, activity (2026-12-05): each on connect, then when it changed
-                    for kind, now_v in self._stream_controls().items():
+                    for kind, now_v in self._stream_controls(seen).items():
                         if now_v is None and ctl.get(kind) is not None:
                             # the conversation it reported is no longer reached (its terminal quit
                             # mid-turn, workbench mode left): said once, or a client kept "working"
@@ -8024,18 +8028,29 @@ class Handler(BaseHTTPRequestHandler):
                 return None
         return {"thread": target.get("thread"), "driver": driver_view(target)}
 
-    def _stream_controls(self) -> dict:
+    def _stream_controls(self, version: int) -> dict:
         """The stream's per-conversation events (2026-12-05), each of the conversation its caller
         reaches with nothing named: `driver`, `usage`, `activity`, None each when there is none.
-        The target and the listener are read once a wake for all three (the driver event's review
-        found this a hot path: every open stream pays it on every change)."""
+        Worked out once per hub ``version`` for each caller (Hub.drivers) and shared by its streams:
+        sixteen streams each ran two roster folds a wake for the driver alone (the driver's sixth
+        review, 2026-12-05)."""
+        hub, who = self.hub, self.agent or (f"via:{self.delegate}" if self.delegate else "")
+        with hub.cond:
+            if (version, who) in hub.drivers:
+                return hub.drivers[version, who]
         try:
             target = self._driver_target(None, None)
         except RouteRefused:
-            return {"driver": None, "usage": None, "activity": None}
-        lst = listener()
-        return {"driver": self._stream_driver(target), "usage": usage_view(target, lst),
-                "activity": activity_view(target, lst)}
+            got = {"driver": None, "usage": None, "activity": None}
+        else:
+            lst = listener()
+            got = {"driver": self._stream_driver(target), "usage": usage_view(target, lst),
+                   "activity": activity_view(target, lst)}
+        with hub.cond:
+            if any(v < version for v, _ in hub.drivers):  # an older wake's: never read again
+                hub.drivers = {k: x for k, x in hub.drivers.items() if k[0] >= version}
+            hub.drivers[version, who] = got
+        return got
 
     @staticmethod
     def _control_gone(kind: str, last: dict) -> dict:
