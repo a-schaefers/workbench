@@ -2268,7 +2268,7 @@ const delegatedWork = (st: Partial<StatusFile>) => {
 // /clear's new one counts before its first `wb start` is read.
 async function noteSession($: any): Promise<void> {
   const id = await $.session.id().catch(() => '')
-  usageMoved($, id)
+  await usageMoved($, id)
   if (!id || mem.ids.has(id)) return
   mem.ids.add(id)
   await update($, sessions, ids => (ids.includes(id) ? ids : [...ids, id]))
@@ -3535,7 +3535,7 @@ async function listen($: any, now: number) {
       ...(mem.driverRan ? { driver: mem.driverRan } : {}), // what the last step ran on (driverRan, 2026-12-05)
       // a conversation's controls (2026-12-05): its usage and permission mode (reportHost's), and
       // since when it is busy or idle (GET /api/activity's `since`, seconds)
-      ...(mem.usage ? { usage: mem.usage } : {}), ...(mem.mode ? { mode: mem.mode } : {}),
+      ...claimUsage(), ...(mem.mode ? { mode: mem.mode } : {}),
       ...(activeSince() ? { since: activeSince() } : {}) })
     if (body !== mem.listenerBody || theirs || claim.session !== st.key) { // only on change: a write is an event
       mem.listenerBody = body
@@ -4241,7 +4241,8 @@ function reportHost($: any): Promise<void> {
 }
 async function sendHost($: any) {
   if (mem.hostOff || mem.listening || !mem.thread || !mem.claudePid) return
-  const usage = mem.usage ? JSON.stringify(mem.usage) : ''
+  const own = usageFor()
+  const usage = own ? JSON.stringify(own) : ''
   const working = mem.workingOff ? '' : turnKnown() ? '1' : '0'
   if (!usage && !mem.mode && !working) return
   const key = `${mem.thread}|${usage}|${mem.mode}|${working}`
@@ -4351,21 +4352,53 @@ async function compacted($: any, r: any) {
 // poll then left stale up to SAFETY_MS (the batch's twelfth review, 2026-12-06). Said now even with
 // nothing measured (a /clear's null), its poll can outlive the load: refused once the module is gone,
 // it has nothing left to say.
+// The conversation registered first (keepThread, at once when nothing changed): after an in-process
+// /resume the report waited for it (usageFor), never sent to the thread it left (the batch's
+// thirteenth review, 2026-12-06).
 function usageSaid($: any) {
-  void reportHost($)
+  void keepThread($).catch(() => {}).then(() => reportHost($))
   if (mem.listening) void poll($).catch(() => {})
 }
+// The usage reported for the conversation mem.thread is registered for, undefined while it is another
+// conversation's: after an in-process /resume, until keepThread registers the new one, the poll's
+// usageMoved (and a compaction or a measure meanwhile) put the new conversation's null or size on the
+// thread it left, through `wb chat thread --usage --thread <the old one>` or the claim, and nothing
+// put that row right again (the batch's thirteenth review, 2026-12-06). A /clear is the same thread
+// (an alias), its null said once it is registered under the new id; no thread, the claim says it.
+function usageFor(): HostUsage | null | undefined {
+  const sid = mem.threadKey.split('|')[0]
+  return sid && mem.usageSid && mem.usageSid !== sid ? undefined : mem.usage
+}
+// the claim's usage: what it said last while the usage is another conversation's (usageFor)
+function claimUsage(): { usage?: HostUsage } {
+  const own = usageFor()
+  if (own) return { usage: own }
+  if (own === null) return {}
+  try {
+    const was = JSON.parse(mem.listenerBody || '{}').usage
+    return was ? { usage: was } : {}
+  } catch { return {} }
+}
 // A /clear (or an in-process /resume) is another conversation: the fill measured in the last one is
-// unknown here (null) until its own turn ends. session.start never fires for it: the poll sees the id
-// move (noteSession; the batch's tenth review, 2026-12-05: a cleared conversation reported the old one's 92%).
+// unknown here (null) until its own turn ends. session.start never fires for it: noteSession sees the
+// id move, at the poll and at once at its classic SessionStart (`source` clear or resume; the batch's
+// tenth review, 2026-12-05: a cleared conversation reported the old one's 92%; its thirteenth,
+// 2026-12-06: the docs' "at once" was the next poll, up to SAFETY_MS later).
 // The first id this load sees is its conversation, said nothing; a move is said even with nothing
 // measured in this load, so the claim or `--usage` puts null over an earlier process's row (the
 // batch's twelfth review, 2026-12-06: after a `claude --resume`, a /clear left its 92% standing).
-function usageMoved($: any, id: string) {
+// The rate limits are the account's, not the conversation's: with none measured in this load they
+// are the live ones (`$.session.usage`, as compacted reads them), never null over the account's
+// windows, which read as off a subscription (the batch's thirteenth review, 2026-12-06).
+async function usageMoved($: any, id: string) {
   if (!id || id === mem.usageSid) return
   if (!mem.usageSid) { mem.usageSid = id; return }
   mem.usageSid = id
-  mem.usage = { context: null, limits: mem.usage?.limits ?? null }
+  const was = mem.usage
+  let got: any
+  if (!was?.limits) try { got = await $.session.usage() } catch { got = undefined }
+  if (mem.usage !== was || mem.usageSid !== id) return // a measure or a compaction meanwhile: newer
+  mem.usage = { context: null, limits: was?.limits ?? (got ? usageOf(got).limits : null) }
   usageSaid($)
 }
 // One compaction, the person's /compact's call: a turn begun meanwhile rejects it, and it waits
@@ -5358,6 +5391,13 @@ export const register: Register = (on, options) => {
     return next(e)
   })
   on('classic.UserPromptSubmit', async ($, e, next) => { noteMode($, e as any); return next(e) })
+  // A /clear or an in-process /resume, reported at once: noteSession sees the new id (usageMoved),
+  // where the poll saw it up to SAFETY_MS later (the batch's thirteenth review, 2026-12-06). A
+  // `claude --resume`'s start is session.start's (personKnown not yet: nothing here).
+  on('classic.SessionStart', async ($, e, next) => {
+    if ((e.source === 'clear' || e.source === 'resume') && mem.root && mem.personKnown) void noteSession($).catch(() => {})
+    return next(e)
+  })
   on('classic.Stop', async ($, e, next) => { noteMode($, e as any); return next(e) })
 
   on('session.compact', async ($, e, next) => {

@@ -8526,8 +8526,9 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   const calls: string[][] = []
   // hold: `wb chat reply` answers only once it settles (a slow post)
   // control: `wb chat control` refused (wb withdrew the request); working1: `wb chat thread --working 1`
-  // answers only once it settles; host: `wb chat thread --working …` failing
-  const failing = { reply: false, ran: false, hold: null as Promise<void> | null, control: false, working1: null as Promise<void> | null, host: false } // `wb chat reply` failing (a post to retry); ran: a wb without `chat thread --model`
+  // answers only once it settles; host: `wb chat thread --working …` failing; register: a conversation's
+  // registration (`wb chat thread --session … --events …`) failing
+  const failing = { reply: false, ran: false, hold: null as Promise<void> | null, control: false, working1: null as Promise<void> | null, host: false, register: false } // `wb chat reply` failing (a post to retry); ran: a wb without `chat thread --model`
   on('process.run', async (_: any, e: any) => {
     const a = e.argv.slice(1)
     calls.push(a)
@@ -8541,6 +8542,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
     if (failing.ran && a[0] === 'chat' && a[1] === 'thread' && a.includes('--model'))
       return { value: { exitCode: 2, stdout: '', stderr: 'wb: error: unrecognized arguments: --model x --effort' } }
     if (a[0] === 'chat' && a[1] === 'thread') {
+      if (failing.register && a.includes('--events')) return { value: { exitCode: 1, stdout: '', stderr: 'wb chat thread: timed out' } }
       if (!threaded) return { value: { exitCode: 2, stdout: '', stderr: "wb chat: argument action: invalid choice: 'thread'" } }
       const said = a.includes('--standby') ? 'claude:sess-1 standby' : `claude:${a[a.indexOf('--session') + 1]} ${sess.id === 'sess-1' ? 'open' : 'attach'}`
       return { value: { exitCode: 0, stdout: `${said}\n`, stderr: '' } }
@@ -10328,6 +10330,104 @@ test("controls: a compaction ending while a poll runs past its listen runs that 
   }
   await clock.advance(10)
   expect(usage().context).toEqual({ used: 30_000, limit: 200_000, percent: 15 })     // the poll it queued
+})
+
+test("controls: a /clear in a load that measured nothing keeps the account's live rate-limit windows, never null over them (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // after a reload or a `claude --resume` (no measure yet) the /clear's report said limits null, read
+  // as off a subscription, while the engine still held this process's windows (compacted reads them)
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [{ kind: 'five_hour', percentUsed: 40, resetsAt: '2027-01-15T10:00:00Z' }],
+    context: { window: 200_000, percent: 0 } } }))
+  const { files, line, sess } = await interruptSession($, on)            // a turn, no measure
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  expect(usage()).toBeUndefined()
+  sess.id = 'sess-2'                                                      // /clear
+  await line()
+  expect(usage()).toEqual({ context: null, limits: [{ kind: 'five_hour', percent: 40, resets_at: '2027-01-15T10:00:00Z' }] })
+})
+
+test("controls: a /clear is reported at its classic SessionStart, never at the next safety poll (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // only the poll saw the id move: an idle terminal at 92% said so up to SAFETY_MS after a /clear
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  on('classic.SessionStart', () => ({}))
+  const { clock, files, sess } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  sess.id = 'sess-2'                                                      // /clear
+  await $.classic.SessionStart({ source: 'clear' } as any)
+  await clock.advance(10)                                                 // no watcher line, no safety poll
+  expect(usage()).toEqual({ context: null, limits: null })
+})
+
+test("controls: after an in-process /resume a conversation that doesn't listen sends no usage to the thread it left, even while the new one fails to register, and the new one's null to its own once registered (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // the poll's usageMoved reported before keepThread registered the new conversation: `wb chat
+  // thread --usage {"context":null} --thread <the old one>` nulled that row, and nothing undid it
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  const { clock, files, calls, line, sess, failing } = await interruptSession($, on)
+  const another = async () => {                                       // another session's fresh claim stands: this one stands by
+    files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+    await line()
+  }
+  const usageTo = (t: string) => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--usage') &&
+    a[a.indexOf('--thread') + 1] === t).map(a => JSON.parse(a[a.indexOf('--usage') + 1]))
+  await another()
+  await another()
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(10)
+  expect(usageTo(T1).at(-1)?.context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  const told = usageTo(T1).length
+  failing.register = true                                                 // its registration times out: tried again in a minute
+  sess.id = 'sess-x'                                                      // an in-process /resume
+  await another()
+  await another()
+  expect(usageTo(T1).length).toBe(told)                                   // the thread it left keeps its 92%
+  failing.register = false
+  await clock.advance(61_000)
+  await another()
+  expect(usageTo(T1).length).toBe(told)
+  expect(usageTo('claude:sess-x').at(-1)).toEqual({ context: null, limits: null })
+})
+
+test("controls: a compaction right after an in-process /resume, before any poll, is reported to the new conversation at once, registered first (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // reported before the poll registered it, the size after it went to the thread the /resume left
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensAfter: 30_000 }))
+  const { clock, files, calls, line, sess } = await interruptSession($, on)
+  files['/wb/chat/listener.json'] = JSON.stringify({ session: 'sess-9|/home/u/other', cwd: '/home/u/other', ts: clock.now() / 1000 })
+  await line()                                                            // another session listens: this one stands by
+  const usageTo = (t: string) => calls.filter(a => a[0] === 'chat' && a[1] === 'thread' && a.includes('--usage') &&
+    a[a.indexOf('--thread') + 1] === t).map(a => JSON.parse(a[a.indexOf('--usage') + 1]))
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(10)
+  const told = usageTo(T1).length
+  sess.id = 'sess-x'                                                      // an in-process /resume, no poll since
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await clock.advance(10)
+  expect(usageTo(T1).length).toBe(told)
+  expect(usageTo('claude:sess-x').at(-1)).toEqual({ context: { used: 30_000, limit: 200_000, percent: 15 }, limits: null })
+})
+
+test("controls: the listener's claim keeps what it said while an in-process /resume's conversation fails to register, never the new one's null for the old thread (the batch's thirteenth review, 2026-12-06)", async ($, on) => {
+  // the claim is the thread the process registered last: the new conversation's usage there is the old one's row
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  const { clock, files, line, sess, failing } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  failing.register = true
+  sess.id = 'sess-x'                                                      // an in-process /resume
+  await line()
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  failing.register = false
+  await clock.advance(61_000)
+  await line()
+  expect(usage()).toEqual({ context: null, limits: null })                // registered: the new conversation's
 })
 
 test("controls: a turn's end is the claim's since at once, while its answer still posts, never the turn before's end (the batch's first review, 2026-12-05)", async ($, on) => {
