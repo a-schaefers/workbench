@@ -348,8 +348,13 @@ export class ChatLane {
   // conversation stays the chat's, as on the Workbench agent; a switch made in the terminal (to any
   // other agent, or back to Workbench) forgets it, and one to another agent stands it by as ever
   // (#1695). A program's switch to plan cut its own conversation off: its messages waited and every
-  // GET answered 404 until the user typed there on Workbench (the batch's second review, 2026-12-05)
+  // GET answered 404 until the user typed there on Workbench (the batch's second review, 2026-12-05).
+  // Kept on disk by wb too (`wb chat thread --chat-mode`, chat/hosts.json's `chat_mode`: chatMode)
+  // and read back once a root (chatAgentRead): a restart forgot it while the session stayed on plan,
+  // and the conversation was cut off again until the user went back to Workbench (the batch's
+  // eighth review, 2026-12-05)
   readonly chatAgent = new Map<string, string>()
+  readonly chatAgentRead = new Set<string>()
   // the chat's switches whose session.agent.selected hasn't come yet, oldest first (and when made):
   // each event that is one of them is the chat's, whatever chatAgent says by then. Two mode
   // requests in one poll set chatAgent to the second before the first's event came, which then
@@ -526,7 +531,36 @@ export class ChatLane {
   // Whether the chat reaches ``sid`` on ``agent``: the Workbench agent, or the one the chat itself
   // switched it to (chatAgent)
   reaches(sid: string, agent: string | undefined): boolean {
-    return !!agent && (agent === AGENT || this.chatAgent.get(sid) === agent)
+    return !!agent && (agent === AGENT || this.chatMode(sid) === agent)
+  }
+
+  // The agent the chat switched ``sid`` to (chatAgent), read from wb's record (chatModeKept) the
+  // first time this lane asks of a root it never switched: a restart's lane starts empty
+  chatMode(sid: string): string | undefined {
+    if (sid && !this.chatAgentRead.has(sid)) {
+      this.chatAgentRead.add(sid)
+      const kept = this.chatModeKept(sid)
+      if (kept && !this.chatAgent.has(sid)) this.chatAgent.set(sid, kept)
+    }
+    return this.chatAgent.get(sid)
+  }
+
+  // wb's record of the chat's switch of ``sid`` (chat/hosts.json, its thread's row, else its key's)
+  chatModeKept(sid: string): string | undefined {
+    try {
+      const doc = JSON.parse(this.deps.read(this.path('hosts.json')) ?? '{}')
+      const t = doc?.threads?.[`opencode:${sid}`]
+      const row = t && typeof t === 'object' ? t : doc?.sessions?.[sid]
+      return row && typeof row === 'object' && typeof row.chat_mode === 'string' && row.chat_mode ? row.chat_mode : undefined
+    } catch { return undefined }
+  }
+
+  // ``sid``'s chat switch told to wb ('' for none): an older wb refuses the flag, and a restart
+  // then stands the conversation by as before
+  chatModeKeep(sid: string, agent: string) {
+    this.chatAgentRead.add(sid)
+    return this.deps.run(['chat', 'thread', '--chat-mode', agent, '--pid', String(this.deps.pid)], { session: sid })
+      .catch(() => undefined)
   }
 
   // Whether a TUI has shown ``sid``, or does within ``ms``: false for a session none shows (a
@@ -625,7 +659,11 @@ export class ChatLane {
   selected(sid: string, agent: string) {
     const ours = !!sid && this.chatSwitched(sid, agent)
     if (sid && !ours) this.modePending.delete(sid)
-    if (sid && !ours && this.chatAgent.has(sid) && this.chatAgent.get(sid) !== agent) this.chatAgent.delete(sid)
+    const chat = sid ? this.chatMode(sid) : undefined
+    if (sid && !ours && chat !== undefined && chat !== agent) {
+      this.chatAgent.delete(sid)
+      void this.chatModeKeep(sid, '')
+    }
     const reaches = ours || this.reaches(sid, agent)
     if (sid && sid === this.listening) this.mode = reaches
     // a registered thread left the agent: it can't take a message (#1702); back, typed() registers it again
@@ -986,13 +1024,16 @@ export class ChatLane {
     // batch's seventh review, 2026-12-05)
     if (this.executing.has(root) || (root === this.listening && this.busy) ||
       running(info, this.startedAt.get(root), this.endedAt.get(root))) { this.modePending.set(root, agent); return }
-    const was = this.chatAgent.get(root)
+    const was = this.chatMode(root)
     if (agent === AGENT) this.chatAgent.delete(root)
     else this.chatAgent.set(root, agent)
     const mark = { agent, at: this.deps.now() }
     if (info?.agent !== agent) this.chatSwitches.set(root, [...(this.chatSwitches.get(root) ?? []), mark])
     try {
       await this.sessions.switchAgent({ sessionID: root, agent })
+      // kept on disk, for a restart (chatMode): unless a terminal's switch forgot it meanwhile
+      if (this.chatAgent.get(root) === (agent === AGENT ? undefined : agent) && (was ?? AGENT) !== agent)
+        await this.chatModeKeep(root, agent === AGENT ? '' : agent)
     } catch (e) {
       const list = (this.chatSwitches.get(root) ?? []).filter(x => x !== mark)
       if (list.length) this.chatSwitches.set(root, list)

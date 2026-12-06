@@ -10382,6 +10382,68 @@ test("a turn this load heard neither start nor step of, ending with an answer, p
   expect(ended()).toEqual([['m2'], ['m3']])
 })
 
+// The batch's eighth review, 2026-12-05: the seventh review stepped a message past a turn this load
+// never heard only at its end, if nothing of it was heard by then: a step or tool call heard after
+// the message made the turn known, so its answer, to the prompt before, went to the message and ended
+// its record, whose own answer never went; failed, the message got an error row though it ran next
+test("a message given before a reloaded turn's next step is answered by the turn after it, not that turn's answer, and ended only then (the batch's eighth review, 2026-12-05)", async ($, on) => {
+  const { clock, files, calls, line, asked } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't0' })                      // nothing submitted since: m2 waits on no other prompt
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(10)
+  await messageTo(files, line, 'm2')                                  // no turn known: a prompt of its own
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  for await (const _ of $.turn.step({ turnId: 't1', index: 2, model: 'm', messageCount: 5 })) { /* the running turn shows itself */ }
+  await $.turn.complete({ ...endTurn('t1'), answer: 'Answer one.' })  // to the prompt before m2
+  await clock.advance(3000)
+  const answered = () => calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(answered()).toEqual([])
+  expect(ended()).toEqual([])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m2']])
+  // known from a tool call alone, the same: stepped past once, there and nowhere else
+  await messageTo(files, line, 'm3')
+  await $.tool.call({ tool: 'Read', file_path: '/x' } as any)        // t3's, its start unheard
+  await $.turn.complete({ ...endTurn('t3'), answer: 'Answer three.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2']])
+  await $.turn.start({ text: '', turnId: 't4' })
+  await $.turn.complete({ ...endTurn('t4'), answer: 'Answer four.' })
+  await clock.advance(3000)
+  expect(answered()).toEqual([['--text=Answer two.', '--to=m2'], ['--text=Answer four.', '--to=m3']])
+  expect(ended()).toEqual([['m2'], ['m3']])
+})
+
+test("failed turns: a message given before a reloaded turn's next tool call and step gets no error row when that turn fails, and the next turn answers it (the batch's eighth review, 2026-12-05)", async ($, on) => {
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, line, asked } = await interruptSession($, on)
+  await $.turn.start({ text: '', turnId: 't0' })
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(10)
+  await messageTo(files, line, 'm2')                                  // no turn known: a prompt of its own
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  await $.tool.call({ tool: 'Read', file_path: '/x' } as any)        // the running turn's, its start unheard
+  for await (const _ of $.turn.step({ turnId: 't1', index: 2, model: 'm', messageCount: 5 })) { /* then its step: stepped past once, not twice */ }
+  await clock.advance(1000)
+  await $.classic.StopFailure({ error: 'overloaded' } as any)
+  await $.turn.complete({ ...endTurn('t1'), answer: '', reason: 'error' } as any)
+  await clock.advance(3000)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(errors()).toEqual([])
+  expect(ended()).toEqual([])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m2']])
+  expect(errors()).toEqual([])
+})
+
 test("failed turns: a debt whose error row is still posting is never told again by a second failure's end meanwhile (the batch's sixth review, 2026-12-05)", async ($, on) => {
   on('classic.StopFailure', () => ({}))
   const { clock, files, calls, line, failing } = await interruptSession($, on)

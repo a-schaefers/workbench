@@ -2249,6 +2249,48 @@ test('a mode the chat itself switched keeps the conversation the chat\'s on that
   expect(w.lane.chatAgent.has('ses_root')).toBe(false)
 })
 
+// the batch's eighth review, 2026-12-05: chatAgent lived in memory only, so after OpenCode restarted
+// (or the plugin reloaded) a session the chat had switched to plan, its TUI resumed on plan, was
+// never registered again: its messages waited and every GET answered 404 until the user went back
+// to Workbench in the terminal
+test('a mode the chat switched survives a restart: the next prompt typed on that agent registers the thread again and its messages go in', async () => {
+  const u = '1800000000000-cccccc'
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')
+  w.mine()
+  w.lane.sessions!.switchAgent = async ({ sessionID, agent }) => {
+    w.sessions[sessionID]!.agent = agent
+    await w.lane.event({ type: 'session.agent.selected', data: { sessionID, agent } })
+  }
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'dddddddddddddd09', { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  expect(w.calls.filter(c => c.args.includes('--chat-mode')).map(c => [c.args.join(' '), c.session]))
+    .toEqual([['chat thread --chat-mode plan --pid 4242', 'ses_root']])
+  // wb kept it (chat.host_report); a new lane, as after a restart, the session still on plan
+  const kept = { threads: { 'opencode:ses_root': { mode: 'plan', chat_mode: 'plan' } }, sessions: {} }
+  const r = world({ 'hosts.json': JSON.stringify(kept) })
+  r.sessions.ses_root!.agent = 'plan'
+  await r.lane.typed({ sessionID: 'ses_root', prompt: { text: 'carry on' } })
+  r.mine()
+  expect([r.lane.threads.get('ses_root'), r.lane.mode, r.said().includes('chat thread --pid 4242')]).toEqual(['on', true, true])
+  r.files['open.json'] = waiting(message(u, 'and then?', { thread: 'opencode:ses_root' }))
+  await r.lane.poll()
+  expect(r.prompts.map(p => p.sessionID)).toEqual(['ses_root'])
+  // a switch made in that terminal forgets it, on disk too
+  r.calls.length = 0
+  r.sessions.ses_root!.agent = 'build'
+  await r.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_root', agent: 'build' } })
+  expect(r.said().filter(c => c.includes('--chat-mode') || c.includes('--standby')))
+    .toEqual(['chat thread --chat-mode  --pid 4242', 'chat thread --standby --pid 4242'])
+  // and the chat's switch back to Workbench clears it as well
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'dddddddddddddd10', { session: 'ses_root' }), kind: 'mode', mode: 'workbench' }] })
+  await w.lane.poll()
+  await flush()
+  expect(w.calls.filter(c => c.args.includes('--chat-mode')).map(c => c.args.join(' ')).at(-1)).toBe('chat thread --chat-mode  --pid 4242')
+})
+
 // the batch's third review, 2026-12-05: OpenCode's compact commits a staged revert before it
 // compacts, so a client's (or an agent token's) POST /api/compact threw away the user's /undo
 test('a compaction asked of a session with an undo staged is refused and never run', async () => {

@@ -120,6 +120,22 @@ class ControlsApi(Served):
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--usage", "[1]")
 
+    def test_the_agent_the_chat_switched_a_conversation_to_is_kept_beside_its_report_until_cleared(self):
+        # the batch's eighth review, 2026-12-05: OpenCode's plugin kept the chat's switch in memory
+        # only, and a restart cut a conversation the chat had switched to plan off the web chat
+        self.listening()
+        other = self.live("s-lib", self.lib)
+        run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--mode", "plan")
+        self.assertEqual(run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--chat-mode", "plan").strip(),
+                         f"{other} reported")
+        row = lambda: {k: v for k, v in chat.hosts_doc()["threads"][other].items() if k != "ts"}  # noqa: E731
+        self.assertEqual(row(), {"mode": "plan", "chat_mode": "plan"})
+        self.assertEqual(self.call("GET", f"/api/v1/mode?repo={self.lib}")[1]["mode"], "plan")  # never served
+        run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--usage", json.dumps({"context": None, "limits": None}))
+        self.assertEqual(row()["chat_mode"], "plan")                                            # a report keeps it
+        run_wb("chat", "thread", "--thread", other, "--pid", str(ME), "--chat-mode", "")
+        self.assertEqual(row(), {"mode": "plan", "usage": {"context": None, "limits": None}})
+
     def test_another_terminals_turn_reads_working_from_its_hosts_busy_report_while_that_host_lives(self):
         # the batch's first review, 2026-12-05: a second terminal's conversation (not the listener)
         # read idle for its whole turn: only the listener's claim and wb's headless turns said busy

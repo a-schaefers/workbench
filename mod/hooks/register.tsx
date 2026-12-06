@@ -2128,6 +2128,7 @@ const mem = {
   chatQueued: new Map<string, { by: string; how: string }>(), // web messages whose receipt says queued: acked `how` once a turn ends
   chatOwed: new Map<string, Owed>(), // web messages passed to Claude with no reply in the chat yet (#767)
   chatTurn: new Map<string, number>(), // web messages given to Claude: turn ends to skip before theirs (#1042)
+  loose: new Set<string>(), // web messages given as a prompt of their own while no turn was known (stepLoose)
   chatTurnSize: Promise.resolve(-1), // messages.jsonl's size when the turn started, once read: grown, it may hold a reply (#1042)
   listenerAt: new Map<string, number>(), // another session's chat listener (pid@start), when last seen alive (#839)
   submitted: false, // this mod submitted a prompt while Claude was idle, and no turn has started since (#837)
@@ -3644,6 +3645,7 @@ async function listen($: any, now: number) {
       // having seen it, sent the follow-up for a message Claude then answered (#837). An agent's
       // is `now` only with nothing ahead: behind a wake, the wake's report went to it (#1212).
       mem.chatOwed.set(id, { at: now, grace: mem.submitted ? 1 : 0, answer: '', agent: agentOf(m) })
+      mem.loose.add(id) // behind a running turn this load hasn't heard yet, maybe (stepLoose)
       void sendWeb($, id, text, agentOf(m) && mem.submitted ? 'into' : 'now', st.key)
     }
     mem.chatTurn.set(id, mem.chatOwed.get(id)?.grace ?? 0) // its turn's end goes to turns.jsonl (#1042)
@@ -4352,21 +4354,10 @@ async function compactNow($: any, instructions: string, last = false, asked = ''
 // called Interrupted: the fifteenth review), while its own prompt, given before the start, was
 // read. 0, a module reloaded mid-turn with no step heard: what it had is unknown, none unseen.
 // `unheard`, a turn this load heard neither start nor step of (reloaded inside a step, or its
-// retries), failed or not (the seventh review): every message this load gave went in as a prompt of its own, queued behind it, so each
-// debt steps past this end once more; told the failure, it ran as the next turn all the same, its
-// answer never posted (the batch's sixth review, 2026-12-05)
+// retries), failed or not (the seventh review): stepLoose's.
 function unseenAtStop(owedIds: string[], unheard = false): Set<string> {
+  if (unheard) return stepLoose()
   const unseen = new Set<string>()
-  if (unheard) {
-    for (const id of owedIds) {
-      const o = mem.chatOwed.get(id)
-      if (!o || o.answer) continue
-      o.grace++
-      mem.chatTurn.set(id, (mem.chatTurn.get(id) ?? 0) + 1)
-      unseen.add(id)
-    }
-    return unseen
-  }
   if (!mem.stepAt) return unseen
   for (const id of owedIds) {
     const o = mem.chatOwed.get(id)
@@ -4376,6 +4367,28 @@ function unseenAtStop(owedIds: string[], unheard = false): Set<string> {
     unseen.add(id)
   }
   return unseen
+}
+
+// A running turn this load first learns of without its start (reloaded mid-turn: its next step, a
+// tool call, or its end with neither heard): every message given meanwhile as a prompt of its own
+// (`loose`) is queued behind it, so each debt with no answer steps past it once, debt and turn-end
+// record alike, and the set empties, so a tool call and the step after it never step one twice. A
+// turn.start empties it too: that turn, or the prompt it opens, is theirs. Stepped only at the
+// end, a step or tool call heard after the message made the turn known: its answer, to the prompt
+// before, went to the message and ended its record, and that message's own answer never went; or,
+// failed, it got an error row though it ran next (the batch's eighth review, 2026-12-05; the sixth
+// review's failed end and the seventh's successful one, both heard of nothing).
+function stepLoose(): Set<string> {
+  const stepped = new Set<string>()
+  for (const id of mem.loose) {
+    const o = mem.chatOwed.get(id)
+    if (!o || o.answer) continue
+    o.grace++
+    mem.chatTurn.set(id, (mem.chatTurn.get(id) ?? 0) + 1)
+    stepped.add(id)
+  }
+  mem.loose.clear()
+  return stepped
 }
 
 // The turn-end record (#1042): `wb chat ended <ids>` once a main-loop turn ends, the ids the web
@@ -5033,6 +5046,7 @@ export const register: Register = (on, options) => {
   // turn.complete would clear it, holding every wake (the 2026-11-16 audit).
   on('tool.call', async ($, e, next) => {
     if (!mem.busy && !e.agentId && next.origin.plugin === 'engine') { // a subagent's call doesn't hold the main loop
+      if (!mem.turnId) stepLoose() // a turn first known here: the messages given meanwhile wait behind it
       mem.busy = true
       void poll($)
     }
@@ -5341,6 +5355,7 @@ export const register: Register = (on, options) => {
       mem.turnFailure = null // one no turn's end took is no failure of this turn (FAILURE_ALONE_MS)
       mem.stepAt = 0 // no step of this turn yet: its start once the clock answers
       mem.submitted = false
+      mem.loose.clear() // this turn, or the prompt it opens, is theirs (stepLoose)
       chatTurnStart($)
       void reportHost($) // another terminal's turn: working, said at once (not listening: no claim says it)
       void poll($) // the chat page shows "working" now
@@ -5365,6 +5380,7 @@ export const register: Register = (on, options) => {
     if (unheard) {
       mem.turnId = e.turnId
       mem.turnStartedAt = 0 // its start unheard: any fresh Stop may stop it
+      stepLoose() // the messages given before it showed itself wait behind it (busy or not: a tool call stepped them)
     }
     mem.stepAt = await $.clock.now() // what a stopped turn's model had read (owedStopped)
     // a reloaded module's first step reads it too: its turn's setting, applied from the step on
@@ -5491,7 +5507,8 @@ export const register: Register = (on, options) => {
         // of 1 makes failedAtTurnEnd (or owedAtTurnEnd, an answer said) step past it as owedStopped does.
         // A turn this load never heard steps past them however it ended: a successful one's answer,
         // to the prompt before them, went to a message queued behind it and ended its record, and
-        // that message's own answer never went (the batch's seventh review, 2026-12-05)
+        // that message's own answer never went (the batch's seventh review, 2026-12-05); one first
+        // heard at a step or tool call stepped past them then (stepLoose, the eighth review)
         const unseen = stopped || failure || unheard ? unseenAtStop(owedIds, unheard) : new Set<string>() // before the record below takes its ids
         mem.stepAt = 0 // its steps are over: what a later turn's model read is that turn's own
         // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's

@@ -5083,7 +5083,7 @@ def listening_driver(lst: dict) -> dict:
 #   behind a running turn, `session.switchAgent`) and answers with `wb chat control <id> <verdict>`;
 #   the asker waits up to CONTROL_WAIT. No answer is 409 `no_answer`, the request withdrawn: a host
 #   from before them, or none. A conversation wb runs headless has no host to ask: 409 `not_here`.
-HOSTS_FILE = "hosts.json"      # {threads: {<tid>: {usage?, mode?, modes?, busy?, since?, ts}}, sessions: {<key>: …}}
+HOSTS_FILE = "hosts.json"      # {threads: {<tid>: {usage?, mode?, modes?, busy?, since?, chat_mode?, ts}}, sessions: {<key>: …}}
 CONTROL_FILE = "control.json"  # {requests: [{id, kind, ts, thread, session, pid, by, instructions?, mode?}]}
 CONTROLS = "controls.jsonl"    # the hosts' answers: {id, verdict, ts, why?}
 CONTROL_FOR = 30               # seconds a request is live for a host to take
@@ -5133,10 +5133,12 @@ def usage_of(u) -> dict | None:
 
 def host_report(tid: str | None, key: str | None, **fields) -> dict:
     """A host's report of its conversation (`wb chat thread --usage J --mode M --modes L --working
-    0|1`): ``fields`` (`usage`, `mode`, `modes`, `busy`; None: not said) merged into HOSTS_FILE's
-    row for thread ``tid``, else listener key ``key``, under hosts.lock, written only on a change
-    (every write wakes the streams); `since`, when `busy` last changed. The row after it. ValueError
-    for a field of another shape."""
+    0|1 --chat-mode M`): ``fields`` (`usage`, `mode`, `modes`, `busy`, `chat_mode`; None: not said)
+    merged into HOSTS_FILE's row for thread ``tid``, else listener key ``key``, under hosts.lock,
+    written only on a change (every write wakes the streams); `since`, when `busy` last changed.
+    `chat_mode`: the agent the chat itself switched an OpenCode conversation to, "" removing it: the
+    plugin's chatAgent, read back after a restart, which forgot it and cut the conversation off
+    (the batch's eighth review, 2026-12-05). The row after it. ValueError for a field of another shape."""
     if not (tid or key):
         raise ValueError("a thread or a session")
     row: dict = {}
@@ -5148,6 +5150,12 @@ def host_report(tid: str | None, key: str | None, **fields) -> dict:
         if not (isinstance(fields["mode"], str) and 0 < len(fields["mode"]) <= MODE_MAX and fields["mode"].isprintable()):
             raise ValueError(f"a mode is a name of up to {MODE_MAX} printable characters")
         row["mode"] = fields["mode"]
+    drop = fields.get("chat_mode") == ""
+    if fields.get("chat_mode"):
+        if not (isinstance(fields["chat_mode"], str) and len(fields["chat_mode"]) <= MODE_MAX
+                and fields["chat_mode"].isprintable()):
+            raise ValueError(f"a mode is a name of up to {MODE_MAX} printable characters")
+        row["chat_mode"] = fields["chat_mode"]
     if fields.get("modes") is not None:
         modes = fields["modes"]
         if not (isinstance(modes, list) and all(isinstance(m, str) and 0 < len(m) <= MODE_MAX for m in modes)):
@@ -5163,7 +5171,7 @@ def host_report(tid: str | None, key: str | None, **fields) -> dict:
         was = doc[bucket].get(k) or {}
         if "busy" in row and (bool(was.get("busy")) != row["busy"] or _num(was.get("since")) is None):
             row["since"] = round(store.now(), 3)  # GET /api/activity's `since`, as the listener claim's
-        new = {**{f: v for f, v in was.items() if f != "ts"}, **row}
+        new = {**{f: v for f, v in was.items() if f != "ts" and not (drop and f == "chat_mode")}, **row}
         if new != {f: v for f, v in was.items() if f != "ts"}:
             doc[bucket][k] = {**new, "ts": store.now()}
             store.write_json(chat_dir() / HOSTS_FILE, doc)
