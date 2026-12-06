@@ -1480,7 +1480,10 @@ def mirror(text: str, after: int, turn: str = "", thread: str | None = None, **w
             r = json.loads(line)
         except ValueError:
             continue  # the first line, when the turn's start fell inside one
-        if isinstance(r, dict) and r.get("from") == "claude" and (not tid or r.get("thread") in (None, "", tid)):
+        # a host's note (a driver change's) is no answer of the turn's: one set mid-turn kept the
+        # turn's answer off the page (the driver's fifth review, 2026-12-05)
+        if isinstance(r, dict) and r.get("from") == "claude" and not r.get("note") \
+                and (not tid or r.get("thread") in (None, "", tid)):
             return "replied"
     return send(said, "claude", mirror=True, auto=True, to=["user"], turn=turn[:200],
                 **({"thread": tid} if tid else {}), **writer)
@@ -3896,11 +3899,16 @@ def _created(t: dict, name: str | None) -> bool:
     return bool(name) and name not in AGENT_RESERVED and name in (t.get("by"), t.get("dispatch"))
 
 
+ACTIVE_SKIP = 20  # a conversation's newest rows _active_at looks through for one that isn't a note
+
+
 def _active_at(t: dict, idx: dict) -> tuple:
     """How recently thread ``t`` was active, to pick the newest of several: its newest row's time,
-    else its roster's newest; then when it opened, then its id (one answer every time)."""
+    else its roster's newest; then when it opened, then its id (one answer every time). A host's note
+    (`note`: a driver change's) is no activity: setting an idle conversation's model made it the
+    newest, and the next send or Stop by repo went there (the driver's fifth review, 2026-12-05)."""
     offs = idx["threads"].get(t["thread"]) or []
-    r = _row_at(offs[-1]) if offs else None
+    r = next((x for o in reversed(offs[-ACTIVE_SKIP:]) if (x := _row_at(o)) and not x.get("note")), None)
     num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0  # noqa: E731
     return max(num((r or {}).get("ts")), num(t.get("ts"))), num(t.get("opened")), t["thread"]
 

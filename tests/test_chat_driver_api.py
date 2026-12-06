@@ -396,6 +396,41 @@ class DriverApi(Served):
         self.assertTrue(headless._claude_has_effort(str(d / "new")))
         self.assertFalse(headless._claude_has_effort(str(d / "old")))
 
+    def test_a_driver_note_set_mid_turn_still_lets_that_turns_answer_be_mirrored(self):
+        # the driver's fifth review, 2026-12-05: mirror() read the note as the turn's own answer
+        # and kept the real one off the page, the phone and the commander
+        chat.set_mirror(True)
+        tid = self.listening(model="fixture-a")
+        chat.send("fix the parser", "user", thread=tid)                                # the turn's request
+        after = (chat.chat_dir() / "messages.jsonl").stat().st_size
+        self.call("POST", "/api/v1/driver", {"thread": tid, "model": "fixture-b"})   # mid-turn, by thread
+        got = chat.mirror("The real answer.", after, turn="t1", thread=tid)
+        self.assertIsInstance(got, dict)
+        self.assertEqual((got["text"], got["thread"]), ("The real answer.", tid))
+        after = (chat.chat_dir() / "messages.jsonl").stat().st_size
+        chat.driver_set({"session": "key-1"}, model="fixture-c")                      # a session's: no thread
+        self.assertIsInstance(chat.mirror("Another answer.", after, turn="t2", thread=tid), dict)
+        chat.send("my own reply", "claude", thread=tid)                                # a real one still counts
+        self.assertEqual(chat.mirror("Again.", after, turn="t2", thread=tid), "replied")
+
+    def test_setting_an_idle_conversations_model_doesnt_make_it_the_one_a_send_by_repo_takes(self):
+        # the driver's fifth review, 2026-12-05: the note made the idle conversation the newest,
+        # and the next send or Stop by repo went there instead of the one the user works in
+        idle = self.live("s-idle", self.app)
+        with mock.patch.object(store, "now", lambda: time.time() + 5):
+            chat.send("idle's last word", "claude", thread=idle)
+        busy = self.live("s-busy", self.app)
+        with mock.patch.object(store, "now", lambda: time.time() + 10):
+            chat.send("working on it", "claude", thread=busy)
+        self.assertEqual(chat.route(self.app)["thread"], busy)
+        with mock.patch.object(store, "now", lambda: time.time() + 20):
+            chat.driver_set({"thread": idle}, model="fixture-b")
+        self.assertEqual(self.said(idle)[-1], "Model: fixture-b, from the next turn (by you)")
+        self.assertEqual(chat.route(self.app)["thread"], busy)
+        with mock.patch.object(store, "now", lambda: time.time() + 30):               # its own word still counts
+            chat.send("back to it", "claude", thread=idle)
+        self.assertEqual(chat.route(self.app)["thread"], idle)
+
     def test_agents_may_read_and_set_it_and_the_connect_page_names_both_routes(self):
         self.assertTrue(chat.agent_may("GET", "/api/driver") and chat.agent_may("POST", "/api/driver"))
         rows = {(r["method"], r["path"]): r for r in chat.route_table()}

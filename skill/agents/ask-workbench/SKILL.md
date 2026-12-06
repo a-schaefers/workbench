@@ -161,7 +161,8 @@ python3 scripts/ask_workbench.py --model MODEL --repo ~/src/app   # a model (bac
 python3 scripts/ask_workbench.py --effort high --repo ~/src/app   # an effort level, or both at once
 ```
 
-`--repo` or `--thread` names the conversation, as for a request; with neither, the one listening.
+`--repo` or `--thread` names the conversation, as for a request; with neither, your token's one
+project if it is scoped to one (`--repo` needed if it has several), else the one listening.
 Any model id the driver takes works, listed or not; the efforts are Claude Code's `low`,
 `medium`, `high`, `xhigh` and `max`, or the OpenCode model's variants (`--driver` lists them). Over
 MCP, `set_driver`; over HTTP, `GET /api/v1/driver?repo=<path>` (`{thread, driver: {tool, model,

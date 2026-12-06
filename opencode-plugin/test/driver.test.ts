@@ -88,6 +88,33 @@ test('a change to the sessions a TUI shows now beats at once, and no change wait
   }
 })
 
+test('a setting refused or picked over beats at once, never BEAT_MS later (the driver\'s fifth review, 2026-12-05)', async () => {
+  // wb hears a refusal only from the beat: a typo'd model read as the next turn's for up to 30 s
+  const g = globalThis as Record<string, unknown>
+  const driverSet = new Map<string, { ts: number; model: string; refused?: string }>()
+  const lane = { shownAt: new Map<string, number>(), onScreen: () => false, driverSet }
+  g.__workbenchChatLane = { lane, users: 1, apis: [], feeds: [] }
+  const host: DriverHost = {
+    options: {}, rpc: { register: async () => ({ dispose: async () => {} }) },
+    session: { list: async () => ({ data: [{ id: 'ses_a', model: { providerID: 'p', id: 'm' } }] }) as never },
+  }
+  const wb = fakeWb()
+  const stop = await startDriver(host, wb.run, 32)
+  try {
+    const rows = () => wb.calls.filter(c => c.args.join(' ') === 'driver beat').map(c => JSON.parse(c.input!).sessions.ses_a)
+    await new Promise<void>((r) => setTimeout(() => r(), SHOWN_CHECK_MS + 400))
+    expect(rows()).toEqual([{ model: 'p/m' }])                             // the first beat
+    driverSet.set('ses_a', { ts: 7, model: 'p/m', refused: 'p/typo' })
+    await new Promise<void>((r) => setTimeout(() => r(), SHOWN_CHECK_MS + 400))
+    expect(rows()).toEqual([{ model: 'p/m' }, { model: 'p/m', set_ts: 7, refused: 'p/typo' }])
+    await new Promise<void>((r) => setTimeout(() => r(), SHOWN_CHECK_MS + 400))
+    expect(rows().length).toBe(2)                                          // nothing changed: no wb call
+  } finally {
+    await stop()
+    delete g.__workbenchChatLane
+  }
+})
+
 test('a beat holds every session listed, its last primary request over its selection', () => {
   const used = new Map<string, Used>([['s2', { model: 'ollama/big', used: 99 }]])
   const beat = beatOf(42, '/db', 7, [

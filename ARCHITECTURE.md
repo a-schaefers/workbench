@@ -9144,7 +9144,8 @@ client; the server needs no browser.
   later efforts (`chat._driver_next`). The hosts read it (*Setting the driver's model and effort*).
   `driver-ran.json`: `{<thread>: {model?, effort?, set_ts?, refused?, ts}}`, a host's report of what a
   conversation ran on (`wb chat thread --model/--effort`, `refused` the set model its engine refused, `chat.driver_report`, under `driver.lock`,
-  written only on a change).
+  written only on a change); the OpenCode plugin writes a refusal or `/models` pick there and reads it back, so a restart
+  never applies that setting again (`ChatLane.driverWas`).
   `driver-history.json`: `{<project>: [model, …]}`, the models set there, newest first, `DRIVER_HISTORY_KEEP` 20.
 - `claims.json`: `{<id>: {by, ts}}` under `claims.lock`: `wb chat claim` gives a message to the
   first session, again to it, or to another after `CLAIM_STALE` 120 s; else exit 1, and for an
@@ -10028,7 +10029,9 @@ agent's only one its request opened (`by: <name>`, `chat._created`; `schedule` j
 `wb server token lend <name> --thread <id>`, refused in a model's shell, `cli.LEND_REFUSED`; `unlend` takes it
 back), else 403 `not_yours`, an unknown one 404; `repo`, the one live thread whose
 repository (`_where`: `repo`, else its `cwd`) it is, the most recently active of several
-(`chat._active_at`: its newest stamped row's `ts` through the offsets index, else its roster's,
+(`chat._active_at`: its newest stamped row's `ts` through the offsets index, a host's `note` skipped
+(`ACTIVE_SKIP` 20 rows back: a driver change's note made an idle conversation the newest, the
+driver's fifth review), else its roster's,
 then when it opened, then its id; a headless conversation wb runs only for the user, a delegate,
 or the token whose request opened it or that it was lent: *Headless threads*, below), none: a new
 headless one for a token with `dispatch` (`chat.headless_thread`, #1710), else the queue as before (`routed: "listener"`). A token's
@@ -10753,7 +10756,9 @@ is messages.jsonl's size when the turn began (the mod's `chatTurnSize`, the plug
   the user's own chat token, AWS, Google and Slack keys, a private key block; not keyhole's
   any-long-run rule, which would take every commit hash). wb posts nothing (`replied`) when a row of
   Claude's at or past `--after` is this conversation's or has none (any row, for a writer with no
-  thread): the turn's `wb chat reply`, the host's own `--turn-answer`, a retry of the same mirror.
+  thread): the turn's `wb chat reply`, the host's own `--turn-answer`, a retry of the same mirror;
+  never a host's `note` (a driver change set mid-turn kept the turn's answer off the page: the
+  driver's fifth review, 2026-12-05).
 - **Quiet.** The row (`from: claude`, `mirror: true`, `auto: true`, `to: ["user"]`, `turn`, its
   `thread` and `driver`) is no push (`_for_user`: `news`, `latest`), never a reply a wait gets or
   in an agent's view (`addressed`), never what the mod's #1096 `answersTo` routes the user's answer
@@ -10987,6 +10992,14 @@ conversation, and the conversation's host applies it natively from its next turn
   setting, and after an in-process `/resume` the last conversation's ran the new one's first turn:
   the driver's fourth review). A first step whose session id isn't the one registered runs
   `keepThread` first, and `readDriver` reads no row of a thread registered for another session id.
+  A turn's first step after a reload (no `turn.start` heard) waits, at most `DRIVER_READY_MS` (5 s),
+  for `session.start` and, in workbench mode with the chat on, the thread's registration again
+  (`convKnown`): a reload empties the module's memory, and a step before the ears' hello read the
+  listener key's bucket and pinned no setting for the rest of the turn (the driver's fifth review).
+  The engine names the model afresh for every step (opusplan's plan model in plan mode): a changed
+  one is the engine's fallback, kept with the set effort, only right after a step that got no
+  answer (`mem.turnModel`'s `failed` and `fell`); any change once was, and the rest of the turn left
+  the setting (the fifth review). The engine's fallback error ("Model fallback triggered") goes up.
   Out of workbench mode the setting rests (the conversation reads as `no_thread`, so no client
   could see or clear it) and applies again once the mode is back. It reports what ran
   as its listener claim's `driver: {tool: "claude", model, effort}` (`driverRan`, the API's
@@ -11000,16 +11013,22 @@ conversation, and the conversation's host applies it natively from its next turn
   login took a valid setting off); one that says neither, or no response at all (any failed
   request's shape), runs this turn on the session's own and the next turn tries the setting
   again. A step run without the set model reports `refused: <the set model>` with the
-  setting's `set_ts`.
+  setting's `set_ts` when the model is refused for the load, or got no response on the turn
+  before too (`mem.driverMissed`, until it answers: a lasting failure, as a typo'd model resolves);
+  a first miss reports what ran with `set_ts` alone, as the next turn tries the setting again (the
+  driver's fifth review: wb named the session's model as the next turn's).
 - **The OpenCode plugin** (`driver()` in its poll, `driverApply`) takes each of its `on`
   conversations' setting (`threads["opencode:<root>"]` while wb's record names this server, or its
   listener key's `sessions` row while none does: a root another server's TUI took is registered
-  again at its next typed prompt, the driver's second review) as the
+  again at its next typed prompt, the driver's second review; its older thread row never shuts the
+  key's row out, the fifth) as the
   session's model selection, `session.switchModel` with `provider/id#variant` (the effort the
   variant; an effort alone on the session's own model), once per setting and only between turns (a
   root is in an execution from its typed prompt, `typed()`, before any await: the event feed starts
   at that prompt's hold(), after OpenCode published the turn's start, and a new server's first turn
-  was switched halfway: the driver's third review; a turn's end calls `driver()` too, and one made
+  was switched halfway: the driver's third review; every prompt the hook sees, the lane's own
+  deliveries too, and a turn begun during `driverApply`'s lookups waits likewise, the fifth review;
+  a turn's end calls `driver()` too, and one made
   while a pass runs asks it for another pass, never lost to the next poll: the fourth review). A model or variant the session's location
   doesn't list (`ChatLane.unlisted`, the instance's `ctx.model.list`, the list the TUI sends a
   prompt only on) is refused before any switch, said once (switched to, the TUI refused every
@@ -11023,8 +11042,15 @@ conversation, and the conversation's host applies it natively from its next turn
   (`session.model.selected` published after the plugin's switch: a `/models` pick or variant cycle
   the TUI commits with a prompt, a pin) stands, and the beat row says it as `refused: <the
   setting's model>` with the setting's `set_ts` until the setting is picked again
-  (`ChatLane.modelSelected`; wb said the setting until the next POST: the driver's third review). A null
-  setting stops overriding but can't restore a default.
+  (`ChatLane.modelSelected`; wb said the setting until the next POST: the driver's third review). A
+  change to those (`driverSet`) beats at once (driver.ts `appliedSig`, checked every
+  `SHOWN_CHECK_MS`; at the next 30 s beat, wb said a refused model ran next meanwhile: the fifth
+  review). A refusal or pick on a thread registered here is also kept by wb (`ChatLane.driverReport`:
+  `wb chat thread --model --effort --set-ts --refused --thread opencode:<root>`, chat/driver-ran.json),
+  and `driverApply` reads it back (`driverWas`): a setting decided against is never applied again
+  after a restart or a plugin reload (only memory kept it, and the setting came back over the
+  user's pick: the fifth review); a listener-key setting has no thread to keep it, so a restart may
+  apply it again. A null setting stops overriding but can't restore a default.
 - **Headless.** A conversation wb runs (`chat.dispatched`) takes it in its next turn's argv
   (`headless.driver_args`): Claude `--model M`, and `--effort E` where the installed claude's `--help`
   lists it (`_claude_has_effort`, read once per its mtime), else `CLAUDE_CODE_EFFORT_LEVEL` in the
@@ -13684,7 +13710,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
 - **Tested** by `opencode-plugin/test/driver.test.ts` (the store path, the ref parser, a beat's rows,
   every page listed, a session updated mid-listing too, the beat on wb's stdin, primary requests alone recorded and a `/models` pick,
   the pin, the RPC with the TUI's selection as `--model`, a `default` variant as none, a beat's effort and its `set_ts` while the session
-  runs the setting, `refused` beside what it runs instead, the chat lane's applied settings), `RealOpenCodePlugin`'s
+  runs the setting, `refused` beside what it runs instead, the chat lane's applied settings, a refusal beaten at once), `RealOpenCodePlugin`'s
   `test_the_plugins_server_part_beats_every_session_of_its_store_through_wb` (a real server's beat
   names its session, store and directory; the RPC answers),
   `opencode-plugin/test/chat.test.ts` (the web chat's lane against a fake wb and session
@@ -13709,7 +13735,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   server, with the chat off too, none without `session.switchModel`; a model OpenCode can't run, or doesn't list, said
   and refused before any switch, the session back on what it ran, a model then an effort reverted together; a setting
   during a new server's first turn waiting for its end; a `/models` pick after a setting reported as `refused` with
-  its `ts`; wb's side in `tests/test_chat_opencode.py`),
+  its `ts`, told to wb and never applied again after a restart; the key's setting applied while another server holds the
+  root's thread; a delivery's prompt, and a turn begun during the lookups, keeping its model; wb's side in `tests/test_chat_opencode.py`),
   `opencode-plugin/test/answers.test.ts` (#1708, *OpenCode's prompts answered from the web*: a card after
   2 s as its conversation, never an autoaccept's or an unregistered session's; the web's Allow once through
   `ctx.permission.reply` in the asking session's path, never `always`; answered at the terminal first, the user
