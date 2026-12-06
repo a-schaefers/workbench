@@ -3665,7 +3665,16 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
     """Register the conversation a host runs (`wb chat thread`): (its thread, what was written:
     `open`, `alias`, `attach`, or `same` for nothing new). ``pid``: the Claude Code process, or
     the OpenCode server; ``events``: Claude Code's `wb events` child; ``follows``: the session an
-    OpenCode /new left (the thread it was). ValueError for a malformed session or pid."""
+    OpenCode /new left (the thread it was). ValueError for a malformed session or pid. The thread
+    takes a driver setting kept under the listener key it holds (driver_adopt)."""
+    tid, kind = _thread_register(driver, session, pid, events, cwd, follows, title, headless, by)
+    with contextlib.suppress(OSError):  # a driver.json unreadable or unwritable never fails the registration
+        driver_adopt(tid)
+    return tid, kind
+
+
+def _thread_register(driver: str, session: str, pid: int, events: int | None, cwd: str | None,
+                     follows: str | None, title: str | None, headless: bool, by: str | None) -> tuple[str, str]:
     if driver not in ("claude", "opencode"):
         raise ValueError("the driver is claude or opencode")
     if driver == "opencode":
@@ -4702,12 +4711,48 @@ def _text(v) -> str | None:
     return v if isinstance(v, str) and v else None
 
 
-def driver_setting(target: dict, doc: dict | None = None) -> dict:
+def _listener_row(tid: str, doc: dict, lst: dict | None = None) -> tuple[str, dict] | None:
+    """(key, row): the setting kept under the listener key thread ``tid`` holds (a request made
+    while the conversation listened with no thread on the roster), None for none."""
+    if not doc["sessions"]:
+        return None
+    lst = listener() if lst is None else lst
+    key = lst.get("session") if lst else None
+    t = thread_record(tid) if isinstance(key, str) and key in doc["sessions"] else None
+    return (key, doc["sessions"][key]) if t and _listens_in(t, lst) else None
+
+
+def driver_adopt(tid: str) -> None:
+    """Thread ``tid``, just registered, takes the setting kept under the listener key it holds, its
+    `ts` kept (a setting already run never reads as new), under driver.lock. A request made while the
+    conversation listened with no thread (a failed `wb chat thread`, retried a minute later) went to
+    `sessions[key]`, and once the thread registered nothing read it: its next turn went back to the
+    session's own while the client had been told "from the next turn" (the driver's eleventh review,
+    2026-12-05). The thread's own row stays where it is the newer; the key's goes either way."""
+    if not driver_doc()["sessions"]:
+        return
+    path = chat_dir() / DRIVER_FILE
+    with store.locked(chat_dir() / "driver.lock"):
+        doc = driver_doc()
+        if not (got := _listener_row(tid, doc)):
+            return
+        key, row = got
+        mine = doc["threads"].get(tid)
+        if not mine or (row.get("ts") or 0) > (mine.get("ts") or 0):
+            doc["threads"][tid] = row
+        doc["sessions"].pop(key)
+        store.write_json(path, doc)
+
+
+def driver_setting(target: dict, doc: dict | None = None, lst: dict | None = None) -> dict:
     """The setting for interrupt_target's ``target``: `{model, effort, ts, by}` (`model`/`effort`
-    None: the host's own), {} for none."""
+    None: the host's own), {} for none. A thread with no row of its own reads the one kept under
+    the listener key it holds, until driver_adopt or driver_set moves it (the driver's eleventh review)."""
     doc = driver_doc() if doc is None else doc
     tid, key = target.get("thread"), target.get("session")
     row = doc["threads"].get(tid) if tid else doc["sessions"].get(key) if key else None
+    if tid and not row and (got := _listener_row(tid, doc, lst)):
+        row = got[1]
     if not row:
         return {}
     was = row.get("was")
@@ -4823,9 +4868,32 @@ def driver_view(target: dict, lst: dict | None = None, doc: dict | None = None) 
     the session's own (the driver's second review, 2026-12-05). A report of a setting cleared since
     reads as the session's own where its host goes back to it (_driver_next)."""
     lst = listener() if lst is None else lst
-    s, ran, tool = driver_setting(target, doc), driver_ran(target, lst), driver_tool(target, lst)
+    s, ran, tool = driver_setting(target, doc, lst), driver_ran(target, lst), driver_tool(target, lst)
     model, effort = _driver_next(s, ran, tool == "claude" or bool(ran.get("reverts")))
     return {"tool": tool, "model": model, "effort": effort}
+
+
+def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> str | None:
+    """The model an effort sent with ``model`` (None: not named; "": cleared) goes with: the one
+    the next turn runs once the setting is written (_driver_next on it, its `ts` new, so a refusal
+    of the setting before it no longer stands: that setting tries the set model again), a headless
+    OpenCode conversation off its service's opencode_model() where that's its own. An effort alone
+    after a refusal was checked on the model the host ran instead, while the next turn tried the set
+    model again at it, and one after a clear off the service was refused `no_effort` (the driver's
+    eleventh review, 2026-12-05; a clear's, its tenth). GET's `efforts` are this model's."""
+    s, ran, tool = driver_setting(target, None, lst), driver_ran(target, lst), driver_tool(target, lst)
+    inf = float("inf")
+    if model is not None:
+        new = {"model": model or None, **({} if model else {"cleared": inf})}
+    elif s:
+        new = {"model": s.get("model"), **({"cleared": s["cleared"]} if "cleared" in s else {})}
+    else:
+        new = {"model": None, "cleared": inf}  # an effort alone on no row: driver_set stamps the clear's time
+    on = _driver_next({**new, "effort": "-", "ts": inf}, ran, tool == "claude" or bool(ran.get("reverts")))[0]
+    if on is None and ran.get("reverts"):
+        from . import headless
+        on = headless.opencode_model() or None
+    return on
 
 
 def _driver_next(s: dict, ran: dict, reverts: bool) -> tuple[str | None, str | None]:
@@ -4936,7 +5004,7 @@ def driver_choices(target: dict) -> dict:
     for mid, label in _catalog(tool):
         add(mid, "catalog", label)
     return {"thread": target.get("thread"), "driver": view, "models": list(seen.values()),
-            "efforts": driver_efforts(tool, view["model"]), "free_text": True}
+            "efforts": driver_efforts(tool, driver_effort_model(target, lst)), "free_text": True}
 
 
 def driver_said_by(by: str) -> str:
@@ -4979,8 +5047,10 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
     if effort is not None and not isinstance(effort, str):
         raise RouteRefused(400, "an effort is a level's name", "bad_effort")
     if effort:
-        # the model it goes with: the one named, the host's own when the call clears it, else the next turn's
-        on = model or (driver_ran(target, lst).get("model") if model == "" else driver_view(target, lst)["model"])
+        # the model it goes with: the one the next turn runs once this setting is written, never the
+        # cleared one nor the one a host ran in place of a refused one (the driver's tenth and eleventh
+        # reviews, 2026-12-05: driver_effort_model)
+        on = driver_effort_model(target, lst, model)
         levels = driver_efforts(tool, on)
         if not levels:
             raise RouteRefused(400, f"{on} has no effort levels" if on else
@@ -4998,6 +5068,8 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
         doc = driver_doc()
         bucket, k = ("threads", tid) if tid else ("sessions", key)
         had, now = doc[bucket].get(k, {}), store.now()
+        if tid and not had and (got := _listener_row(tid, doc, lst)):
+            had = doc["sessions"].pop(got[0])  # its listener key's row, moved here (driver_adopt)
         cur = {**{f: _text(had.get(f)) for f in ("model", "effort")},
                **({"was": had["was"]} if isinstance(had.get("was"), dict) else {}),
                **({"cleared": had["cleared"]} if isinstance(had.get("cleared"), (int, float)) else {})}
@@ -5057,7 +5129,7 @@ def listening_driver(lst: dict) -> dict:
         target = interrupt_target()
     except RouteRefused:
         return own()
-    s = driver_setting(target, doc)
+    s = driver_setting(target, doc, lst)
     if not s:
         return own()
     v = driver_view(target, lst, doc)

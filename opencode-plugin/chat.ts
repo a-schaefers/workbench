@@ -1293,12 +1293,20 @@ export class ChatLane {
   // The turn after a setting failed on its model (OpenCode resolves the selection only then: an
   // unknown model or variant is the turn's error): said once, and the session goes back to the
   // model it ran on, so the next turn runs; the heartbeat reports that one. Not applied again until
-  // the setting changes.
+  // the setting changes. Any other failure ran the setting (OpenCode resolved it): its model is the
+  // way back from the next one, never the model before it (the driver's tenth review, 2026-12-05)
   driverRefused(sid: string, message: string) {
     const tried = this.driverTried.get(sid)
-    if (!tried || !/Model unavailable|Variant unavailable|No model is available/.test(message)) return
+    if (!tried) return
     this.driverTried.delete(sid)
-    this.driverRefuse(sid, { ts: tried.ts }, tried.refused, tried.prev)
+    if (!/Model unavailable|Variant unavailable|No model is available/.test(message)) return
+    // a later setting refused before any switch (driverApply leaves the way back alone then) keeps
+    // its own stamp and refusal, only what runs now changed: the earlier setting's ts in the beat
+    // read as that later, refused setting not yet run, reported as what runs next until the next
+    // POST (the driver's eleventh review, 2026-12-05)
+    const cur = this.driverSet.get(sid)
+    if (cur?.refused && cur.ts > tried.ts) this.driverRefuse(sid, { ts: cur.ts }, cur.refused, tried.prev)
+    else this.driverRefuse(sid, { ts: tried.ts }, tried.refused, tried.prev)
     this.warnOnce(`driver-refused:${tried.ref}`, `OpenCode can't run ${tried.ref} (${message.slice(0, 200)}): ` +
       `the conversation is back on ${tried.prev ? driverText(tried.prev) : 'its own model'}`)
     if (tried.prev) void this.sessions?.switchModel?.({ sessionID: sid, model: tried.prev })?.catch(() => undefined)
@@ -1606,7 +1614,8 @@ export class ChatLane {
       case 'session.execution.failed':
         this.driverRefused(sid, String((d.error as Row | undefined)?.message ?? ''))
         return this.ended(sid, false, false, typeof ev.created === 'number' ? ev.created : undefined, d.error ?? {})
-      case 'session.execution.interrupted': return this.ended(sid, false, true, typeof ev.created === 'number' ? ev.created : undefined)
+      // a stopped turn ran the setting too (the driver's tenth review, 2026-12-05)
+      case 'session.execution.interrupted': this.driverTried.delete(sid); return this.ended(sid, false, true, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
       case 'session.text.ended': return this.text(sid, String(d.assistantMessageID ?? ''), String(d.text ?? ''))

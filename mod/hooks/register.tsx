@@ -5386,7 +5386,10 @@ export const register: Register = (on, options) => {
     // a reloaded module's first step reads it too: its turn's setting, applied from the step on
     // (the driver review, 2026-12-05)
     if (e.index === 0 || unheard || mem.turnSet.turn !== e.turnId) {
-      if (unheard) await convKnown($) // a reload: the conversation registered again first
+      // a reload: the conversation registered again first; and a fresh load's first turn begun
+      // before the ears' hello (`claude --resume <id> "go on"`, a prompt just after a reload) read
+      // the listener key's bucket and ran on the session's own (the driver's tenth review, 2026-12-05)
+      if (unheard || (!mem.earsOk && !mem.sawTurn)) await convKnown($)
       // another conversation than the one registered (an in-process /resume, a `claude --resume`
       // with a prompt: no session.start, the poll maybe 30 s off): registered first, once a change
       // (the driver's fourth review, 2026-12-05)

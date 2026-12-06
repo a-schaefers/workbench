@@ -9732,6 +9732,45 @@ test('driver: after a real reload mid-turn, the first step waits for the thread 
   expect(steps).toEqual([{ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }])
 })
 
+test('driver: a fresh load\'s first turn begun before the ears\' hello waits for the thread and rides the setting from its first step', async ($, on) => {
+  // the driver's tenth review, 2026-12-05: `claude --resume <id> "go on"` heard turn.start, so the
+  // first step skipped the wait; keepThread did nothing before the hello, the listener key's bucket
+  // had no row, and the whole first turn ran on the session's own model and effort
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  chatOn(files)
+  seeded(on, { chat: ['chat-5', { key: 'k1', delegating: true, link: { state: 'checking' } }] })
+  let hello = () => {}
+  const helloSaid = new Promise<void>(r => { hello = r })
+  on('process.spawn', async function* () {                             // `wb events`, slow to say hello
+    await helloSaid
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+  })
+  on('session.id', () => ({ value: 'sess-1' }))
+  on('process.run', (_: any, e: any) => ({ value: e.argv[1] === 'chat' && e.argv[2] === 'thread'
+    ? { exitCode: 0, stdout: 'claude:sess-1 open\n', stderr: '' } : { exitCode: 0, stdout: '', stderr: '' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  const steps: { model: string; effort?: unknown }[] = []
+  on('turn.step', async function* (_: any, e: any) {
+    steps.push({ model: e.model, effort: e.effort })
+    yield { kind: 'text', index: 0, text: 'ok' }
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: { model: e.model } }
+  })
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts: clock.now() / 1000 - 3600 })  // made long before
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'go on', turnId: 't1' })                  // heard, before the hello
+  const first = driverStep($, 't1', 0)
+  await clock.advance(500)
+  hello()
+  await clock.advance(1000)
+  await first
+  await driverStep($, 't1', 1)
+  await driverStep($, 't1', 2)
+  expect(steps).toEqual(Array(3).fill({ model: 'opus', effort: 'high' }))
+})
+
 test('driver: after a reload mid-turn, a setting older than the load rides the rest of the turn, one made after it waits', async ($, on) => {
   // the driver review, 2026-12-05: the reloaded module heard no turn.start, applied nothing, and the
   // rest of the turn went back to the session's model

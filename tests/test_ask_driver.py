@@ -127,6 +127,11 @@ class AskDriver(Base):
         p = self.ask(stub, "--model", "MODEL-A", "--effort", "low", "--repo", "/srv/app")
         self.assertEqual(stub.seen[-1][3], {"repo": "/srv/app", "model": "MODEL-A", "effort": "low"})
         self.assertEqual(p.returncode, 0, p.stderr)
+        # on OpenCode a null effort is the model's default variant, which its host switches to (the
+        # driver's tenth review, 2026-12-05: "the session's own effort" read as keeping its variant)
+        stub.driver = {"tool": "opencode", "model": "p/a", "effort": "high"}
+        p = self.ask(stub, "--model", "p/b", "--thread", "t1")
+        self.assertEqual(p.stdout.strip(), "OpenCode in t1: model p/b, its default variant, from the next turn")
 
     def test_ask_workbench_driver_says_a_refused_level_a_conversation_gone_and_an_older_workbench(self):
         stub = Stub(self)

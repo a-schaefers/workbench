@@ -1677,6 +1677,56 @@ test('a model then an effort set between two turns goes back to the model before
   expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_003, model: 'p/m', refused: 'p/new#high' })
 })
 
+for (const end of ['interrupted', 'failed'] as const) {
+  test(`after a setting ran on a turn that ended ${end}, a next setting OpenCode can't run goes back to the setting that ran, never the model before it (the driver's tenth review, 2026-12-05)`, async () => {
+    // only a succeeded turn cleared the way back: the session reverted to p/m, a model the user
+    // had already moved away from, and wb reported it as what runs next (2026-12-05)
+    const { w, switched, warned, set, typedOver } = driverWorld()
+    await typedOver('go')
+    w.mine()
+    modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+    set('threads', 'opencode:ses_root', { model: 'p/big', effort: null, ts: 1_800_000_001 })
+    await w.lane.driver()
+    expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } })
+    await ev(w, 's1', 'execution.started')
+    if (end === 'interrupted') await ev(w, 'i1', 'execution.interrupted')
+    else await w.lane.event({ id: 'f1', type: 'session.execution.failed', data: { sessionID: 'ses_root', error: { type: 'unknown', message: 'rate limited' } } })
+    await flush()
+    set('threads', 'opencode:ses_root', { model: 'p/gone', effort: null, ts: 1_800_000_002 })
+    await w.lane.driver()
+    expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'gone' } })
+    await ev(w, 's2', 'execution.started')
+    await w.lane.event({ id: 'f2', type: 'session.execution.failed', data: { sessionID: 'ses_root', error: { type: 'unknown', message: 'Model unavailable: p/gone' } } })
+    await flush()
+    expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } })
+    expect(warned.at(-1)).toBe("OpenCode can't run p/gone (Model unavailable: p/gone): the conversation is back on p/big")
+    expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_002, model: 'p/big', refused: 'p/gone' })
+  })
+}
+
+test('a turn failing on a setting switched to keeps a later setting\'s refusal and stamp: only the model that runs goes back (the driver\'s eleventh review, 2026-12-05)', async () => {
+  // the failure recorded the earlier setting's ts over the later refused one's, and wb read the
+  // later setting as not yet run, reporting its refused model as what runs next (2026-12-05)
+  const { w, switched, warned, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/big', effort: null, ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } })
+  set('threads', 'opencode:ses_root', { model: 'bgi', effort: null, ts: 1_800_000_002 })   // refused before any switch
+  await w.lane.driver()
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_002, model: 'p/big', refused: 'bgi' })
+  await ev(w, 's', 'execution.started')
+  await w.lane.event({ id: 'f', type: 'session.execution.failed', data: { sessionID: 'ses_root', error: { type: 'unknown', message: 'Model unavailable: p/big' } } })
+  await flush()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'm' } })
+  expect(warned.at(-1)).toBe("OpenCode can't run p/big (Model unavailable: p/big): the conversation is back on p/m")
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_002, model: 'p/m', refused: 'bgi' })
+  expect(w.said().filter(c => c.startsWith('chat thread --model')).at(-1))   // told to wb
+    .toBe('chat thread --model p/m --effort  --set-ts 1800000002 --refused bgi --thread opencode:ses_root --pid 4242')
+})
+
 test('a root wb\'s record gives to another OpenCode server is registered here again at its next prompt, and the key\'s setting applies here meanwhile (the driver\'s second review, 2026-12-05)', async () => {
   // a second TUI's server took the thread and closed; back in the first, a prompt never registered
   // it again, and a POST's setting, written under the listener key, was never applied (2026-12-05)
