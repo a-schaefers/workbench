@@ -2514,7 +2514,7 @@ test('a compaction asked while the session runs by its own record, unseen by the
 // feed saw that execution start and end then, and the mode and the compaction never passed the feed's
 // record, so after an empty wake a mode waited for the next real turn (which ran on the old agent)
 // and an idle session's compaction was answered next_turn
-test('after an empty wake, its start and end in one millisecond, a mode switches at once and a compaction is answered now; equal times the feed never saw start keep the mode waiting', async () => {
+test('after an empty wake, its start and end in one millisecond, a mode switches at once and a compaction is answered now; equal times whose end the feed saw with no start then keep the mode waiting', async () => {
   const w = world()
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
   await ev(w, 'x0', 'execution.succeeded')
@@ -2528,8 +2528,10 @@ test('after an empty wake, its start and end in one millisecond, a mode switches
   const ask = (id: string, req: Record<string, unknown>) => {
     w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, id, { session: 'ses_root' }), ...req }] })
   }
-  // equal times, no start seen then: a successor stamped in its predecessor's millisecond, so it waits
+  // equal times, an end seen then and no start: a successor stamped in its predecessor's millisecond,
+  // so it waits (a record the feed never saw is idle: the driver's eighth review, 2026-12-05)
   w.sessions.ses_root!.time = { busy: 3_000, idle: 3_000 }
+  await at('x2', 'execution.succeeded', 3_000)
   ask('nnnnnnnnnnnnnn01', { kind: 'mode', mode: 'build' })
   await w.lane.poll()
   await flush()
