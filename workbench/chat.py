@@ -1161,13 +1161,20 @@ def thread(limit: int = 200, keep=None, stamps: bool | None = None) -> list[dict
 
 
 # A per-thread byte-offset index (#1702, 2026-12-03): chat/offsets.json, beside open.json,
-# `{key: [dev, inode], at: bytes read, threads: {<thread>: [offsets of its rows]}, ids: {<id>:
-# offset of that message to the driver}}`. With several threads the 4 MiB tail is the busiest
+# `{key: [dev, inode, OFFSETS_SHAPE], at: bytes read, threads: {<thread>: [offsets of its rows]},
+# ids: {<id>: offset of that message to the driver}, active: {<thread>: offset of its newest row
+# that isn't a host's note}}`. With several threads the 4 MiB tail is the busiest
 # threads' history: a quiet one's rows and an old `--to` id fell out of it. A cache of
 # messages.jsonl, which is only appended to: caught up when asked (`_offsets`), written whole
 # (store.write_json), rebuilt for another file or a shorter one, and never locked: two readers
-# write the same facts, and one that wrote less is caught up by the next.
+# write the same facts, and one that wrote less is caught up by the next. `active` is what
+# _active_at reads: a run of driver notes past any look-back hid a busy conversation's last
+# message, and a send or setting by repo went to another one (the driver's twenty-fourth review,
+# 2026-12-06). The key carries the shape, so an index from a wb before `active` is rebuilt, and a
+# wb from before still running (a wait begun before `wb update`) rebuilds its own: caught up by
+# that one, this file's `active` would have missed the rows it read and still read as current.
 OFFSETS = "offsets.json"
+OFFSETS_SHAPE = 2  # 2: `active`
 
 
 def _offsets() -> dict:
@@ -1176,13 +1183,13 @@ def _offsets() -> dict:
     try:
         st = p.stat()
     except FileNotFoundError:
-        return {"threads": {}, "ids": {}}
-    key = [st.st_dev, st.st_ino]
+        return {"threads": {}, "ids": {}, "active": {}}
+    key = [st.st_dev, st.st_ino, OFFSETS_SHAPE]
     idx = store.read_json(chat_dir() / OFFSETS, None)
     if not (isinstance(idx, dict) and idx.get("key") == key and isinstance(idx.get("at"), int)
             and 0 <= idx["at"] <= st.st_size and isinstance(idx.get("threads"), dict)
-            and isinstance(idx.get("ids"), dict)):
-        idx = {"key": key, "at": 0, "threads": {}, "ids": {}}
+            and isinstance(idx.get("ids"), dict) and isinstance(idx.get("active"), dict)):
+        idx = {"key": key, "at": 0, "threads": {}, "ids": {}, "active": {}}
     if idx["at"] == st.st_size:
         return idx
     with open(p, "rb") as f:
@@ -1196,6 +1203,8 @@ def _offsets() -> dict:
         if isinstance(r, dict):
             if isinstance(t := r.get("thread"), str) and store.THREAD_RE.fullmatch(t):
                 idx["threads"].setdefault(t, []).append(at)
+                if not r.get("note"):
+                    idx["active"][t] = at
             if _inbound(r) and isinstance(r.get("id"), str):
                 idx["ids"][r["id"]] = at
         at += len(line)
@@ -3907,16 +3916,15 @@ def _created(t: dict, name: str | None) -> bool:
     return bool(name) and name not in AGENT_RESERVED and name in (t.get("by"), t.get("dispatch"))
 
 
-ACTIVE_SKIP = 20  # a conversation's newest rows _active_at looks through for one that isn't a note
-
-
 def _active_at(t: dict, idx: dict) -> tuple:
     """How recently thread ``t`` was active, to pick the newest of several: its newest row's time,
     else its roster's newest; then when it opened, then its id (one answer every time). A host's note
     (`note`: a driver change's) is no activity: setting an idle conversation's model made it the
-    newest, and the next send or Stop by repo went there (the driver's fifth review, 2026-12-05)."""
-    offs = idx["threads"].get(t["thread"]) or []
-    r = next((x for o in reversed(offs[-ACTIVE_SKIP:]) if (x := _row_at(o)) and not x.get("note")), None)
+    newest, and the next send or Stop by repo went there (the driver's fifth review, 2026-12-05).
+    The index keeps each thread's newest row that isn't one (`active`), however many notes came
+    after: twenty in a row hid a look-back's worth (the driver's twenty-fourth review)."""
+    o = (idx.get("active") or {}).get(t["thread"])
+    r = _row_at(o) if o is not None else None
     num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0  # noqa: E731
     return max(num((r or {}).get("ts")), num(t.get("ts"))), num(t.get("opened")), t["thread"]
 
@@ -4640,8 +4648,12 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
 # names no model: the choices are what the user set before, their own list and OpenCode's catalog,
 # and any other id is passed as given (the engine refuses one it doesn't know, which its host says).
 DRIVER_FILE = "driver.json"            # {threads: {<tid>: {model, effort, ts, by}}}: an older file's `sessions` unread
-DRIVER_HISTORY = "driver-history.json"  # {<repo>: [model, …]}, newest first
-DRIVER_HISTORY_KEEP = 20               # models kept per project
+# {<repo>: {<driver>: [model, …]}}, newest first. Per driver: one list per project offered a
+# Claude Code conversation the OpenCode one's provider/id, and the other way round, picks POST
+# refused or the engine couldn't run (the driver's twenty-fourth review, 2026-12-06). A project's
+# flat list from before says no driver: it is read as none and replaced on the next write.
+DRIVER_HISTORY = "driver-history.json"
+DRIVER_HISTORY_KEEP = 20               # models kept per project and driver
 DRIVER_MODELS = "driver-models.json"   # beside chat.json: {"claude": [...], "opencode": ["provider/id", ...]}
 DRIVER_MODEL_MAX = 200                 # characters of a model id a request may name
 # Claude Code's levels, as `claude --help` lists them for --effort: the engine lowers one silently
@@ -4977,9 +4989,17 @@ def driver_efforts(tool: str, model: str | None) -> list[str] | None:
     return list(CLAUDE_EFFORTS) if tool == "claude" else driver_variants(model)
 
 
+def _driver_history(repo: str | None, doc=None) -> dict:
+    """driver-history.json's lists for project ``repo``, by driver; {} for a flat list from before."""
+    doc = store.read_json(chat_dir() / DRIVER_HISTORY, None) if doc is None else doc
+    got = doc.get(repo) if isinstance(doc, dict) and repo else None
+    return {k: v for k, v in got.items() if k in DRIVER_TOOLS and isinstance(v, list)} \
+        if isinstance(got, dict) else {}
+
+
 def driver_choices(target: dict) -> dict:
     """GET /api/driver's answer for ``target``: `{thread, driver, models, efforts, free_text}`.
-    `models`: the current one, those set before in its project (newest first), the user's list
+    `models`: the current one, those set before in its project for its driver (newest first), the user's list
     (driver-models.json, by tool), and for OpenCode the configured ones from its catalog, each
     once, `{id, label?, source}`."""
     lst = listener()
@@ -4990,8 +5010,7 @@ def driver_choices(target: dict) -> dict:
         if isinstance(mid, str) and mid and len(mid) <= DRIVER_MODEL_MAX and mid not in seen:
             seen[mid] = {"id": mid, **({"label": label} if label and label != mid else {}), "source": source}
     add(view["model"], "current")
-    hist = store.read_json(chat_dir() / DRIVER_HISTORY, None)
-    for mid in ((hist.get(repo) if isinstance(hist, dict) and repo else None) or [])[:DRIVER_HISTORY_KEEP]:
+    for mid in _driver_history(repo).get(tool, [])[:DRIVER_HISTORY_KEEP]:
         add(mid, "history")
     mine = store.read_json(driver_models_path(), None)
     for mid in (mine.get(tool) if isinstance(mine, dict) and isinstance(mine.get(tool), list) else []):
@@ -5092,8 +5111,9 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
         if model and repo:
             hist = store.read_json(hpath, None)
             hist = hist if isinstance(hist, dict) else {}
-            was = [m for m in hist.get(repo) or [] if isinstance(m, str) and m != model]
-            hist[repo] = [model, *was][:DRIVER_HISTORY_KEEP]
+            mine = _driver_history(repo, hist)
+            was = [m for m in mine.get(tool) or [] if isinstance(m, str) and m != model]
+            hist[repo] = {**mine, tool: [model, *was][:DRIVER_HISTORY_KEEP]}
             store.write_json(hpath, hist)
     view = driver_view(target, lst)
     text = DRIVER_SAID.format(model=view["model"] or "its own default",

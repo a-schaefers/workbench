@@ -863,6 +863,52 @@ class DriverApi(Served):
             chat.send("back to it", "claude", thread=idle)
         self.assertEqual(chat.route(self.app)["thread"], idle)
 
+    def test_a_run_of_driver_notes_never_hides_the_busy_conversations_last_message(self):
+        # the driver's twenty-fourth review, 2026-12-06: _active_at looked back 20 rows for one that
+        # wasn't a note; ten /model plus /effort pairs left none, the busy conversation read as its
+        # registration, and a send, a Stop or the next setting by repo went to the idle one
+        busy = self.live("s-busy", self.app)
+        idle = self.live("s-idle", self.app)
+        with mock.patch.object(store, "now", lambda: time.time() + 5):
+            chat.send("idle's last word", "claude", thread=idle)
+        with mock.patch.object(store, "now", lambda: time.time() + 10):
+            chat.send("working on it", "claude", thread=busy)
+        with mock.patch.object(store, "now", lambda: time.time() + 20):
+            for i in range(13):
+                chat.driver_set({"thread": busy}, model=f"fixture-{i}", effort="high")
+                chat.driver_set({"thread": busy}, effort="low")
+        self.assertGreater(sum(1 for r in chat.thread_rows(busy, 100) if r.get("note")), 20)
+        self.assertEqual(chat.route(self.app)["thread"], busy)
+        self.assertEqual(chat.interrupt_target(self.app)["thread"], busy)
+        # an index from a wb before `active` (its key, and a map it carried along without adding
+        # to), or one without the map, is rebuilt, never read as no activity
+        f = chat.chat_dir() / chat.OFFSETS
+        idx = json.loads(f.read_text())
+        for old in ({**idx, "key": idx["key"][:2], "active": {}}, {k: v for k, v in idx.items() if k != "active"}):
+            f.write_text(json.dumps(old))
+            self.assertEqual(chat.interrupt_target(self.app)["thread"], busy)
+            self.assertEqual(json.loads(f.read_text()), idx)
+
+    def test_a_projects_history_offers_each_driver_only_the_models_set_on_that_driver(self):
+        # the driver's twenty-fourth review, 2026-12-06: one list per project offered the OpenCode
+        # conversation a Claude alias (POST then refused it, 400 bad_model) and the Claude one a
+        # provider/id its engine couldn't run; a flat list from before names no driver
+        cc = self.live("s-cc", self.app)
+        oc = chat.thread_register("opencode", "ses_hist", self.proc(), cwd=self.app)[0]
+        hist = chat.chat_dir() / chat.DRIVER_HISTORY
+        repo = chat.driver_repo({"thread": cc}, None)
+        hist.write_text(json.dumps({repo: ["fixture-old"]}))
+        ids = lambda tid: [(m["id"], m["source"]) for m in chat.driver_choices({"thread": tid})["models"]]  # noqa: E731
+        with mock.patch.object(chat, "_catalog", return_value=[]), \
+                mock.patch.object(chat, "driver_variants", return_value=None):
+            self.assertEqual(ids(oc), [])                                      # the flat list: neither's
+            for tid, model in ((cc, "fixture-cc"), (oc, "prov/oc"), (cc, "fixture-cc2"), (oc, "prov/oc2")):
+                chat.driver_set({"thread": tid}, model=model)
+            self.assertEqual(ids(cc), [("fixture-cc2", "current"), ("fixture-cc", "history")])
+            self.assertEqual(ids(oc), [("prov/oc2", "current"), ("prov/oc", "history")])
+        self.assertEqual(json.loads(hist.read_text()),
+                         {repo: {"claude": ["fixture-cc2", "fixture-cc"], "opencode": ["prov/oc2", "prov/oc"]}})
+
     def test_agents_may_read_and_set_it_and_the_connect_page_names_both_routes(self):
         self.assertTrue(chat.agent_may("GET", "/api/driver") and chat.agent_may("POST", "/api/driver"))
         rows = {(r["method"], r["path"]): r for r in chat.route_table()}

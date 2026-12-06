@@ -9417,6 +9417,26 @@ test('driver: a typed /effort the engine doesn\'t take leaves the setting\'s eff
   expect(await turn('t3')).toEqual({ model: 'opus', effort: MAIN.effort })
 })
 
+// The driver's twenty-fourth review, 2026-12-06: settings told apart by object, so a pick while a
+// turn runs (the turn's pinned copy and readDriver's fresh one share a key) changed the copy only
+test('driver: a model picked while a turn runs over the setting in force is claimed at once, not at the next turn (the driver\'s twenty-fourth review, 2026-12-06)', async ($, on) => {
+  const kept: Record<string, unknown> = {}
+  const { clock, files, pick } = await pickSession($, on, kept)
+  const ts = clock.now() / 1000 - 5
+  driverSet(files, 'threads', T1, { model: 'opus', effort: 'high', ts })
+  await clock.advance(1000)
+  await $.turn.start({ text: '', turnId: 't1' })
+  await driverStep($, 't1', 0)                                         // the turn pins the setting
+  await clock.advance(31_000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'claude-opus-test-1', effort: 'high', set_ts: ts })
+  await pick('command', 'picked-model')                                // mid-turn, its last step done
+  await clock.advance(1000)
+  expect(claimed(files)).toEqual({ tool: 'claude', model: 'picked-model', effort: 'high', set_ts: ts, refused: 'opus' })
+  expect(kept[`driverPicked:${T1}`]).toEqual([`model|${ts}:opus`])
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(3000)                                            // the turn's end settles before the file's
+})
+
 // The driver's twenty-third review, 2026-12-06: the picks' one store map, a map held across a
 // prune, and a prune between a turn's start and its first step
 test('driver: two terminals share one store, and one\'s save or prune leaves the other\'s thread\'s pick in place (the driver\'s twenty-third review, 2026-12-06)', async ($, on) => {

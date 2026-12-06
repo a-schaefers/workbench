@@ -810,7 +810,7 @@ no_thread`. The answer is `200`:
   the model it was switched to, so it reads as that, but a session Workbench switched on OpenCode's
   background service reads as the model it ran on before, which its next turn switches back to.
 - `models`: each once, in this order: the current one (`source: "current"`), those set before in
-  this project, newest first, at most 20 (`history`), the user's own list
+  this project on this conversation's driver, newest first, at most 20 (`history`), the user's own list
   (`driver-models.json` beside the chat config: `$WB_CHAT_CONFIG`'s directory, else
   `~/.config/workbench/`; `{"claude": [...], "opencode": ["provider/id", ...]}`: `list`), and for OpenCode the models its config and catalog list (`catalog`, with `label`).
   Workbench names no model itself: `free_text: true` says any other name or id is taken.

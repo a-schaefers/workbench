@@ -3922,21 +3922,25 @@ async function pickedPrune($: any, conv: string, keys: ReadonlySet<string>) {
 // the model or level picked, `same` whether it is the setting's own (picked again: the setting
 // applies again). Each thread's picks taken after readDriver, which may have pruned them (the
 // driver's twenty-third review, 2026-12-06: a map taken before it, then replaced by the prune's
-// save, took the pick and was dropped)
+// save, took the pick and was dropped). Settings told apart by conversation and key, never by
+// object: readDriver builds a new one for the row the running turn pinned, so a pick mid-turn over
+// the setting in force changed the turn's copy, not `next`, and was never claimed at once (the
+// driver's twenty-fourth review)
 async function driverPick($: any, kind: 'model' | 'effort', to: string, same: (s: DriverSetting) => boolean) {
   await readDriver($).catch(() => {})
   const now = await $.clock.now()
   const next = mem.driverSet && mem.driverSet.ts * 1000 <= now ? mem.driverSet : null
   const ins = [mem.turnSet.turn && mem.turnSet.turn === mem.turnId ? mem.turnSet.s : null, next]
-  const changed = new Set<DriverSetting>()
+  const id = (s: DriverSetting) => `${s.conv}|${s.key}`
+  const changed = new Map<string, DriverSetting>()
   for (const s of ins) {
     if (!s || !s.conv || !(kind === 'model' ? s.model : s.effort)) continue
     const picked = await pickedLoad($, s.conv)
     const k = `${kind}|${s.key}`
-    if (same(s) ? picked.delete(k) : !picked.has(k) && !!picked.add(k)) changed.add(s)
+    if (same(s) ? picked.delete(k) : !picked.has(k) && !!picked.add(k)) changed.set(id(s), s)
   }
-  for (const conv of new Set([...changed].map(s => s.conv))) await pickedSave($, conv)
-  if (next && changed.has(next)) await pickClaim($, next, kind, to)
+  for (const conv of new Set([...changed.values()].map(s => s.conv))) await pickedSave($, conv)
+  if (next && changed.has(id(next))) await pickClaim($, next, kind, to)
 }
 // What the claim says at once after a pick over the setting the next turn runs (the driver's
 // twenty-second review, 2026-12-06): the claim changed only at an answered step, so GET, `event:
