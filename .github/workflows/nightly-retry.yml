@@ -1,8 +1,10 @@
-# Re-runs a nightly run's failed jobs once that run has ended, when nightly.yml's retry-unstarted
-# job found that every job which didn't pass never got a machine from GitHub (2026-12-04: macOS
-# arm64 runners at capacity, "The job was not acquired by Runner of type hosted even after multiple
-# attempts"). It starts on workflow_dispatch, the one event a workflow's own token may start
-# another workflow with, so the Actions event policy (scripts/github-settings.sh) needs nothing new.
+# Re-runs a nightly run's failed jobs once that run has ended, when nightly.yml's retry-failed job
+# found a job that failed on the run's first attempt (2026-12-05: the owner prefers green over
+# chasing one-off flakes, "i cant afford you fixing nightly jobs for hours every single night", so
+# a test is fixed only when it fails twice in a row; before, only jobs GitHub never gave a machine
+# were asked for again, 2026-12-04). The re-run is attempt 2, where retry-failed is skipped: never a
+# loop. It starts on workflow_dispatch, the one event a workflow's own token may start another
+# workflow with, so the Actions event policy (scripts/github-settings.sh) needs nothing new.
 
 name: nightly-retry
 
@@ -10,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: the nightly run whose unstarted jobs to run again
+        description: the nightly run whose failed jobs to run again
         required: true
 
 permissions:
@@ -23,14 +25,14 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Run the unstarted jobs again once the run has ended
+      - name: Run the failed jobs again once the run has ended
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN: ${{ inputs.run_id }}
         run: |
           case "$RUN" in ''|*[!0-9]*) echo "run_id must be a number" >&2; exit 64 ;; esac
-          # the run ends seconds after its last job (retry-unstarted, which started this): wait for it
+          # the run ends seconds after its last job (retry-failed, which started this): wait for it
           for _ in $(seq 120); do
             [ "$(gh api "repos/$REPO/actions/runs/$RUN" --jq .status)" = completed ] && break
             sleep 10

@@ -37,10 +37,24 @@ def run_group(argv: list[str], timeout: float, **kw) -> subprocess.CompletedProc
         out, err = p.communicate(timeout=timeout)
     except BaseException:
         _kill_group(p)
-        p.wait()
+        _reap(p)
         raise
     _kill_group(p)  # what it left running behind it
     return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
+def _reap(p: subprocess.Popen) -> None:
+    """p.wait() once its group is killed, without Popen's lock. Its wait with a timeout polls,
+    taking `_waitpid_lock` a line before its `try`: a SIGTERM that _ends_cleanly made a SystemExit
+    right there left the lock held, and the p.wait() after it blocked on it for ever, wb hung
+    past its kill (CI run 46082261068, wb audio; found 2026-12-05). waitpid needs no lock."""
+    if p.returncode is not None:
+        return
+    try:
+        _, status = os.waitpid(p.pid, 0)
+    except ChildProcessError:  # Popen's own poll reaped it before the signal landed
+        return
+    p.returncode = os.waitstatus_to_exitcode(status)
 
 
 def _kill_group(p: subprocess.Popen) -> None:

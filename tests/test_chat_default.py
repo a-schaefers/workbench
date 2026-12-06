@@ -509,13 +509,21 @@ class ChatRestart(Base):
         argv = detached.call_args.args[0]
         self.assertEqual(argv[-4:], ["server", "restart", "--delay", str(cli.RESTART_DELAY)])
         self.assertEqual([c for c in self.ran() if "is-" not in c], [])          # nothing restarted here
-        # the detached call itself restarts, never detaching again (its --delay)
+        # the detached call itself restarts, never detaching again (its --delay), after its delay.
+        # cli.time.sleep is the one time.sleep: Python 3.11's subprocess waits on the fake systemctl
+        # by sleeping 1 ms, doubling to 50 ms, so a busy runner saw 38 and 495 sleeps where one was
+        # asserted (CI runs 47490652371, 47513040595, 2026-12-05): only the delay's own is counted,
+        # with whether the restart had already run when it slept
+        delays = []
+        def sleep(secs):
+            if secs == 3.0:
+                delays.append("--user restart wb-chat" in self.ran())
         with mock.patch.object(cli, "detach") as again, mock.patch.object(chat, "wait_up", return_value=True), \
-                mock.patch.object(cli.time, "sleep") as slept:
+                mock.patch.object(cli.time, "sleep", side_effect=sleep):
             code, out = self.wb("server", "restart", "--delay", "3")
         self.assertEqual((code, out), (0, f"restarted the web app on 127.0.0.1:{self.port}\n"))
         again.assert_not_called()
-        slept.assert_called_once_with(3.0)
+        self.assertEqual(delays, [False])                                     # once, before the restart
         self.assertIn("--user restart wb-chat", self.ran())
         # one served by hand: said at the click, nothing detached
         self.unit.write_text("")

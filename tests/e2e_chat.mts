@@ -2448,8 +2448,10 @@ async function run(engine: string, device?: string) {
       await until(async () => (await two.locator('#tray .att').count()) === 1)  // synced before the second tab adds its own
       await two.setInputFiles('#pick', { name: 'report-closed.txt', mimeType: 'text/plain', buffer: Buffer.from('closed') })
       await until(async () => (await two.locator('#tray .att.done').count()) === 2)  // Alpha's one list, both uploaded
+        .catch(async () => { throw new Error('tray: ' + await two.evaluate(() => [...document.querySelectorAll('#tray .att')].map(a => a.className + ' ' + (a.textContent || '').replace(/\s+/g, ' ')).join(' | '))) })
       await two.close()
-      await page.reload()  // this tab forgets what it picked
+      await page.evaluate(() => sessionStorage.removeItem('wb-chat-picked'))  // a tab back without its session: it forgets what it picked
+      await page.reload()
       await until(async () => (await page.locator('#tray .att').count()) === 2)
       for (const p of procs.splice(2)) p.kill()  // Beta's terminal exits: Alpha alone takes a message, and the list goes
       writeFileSync(join(home, 'state/chat/listener.json'), '{}')
@@ -2469,6 +2471,141 @@ async function run(engine: string, device?: string) {
     }
     wb('chat', 'reply', '--text', 'Rehomed trays done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Rehomed trays done.')
+  })
+  await check("a file removed in one tab never comes back from another tab's older list (#1793)", async () => {
+    // the review of #1793's flake fix (2026-12-05): a tab whose list predated a removal (or a send)
+    // in another wrote it back on its next change, and the removed file went with the next message.
+    // A removal is marked for every tab now: judged by a third tab that only reads the stored marks
+    // (the remover's own memory proved nothing: the fourth review)
+    const two = await ctx.newPage(), three = await ctx.newPage()
+    try {
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+      await two.goto(base + '#chat')
+      await until(() => two.locator('#composer').isVisible())
+      await page.setInputFiles('#pick', { name: 'removed-elsewhere.txt', mimeType: 'text/plain', buffer: Buffer.from('gone') })
+      await until(async () => (await two.locator('#tray .att.done').count()) === 1)
+      const older = await two.evaluate(() => localStorage.getItem('wb-chat-files'))
+      if (!older) throw new Error('no shared list')
+      await page.click('#tray .att .x')
+      await until(async () => (await two.locator('#tray .att').count()) === 0)
+      await page.goto('about:blank')  // the remover gone: only the stored marks can tell the third tab (the fifth review)
+      await three.goto(base + '#chat')  // opened after the removal: it knows of it only from the stored marks
+      await until(() => three.locator('#composer').isVisible())
+      await three.evaluate(() => {  // its own handler runs first (added first): once this resolves, it has seen the write
+        (window as any).e2eLate = new Promise(ok => addEventListener('storage', e => { if (e.key === 'wb-chat-files' && e.newValue) ok(true) }))
+      })
+      await two.evaluate((v: string) => localStorage.setItem('wb-chat-files', v), older)  // the late writer, its list from before
+      await three.evaluate(() => (window as any).e2eLate)
+      await until(async () => (await three.evaluate(() => localStorage.getItem('wb-chat-files'))) === null)
+        .catch(async () => { throw new Error('the older list stayed: ' + await three.locator('#tray .att').count() + ' chips in the third tab') })
+      if ((await three.locator('#tray .att').count()) !== 0) throw new Error('the removed file came back')
+    } finally {
+      for (const p of [two, three]) if (!p.isClosed()) await p.close()
+      if (page.url() === 'about:blank') { await page.goto(base + '#chat'); await until(() => page.locator('#composer').isVisible()) }
+    }
+  })
+  await check("the same file picked in a second tab is one chip, the second tab's from then on, and goes once (#1793)", async () => {
+    // the fourteenth to seventeenth reviews of #1793's flake fix (2026-12-05): skipped for the first
+    // tab's copy, the second tab's pick left with the first tab's move; added beside it, the file
+    // went twice. The live copy is adopted (an owner mark), with the bytes the second tab holds
+    const two = await ctx.newPage()
+    const pickSame = (p: any) => p.evaluate(() => {  // the same file: name, size and modification time
+      const dt = new DataTransfer()
+      dt.items.add(new File(['twin'], 'twin-pick.txt', { type: 'text/plain', lastModified: 1700000000000 }))
+      const i = document.getElementById('pick') as HTMLInputElement
+      i.files = dt.files; i.dispatchEvent(new Event('change'))
+    })
+    const picks = (p: any) => p.evaluate(() => JSON.parse(sessionStorage.getItem('wb-chat-picked') || '{}').ids || [])
+    try {
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+      await two.goto(base + '#chat')
+      await until(() => two.locator('#composer').isVisible())
+      await pickSame(page)
+      await until(async () => (await two.locator('#tray .att.done', { hasText: 'twin-pick.txt' }).count()) === 1)
+      const id = await page.evaluate(() => JSON.parse(localStorage.getItem('wb-chat-files') || '[]')[0]?.id)
+      await pickSame(two)
+      await sleep(300)
+      for (const p of [page, two]) if ((await p.locator('#tray .att', { hasText: 'twin-pick.txt' }).count()) !== 1) throw new Error('two chips for one file')
+      if (!(await picks(two)).includes(id)) throw new Error("the second tab didn't adopt the copy")
+      await until(async () => !(await picks(page)).includes(id))  // the first tab gives it up: its move no longer takes it
+      await two.fill('#input', 'the twin, once')
+      await two.click('#send')
+      await until(() => messages().some(m => m.text === 'the twin, once'))
+      const sent = messages().find(m => m.text === 'the twin, once')!
+      if ((sent.files || []).length !== 1) throw new Error('sent ' + JSON.stringify(sent.files))
+    } finally {
+      await two.close()
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+    }
+  })
+  await check("a message refused in one tab and taken back with Edit in another: the file is in both trays, and the tabs stop writing (#1793)", async () => {
+    // the fourth review of #1793's flake fix (2026-12-05): the sending tab kept its own marks in
+    // memory, so the file Edit put back read as sent there: it dropped it, the other tab put it
+    // back, and the two rewrote the list at each other for good
+    const two = await ctx.newPage()
+    try {
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+      await two.goto(base + '#chat')
+      await until(() => two.locator('#composer').isVisible())
+      await page.setInputFiles('#pick', { name: 'edited-back.txt', mimeType: 'text/plain', buffer: Buffer.from('back') })
+      await until(async () => (await page.locator('#tray .att.done').count()) === 1)
+      await page.fill('#input', 'z'.repeat(8001))  // past MAX_TEXT: refused
+      await page.click('#send')
+      const row = two.locator('.row.user.pending', { hasText: 'Not sent' })
+      await until(async () => (await row.count()) === 1)
+      await row.locator('.meta button', { hasText: 'Edit' }).click()
+      for (const p of [page, two]) await until(async () => (await p.locator('#tray .att', { hasText: 'edited-back.txt' }).count()) === 1)
+        .catch(async () => { throw new Error('a tray without the file: ' + await p.locator('#tray .att').count()) })
+      for (const p of [page, two]) await until(async () => (await p.locator('#tray .att.done', { hasText: 'edited-back.txt' }).count()) === 1)
+      const writes = (p: any) => p.evaluate(() => { (window as any).e2eWrites = 0; addEventListener('storage', e => { if (e.key === 'wb-chat-files') (window as any).e2eWrites++ }) })
+      await writes(page); await writes(two)
+      await page.waitForTimeout(1500)  // a claim that nothing happens: neither tab writes the list again (the other's storage events count)
+      const n = (await page.evaluate(() => (window as any).e2eWrites)) + (await two.evaluate(() => (window as any).e2eWrites))
+      if (n) throw new Error(`the tabs are still rewriting the list: ${n} writes in 1.5 s`)
+      for (const p of [page, two]) if ((await p.locator('#tray .att', { hasText: 'edited-back.txt' }).count()) !== 1) throw new Error('the file left a tray')
+    } finally {
+      await two.fill('#input', '').catch(() => {})
+      if (!two.isClosed()) await two.close()
+      await page.fill('#input', '')
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+    }
+  })
+  await check("after a reload, a tab's own file whose bytes are gone says so at once, never 'waiting for the connection' (#1793)", async () => {
+    // the reviews of #1793's flake fix (2026-12-05): another tab's file is tried again while the
+    // picking tab may still be storing its bytes, and after a reload this tab's own files read as
+    // another's (`picked` was memory), so one whose bytes were gone waited for a connection
+    // before it said so. This tab's picks outlive its reload now (sessionStorage): one check, refused
+    let checks = 0, id = ''
+    const logs: string[] = [], note = (m: any) => logs.push(m.type() + ': ' + m.text())
+    const count = (r: any) => { if (id && r.method() === 'GET' && r.url().includes('/api/upload/' + encodeURIComponent(id))) checks++ }
+    try {
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+      // the state itself, set up by hand: this tab's pick, in the list, never uploaded, its bytes
+      // nowhere. An upload stopped by a route instead went through in WebKit (its XHR PUT isn't
+      // intercepted), so the file was done before the reload
+      id = await page.evaluate(() => {
+        const id = crypto.randomUUID(), p = JSON.parse(sessionStorage.getItem('wb-chat-picked') || '{}')
+        localStorage.setItem('wb-chat-files', JSON.stringify([{ id, name: 'bytes-lost.txt', size: 4, type: 'text/plain', mod: 1, state: 'up', at: Date.now() }]))
+        sessionStorage.setItem('wb-chat-picked', JSON.stringify({ tab: p.tab, ids: [...(p.ids || []), id] }))
+        return id
+      })
+      const back = page.url()
+      await page.goto('about:blank')  // the old page gone first: every check counted is the new one's
+      page.on('request', count); page.on('console', note)
+      await page.goto(back)  // a reload of this tab: its sessionStorage stays
+      await until(async () => (await page.locator('#tray .att.refused', { hasText: 'bytes-lost.txt' }).count()) === 1)
+        .catch(async () => {
+          const chip = page.locator('#tray .att', { hasText: 'bytes-lost.txt' }).first()
+          const why = await page.evaluate((i: string) => ({ picked: sessionStorage.getItem('wb-chat-picked'), list: localStorage.getItem('wb-chat-files'), has: (sessionStorage.getItem('wb-chat-picked') || '').includes(i) }), id)
+          throw new Error(`tray: ${await chip.getAttribute('class')} "${await chip.textContent()}", ${checks} checks, ${JSON.stringify(why)}, console: ${logs.slice(-5).join(' | ')}`)
+        })
+      const said = await page.locator('#tray .att.refused', { hasText: 'bytes-lost.txt' }).textContent() || ''
+      if (!said.includes('no longer on this device')) throw new Error('refused as: ' + said)
+      if (checks !== 1) throw new Error(`refused after ${checks} checks, not 1`)
+    } finally {
+      page.off('request', count); page.off('console', note)
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+    }
   })
   await check("a message sent before the list loads, from the view of a conversation that can't take one, goes where the box would send it once the list came (#1795)", async () => {
     // the review of #1795 (2026-12-04): before the server's first state the address's conversation
