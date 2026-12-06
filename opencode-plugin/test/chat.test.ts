@@ -1685,6 +1685,40 @@ test('a thread\'s driver setting is applied only while wb\'s record names this s
   expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
 })
 
+test('a conversation wb took back is never this host\'s: wb\'s own service switch is no /models pick, its turn\'s refusal sends no switch, and a later pass forgets what was applied (the driver\'s eighteenth review, 2026-12-06)', async () => {
+  // the plugin runs in the background service wb runs a dispatched conversation on: after wb took it
+  // back (a `dispatch` row), its service turn's switch to S2 was reported as the user's pick over S
+  // and a "Model unavailable" there switched wb's conversation back (2026-12-06)
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+  const applied = w.lane.driverSet.get('ses_root')
+  w.files['threads.jsonl'] += JSON.stringify({ kind: 'dispatch', thread: 'opencode:ses_root', session: 'ses_root', ts: 2 }) + '\n'
+  w.grow()
+  expect(w.lane.hostsThread('opencode:ses_root')).toBe(false)
+  const reports = () => w.calls.filter(c => c.args[1] === 'thread' && c.args.includes('--set-ts'))
+  w.tick(5_000)
+  await w.lane.event({ id: 'm1', type: 'session.model.selected', created: w.now(), data: { sessionID: 'ses_root', model: { providerID: 'p', id: 'two' } } })
+  expect(reports()).toEqual([])
+  expect(w.lane.driverSet.get('ses_root')).toEqual(applied)
+  w.lane.driverReport('ses_root')                                         // nor any report of it
+  expect(reports()).toEqual([])
+  await ev(w, 's', 'execution.started')
+  await w.lane.event({ id: 'f', type: 'session.execution.failed', data: { sessionID: 'ses_root', error: { type: 'unknown', message: 'Model unavailable: p/two' } } })
+  await flush()
+  expect(switched.length).toBe(1)                                         // wb's turn: no switch back from here
+  expect(reports()).toEqual([])
+  w.lane.executing.delete('ses_root')
+  w.lane.driverTried.set('ses_root', { ref: 'p/big', ts: 1_800_000_001, refused: 'p/big' })
+  await w.lane.driver()
+  expect([w.lane.driverSet.has('ses_root'), w.lane.driverMeta.has('ses_root'), w.lane.driverTried.has('ses_root'),
+    w.lane.driverDone.has('ses_root')]).toEqual([false, false, false, false])
+})
+
 test('the setting a session was switched to, or already ran, is kept for the beat\'s set_ts; cleared, it goes; refused, it says so beside the model the session went back to (the driver\'s second review, 2026-12-05)', async () => {
   const { w, set, typedOver } = driverWorld()
   await typedOver('go')

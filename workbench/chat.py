@@ -4716,8 +4716,12 @@ def driver_report(tid: str, model: str | None, effort: str | None, set_ts=None, 
     with store.locked(chat_dir() / "driver.lock"):
         doc = store.read_json(chat_dir() / DRIVER_RAN, None)
         doc = doc if isinstance(doc, dict) else {}
-        if {k: v for k, v in (doc.get(tid) or {}).items() if k != "ts"} != {k: v for k, v in row.items() if k != "ts"}:
-            doc[tid] = row  # written only on a change: every write wakes the streams
+        old = doc.get(tid) if isinstance(doc.get(tid), dict) else {}
+        # written only on a change: every write wakes the streams; and again over a row older than wb's
+        # newest turn there, which driver_ran reads ahead of it (the driver's eighteenth review, 2026-12-06)
+        if {k: v for k, v in old.items() if k != "ts"} != {k: v for k, v in row.items() if k != "ts"} \
+                or not _report_newer(old, _headless_last(tid)):
+            doc[tid] = row
             store.write_json(chat_dir() / DRIVER_RAN, doc)
     return row
 
@@ -4750,16 +4754,13 @@ def driver_ran(target: dict, lst: dict | None = None) -> dict:
         return got
     if t["driver"] == "opencode" and (got := beat(t.get("pid"), t.get("session"))):
         return got
+    last = _headless_last(tid)
     rep_ = (store.read_json(chat_dir() / DRIVER_RAN, None) or {}).get(tid)  # a host's own report (driver_report)
-    if isinstance(rep_, dict) and (got := _ran(rep_, rep_.get("set_ts"), rep_.get("refused"))):
+    # only one newer than wb's own newest turn there: a host's report from before wb took the thread
+    # back (an OpenCode plugin's, of wb's own service switch read as a /models pick) said a model the
+    # next service turn switched away from (the driver's eighteenth review, 2026-12-06)
+    if isinstance(rep_, dict) and _report_newer(rep_, last) and (got := _ran(rep_, rep_.get("set_ts"), rep_.get("refused"))):
         return got
-    from . import headless
-    # the newest turn wb ran, with whatever it carried: a model cleared since ran on the engine's own,
-    # and an older turn's read as still running (its review). One whose engine refused the set model
-    # (`refused`: run again on the session's own, headless.turn) counts, run or not, as the hosts'
-    # reports do: a typo'd model read as what every next turn ran on (the driver's eighth review, 2026-12-05)
-    last = next((r for r in reversed(headless.turns(tid))
-                 if r.get("outcome") in ("ran", "stopped", "interrupted") or _text(r.get("refused"))), None)
     if last:
         model, _, variant = (last.get("model") or "").partition("#")
         # `reverts`: a turn off the service runs `-m opencode_model()` again once the setting is cleared
@@ -4771,6 +4772,27 @@ def driver_ran(target: dict, lst: dict | None = None) -> dict:
                 **({"reverts": True} if t["driver"] == "opencode" and not service else {}),
                 **({"back": last["back"]} if service and _text(last.get("back")) else {})}
     return {}
+
+
+def _headless_last(tid: str) -> dict | None:
+    """The newest turn wb ran in thread ``tid``, with whatever it carried: a model cleared since ran
+    on the engine's own, and an older turn's read as still running (its review). One whose engine
+    refused the set model (`refused`: run again on the session's own, headless.turn) counts, run or
+    not, as the hosts' reports do: a typo'd model read as what every next turn ran on (the driver's
+    eighth review, 2026-12-05). None when wb ran none."""
+    from . import headless
+    return next((r for r in reversed(headless.turns(tid))
+                 if r.get("outcome") in ("ran", "stopped", "interrupted") or _text(r.get("refused"))), None)
+
+
+def _report_newer(rep_: dict, last: dict | None) -> bool:
+    """Whether a host's DRIVER_RAN row ``rep_`` was written after wb's turn ``last`` ended (its
+    `end`, else its start): with no turn, any row is."""
+    if not last:
+        return True
+    at = rep_.get("ts")
+    return isinstance(at, (int, float)) and not isinstance(at, bool) \
+        and at > float(last.get("end") or last.get("ts") or 0)
 
 
 def _ran_since(s: dict, ran: dict) -> bool:

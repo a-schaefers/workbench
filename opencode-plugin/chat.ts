@@ -853,6 +853,17 @@ export class ChatLane {
 
   // one pass of driver(): every conversation here and its setting
   async drivePass() {
+    // a root wb's record no longer names this server for (wb took it back with a `dispatch` row, or
+    // another server hosts it) forgets what was applied and tried here: kept, wb's own service switch
+    // read as a /models pick and a refusal of wb's turn switched wb's conversation back (the driver's
+    // eighteenth review, 2026-12-06); a takeover later starts clean
+    for (const root of new Set([...this.driverMeta.keys(), ...this.driverTried.keys(), ...this.driverSet.keys(), ...this.driverDone.keys()])) {
+      if (this.hostsThread(`opencode:${root}`)) continue
+      this.driverMeta.delete(root)
+      this.driverTried.delete(root)
+      this.driverSet.delete(root)
+      this.driverDone.delete(root)
+    }
     let file: Row = {}
     try { file = JSON.parse(this.deps.read(this.path('driver.json')) ?? '{}') } catch { return }
     const threads: Row = file?.threads && typeof file.threads === 'object' ? file.threads : {}
@@ -992,7 +1003,9 @@ export class ChatLane {
   // listener-key setting has no thread to keep it under: a restart may apply it again.
   driverReport(root: string) {
     const set = this.driverSet.get(root)
-    if (!set?.ts || this.threads.get(root) !== 'on') return
+    // only while wb's record names this server: never a report of a conversation wb runs (the
+    // driver's eighteenth review, 2026-12-06)
+    if (!set?.ts || this.threads.get(root) !== 'on' || !this.hostsThread(`opencode:${root}`)) return
     void this.deps.run(['chat', 'thread', '--model', set.model, '--effort', set.variant ?? '', '--set-ts', String(set.ts),
       ...(set.refused ? ['--refused', set.refused] : []), '--thread', `opencode:${root}`, '--pid', String(this.deps.pid)],
     { session: root }).catch(() => undefined)
@@ -1036,9 +1049,12 @@ export class ChatLane {
   // until the next POST (the driver's third review, 2026-12-05). The setting picked again is put
   // back. One published before the plugin's own switch returned (``at``, its event's `created`) is
   // that switch's or older.
+  // Only while wb's record names this server: a switch in a conversation wb runs on this server (its
+  // service turn's) is wb's own, never the user's pick (the driver's eighteenth review, 2026-12-06).
   modelSelected(sid: string, m: ModelRef | undefined, at?: number) {
     const meta = this.driverMeta.get(sid)
     if (!meta || !m?.providerID || !m.id || (at !== undefined && at <= meta.at)) return
+    if (!this.hostsThread(`opencode:${sid}`)) return
     const set = meta.left ?? this.driverSet.get(sid)
     if (!set || set.refused) return
     if (refText(m) === set.model && (variantOf(m) ?? '') === (set.variant ?? '')) {
@@ -1082,10 +1098,13 @@ export class ChatLane {
   // model it ran on, so the next turn runs; the heartbeat reports that one. Not applied again until
   // the setting changes. Any other failure ran the setting (OpenCode resolved it): its model is the
   // way back from the next one, never the model before it (the driver's tenth review, 2026-12-05)
+  // A turn of a conversation wb runs (its record no longer names this server) is wb's to revert,
+  // never this host's (the driver's eighteenth review, 2026-12-06).
   driverRefused(sid: string, message: string) {
     const tried = this.driverTried.get(sid)
     if (!tried) return
     this.driverTried.delete(sid)
+    if (!this.hostsThread(`opencode:${sid}`)) return
     if (!/Model unavailable|Variant unavailable|No model is available/.test(message)) return
     // a later setting refused before any switch (driverApply leaves the way back alone then) keeps
     // its own stamp and refusal, only what runs now changed: the earlier setting's ts in the beat

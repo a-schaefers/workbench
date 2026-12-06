@@ -434,6 +434,24 @@ class DriverApi(Served):
             self.assertEqual(chat.driver_set({"thread": tid}, effort="high"),
                              {"tool": "opencode", "model": "prov/x", "effort": "high"})
 
+    def test_a_hosts_report_older_than_wbs_newest_turn_in_the_thread_is_not_what_get_reads(self):
+        # the driver's eighteenth review, 2026-12-06: an OpenCode plugin still holding a conversation wb
+        # had taken back read wb's own service switch as a /models pick and reported it to driver-ran.json,
+        # which was read ahead of wb's newer turns: GET said a model the next service turn switched away from
+        tid = chat.thread_register("opencode", "ses_back", self.proc(), cwd=self.app)[0]
+        now = store.now()
+        store.write_json(chat.chat_dir() / chat.DRIVER_RAN, {tid: {
+            "model": "prov/pick", "set_ts": 5, "refused": "prov/set", "ts": now - 60}})
+        log = headless.thread_dir(tid) / "turns.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(json.dumps({"outcome": "ran", "model": "prov/set", "set_ts": 5, "host": "service",
+                                   "back": "prov/back", "ts": now - 30, "end": now - 20}) + "\n")
+        code, got = self.call("GET", f"/api/v1/driver?thread={tid}")
+        self.assertEqual((code, got["driver"]["model"]), (200, "prov/back"))
+        # a host's report after that turn is read, even one saying what the old row said
+        chat.driver_report(tid, "prov/pick", None, set_ts=5, refused="prov/set")
+        self.assertEqual(chat.driver_view({"thread": tid})["model"], "prov/pick")
+
     def test_an_effort_alone_after_a_model_clear_off_the_service_is_checked_on_the_model_the_turn_runs(self):
         # the driver's eleventh review, 2026-12-05: a headless OpenCode conversation off its service goes
         # back to opencode_model() once the model is cleared, yet an effort sent after the clear was
