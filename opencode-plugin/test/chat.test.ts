@@ -1433,27 +1433,49 @@ test('a driver setting for a conversation registered here is its session\'s mode
   expect(switched.length).toBe(3)
 })
 
-test('a driver setting by listener key applies only with no thread known and this server\'s claim; a setting the session already runs changes nothing', async () => {
+test('a session with no thread registered here takes no setting, a listener key\'s row included; a root takes only its thread\'s row, and one it already runs changes nothing (the driver\'s fourteenth review, 2026-12-05)', async () => {
+  // a setting kept by listener key came back over an older thread row when the claim moved, unasked:
+  // settings live only on a registered conversation's row
   const { w, switched, set, typedOver } = driverWorld({ thread: false })
   await typedOver('go')
   modelOf(w, 'ses_root', { providerID: 'p', id: 'm', variant: 'high' })
-  w.files['listener.json'] = JSON.stringify({ session: 'ses_root', tool: 'opencode', pid: 999 }) // another server's claim
+  w.mine()
   set('sessions', 'ses_root', { model: 'p/m', effort: 'low' })
   await w.lane.check(true)
   await w.lane.driver()
   expect(switched).toEqual([])
-  w.mine()
-  await w.lane.driver()
-  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'm', variant: 'low' } }])
-  set('sessions', 'ses_root', { model: 'p/m#low', effort: null, ts: 1_800_000_009 }) // already so
-  await w.lane.driver()
-  expect(switched.length).toBe(1)
-  const t = driverWorld()                                                // a thread known: the key's setting is not its
+  const t = driverWorld()                                                // registered: its thread's row, never the key's newer one
   await t.typedOver('go')
   t.w.mine()
-  t.set('sessions', 'ses_root', { model: 'p/m' })
+  modelOf(t.w, 'ses_root', { providerID: 'p', id: 'm' })
+  t.set('threads', 'opencode:ses_root', { model: 'p/old', ts: 1_800_000_001 })
+  t.set('sessions', 'ses_root', { model: 'p/new', effort: 'high', ts: 1_800_000_002 })
   await t.w.lane.driver()
-  expect(t.switched).toEqual([])
+  expect(t.switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'old' } }])
+  t.set('threads', 'opencode:ses_root', { model: 'p/old', effort: null, ts: 1_800_000_003 }) // already so
+  await t.w.lane.driver()
+  expect(t.switched.length).toBe(1)
+})
+
+test('a typed prompt whose record shows an execution begun since keeps its mark, one ended in the same millisecond included (the driver\'s fourteenth review, 2026-12-05)', async () => {
+  // the thirteenth review dropped the mark once the record's end was TYPED_STALE_MS old, and a
+  // successor stamped in the millisecond its predecessor ended (busy === idle, no prompt hook) was
+  // switched mid-turn
+  for (const after of [0, 10]) {
+    const { w, switched, set } = driverWorld()
+    await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+    w.mine()
+    modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+    const typedAt = w.now()
+    ;(w.sessions.ses_root as Record<string, unknown>).time = { created: 1, busy: typedAt + 10, idle: typedAt + 10 + after }
+    set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+    w.tick(TYPED_STALE_MS)
+    await w.lane.driver()
+    w.tick(TYPED_STALE_MS)
+    await w.lane.driver()
+    expect(switched).toEqual([])
+    expect(w.lane.executing.has('ses_root')).toBe(true)
+  }
 })
 
 test('a driver model OpenCode can\'t run is said once and the conversation goes back to what it ran on; a ref no OpenCode id is said and never applied', async () => {
@@ -1727,9 +1749,9 @@ test('a turn failing on a setting switched to keeps a later setting\'s refusal a
     .toBe('chat thread --model p/m --effort  --set-ts 1800000002 --refused bgi --thread opencode:ses_root --pid 4242')
 })
 
-test('a root wb\'s record gives to another OpenCode server is registered here again at its next prompt, and the key\'s setting applies here meanwhile (the driver\'s second review, 2026-12-05)', async () => {
+test('a root wb\'s record gives to another OpenCode server is registered here again at its next prompt, and no listener key\'s setting applies here meanwhile (the driver\'s second and fourteenth reviews, 2026-12-05)', async () => {
   // a second TUI's server took the thread and closed; back in the first, a prompt never registered
-  // it again, and a POST's setting, written under the listener key, was never applied (2026-12-05)
+  // it again (2026-12-05). The fourteenth review: nothing by listener key applies, as wb writes none
   const { w, switched, set, typedOver } = driverWorld()
   const registered = () => w.said().filter(c => c.startsWith('chat thread --pid 4242')).length
   await typedOver('go')
@@ -1740,7 +1762,7 @@ test('a root wb\'s record gives to another OpenCode server is registered here ag
   w.mine()
   set('sessions', 'ses_root', { model: 'p/big' })
   await w.lane.driver()
-  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+  expect(switched).toEqual([])
   await typedOver('back')
   expect(registered()).toBe(2)
   row({ kind: 'close', pid: 5151 })                                      // closed in wb: left so
@@ -1876,9 +1898,10 @@ test('a turn that ends while another conversation\'s setting is being applied ta
   expect(switched.map(s => s.sessionID).sort()).toEqual(['ses_root', 'ses_two'])
 })
 
-test('a key\'s setting applies here while another server holds the root\'s thread, its older thread row here never shutting it out (the driver\'s fifth review, 2026-12-05)', async () => {
-  // a root registered here with a setting by thread, then attached in another server: the stale
-  // thread row filled `targets`, the key's newer setting was skipped, and neither server applied it
+test('while another server holds the root\'s thread, neither its thread row nor a listener key\'s applies here (the driver\'s fifth and fourteenth reviews, 2026-12-05)', async () => {
+  // a root registered here with a setting by thread, then attached in another server: the fifth review
+  // applied the key's newer setting here; the fourteenth has none by key, and the thread's row is the
+  // server's that hosts it
   const { w, switched, set, typedOver } = driverWorld()
   await typedOver('go')
   w.mine()
@@ -1888,10 +1911,10 @@ test('a key\'s setting applies here while another server holds the root\'s threa
   expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'a' } }])
   w.files['threads.jsonl'] += JSON.stringify({ kind: 'attach', thread: 'opencode:ses_root', session: 'ses_root', pid: 5151, ts: 2 }) + '\n'
   w.grow()
-  set('sessions', 'ses_root', { model: 'p/b', ts: 1_800_000_002 })
+  set('threads', 'opencode:ses_root', { model: 'p/b', ts: 1_800_000_002 })
+  set('sessions', 'ses_root', { model: 'p/c', ts: 1_800_000_003 })
   await w.lane.driver()
-  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'b' } })
-  expect(switched.length).toBe(2)
+  expect(switched.length).toBe(1)
 })
 
 test('a setting refused or picked over is kept by wb, and after a restart it is never applied again over the pick (the driver\'s fifth review, 2026-12-05)', async () => {

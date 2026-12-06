@@ -229,6 +229,7 @@ too (an unsupported method, a malformed request line):
 | 400 | `bad_model` | `POST /api/driver` with an empty model, one that isn't a string, over 200 characters, with control characters or spaces around it, with `<` or `>` (a placeholder left in, as the Connect page's `<model>`), or on OpenCode not `provider/id` |
 | 400 | `bad_effort` | `POST /api/driver` with an effort that isn't a string or a level the model doesn't take |
 | 400 | `no_effort` | `POST /api/driver` with an effort for a model that has no effort levels, or isn't known yet |
+| 409 | `not_registered` | `POST /api/driver` for a conversation that listens but isn't on the roster yet (the seconds after it starts, before an OpenCode session's first prompt): nothing is set; set it again once it is |
 | 403 | `new_chat_off` | `POST /api/thread/new` while Settings' New chat is off (the default) |
 | 400 | `unknown_project` | `POST /api/thread/new` naming a project Workbench doesn't know (*GET /api/thread/new*) |
 | 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local) |
@@ -813,17 +814,16 @@ no_thread`. The answer is `200`:
 ```
 
 - `thread`: the conversation the request resolved to (by `repo`, `thread` or neither, as above),
-  `null` for a listening session with none on the roster yet (its setting is then kept by that
-  session, and goes with its conversation once that registers, a request arriving as it registers
-  too: the host then reads only the conversation's).
+  `null` for a listening session not on the roster yet (it registers at its first prompt, or a few
+  seconds after it starts). Settings are per registered conversation: one not on the roster has
+  none, and `driver` is what its host reports.
 - `driver`: what its next turn runs on. `model` and `effort` are the setting where one is set,
   else what its host last reported running, else `null` (a model set but not run yet has no
   effort of the model before it: its own default, `null`, unless one is set; once the host reports
   a turn run on the setting, whatever it calls the model, its effort is reported). A setting its
   host refused reads as the model and effort the host runs instead, once the host says so (on
   OpenCode, within about a second, and a model picked in its `/models` since the setting too: the
-  pick stands until the next `POST`, after OpenCode restarts as well for a conversation on the roster (a setting kept for a
-  listening session with no thread may be applied again after a restart); on Claude Code, a model the engine refuses or
+  pick stands until the next `POST`, after OpenCode restarts as well; on Claude Code, a model the engine refuses or
   says is not found (a typo'd one: its turn runs on the session's own); a model its policy keeps
   off goes on the session's own with no error and reads as the setting all the same, as does any
   other failure, a rate limit or an overload, which goes up as the engine gave it). Once
@@ -867,6 +867,9 @@ anyone's message, never a reply a wait gets, pushed to no phone).
 - `400 bad_effort`: `<level> is no effort level here: low, medium, high, xhigh or max` (on OpenCode,
   the variants of the model the next turn runs once the setting is written, as `GET`'s `efforts`). `400 no_effort`: `<model> has no effort levels`. Each `error` reads well
   alone.
+- `409 not_registered`: "that conversation isn't on the roster yet (it registers at its first
+  prompt or a few seconds after it starts): set it again once it has", for one that listens with
+  no thread on the roster (by `repo` or neither); nothing is set or said.
 - `400 bad_model` for an empty model, one that isn't a string, one over 200 characters, or one with
   control characters or spaces around it, or `<` or `>` (a placeholder left in, as the Connect page's
   `<model>`: nothing is set) (on OpenCode, one that isn't `provider/id`); `400` for a

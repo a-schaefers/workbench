@@ -970,7 +970,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
-                    description: the conversation the request resolved to; null for a listening session with none on the roster yet (its setting goes with its conversation once that registers)
+                    description: the conversation the request resolved to; null for a listening session not on the roster yet, which has no setting (settings are per registered conversation), its driver what its host reports
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   models:
@@ -1016,7 +1016,9 @@ paths:
         no_effort ("<model> has no effort levels"), bad_model (empty, not a string, over 200
         characters, control characters or spaces around it, < or >: a placeholder left in, as the Connect page's <model>;
         on OpenCode not provider/id); 400 "name the conversation by
-        repo or by thread, not both" for both (GET's too).
+        repo or by thread, not both" for both (GET's too). 409 not_registered ("that conversation isn't
+        on the roster yet (it registers at its first prompt or a few seconds after it starts): set it
+        again once it has") for one that listens with no thread on the roster: nothing set.
       requestBody:
         required: true
         content:
@@ -1046,7 +1048,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
-                    description: the conversation the request resolved to; null for a listening session with none on the roster yet (its setting goes with its conversation once that registers)
+                    description: the conversation the request resolved to, a registered one (one not on the roster yet is 409 not_registered)
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   applies:
@@ -1060,6 +1062,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NoThread"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/compact:
     post:
       operationId: compact
@@ -1757,7 +1761,8 @@ components:
         another sender's cid or upload id, something else where an upload goes, wb refusing a setting
         (with the rows, and for How you work's Save over a newer page its clash), or the GPU busy with a
         task (conflict); a scoped token's project with no conversation that can take its message
-        (no_thread); a new project git won't make, nothing made (cannot_create)
+        (no_thread); a new project git won't make, nothing made (cannot_create); a driver setting for a
+        conversation not on the roster yet, nothing set (not_registered)
       content:
         application/json:
           schema:
@@ -1842,7 +1847,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, bad_model, bad_effort, no_effort, not_here, no_answer, refused, not_settable, bad_mode, user_only, bad_instructions, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, bad_model, bad_effort, no_effort, not_here, no_answer, refused, not_settable, bad_mode, user_only, bad_instructions, not_registered, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
