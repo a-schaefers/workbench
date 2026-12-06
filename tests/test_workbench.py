@@ -34490,8 +34490,9 @@ class WebChat(Base):
                     continue
                 if not line:
                     # a write to messages.jsonl or listener.json is Connect's news too: its own small
-                    # `changed` event (live.py, 2026-12-04), not this test's
-                    if lines and lines[0] == "event: changed":
+                    # `changed` event (live.py, 2026-12-04), not this test's; a listener coming is
+                    # `event: driver`'s news (its model and effort, every caller's: the driver API)
+                    if lines and lines[0] in ("event: changed", "event: driver"):
                         lines = []
                     if lines:
                         return lines[0][7:], json.loads(lines[1][6:]), len(lines[1])

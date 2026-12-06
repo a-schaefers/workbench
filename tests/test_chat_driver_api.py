@@ -727,7 +727,8 @@ class DriverApi(Served):
         # the driver's second review, 2026-12-05: unavailable() judged opencode_model() alone, so a
         # GPU model set for a headless conversation ran as a second orchestrator outside any lease,
         # and an API model set over an unnamed or local pin was refused
-        t = headless.open_thread(self.app, "hermes", {"driver": "claude", "dispatch": True})
+        with mock.patch.object(headless, "unavailable", return_value=""):  # CI has no claude on PATH
+            t = headless.open_thread(self.app, "hermes", {"driver": "claude", "dispatch": True})
         t = {**t, "driver": "opencode", "thread": "opencode:ses_x", "session": "ses_x"}
         def turn(pin, setting):
             store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {
@@ -771,6 +772,7 @@ class DriverApi(Served):
         done = subprocess.CompletedProcess([], 0, "", "")
         with mock.patch.dict(os.environ, {headless.EFFORT_ENV: "low"}), \
                 mock.patch.object(headless, "_claude_has_effort", return_value=True), \
+                mock.patch.object(headless, "unavailable", return_value=""), \
                 mock.patch.object(headless, "_run", return_value=done) as run:
             row = headless.turn(t, [{"id": "m-eff", "from": "user", "text": "status?"}])
         argv, child = run.call_args.args[1], run.call_args.args[2]
@@ -821,6 +823,7 @@ class DriverApi(Served):
             return out
         done = subprocess.CompletedProcess([], 0, "", "")
         with mock.patch.object(headless, "driver_args", side_effect=args_then_post), \
+                mock.patch.object(headless, "unavailable", return_value=""), \
                 mock.patch.object(headless, "_run", return_value=done) as run:
             row = headless.turn(t, [{"id": "m-two", "from": "user", "text": "status?"}])
         argv = run.call_args.args[1]
