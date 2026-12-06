@@ -3808,8 +3808,7 @@ async function turnEndStopped($: any, stop: Stop, owedIds: string[], unseen: Rea
 // whose sender wb tells nothing (STOPPED_ACKED; those resumed too: the first review). Refused (an
 // older Claude Code, a policy), a turn of its own, as sayRules's.
 async function sayStopped($: any, told: string[], acked: string[]) {
-  const text = stoppedNote(told, acked)
-  if (!text) return
+  const text = stoppedNote(told, acked) // no id (a prompt typed at the terminal, a wake): the bare line
   const r = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
     .catch((err: unknown) => ({ deny: String(err) }))
   if (r?.deny) mem.queued.push(`${text}\n\nNothing to do now; reply in one line.`)

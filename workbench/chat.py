@@ -4366,20 +4366,23 @@ INTERRUPT_KEEP = 20                   # requests kept at once
 INTERRUPT_VERDICTS = ("stopped", "idle")
 INTERRUPTED = "Interrupted: the turn was stopped before it answered."
 # The line a stopped conversation's next turn carries (the owner's report, 2026-12-05: an
-# interrupted request resumed on the next message): mod/hooks/deliver.ts's STOPPED_TOLD and
-# STOPPED_ACKED word for word (tests/test_chat_interrupt.py reads them there), for headless.py's
-# own turns; the hosts say deliver.ts's. `<ids>`: the messages. TOLD for those this reply answered,
-# ACKED for those the turn had replied to before the stop (the stop note's first review, 2026-12-05).
+# interrupted request resumed on the next message): mod/hooks/deliver.ts's STOPPED_TOLD,
+# STOPPED_ACKED and STOPPED_BARE word for word (tests/test_chat_interrupt.py reads them there), for
+# headless.py's own turns; the hosts say deliver.ts's. `<ids>`: the messages. TOLD for those this
+# reply answered, ACKED for those the turn had replied to before the stop (the stop note's first
+# review, 2026-12-05); BARE for a turn with neither (a carry-on turn's empty batch: its third review).
 STOPPED_TOLD = ('[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled '
                 'and its sender was told "Interrupted": don\'t continue or redo it unless asked again.')
 STOPPED_ACKED = ("[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled: "
                  "don't continue or redo it unless asked again.")
+STOPPED_BARE = "[workbench] Your last turn was stopped by an interrupt. That request is cancelled: don't continue or redo it unless asked again."
 
 
 def stopped_note(told=(), acked=()) -> str:
-    """deliver.ts's stoppedNote: the line(s) for ``told`` and ``acked`` ids, '' for neither."""
+    """deliver.ts's stoppedNote: the line(s) for ``told`` and ``acked`` ids, STOPPED_BARE for
+    neither (a stopped turn is always told)."""
     return "\n".join(t.replace("<ids>", ", ".join(ids)) for t, ids in ((STOPPED_TOLD, list(told)),
-                                                                       (STOPPED_ACKED, list(acked))) if ids)
+                                                                       (STOPPED_ACKED, list(acked))) if ids) or STOPPED_BARE
 
 
 # `wb chat reply`'s refusal of a message an interrupt settled (`interrupted`), one line per id

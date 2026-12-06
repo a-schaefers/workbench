@@ -148,14 +148,14 @@ class Interrupt(Served):
         # the stop note's first review, 2026-12-05: headless turns say what the mod and the plugin
         # say (mod/hooks/deliver.ts), so one wording is pinned in both places
         ts = (Path(__file__).resolve().parents[1] / "mod" / "hooks" / "deliver.ts").read_text()
-        for name in ("STOPPED_TOLD", "STOPPED_ACKED"):
+        for name in ("STOPPED_TOLD", "STOPPED_ACKED", "STOPPED_BARE"):
             got = re.search(rf"export const {name} = `([^`]*)`", ts)
             self.assertIsNotNone(got, name)
             self.assertEqual(getattr(chat, name), got.group(1), name)
         self.assertEqual(chat.stopped_note(["m1", "m2"]), chat.STOPPED_TOLD.replace("<ids>", "m1, m2"))
         self.assertEqual(chat.stopped_note(["m1"], ["m2"]), chat.STOPPED_TOLD.replace("<ids>", "m1") + "\n"
                          + chat.STOPPED_ACKED.replace("<ids>", "m2"))
-        self.assertEqual(chat.stopped_note(), "")
+        self.assertEqual(chat.stopped_note(), chat.STOPPED_BARE)               # the stop note's third review
 
     def test_a_headless_turn_an_interrupt_stopped_puts_the_line_first_in_the_next_turns_prompt_once(self):
         # the stop note's first review, 2026-12-05: the next turn resumes the -p session, whose
@@ -188,11 +188,42 @@ class Interrupt(Served):
             for text in ("what's next?", "and then?"):
                 m = chat.send(text, "user", thread=tid)
                 headless.turn(t, [chat.inbound_at(m["id"])])
-        self.assertIn(note, prompts[0])
-        self.assertLess(prompts[0].index(note), prompts[0].index("what's next?"))
+        # first, ahead of a first turn's opening too: a stopped first turn wrote no session (the stop
+        # note's third review, 2026-12-05)
+        self.assertTrue(prompts[0].startswith(f"{note}\n\nA headless workbench conversation in "), prompts[0][:200])
         self.assertNotIn("stopped by an interrupt", prompts[1])                 # once
         self.assertFalse((d / headless.STOPPED_FILE).exists())
         self.assertTrue(headless.prompt(t, [], False, stopped={"told": [mid]}).startswith(chat.stopped_note([mid])))
+
+    def test_a_headless_stops_line_waits_for_a_turn_that_can_run_and_a_stopped_turn_with_no_message_gets_the_bare_line(self):
+        # the stop note's third review, 2026-12-05: stopped.json was unlinked before the turn knew it
+        # could run, so a turn with no driver lost the line for good; and a carry-on turn (no message
+        # in its batch) was stopped with no line at all, and resumed on the next message
+        tid = self.live("s-app", self.app)
+        d = headless.thread_dir(tid)
+        d.mkdir(parents=True, exist_ok=True)
+        began = store.now() - 5
+        store.write_json(d / "turn.json", {"pid": os.getpid(), "ts": began, "turn_ts": began, "ids": []})
+        with mock.patch.object(headless, "_live", return_value=True), \
+                mock.patch.object(chat, "_alive", return_value=False), mock.patch.object(headless, "start"), \
+                mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid):
+            self.assertIs(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now()), True)
+        self.assertEqual({k: v for k, v in store.read_json(d / headless.STOPPED_FILE).items() if k != "ts"},
+                         {"told": [], "acked": []})
+        prompts = []
+        def argv(t, p, resumed, model):
+            prompts.append(p)
+            return ["claude"], {}
+        t = chat.thread_record(tid)
+        with mock.patch.object(headless, "_argv", argv), \
+                mock.patch.object(headless, "_run", return_value=subprocess.CompletedProcess([], 1, "", "a test")):
+            for why in ("claude is not on PATH", ""):
+                with mock.patch.object(headless, "unavailable", return_value=why):
+                    m = chat.send(f"go on {why or 'now'}", "user", thread=tid)
+                    headless.turn(t, [chat.inbound_at(m["id"])])
+                self.assertEqual((d / headless.STOPPED_FILE).exists(), bool(why))  # kept until a prompt goes
+        self.assertEqual(len(prompts), 1)
+        self.assertTrue(prompts[0].startswith(f"{chat.STOPPED_BARE}\n\n"), prompts[0][:200])
 
     def test_a_headless_stop_whose_next_turn_runs_in_a_terminal_never_tells_a_later_wb_turn(self):
         # the stop note's second review, 2026-12-05: turn() alone reads stopped.json, so a stop of a

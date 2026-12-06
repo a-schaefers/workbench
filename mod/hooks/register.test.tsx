@@ -8786,6 +8786,20 @@ test('wb chat interrupt: a stopped turn whose message was replied to, or settled
   expect(append.rows.map(r => r.text)).toEqual([STOP_ACKED('m1'), STOP_ACKED('m2')])
 })
 
+// the stop note's third review, 2026-12-05: a turn no web or agent message opened (a prompt typed at
+// the terminal) stopped by a client's interrupt had no ids, so nothing was said, and it resumed
+test('wb chat interrupt: a stopped turn with no message of the chat\'s is told with the line that names none', async ($, on) => {
+  const { clock, requests, answers, aborts, append } = await interruptSession($, on, 'hold')
+  await $.prompt.submit({ text: 'refactor the parser', origin: { kind: 'composer' } } as any)
+  await $.turn.start({ text: 'refactor the parser', turnId: 't1' })
+  await requests({ id: 'i1', thread: T1 })
+  await aborts('t1', 'Refactoring')
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i1', 'stopped', ...THREAD])
+  expect(append.rows.map(r => r.text)).toEqual(['[workbench] Your last turn was stopped by an interrupt. That request is ' +
+    'cancelled: don\'t continue or redo it unless asked again.'])
+})
+
 test('wb chat interrupt: an interrupt line the conversation refuses as a row goes as a turn of its own', async ($, on) => {
   const { clock, files, asked, requests, answers, aborts, append } = await interruptSession($, on, 'hold')
   append.refuse = true

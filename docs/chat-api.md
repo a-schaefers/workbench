@@ -735,7 +735,9 @@ The answer is `200 {stopped, answered, thread}`:
   A message the turn had already replied to, or one the user answered at the terminal during the
   Stop, gets no Interrupted reply, and its line says only
   `[workbench] Your last turn was stopped by an interrupt (message <id>[, <id>…]). That request is
-  cancelled: don't continue or redo it unless asked again.` A reply to an interrupted message
+  cancelled: don't continue or redo it unless asked again.` A turn with no message to name (one
+  typed at the terminal) gets `[workbench] Your last turn was stopped by an interrupt. That request
+  is cancelled: don't continue or redo it unless asked again.` A reply to an interrupted message
   (`wb chat reply --to <id>`) is refused: it is cancelled, not owed. One a task that turn started
   still holds is answered as usual when the task ends.
 - `stopped: false, answered: true`: nothing was stopped: nothing was running, the turn finished

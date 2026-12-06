@@ -32,17 +32,20 @@ export function lateNote(ts: unknown, now: number): string {
 // stopped message after its sender had been told "Interrupted". The conversation is told once,
 // with the next turn: the mod as a row its next request carries (register.tsx's `sayStopped`), the
 // OpenCode plugin as a steer that doesn't resume (chat.ts's `ended`), wb
-// itself for a headless conversation (headless.py, chat.py's copy of these two, which
+// itself for a headless conversation (headless.py, chat.py's copy of these three, which
 // tests/test_chat_interrupt.py holds equal to these). Word for word: the Emacs commander's
 // orchestrator CLAUDE.md quotes the first (ARCHITECTURE.md, *Couplings*). `<ids>`: the messages.
 // STOPPED_TOLD for messages wb answered "Interrupted"; STOPPED_ACKED for those the stopped turn had
 // replied to already ("On it") or the user settled at the terminal, whose sender wb told nothing (the
-// stop note's first review, 2026-12-05)
+// stop note's first review, 2026-12-05); STOPPED_BARE for a stopped turn with neither (a prompt typed
+// at the terminal, a wake, a carry-on turn), which resumed just the same (its third review)
 export const STOPPED_TOLD = `[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled and its sender was told "Interrupted": don't continue or redo it unless asked again.`
 export const STOPPED_ACKED = `[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled: don't continue or redo it unless asked again.`
+export const STOPPED_BARE = `[workbench] Your last turn was stopped by an interrupt. That request is cancelled: don't continue or redo it unless asked again.`
 /** the line(s) a conversation's next turn carries after an interrupt stopped its turn: ``told``, the
- * messages wb answered "Interrupted", ``acked``, those it had replied to already; '' for neither */
+ * messages wb answered "Interrupted", ``acked``, those it had replied to already; STOPPED_BARE for
+ * neither (a stopped turn is always told) */
 export function stoppedNote(told: readonly string[], acked: readonly string[] = []): string {
   const lines: [string, readonly string[]][] = [[STOPPED_TOLD, told], [STOPPED_ACKED, acked]]
-  return lines.filter(([, ids]) => ids.length).map(([t, ids]) => t.replace('<ids>', ids.join(', '))).join('\n')
+  return lines.filter(([, ids]) => ids.length).map(([t, ids]) => t.replace('<ids>', ids.join(', '))).join('\n') || STOPPED_BARE
 }

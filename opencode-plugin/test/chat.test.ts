@@ -967,6 +967,53 @@ test('wb chat interrupt: a message the turn replied to with no `to`, or one the 
   }
 })
 
+// the stop note's third review, 2026-12-05: a turn no message of the chat's opened (a prompt typed in
+// the TUI) was stopped with no line, and resumed; a user's message settled during the stop was
+// forgotten at an unrelated end while the stop still waited, and kept past a stop answered idle
+test('wb chat interrupt: a stopped turn with no message of the chat\'s gets the line naming none, and what a prompt typed during the stop settled is kept for that stop alone', async () => {
+  const bare = '[workbench] Your last turn was stopped by an interrupt. That request is cancelled: don\'t continue or redo it unless asked again.'
+  const w = world()
+  const notes: string[] = []
+  w.lane.sessions!.synthetic = async input => { notes.push(String(input.text)); return {} }
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'refactor the parser' } })
+  w.mine()
+  await ev(w, 's', 'execution.started')
+  hostStop(w)
+  stopReqs(w, rq(w, 'aaaaaaaaaaaaaab3', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  expect(notes).toEqual([bare])
+
+  const id = '1800000000000-abc123'
+  const acked = `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is cancelled: ` +
+    'don\'t continue or redo it unless asked again.'
+  const v = await busyTurn(id)
+  const said: string[] = []
+  v.lane.sessions!.synthetic = async input => { said.push(String(input.text)); return {} }
+  hostStop(v)
+  stopReqs(v, rq(v, 'aaaaaaaaaaaaaab4', { session: 'ses_root' }))
+  await v.lane.poll()
+  await flush()
+  await v.lane.typed({ sessionID: 'ses_root', prompt: { text: 'never mind' } })
+  await ev(v, 'late', 'execution.succeeded')                             // an end that takes no stop
+  await ev(v, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  expect(said).toEqual([acked])
+
+  const u = await busyTurn(id)
+  const told: string[] = []
+  u.lane.sessions!.synthetic = async input => { told.push(String(input.text)); return {} }
+  const host = hostStop(u, 'hold')
+  stopReqs(u, rq(u, 'aaaaaaaaaaaaaab5', { session: 'ses_root' }))
+  await u.lane.poll()
+  await flush()
+  await u.lane.typed({ sessionID: 'ses_root', prompt: { text: 'never mind' } })
+  await host.settle({ interrupted: false })                              // nothing stopped: answered idle
+  expect(u.lane.settledAtStop.size).toBe(0)
+  await ev(u, 'x', 'execution.succeeded')
+  expect(told).toEqual([])
+})
+
 test('wb chat interrupt for an idle session answers idle once OpenCode says nothing ran, and keeps no stop', async () => {
   const w = world()
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })

@@ -728,7 +728,12 @@ export class ChatLane {
     const at = queue.indexOf(stop)
     if (at < 0) return // its turn ended as stopped meanwhile: answered there
     queue.splice(at, 1)
-    if (!queue.length) this.stops.delete(root)
+    if (!queue.length) {
+      this.stops.delete(root)
+      // no stop left: what a prompt typed meanwhile settled was in no stopped turn (the stop note's
+      // third review, 2026-12-05: kept, a later stop's line named it)
+      this.settledAtStop.delete(root)
+    }
     const earlier = queue[at - 1]
     if (earlier) { earlier.rids.push(...stop.rids); return }
     await this.stopAnswer(root, stop.rids, 'idle', stop.thread)
@@ -891,7 +896,9 @@ export class ChatLane {
       const settled = (this.settledAtStop.get(sid) ?? []).filter(id => !dropped.includes(id))
       this.settledAtStop.delete(sid)
       await this.stoppedNote(sid, dropped.filter(id => !acked.includes(id)), [...acked, ...settled])
-    } else this.settledAtStop.delete(sid) // the turn ended on its own: no line
+    } else if (!queue.length) this.settledAtStop.delete(sid) // no stop left: no line. One still queued
+    // (an earlier execution's late end, the user's own Escape) keeps them for its stopped end (the
+    // stop note's third review, 2026-12-05: cleared, the stopped turn's line lost them)
     try {
       // the receipts begun before this end land first on every end, a stopped one's or not: a reply
       // posted before its message's receipt read as still owed for hours (review round 18, 2026-12-05)
@@ -918,11 +925,12 @@ export class ChatLane {
   // web message, a wake), once, kept by OpenCode across a reload of this plugin. Before wb's
   // answer, whose reply an agent may follow with its next message at once, and before wakeParked,
   // whose turn must read it; before this end's receipts too, and nothing is delivered into the
-  // session until it is in (`noting`). Only with ids: ``told``, the messages wb answers
-  // "Interrupted"; ``acked``, those the turn had replied to (its reply tool, `replied`), whose
-  // sender wb tells nothing (the stop note's first review, 2026-12-05). The words are deliver.ts's.
+  // session until it is in (`noting`). ``told``: the messages wb answers "Interrupted"; ``acked``,
+  // those the turn had replied to (its reply tool, `replied`), whose sender wb tells nothing (the
+  // stop note's first review, 2026-12-05); neither (a prompt typed in the TUI), the bare line: that
+  // turn's request resumed just the same (its third review). The words are deliver.ts's.
   async stoppedNote(sid: string, told: string[], acked: string[] = []) {
-    if (!(told.length || acked.length) || !this.sessions?.synthetic) return
+    if (!this.sessions?.synthetic) return
     await this.sessions.synthetic({ sessionID: sid, text: stoppedNote(told, acked), description: 'Workbench: the last turn was stopped',
       metadata: { source: SOURCE, interrupted: [...told, ...acked] }, delivery: 'steer', resume: false }).catch(() => undefined)
   }

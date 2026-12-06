@@ -392,26 +392,27 @@ def prompt(t: dict, msgs: list[dict], first: bool, cut: dict | None = None, host
     """A turn's prompt: its messages; on the first turn what this conversation is (and, in a
     project wb made for it, its CLAUDE.md first); after a cut turn (``cut``, interrupted.json),
     what that turn had been asked, first; after a turn an interrupt stopped (``stopped``,
-    STOPPED_FILE), the hosts' line saying that request is cancelled, before all of it. ``host``
-    "service": an OpenCode turn on the service."""
+    STOPPED_FILE), the hosts' line saying that request is cancelled, before all of it, the first
+    turn's opening too (a stopped first turn writes no session, so the next is a first turn again:
+    the stop note's third review, 2026-12-05). ``host`` "service": an OpenCode turn on the service."""
     from .runner import PKG_ROOT
     body = "\n\n".join(prompt_of(m) for m in msgs)
-    note = chat.stopped_note(*((stopped or {}).get(k) or [] for k in ("told", "acked")))
+    note = chat.stopped_note(*(stopped.get(k) or [] for k in ("told", "acked"))) if stopped is not None else ""
     if cut:
         doing = f" while {cut['doing']}" if cut.get("doing") else ""
         tasks = f"; its tasks stopped with it: wb resume {' '.join(cut['tasks'])}" if cut.get("tasks") else ""
         said = "\n\n".join(prompt_of(m) for m in cut.get("messages") or []) or "(nothing left to quote)"
         body = CUT.format(why=cut.get("why") or "restart", doing=doing + tasks, said=said) + body
-    body = f"{note}\n\n{body}" if note else body
+    lead = (lambda text: f"{note}\n\n{text}") if note else (lambda text: text)
     if not first:
-        return body
+        return lead(body)
     who = ", ".join(dict.fromkeys(f"agent {m['from']}" if m.get("role") == "agent" else "the user"
                                   for m in msgs or (cut or {}).get("messages") or [])) or "the user"
-    lead = (schedule._opencode_first() if t["driver"] == "opencode"
-            else FIRST_CLAUDE.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md"))
+    opening = (schedule._opencode_first() if t["driver"] == "opencode"
+               else FIRST_CLAUDE.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md"))
     source = SOURCE_WEB if t.get("by") == "user" else SOURCE.format(who=who)
-    return FIRST.format(repo=chat._where(t), source=source, how=HOW[host or t["driver"]], first=lead) \
-        + (NEW_PROJECT if t.get("created") else "") + body
+    return lead(FIRST.format(repo=chat._where(t), source=source, how=HOW[host or t["driver"]], first=opening)
+                + (NEW_PROJECT if t.get("created") else "") + body)
 
 
 def claude_permissions(d: Path, mode: str, thread: str = "") -> list[str]:
@@ -1211,10 +1212,15 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     cut_at.unlink(missing_ok=True)  # quoted once, run or not
     stop_at = thread_dir(tid) / STOPPED_FILE
     stopped = store.read_json(stop_at, None)
-    stop_at.unlink(missing_ok=True)  # said once, run or not
     stopped = stopped if isinstance(stopped, dict) and not _held_since(tid, float(stopped.get("ts") or 0)) else None
     (thread_dir(tid) / permit.FAILED).unlink(missing_ok=True)
-    if why := unavailable(driver):
+    why = unavailable(driver)
+    if not why or stopped is None:
+        # said once, by a turn that sends its prompt; a stale one goes unsaid. A turn that can't run
+        # keeps it for the next (the stop note's third review, 2026-12-05: unlinked first, the line
+        # was lost for good)
+        stop_at.unlink(missing_ok=True)
+    if why:
         row["why"] = why
     elif driver == "opencode" and on_service(t):  # live on OpenCode's background service (#1748)
         row.update(_service_row(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, "service", stopped),
@@ -1474,8 +1480,13 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
                 # conversation, whose next turn is its own (turn() alone reads the file): stood by
                 # for a terminal, the line waited for a -p turn days later (the stop note's second
                 # review, 2026-12-05)
-                _note_stopped(tid, [i for i in owed if i not in took],
-                              [i for i in ids if i not in owed and i not in took])
+                # with no id (a carry-on turn's empty batch) still told: it resumed just the same
+                # (the stop note's third review, 2026-12-05); never for a turn that ran nothing (all
+                # it had was a batch this stop took before it ran, a tmux host booting)
+                told = [i for i in owed if i not in took]
+                acked = [i for i in ids if i not in owed and i not in took]
+                if told or acked or not (took or starting):
+                    _note_stopped(tid, told, acked)
             if ids:
                 chat.turn_ended(ids, by=t.get("session"), thread=tid)
         _hand_off(handed)
@@ -1502,9 +1513,8 @@ THREADS_TAIL = 1 << 20  # threads.jsonl's tail _held_since reads: a stop's line 
 
 def _note_stopped(tid: str, told: list[str], acked: list[str]) -> None:
     """Thread ``tid``'s next turn is told its last one was stopped (STOPPED_FILE): ``told``, the
-    messages answered INTERRUPTED, ``acked``, those it had replied to; added to a line still unsaid."""
-    if not (told or acked):
-        return
+    messages answered INTERRUPTED, ``acked``, those it had replied to (neither: STOPPED_BARE's line);
+    added to a line still unsaid."""
     path = thread_dir(tid) / STOPPED_FILE
     had = store.read_json(path, None)
     had = had if isinstance(had, dict) else {}
