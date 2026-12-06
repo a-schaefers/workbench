@@ -392,6 +392,8 @@ const links: Record<string, string> = {}
 const statHeld: Record<string, Promise<void>> = {}
 // a path whose write in fakeTasks lands only once its promise settles
 const writeHeld: Record<string, Promise<void>> = {}
+// a path whose read in fakeTasks comes back only once its promise settles
+const readHeld: Record<string, Promise<void>> = {}
 
 function fakeTasks(on: any, files: Record<string, string>, dirs = ['fix-it'], scouted = true, ui: string[] = [], ears = true) {
   on('session.version', () => {
@@ -406,8 +408,11 @@ function fakeTasks(on: any, files: Record<string, string>, dirs = ['fix-it'], sc
   const reads: string[] = []
   on('fs.read', (_: any, e: any) => {
     reads.push(e.path)
-    if (!(e.path in files)) throw new Error(`ENOENT: ${e.path}`)
-    return { value: files[e.path] }
+    const got = () => {
+      if (!(e.path in files)) throw new Error(`ENOENT: ${e.path}`)
+      return { value: files[e.path] }
+    }
+    return e.path in readHeld ? readHeld[e.path].then(got) : got()
   })
   on('fs.write', (_: any, e: any) => {
     const put = () => { files[e.path] = e.text; return { value: undefined } }
@@ -10275,6 +10280,54 @@ test("controls: a measure without tokens after a compaction or a /clear keeps th
   expect(usage()).toEqual({ context: null, limits: [{ kind: 'five_hour', percent: 12, resets_at: null }] })
   await measure({ tokens: 20_000, window: 200_000 }, 12)                             // its first response: measured
   expect(usage().context).toEqual({ used: 20_000, limit: 200_000, percent: 10 })
+})
+
+test("controls: a load that measured nothing (a `claude --resume`, a reload) says a /clear's null and a compaction's size over the live window at once, over an earlier process's 92% (the batch's twelfth review, 2026-12-06)", async ($, on) => {
+  // session.measure comes only after a turn: in a load with no measure, a /compact or a /clear
+  // reported nothing, and the row an earlier process left in hosts.json (92%) stood in GET
+  // /api/usage, the stream and the Connect page until the first turn ended
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { window: 200_000, percent: 0 } } }))
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensAfter: 30_000 }))
+  const { clock, files, line, sess } = await interruptSession($, on)     // a turn, no measure
+  files['/wb/chat/hosts.json'] = JSON.stringify({ threads: { [T1]: { usage: { context: { used: 184_000, limit: 200_000, percent: 92 },
+    limits: null }, ts: 1_799_999_000 } }, sessions: {} })              // the earlier process's: wb reads it while the claim says none
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  expect(usage()).toBeUndefined()
+  sess.id = 'sess-2'                                                      // /clear
+  await line()
+  expect(usage()).toEqual({ context: null, limits: null })                // null over the row
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await clock.advance(10)
+  expect(usage()).toEqual({ context: { used: 30_000, limit: 200_000, percent: 15 }, limits: null })   // /compact: the size after it
+  sess.id = 'sess-3'                                                      // /clear again
+  await line()
+  expect(usage()).toEqual({ context: null, limits: null })
+})
+
+test("controls: a compaction ending while a poll runs past its listen runs that poll once more, so the claim says the size after it then, never at the next safety poll (the batch's twelfth review, 2026-12-06)", async ($, on) => {
+  // usageSaid skipped its poll while one ran: one already past its listen had written the claim
+  // with the fill from before, and nothing queued another, so the claim kept 92% up to SAFETY_MS
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 184_000, window: 200_000, percent: 92 } } }))
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensAfter: 30_000 }))
+  const { clock, files, line } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  await $.session.measure({ context: { tokens: 184_000, window: 200_000 }, changed: ['context'], rateLimits: [] } as any)
+  await clock.advance(31_000)
+  expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })
+  let release = () => {}
+  readHeld['/wb/chat/switch.json'] = new Promise<void>(r => { release = r })  // the poll waits in readSwitch, past its listen
+  try {
+    await line()
+    await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+    await clock.advance(10)
+    expect(usage().context).toEqual({ used: 184_000, limit: 200_000, percent: 92 })   // that poll's listen was before it
+  } finally {
+    delete readHeld['/wb/chat/switch.json']
+    release()
+  }
+  await clock.advance(10)
+  expect(usage().context).toEqual({ used: 30_000, limit: 200_000, percent: 15 })     // the poll it queued
 })
 
 test("controls: a turn's end is the claim's since at once, while its answer still posts, never the turn before's end (the batch's first review, 2026-12-05)", async ($, on) => {

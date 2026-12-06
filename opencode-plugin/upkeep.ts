@@ -490,7 +490,9 @@ export class Upkeep {
   // (the mode) and the primary agents it can switch to, and whether a turn runs (GET /api/activity's
   // `working` for a conversation that isn't the listener's: the batch's first review, 2026-12-05),
   // through `wb chat thread --usage --mode --modes --working` as the session, once each change, at
-  // each turn's start and end and each agent switch.
+  // each turn's start and end, each agent switch, a compaction's end (null at once) and the first
+  // step measured after it or after this server's start (the next request's prompt: the batch's
+  // twelfth review, 2026-12-06).
   // One at a time per session, each reading the state when it runs, and a failed one sent again:
   // the hosted hook's report ran beside the event loop's, a fast turn's `--working 1` and
   // `--working 0` raced to hosts.lock and the start landing last left GET /api/activity at working
@@ -637,8 +639,19 @@ export class Upkeep {
         await this.report(sid, s).catch(() => {})
         return
       case 'session.execution.started': s.busy = true; return this.report(sid, s).catch(() => {})
-      case 'session.step.ended': s.tokens = promptTokens(ev.data?.tokens); s.floor ??= s.tokens; s.measured = true; return
-      case 'session.compaction.ended': s.tokens = 0; s.floor = undefined; s.keepNext = false; s.measured = false; return
+      // the first step measured since a compaction or this server's start is reported at once, and
+      // a compaction's end too (null): reported only at a turn's start and end, GET /api/usage said
+      // null for the whole turn after a compaction, or the fill from before it until its end (the
+      // batch's twelfth review, 2026-12-06). Later steps wait for the turn's end, as before.
+      case 'session.step.ended': {
+        const was = s.measured
+        s.tokens = promptTokens(ev.data?.tokens); s.floor ??= s.tokens; s.measured = true
+        if (!was) return this.report(sid, s).catch(() => {})
+        return
+      }
+      case 'session.compaction.ended':
+        s.tokens = 0; s.floor = undefined; s.keepNext = false; s.measured = false
+        return this.report(sid, s).catch(() => {})
       case 'session.execution.succeeded':
       case 'session.execution.failed':
       case 'session.execution.interrupted':

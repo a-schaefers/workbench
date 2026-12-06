@@ -1133,11 +1133,12 @@ paths:
       tags: [agent, user]
       summary: How full a conversation's context is, and the account's rate limits.
       description: >-
-        From what its host last reported (after each turn), never waiting on it: context from the
-        last request's tokens over the model's window, null with no report; from a compaction until
-        the next report (OpenCode: the next turn's first request; Claude Code: at once, the size after
-        it when the engine says it, else null until the next turn ends); and after a /clear until that
-        conversation's first turn ends (on Claude Code a report between turns with no context size
+        From what its host last reported (after each turn, and at once after a compaction or a
+        /clear), never waiting on it: context from the last request's tokens over the model's window,
+        null with no report; after a compaction (OpenCode: null at once, until the next turn's first
+        request comes back, its size then; Claude Code: at once, the size after it when the engine says
+        it, else null until the next turn ends); and after a /clear until that conversation's first
+        turn ends (on Claude Code a report between turns with no context size
         updates limits only); limits the rate-limit
         windows Claude Code names (kind as the host names it, five_hour, seven_day, a gateway's
         spend_limit), null off a subscription and on OpenCode. The conversation is chosen as POST

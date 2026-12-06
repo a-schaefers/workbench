@@ -940,10 +940,10 @@ undo permanent.
 #### `GET /api/usage`
 `200 {thread, context: {used, limit, percent}|null, limits: [{kind, percent, resets_at|null}]|null}`.
 `context`: the last request's input tokens (`used`) over the model's window (`limit`), `percent`
-0 to 100; `null` before its host reported a turn; from a compaction until the next report (OpenCode:
-the next turn's first request; Claude Code: at once, the size after the compaction when the engine
-says it, else `null` until the next turn ends); and after a `/clear` until that conversation's first
-turn ends. On Claude Code a report between turns carrying no context size (a rate-limit window
+0 to 100; `null` before its host's first report; after a compaction (OpenCode: `null` at once, until
+the next turn's first request comes back, its size then; Claude Code: at once, the size after the
+compaction when the engine says it, else `null` until the next turn ends); and after a `/clear` until
+that conversation's first turn ends. On Claude Code a report between turns carrying no context size (a rate-limit window
 moving) updates `limits` only. `limits`: the rate-limit windows the last
 response reported, `kind` as the host names it (Claude Code says `five_hour`, `seven_day`, or a
 gateway's `spend_limit`: show it as given), `percent` used (past 100 on an exceeded spend limit),

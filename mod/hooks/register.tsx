@@ -4321,38 +4321,51 @@ async function compactFor($: any, id: string, instructions: string) {
   if (!(Number(used) > 0)) { await answerControl($, id, 'nothing'); return }
   if (await answerControl($, id, 'now')) await compactNow($, instructions)
 }
-// The context after a compaction: tokensAfter of the window last measured, else unknown (null),
-// reported at once. Only session.measure set it, after a turn's end: GET /api/usage, the stream and
-// the claim kept the fill from before (92%) until the next turn ended, and a client compacting at a
-// threshold asked again, while OpenCode said null (the batch's tenth review, 2026-12-05)
-export function afterCompaction(usage: HostUsage | null, r: { skip?: string; messages?: unknown; tokensAfter?: number } | undefined): HostUsage | null {
-  if (!usage || !r || r.skip || !r.messages) return usage
-  const limit = usage.context?.limit ?? 0, used = Number(r.tokensAfter)
-  return { ...usage, context: limit > 0 && r.tokensAfter != null && Number.isFinite(used) && used >= 0
+// The context after a compaction: tokensAfter over the live window (else the one last measured),
+// else unknown (null), reported at once. Only session.measure set it, after a turn's end: GET
+// /api/usage, the stream and the claim kept the fill from before (92%) until the next turn ended, and
+// a client compacting at a threshold asked again, while OpenCode said null (the batch's tenth review,
+// 2026-12-05). Over the window last measured, a load that had measured nothing yet (a `claude
+// --resume`, a reload: session.measure comes only after a turn) reported nothing, and an earlier
+// process's 92% in hosts.json stood (the batch's twelfth review, 2026-12-06).
+export function afterCompaction(usage: HostUsage | null, r: { skip?: string; messages?: unknown; tokensAfter?: number } | undefined,
+  live?: { window: number; limits: HostUsage['limits'] }): HostUsage | null {
+  if (!r || r.skip || !r.messages) return usage
+  const limit = live?.window || usage?.context?.limit || 0, used = Number(r.tokensAfter)
+  return { limits: usage?.limits ?? live?.limits ?? null, context: limit > 0 && r.tokensAfter != null && Number.isFinite(used) && used >= 0
     ? { used: Math.round(used), limit, percent: Math.round(100 * used / limit) } : null }
 }
-function compacted($: any, r: any) {
-  const usage = afterCompaction(mem.usage, r)
-  if (usage === mem.usage) return
-  mem.usage = usage
+async function compacted($: any, r: any) {
+  if (!r || r.skip || !r.messages) return
+  const got = await $.session.usage().catch(() => undefined)
+  const sid = await $.session.id().catch(() => '')
+  mem.usage = afterCompaction(mem.usage, r, got ? { window: Number(got.context?.window) || 0, limits: usageOf(got).limits } : undefined)
+  if (sid) mem.usageSid = sid
   usageSaid($)
 }
 // A usage changed outside a turn, said now: reportHost for a conversation that doesn't listen, and
 // for the listener a poll (its claim, listen's). reportHost alone left the listener's claim, GET
 // /api/usage and the stream at the fill before a compaction until the next safety poll, up to
-// SAFETY_MS later (the batch's eleventh review, 2026-12-05). Inside a poll, its own listen says it.
+// SAFETY_MS later (the batch's eleventh review, 2026-12-05). A poll already running runs once more
+// (poll's mem.again): its listen may have written the claim before the change, which skipping the
+// poll then left stale up to SAFETY_MS (the batch's twelfth review, 2026-12-06). Said now even with
+// nothing measured (a /clear's null), its poll can outlive the load: refused once the module is gone,
+// it has nothing left to say.
 function usageSaid($: any) {
   void reportHost($)
-  if (mem.listening && !mem.polling) void poll($)
+  if (mem.listening) void poll($).catch(() => {})
 }
 // A /clear (or an in-process /resume) is another conversation: the fill measured in the last one is
 // unknown here (null) until its own turn ends. session.start never fires for it: the poll sees the id
-// move (noteSession; the batch's tenth review, 2026-12-05: a cleared conversation reported the old one's 92%)
+// move (noteSession; the batch's tenth review, 2026-12-05: a cleared conversation reported the old one's 92%).
+// The first id this load sees is its conversation, said nothing; a move is said even with nothing
+// measured in this load, so the claim or `--usage` puts null over an earlier process's row (the
+// batch's twelfth review, 2026-12-06: after a `claude --resume`, a /clear left its 92% standing).
 function usageMoved($: any, id: string) {
-  if (!id || !mem.usageSid || id === mem.usageSid) return
+  if (!id || id === mem.usageSid) return
+  if (!mem.usageSid) { mem.usageSid = id; return }
   mem.usageSid = id
-  if (!mem.usage?.context) return
-  mem.usage = { ...mem.usage, context: null }
+  mem.usage = { context: null, limits: mem.usage?.limits ?? null }
   usageSaid($)
 }
 // One compaction, the person's /compact's call: a turn begun meanwhile rejects it, and it waits
@@ -4384,7 +4397,7 @@ async function compactNow($: any, instructions: string, last = false, asked = ''
     const session = await $.session.id().catch(() => '')
     if (asked && session !== asked) return // asked in another conversation: dropped with it
     try {
-      compacted($, await $.session.compact(instructions ? { instructions } : {}))
+      await compacted($, await $.session.compact(instructions ? { instructions } : {}))
     } catch (err) {
       if (!turnRefused(err)) return // the engine's own line, as a veto's: the summary request failed, compaction off
       if (turnRunning()) mem.compactDue = { instructions, session }
@@ -5353,7 +5366,7 @@ export const register: Register = (on, options) => {
     const keep = !!mem.open.size && !e.instructions?.includes(KEEP_ON_COMPACT) &&
       (mem.delegated || !!(await read($, chat)).delegating)
     const r = await next(keep ? { ...e, instructions: [e.instructions, KEEP_ON_COMPACT].filter(Boolean).join('\n\n') } : e)
-    if (e.trigger !== 'precompute') compacted($, r) // the person's /compact, the engine's own, a plugin's
+    if (e.trigger !== 'precompute') void compacted($, r) // the person's /compact, the engine's own, a plugin's
     return r
   })
 

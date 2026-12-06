@@ -11262,7 +11262,10 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   `seven_day`, a gateway's `spend_limit`; none off a subscription); the OpenCode plugin's, the last
   step's prompt tokens over the model's input window, `limits` null (OpenCode has none to say),
   reported once each change after each turn and at each turn's start (`--working 1`, `0` at its
-  end: `upkeep.ts`'s `report`), and once the chat lane begins hosting the session (`hostedHooks`:
+  end: `upkeep.ts`'s `report`), at a compaction's end (null at once) and at the first step measured
+  after it or after the server's start (that request's prompt, mid-turn: reported only at a turn's
+  start and end, it said null for the whole turn after a compaction, or the fill from before it till
+  its end, the batch's twelfth review, 2026-12-06), and once the chat lane begins hosting the session (`hostedHooks`:
   its thread registered or the listener's claim taken, after the turn it was typed for began: that
   turn read idle and its mode unsettable, the batch's second review, 2026-12-05); one at a time per
   session, each reading the state when it runs, a failed one again after `REPORT_RETRY_MS` 2 s, past
@@ -11271,11 +11274,15 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   the turn's own, and a failed one stayed marked said, the third review); `context` null from a compaction to the next step (the
   summary's size is unknown till then: it read 0%, the batch's first review, 2026-12-05). The mod's
   after a compaction (its `session.compact` hook on the main loop: the client's, the person's
-  /compact, the engine's own) is `tokensAfter` over the window last measured, else null, and after a
-  /clear or an in-process /resume (the poll's `noteSession` sees the id move from the one measured,
-  `usageSid`) null, each reported at once (`afterCompaction`, `usageMoved`; `usageSaid`: a listening
-  session polls, so its claim says it then, not at the next safety poll, the batch's eleventh review):
-  it kept the fill from before till the next turn ended, the batch's tenth review. A `session.measure`
+  /compact, the engine's own) is `tokensAfter` over the live window (`$.session.usage`, else the one
+  last measured), else null, and after a /clear or an in-process /resume (the poll's `noteSession`
+  sees the id move from `usageSid`, the one measured, or the first this load saw) null, each reported
+  at once (`afterCompaction`, `usageMoved`; `usageSaid`: a listening session polls, so its claim says
+  it then, not at the next safety poll, the batch's eleventh review; a poll already running runs once
+  more, `mem.again`, its listen perhaps past, the twelfth review): it kept the fill from before till
+  the next turn ended, the batch's tenth review. Both are said in a load that has measured nothing
+  (a `claude --resume`, a reload: `session.measure` comes only after a turn), so the claim or `--usage
+  {"context":null,…}` replaces an earlier process's row (its 92% stood, the batch's twelfth review). A `session.measure`
   with no tokens (the engine's context from a compaction or /clear to the live window's first
   response, which a rate-limit measure between turns carries) is no fill (`usageOf`: null, never 0%),
   and in the same conversation it replaces only `limits`, the figure after the compaction (or null)
@@ -13010,7 +13017,7 @@ with use*): the rule still said `never on your own initiative` beside the skill'
 recommended what it was told to run (#1733's second review). The `/workbench` skill's text carries it the same way (`unsaid`).
 
 **Tests** (`register.test.tsx`: an in-memory filesystem, a fake `wb events`; `statHeld`, a path
-whose stat comes back late; *Interrupting a turn*: a request aborts the turn once and answers
+whose stat comes back late, `readHeld` one whose read does; *Interrupting a turn*: a request aborts the turn once and answers
 `stopped --to` its dropped debts on every request at the aborted end, before `wb chat ended`, never
 posting the partial answer; idle answers at once; every request read, a stale, repeated, another
 thread's or another process's (`pid`) skipped, and a stood-by thread's; a second request joins the
@@ -13032,6 +13039,9 @@ or the turn ended, while wb still posts the card, that card settled once all the
 `cancelled`; #1814, a run a conversation wb runs started never wakes the user's session near it once its
 turn's `claude -p` ended, its pid never asked about; #1815, that tmux host adopts none of the user's tasks
 and is woken for its own thread's alone, never a gone session's, a sessionless task or a run near it;
+*A conversation's controls* (`controls:`): a load that measured nothing (a `claude --resume`, a reload) saying a /clear's
+null and a compaction's size over the live window at once in its claim, over an earlier process's 92% row, and a
+compaction ending while a poll runs past its listen running that poll once more (the batch's twelfth review);
 *Setting the driver's model and effort* (`driver:`): a setting rides a turn's main-loop steps, never a subagent's, and
 the claim says what ran; one made or cleared mid-turn, or between a turn's start and its first step, waits for the next
 turn, also after a reload; a null field the engine's own, a cleared setting no longer applied; only its thread's row,
@@ -14195,7 +14205,9 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   in the session's own requests' system prompt; a task closing compacts at half of OpenCode's own
   point, not below it, once, measured from the first step's prompt (a 64K driver's fixed 28K
   never alone, nor a floor over the point) and again from the first after a compaction (#1569), a session
-  begun on Build from its first Workbench step (#1578); `WB_COMPACT_AT=1` and `0`, a task waiting, out of the mode and a window
+  begun on Build from its first Workbench step (#1578); a conversation of the chat's context null at a
+  compaction's end at once, the next turn's first step's size before that turn ends and later steps' at its
+  end (the batch's twelfth review); `WB_COMPACT_AT=1` and `0`, a task waiting, out of the mode and a window
   OpenCode doesn't list; KEEP_ON_COMPACT once, only for a session that delegated with a task open or in the boundary compaction after the last one closed;
   which tasks are the session's; the setup's three hooks; the `owed:` line kept with no task open, #1705; the
   roles' note letting the driver run only the `--learned` changes wb prints, #1733),

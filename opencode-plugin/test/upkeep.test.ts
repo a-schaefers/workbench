@@ -767,6 +767,37 @@ test('a failed report is sent again, backing off after REPORT_TRIES, and only an
   }
 })
 
+// the batch's twelfth review, 2026-12-06: reported only at a turn's start and end, GET /api/usage
+// kept the fill from before a compaction until the next turn began, then said null for that whole
+// turn, though the docs promised its first request's size
+test('a compaction\'s end reports the context null at once, and the next turn\'s first step its size before that turn ends', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  l.threads.set('s1', 'on')
+  try {
+    const u = new Upkeep(core, host, w.io, HOME)
+    const usage = () => w.ran.filter(r => r.args[1] === 'thread').map(r => JSON.parse(r.args[3] as string).context)
+    await u.context({ sessionID: 's1', agent: 'workbench', model: { providerID: 'p', id: 'm' }, system: [] })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 92_000 } } })
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    expect(usage().at(-1)).toEqual({ used: 92_000, limit: 100_000 })
+    await u.event({ type: 'session.compaction.ended', data: { sessionID: 's1', reason: 'manual' } })   // idle: no execution ends
+    expect(usage().at(-1)).toBe(null)
+    await u.event({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 30_000 } } })
+    expect(usage().at(-1)).toEqual({ used: 30_000, limit: 100_000 })                                // before the turn's end
+    const n = usage().length
+    await u.event({ type: 'session.step.ended', data: { sessionID: 's1', tokens: { input: 35_000 } } })
+    expect(usage().length).toBe(n)                                                                  // later steps: at the end
+    await u.event({ type: 'session.execution.succeeded', data: { sessionID: 's1' } })
+    expect(usage().at(-1)).toEqual({ used: 35_000, limit: 100_000 })
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
 // the batch's first review, 2026-12-05: a compaction set the context to 0, and that 0 went out as
 // the meter (0%) until the next turn, though the summary and the fixed prompt fill it
 test('after a compaction a conversation\'s context is unknown until the next step measures it', async () => {
