@@ -157,7 +157,7 @@ turn; a turn running now goes on as it began.
 
 ```sh
 python3 scripts/ask_workbench.py --driver --repo ~/src/app        # what it runs on, and the choices
-python3 scripts/ask_workbench.py --model MODEL --repo ~/src/app   # a model (an effort set before dropped)
+python3 scripts/ask_workbench.py --model '<model>' --repo ~/src/app   # a model (an effort set before dropped)
 python3 scripts/ask_workbench.py --effort high --repo ~/src/app   # an effort level, or both at once
 ```
 

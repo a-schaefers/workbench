@@ -402,6 +402,68 @@ class DriverApi(Served):
                         if back:
                             self.assertEqual(view["model"], "prov/back")
 
+    def test_an_effort_alone_after_a_refusal_is_checked_on_the_set_model_the_next_turn_tries_again(self):
+        # the driver's eleventh review, 2026-12-05: it was checked on the model the host ran in place of
+        # the refused one, while the setting it wrote (a new ts) tried the set model again at that effort:
+        # an effort only the set model had was refused, one only the other had taken, then refused by
+        # OpenCode at the turn; GET's efforts listed the other's too
+        levels = {"prov/x": ["high"], "prov/prev": ["pv"]}
+        tid = chat.thread_register("opencode", "ses_refx", self.proc(), cwd=self.app)[0]
+        store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {tid: {
+            "model": "prov/x", "effort": None, "ts": 5, "by": "user"}}, "sessions": {}})
+        chat.driver_report(tid, "prov/prev", "pv", set_ts=5, refused="prov/x")
+        with mock.patch.object(chat, "driver_variants", side_effect=lambda m: levels.get((m or "").split("#")[0])):
+            self.assertEqual(chat.driver_view({"thread": tid})["model"], "prov/prev")
+            self.assertEqual(chat.driver_choices({"thread": tid})["efforts"], ["high"])
+            with self.assertRaises(chat.RouteRefused) as no:
+                chat.driver_set({"thread": tid}, effort="pv")
+            self.assertEqual(no.exception.code, "bad_effort")
+            self.assertEqual(chat.driver_set({"thread": tid}, effort="high"),
+                             {"tool": "opencode", "model": "prov/x", "effort": "high"})
+
+    def test_an_effort_alone_after_a_model_clear_off_the_service_is_checked_on_the_model_the_turn_runs(self):
+        # the driver's eleventh review, 2026-12-05: a headless OpenCode conversation off its service goes
+        # back to opencode_model() once the model is cleared, yet an effort sent after the clear was
+        # refused no_effort ("set a model first") and GET's efforts were null
+        levels = {"prov/set": ["max"], "prov/own": ["deep"]}
+        hl = chat.thread_register("opencode", "ses_clroff", self.proc(), cwd=self.app)[0]
+        log = headless.thread_dir(hl) / "turns.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(json.dumps({"outcome": "ran", "model": "prov/set", "set_ts": 5}) + "\n")
+        store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {hl: {
+            "model": "prov/set", "effort": None, "ts": 5, "by": "user"}}, "sessions": {}})
+        with mock.patch.object(chat, "driver_variants", side_effect=lambda m: levels.get((m or "").split("#")[0])), \
+                mock.patch.object(headless, "opencode_model", return_value="prov/own"):
+            chat.driver_set({"thread": hl}, model="")
+            self.assertEqual(chat.driver_choices({"thread": hl})["efforts"], ["deep"])
+            with self.assertRaises(chat.RouteRefused) as no:
+                chat.driver_set({"thread": hl}, effort="max")
+            self.assertEqual(no.exception.code, "bad_effort")
+            self.assertEqual(chat.driver_set({"thread": hl}, effort="deep")["effort"], "deep")
+
+    def test_a_setting_kept_under_the_listener_key_goes_with_the_thread_that_conversation_registers(self):
+        # the driver's eleventh review, 2026-12-05: a request made while the conversation listened with no
+        # thread on the roster (a failed `wb chat thread`, retried a minute later) went to sessions[key],
+        # and once the thread registered nothing read it: the next turn ran the session's own
+        claude, events = self.proc(), self.proc()
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": "key-1", "pid": events, "parent": claude, "cwd": self.app, "ts": store.now()})
+        code, got = self.call("POST", "/api/v1/driver", {"model": "fixture-b"})
+        self.assertEqual((code, got["thread"]), (200, None))
+        ts = chat.driver_doc()["sessions"]["key-1"]["ts"]
+        tid = chat.thread_register("claude", "s-app", claude, events=events, cwd=self.app)[0]
+        doc = chat.driver_doc()
+        self.assertEqual((doc["sessions"], doc["threads"][tid]["model"], doc["threads"][tid]["ts"]), ({}, "fixture-b", ts))
+        self.assertEqual(self.call("GET", f"/api/v1/driver?thread={tid}")[1]["driver"]["model"], "fixture-b")
+        # a row the registration didn't move (written after it): read for the thread, moved by its next change
+        store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {}, "sessions": {"key-1": {
+            "model": "fixture-c", "effort": None, "ts": ts, "by": "user"}}})
+        self.assertEqual(chat.driver_setting({"thread": tid})["model"], "fixture-c")
+        self.assertEqual(chat.driver_set({"thread": tid}, effort="low")["model"], "fixture-c")
+        doc = chat.driver_doc()
+        self.assertEqual((doc["sessions"], doc["threads"][tid]["model"], doc["threads"][tid]["effort"]),
+                         ({}, "fixture-c", "low"))
+
     def test_an_effort_set_after_a_model_clear_reads_the_sessions_own_model_not_the_cleared_one(self):
         # the driver's fourth review, 2026-12-05: the clear popped the row with its `was`, and an
         # effort set before the next turn read the claim of a step on the cleared model again

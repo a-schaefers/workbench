@@ -1048,7 +1048,13 @@ export class ChatLane {
     if (!tried) return
     this.driverTried.delete(sid)
     if (!/Model unavailable|Variant unavailable|No model is available/.test(message)) return
-    this.driverRefuse(sid, { ts: tried.ts }, tried.refused, tried.prev)
+    // a later setting refused before any switch (driverApply leaves the way back alone then) keeps
+    // its own stamp and refusal, only what runs now changed: the earlier setting's ts in the beat
+    // read as that later, refused setting not yet run, reported as what runs next until the next
+    // POST (the driver's eleventh review, 2026-12-05)
+    const cur = this.driverSet.get(sid)
+    if (cur?.refused && cur.ts > tried.ts) this.driverRefuse(sid, { ts: cur.ts }, cur.refused, tried.prev)
+    else this.driverRefuse(sid, { ts: tried.ts }, tried.refused, tried.prev)
     this.warnOnce(`driver-refused:${tried.ref}`, `OpenCode can't run ${tried.ref} (${message.slice(0, 200)}): ` +
       `the conversation is back on ${tried.prev ? driverText(tried.prev) : 'its own model'}`)
     if (tried.prev) void this.sessions?.switchModel?.({ sessionID: sid, model: tried.prev })?.catch(() => undefined)

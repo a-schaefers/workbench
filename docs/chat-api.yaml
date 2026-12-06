@@ -972,7 +972,7 @@ paths:
                     type: [array, "null"]
                     items:
                       type: string
-                    description: Claude Code's low, medium, high, xhigh, max; an OpenCode model's variants; null for none
+                    description: Claude Code's low, medium, high, xhigh, max; an OpenCode model's variants (the model an effort set now goes with, the set one even while its host runs another); null for none
                   free_text:
                     type: boolean
                     const: true

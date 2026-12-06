@@ -810,6 +810,9 @@ no_thread`. The answer is `200`:
   Workbench names no model itself: `free_text: true` says any other name or id is taken.
 - `efforts`: Claude Code's levels (`low`, `medium`, `high`, `xhigh`, `max`: the engine lowers one
   silently where a model takes less), or the OpenCode model's variants, or `null` when it has none.
+  On OpenCode they are the levels of the model an effort set now goes with: the set model where a
+  setting names one (even while its host runs another in its place: the next setting tries it
+  again), and after a clear the model the next turn goes back to.
 
 ### `POST /api/driver`
 Sets a conversation's model or effort from its next turn. JSON body: `{repo}`, `{thread}` or
@@ -834,7 +837,7 @@ anyone's message, never a reply a wait gets, pushed to no phone).
   empty field is a `400`) tries the set model again, and reads as refused again only if the host
   refuses it again.
 - `400 bad_effort`: `<level> is no effort level here: low, medium, high, xhigh or max` (on OpenCode,
-  the model's variants). `400 no_effort`: `<model> has no effort levels`. Each `error` reads well
+  the variants of the model the next turn runs once the setting is written, as `GET`'s `efforts`). `400 no_effort`: `<model> has no effort levels`. Each `error` reads well
   alone.
 - `400 bad_model` for an empty model, one that isn't a string, one over 200 characters, or one with
   control characters or spaces around it, or `<` or `>` (a placeholder left in, as the Connect page's

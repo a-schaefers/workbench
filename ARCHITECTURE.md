@@ -9140,7 +9140,9 @@ client; the server needs no browser.
 - `driver.json`: `{threads: {<thread>: {model, effort, ts, by}}, sessions: {<listener key>: {model,
   effort, ts, by}}}` under `driver.lock`, written whole (`chat.driver_set`): a conversation's model
   and effort from its next turn, `sessions` only where no thread is known (a listener with none on
-  the roster, interrupt_target's `session`); `model`/`effort` null for the host's own; an entry with
+  the roster, interrupt_target's `session`; once that conversation's thread registers,
+  `chat.driver_adopt` moves the row to it, its `ts` kept, and until then `chat.driver_setting` reads
+  it for the thread: the driver's eleventh review); `model`/`effort` null for the host's own; an entry with
   both null is dropped; `by` the setter (`user`, `agent:<name>`, `via:<delegate>`, `terminal`,
   `claude`, `opencode`, `other`: another driver's `wb driver`, said "by the orchestrator"; an agent's kind apart, so a token named `terminal` never reads "by you",
   the driver's second review); `was`, the host's report `{model?, effort?}` when the model was set
@@ -11011,7 +11013,11 @@ conversation, and the conversation's host applies it natively from its next turn
   `models.discover()` and hosted.json as it is (never read again in a request), each once with its
   `source`; any other id is taken. `efforts`: `CLAUDE_EFFORTS` (`low`, `medium`, `high`, `xhigh`,
   `max`: the engine lowers one silently) or the OpenCode model's variants (`chat.driver_variants`),
-  else null.
+  else null, of `chat.driver_effort_model`: the model the next turn runs once a setting is written
+  (`_driver_next` on it with a new `ts`, so a refusal no longer stands; a headless OpenCode
+  conversation off its service's `opencode_model()` after a clear), the one `POST` checks an effort
+  on too: an effort alone was checked on the model run in place of a refused one, and one after a
+  clear off the service refused `no_effort` (the driver's eleventh review).
 - **Kept.** `chat.driver_set` checks (`DRIVER_MODEL_MAX` 200 characters, printable, no spaces
   around, no `<` or `>`: a placeholder left in; on OpenCode `provider/id`, a `#variant` taken as the effort; 400 `bad_model`; an effort not
   among the levels 400 `bad_effort` "<level> is no effort level here: low, medium, high, xhigh or
@@ -11127,7 +11133,10 @@ conversation, and the conversation's host applies it natively from its next turn
   to the unrun model; a turn stopped or failed otherwise ran its setting, never skipped back over
   it: the tenth review), and a refused one (that turn, its switch, or no `provider/id`) is in the beat
   row as `refused: <the setting's model>` with the setting's `set_ts` beside what it runs instead
-  (`ChatLane.driverRefuse`, the driver's second review). A model selected after a setting applied
+  (`ChatLane.driverRefuse`, the driver's second review); a turn failing on a setting switched to
+  after a later one was refused before any switch keeps the later one's `set_ts` and `refused`,
+  only what runs going back (the earlier stamp read as the later setting not yet run: the eleventh
+  review). A model selected after a setting applied
   (`session.model.selected` published after the plugin's switch: a `/models` pick or variant cycle
   the TUI commits with a prompt, a pin) stands, and the beat row says it as `refused: <the
   setting's model>` with the setting's `set_ts` until the setting is picked again or the next POST
