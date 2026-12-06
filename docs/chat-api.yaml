@@ -892,11 +892,13 @@ paths:
       responses:
         "200":
           description: >-
-            stopped true (answered true): the turn was stopped and the messages it owed got the
-            Interrupted reply. stopped false, answered true: nothing was stopped (nothing ran, it
-            finished as the Stop came, or its host refused). answered false: no host confirmed within
-            5 seconds; one may still stop it, and reply, up to 120 seconds after the request
-            (INTERRUPT_ANSWER_FOR)
+            stopped true (answered true): the turn was stopped, the messages it owed got the
+            Interrupted reply, the model is told with its next turn (a headless conversation's too
+            while Workbench runs it) that the request is cancelled, and a later reply to one is refused
+            unless a task the turn started still holds it. stopped false, answered true: nothing was
+            stopped (nothing ran, it finished as the Stop came, or its host refused). answered false:
+            no host confirmed within 5 seconds; one may still stop it, and reply, up to 120 seconds
+            after the request (INTERRUPT_ANSWER_FOR)
           content:
             application/json:
               schema:

@@ -10422,6 +10422,13 @@ def cmd_chat(a):
             if not (to := chat.owed(to, store.opencode_session())):
                 print("not owed: the session replied")
                 return
+        if to and (stopped := chat.interrupted(to)):
+            # a message an interrupt settled is cancelled, not owed (the owner's report, 2026-12-05:
+            # the next message's turn carried out the stopped request and replied to it); the others go
+            for i in stopped:
+                print(f"wb chat reply: {chat.REPLY_STOPPED.format(id=i)}", file=sys.stderr)
+            if not (to := [i for i in to if i not in stopped]):
+                sys.exit(1)
         try:  # what it answers (`re`, `to`): --to, else the messages this turn took (#1042)
             chat.reply(text, to, **auto, **_chat_writer(), **({"thread": a.thread} if a.thread else {}))
         except ValueError as e:

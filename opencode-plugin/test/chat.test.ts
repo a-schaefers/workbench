@@ -874,8 +874,8 @@ const answersOf = (w: ReturnType<typeof world>) => w.calls.filter(c => c.args[1]
 const ev = (w: ReturnType<typeof world>, id: string, type: string, sid = 'ses_root', extra: Record<string, unknown> = {}) =>
   w.lane.event({ id, type: `session.${type}`, data: { sessionID: sid, ...extra } })
 // a listening ses_root (its thread registered) running a turn that took message ``id`` and said ``text``
-async function busyTurn(id: string, text = 'Half of it') {
-  const w = world({ 'open.json': waiting(message(id, 'status?')) })
+async function busyTurn(id: string, text = 'Half of it', extra: Record<string, unknown> = {}) {
+  const w = world({ 'open.json': waiting(message(id, 'status?', extra)) })
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
   w.mine()
   await ev(w, 's', 'execution.started')
@@ -918,6 +918,141 @@ test('wb chat interrupt stops the listening session\'s turn once, never resuming
   await ev(w, 't2', 'text.ended', 'ses_root', { assistantMessageID: 'm2', text: 'Later.' })
   await ev(w, 'x2', 'execution.succeeded')
   expect(w.said().some(s => s.startsWith('chat reply'))).toBe(false)
+})
+
+// the owner's report, 2026-12-05: an interrupted request resumed on the next message. The stop
+// recorded nothing in the conversation (Escape writes "[Request interrupted by user]"), so the next
+// message's turn read the request unfinished, carried it out and replied to the stopped message.
+test('wb chat interrupt tells the stopped session alone, once, with a steer its next prompt publishes, before wb\'s answer', async () => {
+  const id = '1800000000000-abc123'
+  const w = await busyTurn(id)
+  const notes: Record<string, unknown>[] = []
+  w.lane.sessions!.synthetic = async input => { notes.push({ ...input, after: w.said().filter(c => c.startsWith('chat interrupt')).length }); return {} }
+  hostStop(w)
+  stopReqs(w, rq(w, 'aaaaaaaaaaaaaaa1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  await ev(w, 'y', 'execution.interrupted', 'ses_two', { reason: 'user' })   // another session's own Escape: not ours to tell
+  expect(notes).toEqual([])
+  await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  expect(notes).toEqual([{
+    sessionID: 'ses_root',
+    text: `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is cancelled and its ` +
+      'sender was told "Interrupted": don\'t continue or redo it unless asked again.',
+    description: 'Workbench: the last turn was stopped', metadata: { source: SOURCE, interrupted: [id] },
+    delivery: 'steer', resume: false, after: 0,                           // no turn of its own; ahead of wb's answer
+  }])
+  // the next turn, which read it, and its end: never said again
+  await ev(w, 's2', 'execution.started')
+  await ev(w, 'x2', 'execution.succeeded')
+  await ev(w, 's3', 'execution.started')
+  await ev(w, 'x3', 'execution.interrupted', 'ses_root', { reason: 'user' })  // the user's Escape, no Stop of wb's
+  expect(notes.length).toBe(1)
+})
+
+// the stop note's first review, 2026-12-05: a message polled while the Stop was under way woke the
+// stopped session into a turn with no line, which resumed the cancelled request; the line came later
+// as a steer in that turn, and the turn's acknowledgement of it went out as the message's answer
+test('wb chat interrupt holds every delivery into the stopped session until its line is in, posted before the end\'s receipts; a message the turn had replied to gets the line that says no one was told', async () => {
+  const a = '1800000000000-abc123', b = '1800000000030-abc1a1'
+  const w = await busyTurn(a)
+  const order: string[] = []
+  w.lane.sessions!.synthetic = async input => { order.push(`note ${String(input.text).includes('its sender was told') ? 'told' : 'acked'}`); return {} }
+  const prompt = w.lane.sessions!.prompt
+  w.lane.sessions!.prompt = async input => { order.push(`prompt ${String(input.text).slice(0, 20)}`); return prompt(input) }
+  await replyTool(w.lane, async () => ({ ok: true, out: 'sent' })).execute({ text: 'On it', to: [a] }, { sessionID: 'ses_root' })
+  hostStop(w)
+  stopReqs(w, rq(w, 'aaaaaaaaaaaaaab1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  w.files['open.json'] = waiting(message(b, 'something else', { ts: 1_800_000_030 }))
+  await w.lane.poll()                                                    // the stop under way: held, unclaimed
+  expect(order).toEqual([])
+  expect(w.said().some(c => c.startsWith(`chat claim ${b}`))).toBe(false)
+  const deps = w.lane.deps as { run: Run }, run = deps.run
+  let go = () => {}
+  const ack = deps.run(['chat', 'ack', 'x'], {})                         // a receipt still running at the end
+  w.lane.acks.set('ses_root', new Set([new Promise<void>(r => { go = r }).then(() => ack)]))
+  deps.run = async (args, opts) => { if (args[1] === 'interrupt') order.push('answer'); return run(args, opts) }
+  const ending = ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  await flush()
+  expect(order).toEqual(['note acked'])                                  // ahead of the receipt and wb's answer
+  await w.lane.poll()                                                    // the stop's answer not yet given: still held
+  expect(order).toEqual(['note acked'])
+  go()
+  await ending
+  await w.lane.poll()
+  expect(order).toEqual(['note acked', 'answer', 'prompt [web chat] something'])
+})
+
+// the stop note's second review, 2026-12-05: a reply with no `to` settles the agent's message the
+// turn took (wb's rule), so wb tells that agent nothing, and the line said it was told "Interrupted";
+// a user's message the user settled by typing in the TUI during the stop got no line at all
+test('wb chat interrupt: a message the turn replied to with no `to`, or one the user settled by typing during the stop, gets the line that says no one was told', async () => {
+  const id = '1800000000000-abc123'
+  const acked = `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is cancelled: ` +
+    'don\'t continue or redo it unless asked again.'
+  for (const how of ['replied', 'typed'] as const) {
+    const w = await busyTurn(id, 'Half of it', how === 'replied' ? { from: 'hermes', role: 'agent' } : {})
+    const notes: string[] = []
+    w.lane.sessions!.synthetic = async input => { notes.push(String(input.text)); return {} }
+    if (how === 'replied') await replyTool(w.lane, async () => ({ ok: true, out: 'sent' })).execute({ text: 'On it' }, { sessionID: 'ses_root' })
+    hostStop(w)
+    stopReqs(w, rq(w, 'aaaaaaaaaaaaaab2', { session: 'ses_root' }))
+    await w.lane.poll()
+    await flush()
+    if (how === 'typed') await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'never mind' } })
+    await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+    expect([how, notes]).toEqual([how, [acked]])
+    if (how === 'typed') expect(answersOf(w)).toEqual(['chat interrupt aaaaaaaaaaaaaab2 stopped --thread opencode:ses_root @ses_root'])
+  }
+})
+
+// the stop note's third review, 2026-12-05: a turn no message of the chat's opened (a prompt typed in
+// the TUI) was stopped with no line, and resumed; a user's message settled during the stop was
+// forgotten at an unrelated end while the stop still waited, and kept past a stop answered idle
+test('wb chat interrupt: a stopped turn with no message of the chat\'s gets the line naming none, and what a prompt typed during the stop settled is kept for that stop alone', async () => {
+  const bare = '[workbench] Your last turn was stopped by an interrupt. That request is cancelled: don\'t continue or redo it unless asked again.'
+  const w = world()
+  const notes: string[] = []
+  w.lane.sessions!.synthetic = async input => { notes.push(String(input.text)); return {} }
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'refactor the parser' } })
+  w.mine()
+  await ev(w, 's', 'execution.started')
+  hostStop(w)
+  stopReqs(w, rq(w, 'aaaaaaaaaaaaaab3', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  expect(notes).toEqual([bare])
+
+  const id = '1800000000000-abc123'
+  const acked = `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is cancelled: ` +
+    'don\'t continue or redo it unless asked again.'
+  const v = await busyTurn(id)
+  const said: string[] = []
+  v.lane.sessions!.synthetic = async input => { said.push(String(input.text)); return {} }
+  hostStop(v)
+  stopReqs(v, rq(v, 'aaaaaaaaaaaaaab4', { session: 'ses_root' }))
+  await v.lane.poll()
+  await flush()
+  await v.lane.typed({ sessionID: 'ses_root', prompt: { text: 'never mind' } })
+  await ev(v, 'late', 'execution.succeeded')                             // an end that takes no stop
+  await ev(v, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  expect(said).toEqual([acked])
+
+  const u = await busyTurn(id)
+  const told: string[] = []
+  u.lane.sessions!.synthetic = async input => { told.push(String(input.text)); return {} }
+  const host = hostStop(u, 'hold')
+  stopReqs(u, rq(u, 'aaaaaaaaaaaaaab5', { session: 'ses_root' }))
+  await u.lane.poll()
+  await flush()
+  await u.lane.typed({ sessionID: 'ses_root', prompt: { text: 'never mind' } })
+  await host.settle({ interrupted: false })                              // nothing stopped: answered idle
+  expect(u.lane.settledAtStop.size).toBe(0)
+  await ev(u, 'x', 'execution.succeeded')
+  expect(told).toEqual([])
 })
 
 test('wb chat interrupt for an idle session answers idle once OpenCode says nothing ran, and keeps no stop', async () => {
@@ -1219,11 +1354,12 @@ test('a message delivered into the session while its stopped turn\'s answer is o
   const a = '1800000000000-abc123', b = '1800000000003-abc126'
   const w = await busyTurn(a)
   hostStop(w)
+  // handed over before the Stop: a delivery while a stop is under way waits for its end (the stop note's first review, 2026-12-05)
+  w.files['open.json'] = waiting(message(b, 'and this?'))
+  await w.lane.poll()                                                    // B handed to OpenCode
   stopReqs(w, rq(w, 'ooooooooooooooo1', { session: 'ses_root' }))
   await w.lane.poll()
   await flush()
-  w.files['open.json'] = waiting(message(b, 'and this?'))
-  await w.lane.poll()                                                    // B handed to OpenCode
   const deps = w.lane.deps as { run: Run }, run = deps.run
   deps.run = async (args, opts) => {
     if (args[1] === 'interrupt') await ev(w, 'db', 'inbox.delivered', 'ses_root', { inboxID: inboxId(b) }) // another feed, meanwhile
@@ -1360,11 +1496,12 @@ test('a web message parked in OpenCode at a Stop starts its own turn at the stop
   const a = '1800000000000-abc123', p = '1800000000005-abc128'
   const w = await busyTurn(a)
   hostStop(w)
+  // handed over before the Stop: a delivery while a stop is under way waits for its end (the stop note's first review, 2026-12-05)
+  w.files['open.json'] = waiting({ id: p, ts: 1_800_000_005, from: 'hermes', role: 'agent', text: 'one more thing' })
+  await w.lane.poll()                                                    // an agent's, handed over into the running turn, parked behind it
   stopReqs(w, rq(w, 'ttttttttttttttt1', { session: 'ses_root' }))
   await w.lane.poll()
   await flush()
-  w.files['open.json'] = waiting({ id: p, ts: 1_800_000_005, from: 'hermes', role: 'agent', text: 'one more thing' })
-  await w.lane.poll()                                                    // an agent's, handed over into the running turn, parked behind it
   expect(w.prompts.length).toBe(2)
   const parked = w.prompts[1]
   const order: string[] = []
@@ -1393,11 +1530,12 @@ test('a message steered into the stopped turn whose receipt still runs on anothe
   const a = '1800000000000-abc123', b = '1800000000007-abc12a', c = '1800000000008-abc12b'
   const w = await busyTurn(a)
   hostStop(w)
+  // handed over before the Stop: a delivery while a stop is under way waits for its end (the stop note's first review, 2026-12-05)
+  w.files['open.json'] = waiting(message(b, 'b', { ts: 1_800_000_007 }), message(c, 'c', { ts: 1_800_000_008 }))
+  await w.lane.poll()
   stopReqs(w, rq(w, 'uuuuuuuuuuuuuuu1', { session: 'ses_root' }))
   await w.lane.poll()
   await flush()
-  w.files['open.json'] = waiting(message(b, 'b', { ts: 1_800_000_007 }), message(c, 'c', { ts: 1_800_000_008 }))
-  await w.lane.poll()
   const deps = w.lane.deps as { run: Run }, run = deps.run
   const held = new Map<string, () => void>(), order: string[] = []
   deps.run = async (args, opts) => {
@@ -1630,10 +1768,11 @@ test('a Stop OpenCode refuses in the settlement window answers idle and still st
   const a = '1800000000000-abc123', p = '1800000000009-abc12c'
   const w = await busyTurn(a)
   const host = hostStop(w, 'hold')
-  stopReqs(w, rq(w, 'vvvvvvvvvvvvvvv1', { session: 'ses_root' }))
-  await w.lane.poll()
+  // handed over before the Stop: a delivery while a stop is under way waits for its end (the stop note's first review, 2026-12-05)
   w.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_009 }))
   await w.lane.poll()                                                    // handed over, parked
+  stopReqs(w, rq(w, 'vvvvvvvvvvvvvvv1', { session: 'ses_root' }))
+  await w.lane.poll()
   const parked = w.prompts.at(-1)
   const n = w.prompts.length
   await host.settle({ interrupted: false })
@@ -2143,11 +2282,12 @@ test('the turn a stopped end wakes for a parked message is in an execution at on
   const switched: unknown[] = []
   w.lane.sessions!.switchModel = async input => { switched.push(input); modelOf(w, input.sessionID, input.model) }
   hostStop(w)
+  // handed over before the Stop: a delivery while a stop is under way waits for its end (the stop note's first review, 2026-12-05)
+  w.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_010 }))
+  await w.lane.poll()                                                    // parked behind the stopping turn
   stopReqs(w, rq(w, 'wwwwwwwwwwwwwww1', { session: 'ses_root' }))
   await w.lane.poll()
   await flush()
-  w.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_010 }))
-  await w.lane.poll()                                                    // parked behind the stopping turn
   const deps = w.lane.deps as { run: Run }, run = deps.run
   let made = false
   deps.run = async (args, opts) => {                                     // the poll, after the wake, during the end
@@ -2170,11 +2310,11 @@ test('the turn a stopped end wakes for a parked message is in an execution at on
   // nothing parked after all (delivered meanwhile, or gone): no mark left behind
   const v = await busyTurn(a)
   hostStop(v)
+  v.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_010 }))
+  await v.lane.poll()
   stopReqs(v, rq(v, 'wwwwwwwwwwwwwww1', { session: 'ses_root' }))
   await v.lane.poll()
   await flush()
-  v.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_010 }))
-  await v.lane.poll()
   v.lane.sessions!.prompt = async () => { throw new Error('not parked') }
   await v.lane.event({ id: 'x', type: 'session.execution.interrupted', created: v.now(), data: { sessionID: 'ses_root', reason: 'user' } })
   expect(v.lane.executing.has('ses_root')).toBe(false)
@@ -2299,11 +2439,12 @@ test('a Stop made before the plugin wakes a parked message is the ended turn\'s 
   const a = '1800000000000-abc123', p = '1800000000010-abc12d'
   const w = await busyTurn(a)
   const host = hostStop(w)
+  // handed over before the Stop: a delivery while a stop is under way waits for its end (the stop note's first review, 2026-12-05)
+  w.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_010 }))
+  await w.lane.poll()                                                    // parked behind the stopping turn
   stopReqs(w, rq(w, 'wwwwwwwwwwwwwww1', { session: 'ses_root' }))
   await w.lane.poll()
   await flush()
-  w.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_010 }))
-  await w.lane.poll()                                                    // parked behind the stopping turn
   const deps = w.lane.deps as { run: Run }, run = deps.run
   deps.run = async (args, opts) => { if (args[1] === 'interrupt') w.tick(500); return run(args, opts) } // the end's answer takes a moment
   await w.lane.event({ id: 'x', type: 'session.execution.interrupted', created: w.now(), data: { sessionID: 'ses_root', reason: 'user' } })

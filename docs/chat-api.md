@@ -755,6 +755,19 @@ The answer is `200 {stopped, answered, thread}`:
   "Interrupted: the turn was stopped before it answered." (`auto`, `re` naming them), so none stays
   owed and a wait on one ends with that reply. A message that arrived behind the turn waits for the
   next one.
+  The conversation's model is told with its next turn (whatever starts it: a typed prompt, the next
+  message; a headless conversation's next turn while Workbench still runs it) that the request is
+  cancelled, so the next message starts fresh:
+  `[workbench] Your last turn was stopped by an interrupt (message <id>[, <id>…]). That request is
+  cancelled and its sender was told "Interrupted": don't continue or redo it unless asked again.`
+  A message the turn had already replied to, or one the user answered at the terminal during the
+  Stop, gets no Interrupted reply, and its line says only
+  `[workbench] Your last turn was stopped by an interrupt (message <id>[, <id>…]). That request is
+  cancelled: don't continue or redo it unless asked again.` A turn with no message to name (one
+  typed at the terminal) gets `[workbench] Your last turn was stopped by an interrupt. That request
+  is cancelled: don't continue or redo it unless asked again.` A reply to an interrupted message
+  (`wb chat reply --to <id>`) is refused: it is cancelled, not owed. One a task that turn started
+  still holds is answered as usual when the task ends.
 - `stopped: false, answered: true`: nothing was stopped: nothing was running, the turn finished
   as the Stop came, or its host couldn't stop it.
 - `answered: false` (and `stopped: false`): no host confirmed within 5 seconds. One busy may
