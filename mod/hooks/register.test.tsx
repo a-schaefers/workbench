@@ -8534,7 +8534,7 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   on('session.send', async (_: any, e: any) => {
     into.sent.push(e.text)
     if (into.hold) await into.hold
-    return { isDelivered: into.delivers }
+    return into.delivers ? { isDelivered: true } : { isDelivered: false, reason: 'the turn took no message' }
   })
   on('classic.ElicitationResult', () => ({}))
   on('classic.PermissionRequest', () => ({}))                         // no settings hook decides: the dialog
@@ -8723,6 +8723,110 @@ test('wb chat interrupt: the stopped conversation\'s next prompt carries the int
   await clock.advance(31_000)
   expect(asked.at(-1)).toMatch(/^\[web chat\] Hello again/)
   expect(asked.at(-1)!.endsWith(`\n\n${note('m2')}`)).toBe(true)
+  await $.prompt.submit({ text: 'and now?', origin: composer } as any)
+  expect(told.at(-1)).toEqual([])
+})
+
+// the stop note's first review, 2026-12-05: a message, or a prompt typed, while the Stop's abort was
+// under way was submitted before any record of the stop existed, and Claude Code ran it next: the
+// turn right after the stop read the request unfinished, and the line rode the prompt after it
+const STOP_TOLD = (id: string) => `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is ` +
+  'cancelled and its sender was told "Interrupted": don\'t continue or redo it unless asked again.'
+const STOP_ACKED = (id: string) => `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is ` +
+  'cancelled: don\'t continue or redo it unless asked again.'
+const webMessage = (files: Record<string, string>, id: string, text: string, ts: number, from = 'user') => {
+  files['/wb/chat/messages.jsonl'] = (files['/wb/chat/messages.jsonl'] ?? '') +
+    JSON.stringify({ id, ts, from, text, ...(from === 'user' ? {} : { role: 'agent' }) }) + '\n'
+}
+
+test('wb chat interrupt: a message or a prompt typed while the stop\'s abort is under way carries the line, once', async ($, on) => {
+  const { clock, files, asked, told, requests, answers, aborts, into } = await interruptSession($, on, 'hold')
+  const composer = { kind: 'composer' }
+  const noted = () => into.sent.filter(s => s.includes('stopped by an interrupt'))
+  webMessage(files, 'm1', 'play some music', 1_800_000_040)
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await requests({ id: 'i1', thread: T1 })                           // the abort is held: t1 runs on
+  webMessage(files, 'm2', 'play jazz instead', clock.now() / 1000)
+  await clock.advance(31_000)
+  expect(asked.at(-1)).toMatch(/^\[web chat\] play jazz instead/)
+  expect(asked.at(-1)!.endsWith(`\n\n${STOP_TOLD('m1')}`)).toBe(true)
+  await aborts('t1', 'Playing')
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD])
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't2' })          // m2's turn: the line is in its prompt
+  await clock.advance(10)
+  expect(noted()).toEqual([])
+  await $.prompt.submit({ text: 'and now?', origin: composer } as any)
+  expect(told.at(-1)).toEqual([])
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Jazz it is.' })
+  await clock.advance(3000)
+  // typed at the terminal during a second stop's abort: the context, before the turn it starts; the
+  // user's message is settled by the user's own prompt (#767), so wb tells them nothing ("Interrupted"
+  // goes to no one) and the line says only that the request is cancelled
+  webMessage(files, 'm3', 'queue more', clock.now() / 1000)
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't3' })
+  await requests({ id: 'i2', thread: T1 })
+  await $.prompt.submit({ text: 'never mind', origin: composer } as any)
+  expect(told.at(-1)).toEqual([STOP_ACKED('m3')])
+  await aborts('t3', 'Queuing')
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i2', 'stopped', ...THREAD])
+  await $.turn.start({ text: 'never mind', turnId: 't4' })
+  await clock.advance(10)
+  expect(noted()).toEqual([])
+  await $.prompt.submit({ text: 'and now?', origin: composer } as any)
+  expect(told.at(-1)).toEqual([])
+})
+
+test('wb chat interrupt: a prompt queued before the stop, which Claude Code runs next, gets the line sent into its turn', async ($, on) => {
+  const { clock, files, asked, told, requests, answers, aborts, into } = await interruptSession($, on, 'hold')
+  const composer = { kind: 'composer' }
+  const noted = () => into.sent.filter(s => s.includes('stopped by an interrupt'))
+  const stopped = async (id: string, turn: string, rid: string) => {
+    webMessage(files, id, `play ${id}`, clock.now() / 1000, 'hermes')  // an agent's: a typed prompt settles no debt of its
+    await clock.advance(31_000)
+    await $.turn.start({ text: asked.at(-1)!, turnId: turn })
+    await $.prompt.submit({ text: `also ${id}`, origin: composer } as any)  // typed before the stop: no line yet
+    expect(told.at(-1)).toEqual([])
+    await requests({ id: rid, thread: T1 })
+    await aborts(turn, 'Playing')
+    await clock.advance(3000)
+    expect(answers().at(-1)).toEqual(['chat', 'interrupt', rid, 'stopped', '--to', id, ...THREAD])
+  }
+  into.delivers = true
+  await stopped('m1', 't1', 'i1')
+  await $.turn.start({ text: 'also m1', turnId: 't2' })              // the queued prompt's turn
+  await clock.advance(10)
+  expect(noted()).toEqual([STOP_TOLD('m1')])
+  await $.prompt.submit({ text: 'and now?', origin: composer } as any)  // once
+  expect(told.at(-1)).toEqual([])
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Done.' })
+  await clock.advance(3000)
+  into.delivers = false                                               // refused: the next prompt has it
+  await stopped('m3', 't3', 'i2')
+  await $.turn.start({ text: 'also m3', turnId: 't4' })
+  await clock.advance(10)
+  await $.turn.complete({ ...endTurn('t4'), answer: 'Done.' })
+  await clock.advance(3000)
+  await $.prompt.submit({ text: 'and now?', origin: composer } as any)
+  expect(told.at(-1)).toEqual([STOP_TOLD('m3')])
+})
+
+test('wb chat interrupt: a stopped turn that had replied to its message is told the request is cancelled, never that its sender was told Interrupted', async ($, on) => {
+  const { clock, files, asked, told, requests, answers, aborts } = await interruptSession($, on, 'hold')
+  const composer = { kind: 'composer' }
+  webMessage(files, 'm1', 'play some music', 1_800_000_040)
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  files['/wb/chat/messages.jsonl'] += JSON.stringify({ id: 'r1', ts: clock.now() / 1000, from: 'claude', text: 'On it.', re: ['m1'] }) + '\n'
+  await requests({ id: 'i1', thread: T1 })
+  await aborts('t1', 'Playing')
+  await clock.advance(3000)
+  expect(answers().at(-1)).toEqual(['chat', 'interrupt', 'i1', 'stopped', ...THREAD])  // no Interrupted for m1
+  await $.prompt.submit({ text: 'Hello', origin: composer } as any)
+  expect(told.at(-1)).toEqual([STOP_ACKED('m1')])
   await $.prompt.submit({ text: 'and now?', origin: composer } as any)
   expect(told.at(-1)).toEqual([])
 })

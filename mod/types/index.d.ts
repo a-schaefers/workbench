@@ -102,9 +102,10 @@ export type WbPane = { open: string; focus: string; minimized: boolean }
 export type WbSaid = { notes: string; wakeOff: boolean; coding: string; routes: string; workflows: string }
 
 /** A conversation (`session`, its Claude Code session id) whose turn `wb chat interrupt` stopped,
- * and the messages wb answered "Interrupted" for it (`ids`): its next prompt carries
- * deliver.ts's stoppedNote once (the owner's report, 2026-12-05). */
-export type WbStopped = { session: string; ids: string[] }
+ * the messages wb answered "Interrupted" for it (`ids`) and those the turn had replied to already
+ * (`acked`, wb told their senders nothing): its next turn carries deliver.ts's stoppedNote once
+ * (the owner's report, 2026-12-05; the stop note's first review). */
+export type WbStopped = { session: string; ids: string[]; acked?: string[] }
 
 declare module 'claude-code' {
   interface PluginState {

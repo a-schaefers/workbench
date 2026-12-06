@@ -887,8 +887,9 @@ paths:
       responses:
         "200":
           description: >-
-            stopped (its messages answered as interrupted, the model told with its next prompt that the
-            request is cancelled, and a later reply to one refused), nothing stopped (nothing running, done as
+            stopped (its messages answered as interrupted, the model told with its next prompt, a
+            headless conversation's next turn too, that the request is cancelled, and a later reply to
+            one refused unless a task the turn started still holds it), nothing stopped (nothing running, done as
             the Stop came, or its host couldn't stop it), or no answer from its host within 5 seconds
             (answered false: a busy host may still stop it and reply later)
           content:
@@ -1816,7 +1817,7 @@ components:
           description: the listener's claim is its own (an unaddressed message goes to it); never on a gone one
         muted:
           type: boolean
-          description: muted on the page (POST /thread): no push for its news
+          description: "muted on the page (POST /thread): no push for its news"
         headless:
           type: boolean
           description: a headless conversation wb runs for a token that may dispatch (workbench 2.6.3, #1710)

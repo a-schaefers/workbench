@@ -226,7 +226,8 @@ const conflict = (e: unknown) => {
   return x?.status === 409 || /conflict|409/i.test(`${String(x?._tag ?? x?.name ?? '')} ${String(x?.message ?? '')}`)
 }
 
-type Owed = { session: string; sender: string; answer: string }
+// ``replied``: the session's reply tool answered it this turn (an "On it"): a stop then told its sender nothing
+type Owed = { session: string; sender: string; answer: string; replied?: boolean }
 type Stop = { rids: string[]; thread: string; at: number; accepted: boolean }
 // a session's turn as its events tell it: the messages it took, messages.jsonl's size at its
 // start, and the last assistant message's text (its answer)
@@ -298,6 +299,10 @@ export class ChatLane {
   // each session's receipts (`wb chat ack`) still running: a stopped turn's end waits for those
   // begun before it, so wb holds the receipt before the Interrupted reply (review round 10)
   readonly acks = new Map<string, Set<Promise<unknown>>>()
+  // sessions whose stopped turn's end is under way (its line, stoppedNote, then wb's answer and the
+  // parked message's wake): nothing is delivered into them until it is over, so no turn runs
+  // without the line (the stop note's first review, 2026-12-05)
+  readonly noting = new Set<string>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -585,6 +590,11 @@ export class ChatLane {
   // One message into session ``sid`` as a steer, after wb's claim: the listener's (#1340), or one
   // sent to that conversation (``thread``, #1704). ``late``: its age, said after the opening
   async deliver(m: Partial<ChatMsg>, id: string, sid: string, late = '', thread = '') {
+    // a stop of that session under way, or its line still on its way: the message waits for a
+    // later poll, unclaimed. Prompted now, it woke the stopped session into a turn with no line,
+    // which resumed the cancelled request, and the line landed in that turn as a steer whose
+    // acknowledgement went out as the message's answer (the stop note's first review, 2026-12-05)
+    if (this.noting.has(sid) || this.stopQueue(sid).length) return
     const agent = agentOf(m)
     const now = this.deps.now()
     // under wb's lock: one session submits it (#84), never one too old (#536), never another conversation's (#1704)
@@ -853,15 +863,27 @@ export class ChatLane {
       stop = { ...stop, rids: [...stop.rids, ...more.rids] }
     }
     if (!queue.length) this.stops.delete(sid)
-    // the receipts begun before this end land first on every end, a stopped one's or not: a reply
-    // posted before its message's receipt read as still owed for hours (review round 18, 2026-12-05)
-    await Promise.all(acks.map(a => a.catch(() => undefined)))
+    // the stopped turn's line before anything else awaits: OpenCode starts the next execution the
+    // moment one is woken, and this end's receipts are wb's, not the session's (the stop note's
+    // first review, 2026-12-05). `noting` holds deliveries into it meanwhile
+    let dropped: string[] = []
     if (stop) {
-      const dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
+      this.noting.add(sid)
+      dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
+      const acked = dropped.filter(id => this.owed.get(id)?.replied)
       for (const id of dropped) { this.owed.delete(id); debts.delete(id) }
-      await this.stoppedNote(sid, dropped)
-      await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
-      await this.wakeParked(sid)
+      await this.stoppedNote(sid, dropped.filter(id => !acked.includes(id)), acked)
+    }
+    try {
+      // the receipts begun before this end land first on every end, a stopped one's or not: a reply
+      // posted before its message's receipt read as still owed for hours (review round 18, 2026-12-05)
+      await Promise.all(acks.map(a => a.catch(() => undefined)))
+      if (stop) {
+        await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
+        await this.wakeParked(sid)
+      }
+    } finally {
+      if (stop) this.noting.delete(sid) // a message held meanwhile goes at the next poll, after the parked one
     }
     if (t) await this.answered(sid, t, done, debts)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
@@ -877,12 +899,23 @@ export class ChatLane {
   // resume goes into that session alone and is published with its next prompt (typed in the TUI, a
   // web message, a wake), once, kept by OpenCode across a reload of this plugin. Before wb's
   // answer, whose reply an agent may follow with its next message at once, and before wakeParked,
-  // whose turn must read it. Only with ids: a turn with no message wb answered "Interrupted" had no
-  // sender told so. The words are deliver.ts's, the mod's too.
-  async stoppedNote(sid: string, ids: string[]) {
-    if (!ids.length || !this.sessions?.synthetic) return
-    await this.sessions.synthetic({ sessionID: sid, text: stoppedNote(ids), description: 'Workbench: the last turn was stopped',
-      metadata: { source: SOURCE, interrupted: ids }, delivery: 'steer', resume: false }).catch(() => undefined)
+  // whose turn must read it; before this end's receipts too, and nothing is delivered into the
+  // session until it is in (`noting`). Only with ids: ``told``, the messages wb answers
+  // "Interrupted"; ``acked``, those the turn had replied to (its reply tool, `replied`), whose
+  // sender wb tells nothing (the stop note's first review, 2026-12-05). The words are deliver.ts's.
+  async stoppedNote(sid: string, told: string[], acked: string[] = []) {
+    if (!(told.length || acked.length) || !this.sessions?.synthetic) return
+    await this.sessions.synthetic({ sessionID: sid, text: stoppedNote(told, acked), description: 'Workbench: the last turn was stopped',
+      metadata: { source: SOURCE, interrupted: [...told, ...acked] }, delivery: 'steer', resume: false }).catch(() => undefined)
+  }
+
+  // The reply tool answered ``to`` (none, or "user": the user's) for session ``sid``: those debts
+  // were replied to this turn, so a stop's line says their sender was told nothing
+  replied(sid: string, to: string[]) {
+    for (const [id, o] of this.owed) {
+      if (o.session !== sid) continue
+      if (to.length ? to.includes(id) || (to.includes('user') && o.sender === 'user') : o.sender === 'user') o.replied = true
+    }
   }
 
   // A stopped session's web messages still parked in OpenCode's inbox (the stop's `resume: false`
@@ -1081,6 +1114,7 @@ export function replyTool(lane: ChatLane, run: Run) {
       const sid = (await lane.root(context.sessionID)) || context.sessionID
       const { ok, out } = await run(['chat', 'reply', `--text=${text}`, ...to.map(t => `--to=${t}`)], { session: sid })
       if (!ok) throw new Error(out || 'wb chat reply failed')
+      lane.replied(sid, to)
       return { content: out }
     },
   }

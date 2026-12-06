@@ -4365,6 +4365,23 @@ INTERRUPT_WAIT = 5.0                  # seconds the asker waits for the host's a
 INTERRUPT_KEEP = 20                   # requests kept at once
 INTERRUPT_VERDICTS = ("stopped", "idle")
 INTERRUPTED = "Interrupted: the turn was stopped before it answered."
+# The line a stopped conversation's next turn carries (the owner's report, 2026-12-05: an
+# interrupted request resumed on the next message): mod/hooks/deliver.ts's STOPPED_TOLD and
+# STOPPED_ACKED word for word (tests/test_chat_interrupt.py reads them there), for headless.py's
+# own turns; the hosts say deliver.ts's. `<ids>`: the messages. TOLD for those this reply answered,
+# ACKED for those the turn had replied to before the stop (the stop note's first review, 2026-12-05).
+STOPPED_TOLD = ('[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled '
+                'and its sender was told "Interrupted": don\'t continue or redo it unless asked again.')
+STOPPED_ACKED = ("[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled: "
+                 "don't continue or redo it unless asked again.")
+
+
+def stopped_note(told=(), acked=()) -> str:
+    """deliver.ts's stoppedNote: the line(s) for ``told`` and ``acked`` ids, '' for neither."""
+    return "\n".join(t.replace("<ids>", ", ".join(ids)) for t, ids in ((STOPPED_TOLD, list(told)),
+                                                                       (STOPPED_ACKED, list(acked))) if ids)
+
+
 # `wb chat reply`'s refusal of a message an interrupt settled (`interrupted`), one line per id
 REPLY_STOPPED = "message {id} was stopped by an interrupt; it is cancelled, not owed (answer only if it was asked again)"
 
@@ -4540,8 +4557,17 @@ def interrupted(ids) -> list[str]:
     """Which of messages ``ids`` an interrupt settled: an `auto` row of Claude's naming it (`re`)
     that opens with INTERRUPTED (interrupt_answered's for a host's stopped turn, headless.kill's for
     one wb ran). `wb chat reply` refuses them: the stopped request is cancelled, not owed (the
-    owner's report, 2026-12-05: the next message's turn carried it out and replied to it)."""
+    owner's report, 2026-12-05: the next message's turn carried it out and replied to it). Never
+    one a task records (`chat`) that owed_list still counts (open, or closed under MESSAGE_EXPIRE):
+    the stopped turn had started that task, which runs on and is owed its outcome, and its notice
+    says to reply (the stop note's first review, 2026-12-05)."""
     want = [i for i in dict.fromkeys(ids or ()) if isinstance(i, str) and i != "user"]
+    now = store.now()
+    held = {i for t in store.all_tasks() if isinstance(t.spec.get("chat"), list)
+            and (t.status.get("phase") not in store.CLOSED
+                 or now - float(t.status.get("updated_at") or 0) <= MESSAGE_EXPIRE)
+            for i in t.spec["chat"]}
+    want = [i for i in want if i not in held]
     if not want:
         return []
     rows = store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)

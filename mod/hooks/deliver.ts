@@ -29,13 +29,19 @@ export function lateNote(ts: unknown, now: number): string {
 // resumed on the next message). Claude Code's own Escape writes "[Request interrupted by user]"
 // into the conversation and the model drops the request; the hosts' turn abort records nothing,
 // so the next message's turn read the unfinished request, carried it out and replied to the
-// stopped message after its sender had been told "Interrupted". Both hosts give the conversation
-// this line once, with its next prompt: the mod in a typed prompt's context or after its own
-// prompt's text (register.tsx, the `stopped` atom), the OpenCode plugin as a steer that doesn't
-// resume (chat.ts's `ended`). Word for
-// word: the Emacs commander's orchestrator CLAUDE.md quotes it (ARCHITECTURE.md, *Couplings*).
-/** the line a conversation's next prompt carries after an interrupt stopped its turn, which had messages ``ids`` */
-export function stoppedNote(ids: readonly string[]): string {
-  return `[workbench] Your last turn was stopped by an interrupt (message ${ids.join(', ')}). That request is ` +
-    'cancelled and its sender was told "Interrupted": don\'t continue or redo it unless asked again.'
+// stopped message after its sender had been told "Interrupted". The conversation is told once,
+// with the next turn: the mod in a prompt's context or after its own prompt's text (register.tsx,
+// the `stopped` atom), the OpenCode plugin as a steer that doesn't resume (chat.ts's `ended`), wb
+// itself for a headless conversation (headless.py, chat.py's copy of these two, which
+// tests/test_chat_interrupt.py holds equal to these). Word for word: the Emacs commander's
+// orchestrator CLAUDE.md quotes the first (ARCHITECTURE.md, *Couplings*). `<ids>`: the messages.
+// STOPPED_TOLD for messages wb answered "Interrupted"; STOPPED_ACKED for those the stopped turn had
+// replied to already ("On it"), whose sender wb told nothing (the stop note's first review, 2026-12-05)
+export const STOPPED_TOLD = `[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled and its sender was told "Interrupted": don't continue or redo it unless asked again.`
+export const STOPPED_ACKED = `[workbench] Your last turn was stopped by an interrupt (message <ids>). That request is cancelled: don't continue or redo it unless asked again.`
+/** the line(s) a conversation's next turn carries after an interrupt stopped its turn: ``told``, the
+ * messages wb answered "Interrupted", ``acked``, those it had replied to already; '' for neither */
+export function stoppedNote(told: readonly string[], acked: readonly string[] = []): string {
+  const lines: [string, readonly string[]][] = [[STOPPED_TOLD, told], [STOPPED_ACKED, acked]]
+  return lines.filter(([, ids]) => ids.length).map(([t, ids]) => t.replace('<ids>', ids.join(', '))).join('\n')
 }

@@ -87,6 +87,9 @@ What it had been asked:
 {said}
 
 """
+# what an interrupt stopped (kill, `wb chat interrupt`): {told, acked}, the next turn's line
+# (chat.stopped_note), first in its prompt, once (the stop note's first review, 2026-12-05)
+STOPPED_FILE = "stopped.json"
 FIRST_CLAUDE = "First read the /workbench skill, {skill}, and its reference/driving.md."
 B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -383,17 +386,22 @@ def prompt_of(m: dict) -> str:
     return f"{head} {said}{files}{tail}"
 
 
-def prompt(t: dict, msgs: list[dict], first: bool, cut: dict | None = None, host: str = "") -> str:
+def prompt(t: dict, msgs: list[dict], first: bool, cut: dict | None = None, host: str = "",
+           stopped: dict | None = None) -> str:
     """A turn's prompt: its messages; on the first turn what this conversation is (and, in a
     project wb made for it, its CLAUDE.md first); after a cut turn (``cut``, interrupted.json),
-    what that turn had been asked, first. ``host`` "service": an OpenCode turn on the service."""
+    what that turn had been asked, first; after a turn an interrupt stopped (``stopped``,
+    STOPPED_FILE), the hosts' line saying that request is cancelled, before all of it. ``host``
+    "service": an OpenCode turn on the service."""
     from .runner import PKG_ROOT
     body = "\n\n".join(prompt_of(m) for m in msgs)
+    note = chat.stopped_note(*((stopped or {}).get(k) or [] for k in ("told", "acked")))
     if cut:
         doing = f" while {cut['doing']}" if cut.get("doing") else ""
         tasks = f"; its tasks stopped with it: wb resume {' '.join(cut['tasks'])}" if cut.get("tasks") else ""
         said = "\n\n".join(prompt_of(m) for m in cut.get("messages") or []) or "(nothing left to quote)"
         body = CUT.format(why=cut.get("why") or "restart", doing=doing + tasks, said=said) + body
+    body = f"{note}\n\n{body}" if note else body
     if not first:
         return body
     who = ", ".join(dict.fromkeys(f"agent {m['from']}" if m.get("role") == "agent" else "the user"
@@ -1200,14 +1208,18 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     cut_at = thread_dir(tid) / "interrupted.json"
     cut = store.read_json(cut_at, None)
     cut_at.unlink(missing_ok=True)  # quoted once, run or not
+    stop_at = thread_dir(tid) / STOPPED_FILE
+    stopped = store.read_json(stop_at, None)
+    stop_at.unlink(missing_ok=True)  # said once, run or not
+    stopped = stopped if isinstance(stopped, dict) else None
     (thread_dir(tid) / permit.FAILED).unlink(missing_ok=True)
     if why := unavailable(driver):
         row["why"] = why
     elif driver == "opencode" and on_service(t):  # live on OpenCode's background service (#1748)
-        row.update(_service_row(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, "service"),
+        row.update(_service_row(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, "service", stopped),
                                 resumed, model))
     else:
-        argv, add = _argv(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None), resumed, model)
+        argv, add = _argv(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, stopped=stopped), resumed, model)
         if model:
             row["model"] = model
         try:
@@ -1446,11 +1458,20 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})
             msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
-            if t and (owed := _owed(tid, msgs, began)):
+            owed = _owed(tid, msgs, began) if t else []
+            if owed:
                 # `handed`: the stop reply answers none of those, so it and this turn's end never
                 # make a wait on one done (chat.wait_state): that is the next turn's answer
                 chat.reply(said, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
                            driver={"tool": t.get("driver")}, handed=later_ids)
+            if t and why == "interrupted":
+                # an interrupt's: the next turn resumes this session, whose transcript holds the
+                # request unfinished (a SIGTERMed -p run records no "[Request interrupted by
+                # user]"), and it carried it out (the stop note's first review, 2026-12-05): the
+                # hosts' line goes first in that turn's prompt. What the model read only: a batch
+                # this stop took before it ran is no request it knows of
+                _note_stopped(tid, [i for i in owed if i not in took],
+                              [i for i in ids if i not in owed and i not in took])
             if ids:
                 chat.turn_ended(ids, by=t.get("session"), thread=tid)
         _hand_off(handed)
@@ -1462,6 +1483,19 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     # never cut: "answered", still true for `wb attach --stop`, which asks only whether one ran;
     # POST /api/interrupt read it as stopped (the interrupt's thirteenth review, 2026-12-05)
     return True if cut else "answered"
+
+
+def _note_stopped(tid: str, told: list[str], acked: list[str]) -> None:
+    """Thread ``tid``'s next turn is told its last one was stopped (STOPPED_FILE): ``told``, the
+    messages answered INTERRUPTED, ``acked``, those it had replied to; added to a line still unsaid."""
+    if not (told or acked):
+        return
+    path = thread_dir(tid) / STOPPED_FILE
+    had = store.read_json(path, None)
+    had = had if isinstance(had, dict) else {}
+    told = list(dict.fromkeys([*(had.get("told") or []), *told]))
+    store.write_json(path, {"told": told, "ts": store.now(),
+                            "acked": [i for i in dict.fromkeys([*(had.get("acked") or []), *acked]) if i not in told]})
 
 
 def tmux_starting(tid: str) -> bool:
