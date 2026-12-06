@@ -251,7 +251,7 @@ class Served(Base):
     def test_in_english_the_server_serves_the_page_and_manifest_exactly_as_the_theme_alone_does(self):
         # the owner, 2026-12-04: English byte for byte as before, whatever the browser asks for, and
         # with a catalog installed too for a browser in English; the page's build meta is the one
-        # addition (chat.built, wb chat restart's reload, 2026-12-04)
+        # addition (chat.built, wb server restart's reload, 2026-12-04)
         servers, _ = chat.make_servers(0)
         srv = servers[0]
         self.addCleanup(srv.server_close)

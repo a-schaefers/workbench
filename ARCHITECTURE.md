@@ -11080,7 +11080,9 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   `seven_day`, a gateway's `spend_limit`; none off a subscription); the OpenCode plugin's, the last
   step's prompt tokens over the model's input window, `limits` null (OpenCode has none to say),
   reported once each change after each turn and at each turn's start (`--working 1`, `0` at its
-  end: `upkeep.ts`'s `report`); `context` null from a compaction to the next step (the
+  end: `upkeep.ts`'s `report`), and once the chat lane begins hosting the session (`hostedHooks`:
+  its thread registered or the listener's claim taken, after the turn it was typed for began: that
+  turn read idle and its mode unsettable, the batch's second review, 2026-12-05); `context` null from a compaction to the next step (the
   summary's size is unknown till then: it read 0%, the batch's first review, 2026-12-05). A headless conversation wb runs reports none: nulls.
 - **Activity** (`chat.activity_view`): `{thread, state: idle|working|waiting, line, tool, what,
   since}` in the page's own words (`chat.driver_state`'s line; `""` while idle): the listening
@@ -11089,7 +11091,9 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   notice (`waiting`, the notice's tool and time), a turn wb runs in it (`working`), or, while its
   registered host lives (`chat.live_host`), that host's `busy` and `since` in `chat/hosts.json` (`wb
   chat thread --working 1|0`: a second terminal's turn read idle throughout, the batch's first
-  review, 2026-12-05), else idle since its last turn's end. `tool` and `what` come only from a waiting dialog.
+  review, 2026-12-05; the mod's `reportHost` sends them one at a time, each reading the state when it
+  runs, a failed one again at the next poll, `HOST_TRIES` 3 in a row its last this load: a fast
+  turn's start landing after its end read working till the next turn, the batch's second review), else idle since its last turn's end. `tool` and `what` come only from a waiting dialog.
 - **Mode** (`chat.mode_view`): `{thread, mode, modes, settable}`. Claude Code's is the
   `permission_mode` its main loop's classic hooks name (each prompt, turn end and permission dialog:
   no event follows Shift+Tab, so a switch while idle shows at the next prompt), `modes`
@@ -11102,8 +11106,14 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   `AGENT_MODES` (`build`, `plan`: any other agent may allow everything), else 403 `user_only` (the
   owner, 2026-12-05). A switch is `session.switchAgent` for the next prompt, posted as an `auto` row
   `Mode: <m>, from the next prompt (by <token name or you>)` (`MODE_SAID`, `note: "mode"`, marked seen,
-  answering no message as the driver's note); leaving the Workbench agent stands the conversation by
-  for the chat (`selected()`, #1695) until the user types there on it again.
+  answering no message as the driver's note). The plugin remembers the agent it switched the root to
+  (`ChatLane.chatAgent`, set before the call, its event may come first): on it the conversation stays
+  the chat's as on the Workbench agent (`reaches`: no standby, the claim kept, `addressed()` delivers,
+  the turn's answer posted as any turn's), and the user typing there on it keeps it so; a switch made
+  in the terminal forgets it, and one to another agent stands the conversation by as ever
+  (`selected()`, #1695) until the user types there on the Workbench agent again (a program's switch
+  to `plan` cut its own conversation off, every `GET` 404 `no_thread`: the batch's second review,
+  2026-12-05).
 - **Compact** (`chat.compact`): `{thread, compacted, applies: now|next_turn}`; `instructions` (up to
   `INSTRUCTIONS_MAX` 2,000 characters, else 400 `bad_instructions`) are what the summary must keep.
   The mod runs `$.session.compact` (the person's /compact) while idle (`nothing`, `compacted: false`,
@@ -11123,7 +11133,8 @@ answers 404 `not_found` (403 `agent_forbidden` to an agent's token).
   `CONTROL_VERDICTS` by kind, into `chat/controls.jsonl`; an agent's call refused). The asker waits
   `CONTROL_WAIT` 5 s; no answer is 409 `no_answer` and the request is withdrawn (a host from before
   this, or none; the mod and the OpenCode plugin act on none older than their `CONTROL_STALE_S` 3 s, so nothing is
-  carried out after the asker stopped waiting); `refused` is 409 `refused` with the host's why. A conversation wb runs headless has
+  carried out after the asker stopped waiting; the mod carries out only an answer wb took, a late
+  `now` or `next_turn` refused compacting nothing: the batch's second review, 2026-12-05); `refused` is 409 `refused` with the host's why. A conversation wb runs headless has
   no host to ask: 409 `not_here`.
 - **Streamed.** `GET /api/stream` sends `event: usage` and `event: activity`, each the GET's answer,
   whenever it changes for the conversation the caller reaches with nothing named
@@ -14172,7 +14183,8 @@ model and effort*) and `messages.jsonl`'s size.
   not `[web chat] ` or `[agent `; automations, `/goal` and our own deliveries carry metadata) in a
   session a TUI shows now, on the Workbench agent (`ChatLane.workbench`: the session's `agent`,
   which the TUI switches before it sends the prompt, `prepareAgent`), makes that session the
-  listener. One on another agent (Build, Plan) says the user is back (`wb chat back`) and leaves the
+  listener (or on the agent the chat itself switched it to, `chatAgent`: *A conversation's controls*).
+  One on another agent (Build, Plan) says the user is back (`wb chat back`) and leaves the
   claim where it is: it took the chat, and web and agents' messages went into a session not working
   in Workbench, where the Claude Code mod listens only in workbench mode (#1695, 2026-12-03). The
   listening session leaving the mode (`session.agent.selected` to another agent: `/workbench-quit`

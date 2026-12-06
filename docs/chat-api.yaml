@@ -1242,8 +1242,9 @@ paths:
         modes; 400 bad_mode for one not among its modes; 403 user_only when an agent token names one
         beyond OpenCode's build and plan; 409 not_here (headless), refused (the host's why) or
         no_answer. The conversation gets an auto row "Mode: <m>, from the next prompt (by <token name
-        or you>)". On OpenCode a conversation off the Workbench agent stands by for the chat until
-        someone types in it on that agent again.
+        or you>)". On OpenCode the conversation stays in the chat on the agent this switched it to;
+        only a switch made in its terminal to another agent stands it by until someone types in it on
+        the Workbench agent again.
       requestBody:
         required: true
         content:
@@ -2072,8 +2073,8 @@ components:
           $ref: "#/components/schemas/Driver"
         note:
           type: string
-          enum: [driver]
-          description: with auto, a change of the driver's model or effort (POST /driver); it answers nobody, no push, never in a wait's replies
+          enum: [driver, mode]
+          description: with auto, a change of the driver's model or effort (driver, POST /driver) or of the permission mode (mode, POST /mode); either answers nobody, no push, never in a wait's replies
         opencode_session:
           type: string
           description: on a row an OpenCode session wrote, that session's id (never session or claude_*)

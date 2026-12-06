@@ -36,7 +36,7 @@ import type * as Core from '../mod/hooks/core.ts'
 import type { StatusFile, TaskFile } from '../mod/types/wire.d.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { AGENT } from './agent.ts'
-import { REPLY_ID, chatHosts, compactAsks, typedByUser } from './chat.ts'
+import { REPLY_ID, chatHosts, compactAsks, hostedHooks, typedByUser } from './chat.ts'
 import { sessionRunner, whereOf, type SessionRun } from './commands.ts'
 import { wbEnv, wbHome, type Options } from './wb.ts'
 
@@ -490,6 +490,14 @@ export class Upkeep {
       ...(modes.length ? ['--modes', modes.join(',')] : []), '--working', s.busy ? '1' : '0', '--pid', String(process.pid)], { session: sessionID })
   }
 
+  // The chat lane began hosting ``sessionID`` (chat.ts hostedHooks): reported now, as its turn's
+  // start would have been had the lane hosted it then; a session this server doesn't know waits
+  // for its next event
+  async hosted(sessionID: string): Promise<void> {
+    const s = this.sessions.get(sessionID)
+    if (s) await this.report(sessionID, s)
+  }
+
   // OpenCode's primary agents (`mode` primary or all, not hidden), read at most once a minute;
   // never wb's own task agents (`wb-…`, defined only in a task's layer)
   async primaryAgents(): Promise<string[]> {
@@ -635,6 +643,10 @@ export async function upkeep(host: UpkeepHost, k?: Kernel, io?: Io): Promise<(()
     await host.session.hook('compaction', (input) => u.compaction(input)),
   ]
   upkeeps().add(u)
+  // a thread registered (or the claim taken) after its turn began: that turn reports now (the
+  // batch's second review, 2026-12-05)
+  const hosted = (sid: string) => { void u.hosted(sid).catch(() => {}) }
+  hostedHooks().add(hosted)
   const stop = new AbortController()
   void (async () => {
     while (!stop.signal.aborted) {
@@ -647,6 +659,7 @@ export async function upkeep(host: UpkeepHost, k?: Kernel, io?: Io): Promise<(()
   return async () => {
     stop.abort()
     upkeeps().delete(u)
+    hostedHooks().delete(hosted)
     for (const r of regs) await r.dispose().catch(() => {})
   }
 }

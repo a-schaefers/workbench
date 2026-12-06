@@ -225,7 +225,7 @@ too (an unsupported method, a malformed request line):
 | 400 | `name_the_project` | a send naming no project from a token that may make them and reaches no one repository |
 | 409 | `cannot_create` | a new project git won't make (no git identity, or `wb init`'s refusal): nothing was made |
 | 409 | `no_thread` | a scoped token's project where no conversation can take its message now, nor does the listener work there: try later |
-| 404 | `no_thread` | `POST /api/interrupt`, `GET` or `POST /api/driver` with no such live conversation, none live in that project, or nothing listening |
+| 404 | `no_thread` | `POST /api/interrupt`, `GET` or `POST /api/driver`, `POST /api/compact`, `GET /api/usage`, `GET /api/activity`, `GET` or `POST /api/mode` with no such live conversation, none live in that project, or nothing listening; `GET /api/thread/state` for an unknown id or one the token can't read |
 | 400 | `bad_model` | `POST /api/driver` with an empty model, one that isn't a string, over 200 characters, with control characters or spaces around it, or on OpenCode not `provider/id` |
 | 400 | `bad_effort` | `POST /api/driver` with an effort that isn't a string or a level the model doesn't take |
 | 400 | `no_effort` | `POST /api/driver` with an effort for a model that has no effort levels, or isn't known yet |
@@ -234,9 +234,6 @@ too (an unsupported method, a malformed request line):
 | 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local) |
 | 409 | `too_late` | `POST /api/ask` answering a headless conversation's ask after it closed unanswered: it was refused, nothing allowed |
 | 409 | `too_long` | `POST /api/ask` with `reply: "once"` on a card marked `cut`: too long to show in full, so only Reject from here (the terminal allows it) |
-| 400 | `bad_model` | `POST /api/driver` naming no model it takes (*POST /api/driver*) |
-| 400 | `bad_effort` | `POST /api/driver` naming a level the model doesn't take |
-| 400 | `no_effort` | `POST /api/driver` with an effort for a model that has no levels |
 | 400 | `bad_instructions` | `POST /api/compact` with instructions that aren't text of up to 2,000 characters |
 | 400 | `bad_mode` | `POST /api/mode` naming a mode the conversation doesn't list |
 | 403 | `user_only` | `POST /api/mode` from an agent's token, to a mode beyond OpenCode's `build` and `plan` |
@@ -776,6 +773,11 @@ The answer is `200 {stopped, answered, thread}`:
 - `answered: false` (and `stopped: false`): no host confirmed within 5 seconds. One busy may
   still stop the turn and post the Interrupted reply later, up to 120 seconds after the request
   (`INTERRUPT_ANSWER_FOR`); past that, or from a host older than this route, nothing will.
+  A host still running its plugin from before this route (a Claude Code session started before
+  `wb update` and not reloaded, an OpenCode not restarted) answers `answered: false` to every
+  interrupt, idle or not, and never stops anything: when an idle conversation's interrupt answers
+  `answered: false`, tell the user to reload the host's plugin (`/reload-plugins` in Claude Code;
+  restart OpenCode) rather than wait for a Stop.
 
 The conversation's host stops its own turn: the Claude Code mod through its host's turn abort,
 the OpenCode plugin through `session.interrupt`. Nothing is typed into a terminal, so no prompt
@@ -872,7 +874,7 @@ OpenCode plugin: the last step's tokens, the model's window and the session's ag
 never waits on a host and says nothing new until a turn has run. A compaction or a mode switch is
 asked of the conversation's host, which carries it out natively and answers within 5 seconds:
 `409 no_answer` when none does (a host older than these routes, or none; the request is
-withdrawn, never carried out after), `409 refused` with the host's reason, `409 not_here` for a conversation Workbench runs
+withdrawn, never carried out after; a host whose plugin predates the routes answers every request so, until it is reloaded), `409 refused` with the host's reason, `409 not_here` for a conversation Workbench runs
 headless (no terminal hosts it: it compacts by itself when its context fills). A Workbench from
 before these routes answers `404 not_found` to the user's or a delegate's token and `403
 agent_forbidden` to an agent's: read either as not supported.
@@ -931,9 +933,10 @@ answer, pushed to no phone).
 - `400 bad_mode`: `<mode> is no mode here: build, plan or …`.
 - `403 user_only`: an agent's token names one beyond `build` and `plan` (a user's own agent may
   allow everything).
-- On OpenCode the web chat reaches a conversation only while it runs on the Workbench agent:
-  switched to another, it stands by for the chat (its messages wait, `GET` routes answer `404
-  no_thread`) until someone types in it on the Workbench agent again.
+- On OpenCode the conversation stays in the web chat on the agent this switched it to: its
+  messages go in, its turns' answers come back, and the `GET` routes keep answering. Only a switch
+  made in its terminal to another agent stands it by for the chat (its messages wait, `GET` routes
+  answer `404 no_thread`) until someone types in it on the Workbench agent again.
 
 ### `PUT /api/upload/<id>`
 Store a file under an id of yours (`[A-Za-z0-9-]{8,64}`), once: the same id again stores nothing
@@ -1273,8 +1276,9 @@ A **message** (`messages`, `replies`, `message`):
   [{n, name, line, w, h}]}`, `w` and `h` measured from the bytes), `auto?: true`
   (a row its host posted, not a reply the driver wrote: the turn's own answer, which the mod posted
   when a turn that had the message ended with no reply to it, at most 4,000 characters, the whole
-  in the terminal; or a mirror or a note, below), `note?: "driver"` (with `auto`: a change of the
-  driver's model or effort said in its conversation, `POST /api/driver`; it answers nobody: no
+  in the terminal; or a mirror or a note, below), `note?: "driver" | "mode"` (with `auto`: a change of the
+  driver's model or effort said in its conversation, `POST /api/driver`, or of its permission
+  mode, `POST /api/mode`; either answers nobody: no
   push, no `GET /api/wait` returns it, and it ends no turn's debt), `mirror?: true` and `turn?`
   (workbench 2.6.3, with the user's mirror on: a turn's final answer in the terminal, posted by
   its host at the turn's end, `auto` too, `to: ["user"]`, anything key-shaped replaced; never a

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, CHECK_MS, CONTROL_STALE_S, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS,
   SOURCE, WEB_NOTE,
-  WorkbenchChat, chat, chatPrompt, chatTui, compactAsks, errorCode, inboxId, replyTool, type Run,
+  WorkbenchChat, chat, chatPrompt, chatTui, compactAsks, errorCode, hostedHooks, inboxId, replyTool, type Run,
 } from '../chat.ts'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -1925,6 +1925,67 @@ test('a mode asked of the session switches its agent, and a server that can\'t i
   await flush()
   expect(switched).toEqual([{ sessionID: 'ses_root', agent: 'plan' }])
   expect(controls().at(-1)).toBe('dddddddddddddd02 switched')
+})
+
+// the batch's second review, 2026-12-05: a thread registered after its turn began never reported
+// that turn (upkeep.ts reports through this)
+test('the lane says when it begins hosting a session: its claim taken, its thread registered, each once', async () => {
+  const w = world()
+  const said: string[] = []
+  const hook = (sid: string) => { said.push(sid) }
+  hostedHooks().add(hook)
+  try {
+    await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+    w.mine()
+    await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'more' } })
+    expect(said).toEqual(['ses_root', 'ses_root'])                      // the claim, then the thread
+    w.answers['chat listener'] = { ok: false, out: 'wb: another listener holds it' }
+    await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'hi' } }) // no claim: its thread alone
+    expect(said).toEqual(['ses_root', 'ses_root', 'ses_two'])
+  } finally {
+    hostedHooks().delete(hook)
+  }
+})
+
+// the batch's second review, 2026-12-05: a program's POST /api/mode to plan stood its own conversation
+// by (session.agent.selected, #1695): its messages waited, every GET answered 404 no_thread, and its
+// token may not switch back to Workbench
+test('a mode the chat itself switched keeps the conversation the chat\'s on that agent, and a switch made in the terminal stands it by as ever', async () => {
+  const u = '1800000000000-aaaaaa', v = '1800000000001-bbbbbb'
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  // OpenCode publishes the switch's event before switchAgent resolves
+  w.lane.sessions!.switchAgent = async ({ sessionID, agent }) => {
+    w.sessions[sessionID]!.agent = agent
+    await w.lane.event({ type: 'session.agent.selected', data: { sessionID, agent } })
+  }
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'dddddddddddddd03', { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  await w.lane.poll()
+  expect(w.said().filter(c => c.includes('--standby') || c.includes('--drop'))).toEqual([])
+  expect([w.lane.threads.get('ses_root'), w.lane.holding, w.lane.hosts('ses_root')]).toEqual(['on', true, true])
+  // its messages go in on plan, the listener's and one sent to the thread, and the turn's answer is posted
+  w.files['open.json'] = waiting(message(u, 'what next?'), message(v, 'and then?', { thread: 'opencode:ses_root' }))
+  await w.lane.poll()
+  expect(w.prompts.map(p => p.sessionID)).toEqual(['ses_root', 'ses_root'])
+  for (const id of [u, v]) await w.lane.event({ id: `d${id}`, type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(id) } })
+  await ev(w, 's1', 'execution.started')
+  await ev(w, 't1', 'text.ended', 'ses_root', { assistantMessageID: 'msg_1', text: 'A plan.' })
+  await ev(w, 'x1', 'execution.succeeded')
+  expect(w.said().includes(`chat reply --turn-answer --if-owed --text=A plan. --to=${u} --to=${v}`)).toBe(true)
+  // the user types there on plan: still the chat's
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'looks good' } })
+  await w.lane.poll()
+  expect([w.lane.threads.get('ses_root'), w.lane.holding, w.lane.mode]).toEqual(['on', true, true])
+  // a switch made in the terminal, to Build: stood by, the claim let go (#1695)
+  w.calls.length = 0
+  w.sessions.ses_root!.agent = 'build'
+  await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_root', agent: 'build' } })
+  await w.lane.poll()
+  expect(w.said().filter(c => c.includes('--standby') || c.includes('--drop'))).toEqual(['chat thread --standby --pid 4242', 'chat listener --drop --pid 4242'])
+  expect(w.lane.chatAgent.has('ses_root')).toBe(false)
 })
 
 // A turn that failed tells its senders (2026-12-05): the usage limit left an agent's messages owed

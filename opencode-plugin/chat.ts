@@ -319,6 +319,12 @@ export class ChatLane {
   readonly warned = new Set<string>()
   // chat/control.json's request ids seen (a conversation's controls, 2026-12-05): each once
   readonly controls = new Set<string>()
+  // the agent the chat itself switched each root to (POST /api/mode, controlOne): on it the
+  // conversation stays the chat's, as on the Workbench agent; a switch made in the terminal (to any
+  // other agent, or back to Workbench) forgets it, and one to another agent stands it by as ever
+  // (#1695). A program's switch to plan cut its own conversation off: its messages waited and every
+  // GET answered 404 until the user typed there on Workbench (the batch's second review, 2026-12-05)
+  readonly chatAgent = new Map<string, string>()
   // each session's newest execution start (its started event's `created`): a request made before
   // it was for an execution already over
   readonly startedAt = new Map<string, number>()
@@ -411,8 +417,10 @@ export class ChatLane {
     const { ok } = await this.deps.run(['chat', 'listener', sid, '--pid', String(this.deps.pid),
       ...(this.busy ? ['--busy'] : []), ...(waiting ? ['--waiting', JSON.stringify(waiting)] : [])],
       { session: sid, cwd: await this.dir(sid) })
+    const was = this.holding
     this.holding = ok
     if (ok) this.waitSaid = waiting
+    if (ok && !was) hostedNow(sid)
     if (ok && this.sessions) {
       const info = await this.sessions.get({ sessionID: sid }).catch(() => undefined)
       this.reverting = !!info?.revert
@@ -470,10 +478,17 @@ export class ChatLane {
     return !!this.listening && this.mode && this.showing(this.listening)
   }
 
-  // Whether ``sid`` is on the Workbench agent, as OpenCode has it now: the TUI switches a session's
-  // agent before it sends the prompt typed there (tui prompt/index.tsx `prepareAgent`)
+  // Whether ``sid`` is on the Workbench agent (or the one the chat switched it to: chatAgent), as
+  // OpenCode has it now: the TUI switches a session's agent before it sends the prompt typed there
+  // (tui prompt/index.tsx `prepareAgent`)
   async workbench(sid: string): Promise<boolean> {
-    return (await this.sessions?.get({ sessionID: sid }).catch(() => undefined))?.agent === AGENT
+    return this.reaches(sid, (await this.sessions?.get({ sessionID: sid }).catch(() => undefined))?.agent)
+  }
+
+  // Whether the chat reaches ``sid`` on ``agent``: the Workbench agent, or the one the chat itself
+  // switched it to (chatAgent)
+  reaches(sid: string, agent: string | undefined): boolean {
+    return !!agent && (agent === AGENT || this.chatAgent.get(sid) === agent)
   }
 
   // Whether a TUI has shown ``sid``, or does within ``ms``: false for a session none shows (a
@@ -497,7 +512,8 @@ export class ChatLane {
 
   // A prompt the user typed (the `prompt` hook) in a root session a TUI shows: the user is back at
   // the terminal, and a reply owed to the user is theirs there (an agent's stays owed: #1273); in
-  // a Workbench-agent session it is the one the chat listens for now. One no TUI shows now is a
+  // a Workbench-agent session (or one on the agent the chat switched it to: chatAgent) it is the one
+  // the chat listens for now. One no TUI shows now is a
   // script's (#1492): nothing moves. One in another agent's session (Build, Plan) leaves the claim
   // where it is: it took the chat, and web and agents' messages went into a session not working in
   // Workbench, where the Claude Code mod listens only in workbench mode (#1695, 2026-12-03).
@@ -548,6 +564,7 @@ export class ChatLane {
     const follows = typeof made === 'number' && this.deps.now() - made < FOLLOWS_MS ? ['--follows', prev] : []
     const { ok } = await this.deps.run(['chat', 'thread', '--pid', String(this.deps.pid), ...follows], { session: root })
     this.threads.set(root, ok ? 'on' : 'refused')
+    if (ok) hostedNow(root)
   }
 
   // Whether wb runs ``sid`` for an agent: chat/headless/index.json names it (#1748)
@@ -562,10 +579,12 @@ export class ChatLane {
   // mode lets the claim go at the next poll, and back in it takes it again. /workbench-quit switches
   // it at once; Tab changes only the TUI's composer, and the session switches as the next prompt is
   // sent (tui prompt/index.tsx `prepareAgent`), so a Tab alone releases nothing
+  // A switch the chat made (chatAgent) keeps it the chat's; any other forgets that switch
   selected(sid: string, agent: string) {
-    if (sid && sid === this.listening) this.mode = agent === AGENT
+    if (sid && this.chatAgent.has(sid) && this.chatAgent.get(sid) !== agent) this.chatAgent.delete(sid)
+    if (sid && sid === this.listening) this.mode = this.reaches(sid, agent)
     // a registered thread left the agent: it can't take a message (#1702); back, typed() registers it again
-    if (sid && agent !== AGENT && this.threads.get(sid) === 'on') {
+    if (sid && !this.reaches(sid, agent) && this.threads.get(sid) === 'on') {
       this.threads.set(sid, 'standby')
       void this.deps.run(['chat', 'thread', '--standby', '--pid', String(this.deps.pid)], { session: sid })
     }
@@ -645,7 +664,7 @@ export class ChatLane {
       if ((m.from !== 'user' && !agentOf(m)) || this.threads.get(root) !== 'on') continue
       if (!this.onScreen(root) && !(root === this.listening && this.holding)) continue
       const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
-      if (!info || info.revert || info.agent !== AGENT) continue // a revert staged, or left the agent: it waits
+      if (!info || info.revert || !this.reaches(root, info.agent)) continue // a revert staged, or left the agent: it waits
       await this.deliver(m, id, root, lateNote(m.ts, now), to)
     }
   }
@@ -800,8 +819,9 @@ export class ChatLane {
   // else runs now; its instructions go to the compaction's prompt (upkeep.ts's hook, compactAsks).
   // It answers `now` once OpenCode queued it: OpenCode finds out only when it runs that there is
   // nothing to compact (compaction.unavailable), never `nothing`.
-  // A mode is the session's agent: switched for the next prompt. Leaving the Workbench agent stands
-  // the conversation by for the chat (selected(), #1695) until the user types there on it again.
+  // A mode is the session's agent: switched for the next prompt. The conversation stays the chat's
+  // on the agent it switched to (chatAgent): its messages go in and its turns' answers are posted as
+  // ever; only a switch made in the terminal stands it by (selected(), #1695).
   async control() {
     let file: Row = {}
     try { file = JSON.parse(this.deps.read(this.path('control.json')) ?? '{}') } catch { return }
@@ -839,9 +859,15 @@ export class ChatLane {
     if (req.kind === 'mode') {
       const agent = typeof req.mode === 'string' ? req.mode : ''
       if (!agent || !this.sessions?.switchAgent) return answer('refused', "this OpenCode can't switch a session's agent from a plugin")
+      // before the call: its session.agent.selected may come before it resolves
+      const was = this.chatAgent.get(root)
+      if (agent === AGENT) this.chatAgent.delete(root)
+      else this.chatAgent.set(root, agent)
       try {
         await this.sessions.switchAgent({ sessionID: root, agent })
       } catch (e) {
+        if (was === undefined) this.chatAgent.delete(root)
+        else this.chatAgent.set(root, was)
         return answer('refused', `OpenCode refused it: ${why(e)}`)
       }
       return answer('switched')
@@ -1515,6 +1541,20 @@ const COMPACT_ASKS = '__workbenchCompactAsks'
 export function compactAsks(): Map<string, CompactAsk> {
   const g = globalThis as Record<string, unknown>
   return (g[COMPACT_ASKS] ??= new Map<string, CompactAsk>()) as Map<string, CompactAsk>
+}
+
+// What runs once the chat lane here starts hosting a session (a thread registered, the listener's
+// claim taken): upkeep.ts's report of it. typed() registers it only after several wb calls, and the
+// turn it was typed for had begun by then, its start's report skipped (chatHosts false): GET
+// /api/activity read idle and /api/mode said to update a current plugin for that whole first turn
+// (the batch's second review, 2026-12-05)
+const HOSTED = '__workbenchHosted'
+export function hostedHooks(): Set<(sid: string) => void> {
+  const g = globalThis as Record<string, unknown>
+  return (g[HOSTED] ??= new Set<(sid: string) => void>()) as Set<(sid: string) => void>
+}
+function hostedNow(sid: string) {
+  for (const hook of hostedHooks()) { try { hook(sid) } catch { /* a report is best effort */ } }
 }
 
 // Whether the chat lane here hosts ``sid`` as one of its conversations (ChatLane.hosts); false with no lane

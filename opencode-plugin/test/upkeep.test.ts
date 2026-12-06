@@ -596,6 +596,46 @@ test('a conversation of the chat\'s reports working at its turn\'s start and not
   }
 })
 
+// the batch's second review, 2026-12-05: typed() registers a thread only after several wb calls, the
+// turn already begun and its start's report skipped: GET /api/activity read idle for that whole
+// turn, and /api/mode had no modes and told the user to update a current plugin
+test('a conversation the chat lane begins hosting after its turn began reports that turn working, its mode and modes, at once', async () => {
+  const w = world({})
+  const { host } = entriesHost()
+  const h = host as unknown as Record<string, any>
+  h.agent = { list: async () => ({ data: [{ id: 'build', mode: 'primary' }, { id: 'workbench', mode: 'all' }] }) }
+  h.session.get = async () => ({ id: 's1', agent: 'workbench', location: { directory: '/p' } })
+  let prompt: ((e: unknown) => Promise<void>) | undefined
+  h.session.hook = async (name: string, fn: (e: unknown) => Promise<void>) => { if (name === 'prompt') prompt = fn; return { dispose: async () => {} } }
+  const feed: unknown[] = []
+  let wake = () => {}
+  h.event = { subscribe: async function* ({ signal }: { signal: AbortSignal }) {
+    while (!signal.aborted) {
+      while (feed.length) yield feed.shift()
+      await new Promise(r => { wake = () => r(undefined) })
+    }
+  } }
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(() => r(undefined), 0)) }
+  const l = lane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => 1, pid: 1, home: HOME })).lane
+  l.on = true
+  const stop = await upkeep(host, core, w.io)
+  const reports = () => w.ran.filter(r => r.args[0] === 'chat' && r.args[1] === 'thread').map(r => r.args.slice(4, 10))
+  try {
+    await prompt!({ sessionID: 's1', prompt: { text: 'go' } })
+    feed.push({ type: 'session.execution.started', data: { sessionID: 's1' } })
+    wake()
+    await settle()
+    expect(reports()).toEqual([])                                         // not the chat's yet
+    await l.thread('s1', '')                                              // `wb chat thread` answered
+    await settle()
+    expect(reports()).toEqual([['--mode', 'workbench', '--modes', 'build,workbench', '--working', '1']])
+  } finally {
+    await stop!()
+    wake()
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
 // the batch's first review, 2026-12-05: a compaction set the context to 0, and that 0 went out as
 // the meter (0%) until the next turn, though the summary and the fixed prompt fill it
 test('after a compaction a conversation\'s context is unknown until the next step measures it', async () => {

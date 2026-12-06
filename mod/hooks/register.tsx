@@ -2084,6 +2084,8 @@ const mem = {
   hostSaid: '', // the roster report of usage and mode last made (`<thread>|<usage>|<mode>`): once a change (reportHost)
   hostOff: false, // wb has no `chat thread --usage`: not asked again this load
   workingOff: false, // wb has no `chat thread --working`: usage and mode still reported, not that
+  hostChain: Promise.resolve() as Promise<void>, // those reports, one after another (reportHost)
+  hostFails: 0, // reports failed in a row: each retried at the next poll, none after HOST_TRIES
   controlSeen: new Set<string>(), // chat/control.json requests this load acted on: each once
   compactDue: null as { instructions: string } | null, // a compaction asked for mid-turn: run once the turn is over
   compacting: false, // that compaction under way
@@ -4075,8 +4077,18 @@ function noteMode($: any, e: { permission_mode?: unknown; agent_id?: unknown }) 
 }
 // A conversation that doesn't listen reports its usage, mode and whether a turn runs (`--working
 // 1|0`: GET /api/activity read a second terminal's turn idle throughout, the batch's first review,
-// 2026-12-05) with `wb chat thread`, once a change: a turn's start and end, never every poll
-async function reportHost($: any) {
+// 2026-12-05) with `wb chat thread`, once a change: a turn's start and end, never every poll. One
+// at a time, each reading the state when it runs, and a failed one sent again at the next poll: a
+// fast turn's `--working 1` and `--working 0` raced to hosts.lock, and the start landing last left
+// GET /api/activity at working until the next turn, as did a failed report its key already marked
+// said (the batch's second review, 2026-12-05)
+const HOST_TRIES = 3
+function reportHost($: any): Promise<void> {
+  const run = mem.hostChain.then(() => sendHost($))
+  mem.hostChain = run.catch(() => {})
+  return run
+}
+async function sendHost($: any) {
   if (mem.hostOff || mem.listening || !mem.thread || !mem.claudePid) return
   const usage = mem.usage ? JSON.stringify(mem.usage) : ''
   const working = mem.workingOff ? '' : mem.busy ? '1' : '0'
@@ -4091,7 +4103,10 @@ async function reportHost($: any) {
     // a wb before --working refuses the call whole: the rest again without it, at the next poll
     if (working && r.out.includes('--working')) { mem.workingOff = true; mem.hostSaid = '' }
     else mem.hostOff = true
-  }
+  } else if (!r.ok && !r.aborted) {
+    if (mem.hostSaid === key) mem.hostSaid = ''
+    if (++mem.hostFails >= HOST_TRIES) mem.hostOff = true
+  } else if (r.ok) mem.hostFails = 0
 }
 // chat/control.json (`{requests: [{id, kind, ts, thread, session, pid, by, instructions?}]}`), read
 // as interrupt.json is (its target alone acts: the thread, else the listener key; `pid` this Claude
@@ -4125,19 +4140,24 @@ async function readControl($: any) {
     else void answerControl($, id, 'refused', "Claude Code's permission mode can't be changed from here: press Shift+Tab in its terminal")
   }
 }
-async function answerControl($: any, id: string, verdict: string, why = '') {
+// true: wb took the answer. A refused one (wb withdrew the request at its 5 s wait, its asker told
+// 409 no_answer) is carried out never: a late `now` compacted all the same (the batch's second
+// review, 2026-12-05)
+async function answerControl($: any, id: string, verdict: string, why = ''): Promise<boolean> {
   const { ok, out, aborted } = await runWb($, ['chat', 'control', id, verdict, ...(why ? ['--why', why] : [])], 15_000)
   if (!ok && !aborted) warnOnce($, 'chat-control', `wb chat control failed: ${brief(out)}`)
+  return ok
 }
 async function compactFor($: any, id: string, instructions: string) {
   if (mem.busy || mem.compacting) {
-    mem.compactDue = { instructions }
-    return answerControl($, id, 'next_turn')
+    if (!await answerControl($, id, 'next_turn')) return
+    if (mem.busy || mem.compacting) mem.compactDue = { instructions }
+    else await compactNow($, instructions)                            // the turn ended while wb answered
+    return
   }
   const used = (await $.session.usage().catch(() => undefined))?.context?.tokens
-  if (!(Number(used) > 0)) return answerControl($, id, 'nothing')
-  await answerControl($, id, 'now')
-  await compactNow($, instructions)
+  if (!(Number(used) > 0)) { await answerControl($, id, 'nothing'); return }
+  if (await answerControl($, id, 'now')) await compactNow($, instructions)
 }
 // One compaction, the person's /compact's call: a turn begun meanwhile rejects it, and it waits
 // for that turn's end; any other refusal (a hook's veto, nothing to compact) is the engine's own
