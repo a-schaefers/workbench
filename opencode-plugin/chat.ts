@@ -303,6 +303,14 @@ export class ChatLane {
   // parked message's wake): nothing is delivered into them until it is over, so no turn runs
   // without the line (the stop note's first review, 2026-12-05)
   readonly noting = new Set<string>()
+  // each session's user messages a prompt typed in its TUI settled while its stop was under way:
+  // the stop's line names them as cancelled, wb's answer never (typed(), ended())
+  readonly settledAtStop = new Map<string, string[]>()
+  settled(sid: string): string[] {
+    let got = this.settledAtStop.get(sid)
+    if (!got) this.settledAtStop.set(sid, got = [])
+    return got
+  }
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -458,7 +466,15 @@ export class ChatLane {
     const root = await this.root(e.sessionID)
     if (!root || root !== e.sessionID) return
     if (!(await this.whenShown(root, this.shownWaitMs, true))) return
-    for (const [id, o] of [...this.owed]) if (o.sender === 'user') this.owed.delete(id)
+    for (const [id, o] of [...this.owed]) {
+      if (o.sender !== 'user') continue
+      // typed while a stop of this session is under way: the user settled their message, so wb
+      // tells them nothing ("Interrupted" goes to no debt), and the stop's line says only that it
+      // is cancelled (the stop note's second review, 2026-12-05: it said nothing, and the typed
+      // prompt's turn resumed the request)
+      if (o.session === root && (this.stopQueue(root).length || this.noting.has(root)) && !o.answer) this.settled(root).push(id)
+      this.owed.delete(id)
+    }
     await this.check()
     if (this.on) await this.deps.run(['chat', 'back'], { session: root })
     if (!(await this.workbench(root))) {
@@ -872,8 +888,10 @@ export class ChatLane {
       dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
       const acked = dropped.filter(id => this.owed.get(id)?.replied)
       for (const id of dropped) { this.owed.delete(id); debts.delete(id) }
-      await this.stoppedNote(sid, dropped.filter(id => !acked.includes(id)), acked)
-    }
+      const settled = (this.settledAtStop.get(sid) ?? []).filter(id => !dropped.includes(id))
+      this.settledAtStop.delete(sid)
+      await this.stoppedNote(sid, dropped.filter(id => !acked.includes(id)), [...acked, ...settled])
+    } else this.settledAtStop.delete(sid) // the turn ended on its own: no line
     try {
       // the receipts begun before this end land first on every end, a stopped one's or not: a reply
       // posted before its message's receipt read as still owed for hours (review round 18, 2026-12-05)
@@ -909,13 +927,17 @@ export class ChatLane {
       metadata: { source: SOURCE, interrupted: [...told, ...acked] }, delivery: 'steer', resume: false }).catch(() => undefined)
   }
 
-  // The reply tool answered ``to`` (none, or "user": the user's) for session ``sid``: those debts
-  // were replied to this turn, so a stop's line says their sender was told nothing
+  // The reply tool answered ``to`` for session ``sid``: the debts that reply settles as wb settles
+  // them (interrupt_answered: named in its `re`, or of a sender in its `to`; `wb chat reply` with no
+  // `to` names what the turn took, the user's alone when it took one) were replied to, so a stop's
+  // line says wb told their sender nothing. Marked by the named id alone, an agent's message the
+  // reply answered with no `to` read as told "Interrupted" (the stop note's second review, 2026-12-05)
   replied(sid: string, to: string[]) {
-    for (const [id, o] of this.owed) {
-      if (o.session !== sid) continue
-      if (to.length ? to.includes(id) || (to.includes('user') && o.sender === 'user') : o.sender === 'user') o.replied = true
-    }
+    const mine = [...this.owed].filter(([, o]) => o.session === sid)
+    const whose = new Set(to.length
+      ? [...(to.includes('user') ? ['user'] : []), ...mine.filter(([id]) => to.includes(id)).map(([, o]) => o.sender)]
+      : mine.some(([, o]) => o.sender === 'user') ? ['user'] : mine.map(([, o]) => o.sender))
+    for (const [id, o] of mine) if (to.includes(id) || whose.has(o.sender)) o.replied = true
   }
 
   // A stopped session's web messages still parked in OpenCode's inbox (the stop's `resume: false`

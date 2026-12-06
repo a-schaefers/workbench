@@ -887,8 +887,8 @@ paths:
       responses:
         "200":
           description: >-
-            stopped (its messages answered as interrupted, the model told with its next prompt, a
-            headless conversation's next turn too, that the request is cancelled, and a later reply to
+            stopped (its messages answered as interrupted, the model told with its next turn, a
+            headless conversation's too while Workbench runs it, that the request is cancelled, and a later reply to
             one refused unless a task the turn started still holds it), nothing stopped (nothing running, done as
             the Stop came, or its host couldn't stop it), or no answer from its host within 5 seconds
             (answered false: a busy host may still stop it and reply later)

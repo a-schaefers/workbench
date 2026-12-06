@@ -87,8 +87,9 @@ What it had been asked:
 {said}
 
 """
-# what an interrupt stopped (kill, `wb chat interrupt`): {told, acked}, the next turn's line
-# (chat.stopped_note), first in its prompt, once (the stop note's first review, 2026-12-05)
+# what an interrupt stopped (kill, `wb chat interrupt`): {told, acked, ts}, the next turn's line
+# (chat.stopped_note), first in its prompt, once (the stop note's first review, 2026-12-05); written
+# only while wb runs the conversation, and never said once a terminal took it since (_held_since)
 STOPPED_FILE = "stopped.json"
 FIRST_CLAUDE = "First read the /workbench skill, {skill}, and its reference/driving.md."
 B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -1211,7 +1212,7 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     stop_at = thread_dir(tid) / STOPPED_FILE
     stopped = store.read_json(stop_at, None)
     stop_at.unlink(missing_ok=True)  # said once, run or not
-    stopped = stopped if isinstance(stopped, dict) else None
+    stopped = stopped if isinstance(stopped, dict) and not _held_since(tid, float(stopped.get("ts") or 0)) else None
     (thread_dir(tid) / permit.FAILED).unlink(missing_ok=True)
     if why := unavailable(driver):
         row["why"] = why
@@ -1464,12 +1465,15 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
                 # make a wait on one done (chat.wait_state): that is the next turn's answer
                 chat.reply(said, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
                            driver={"tool": t.get("driver")}, handed=later_ids)
-            if t and why == "interrupted":
+            if t and why == "interrupted" and chat.dispatched(t):
                 # an interrupt's: the next turn resumes this session, whose transcript holds the
                 # request unfinished (a SIGTERMed -p run records no "[Request interrupted by
                 # user]"), and it carried it out (the stop note's first review, 2026-12-05): the
                 # hosts' line goes first in that turn's prompt. What the model read only: a batch
-                # this stop took before it ran is no request it knows of
+                # this stop took before it ran is no request it knows of. Only while wb runs the
+                # conversation, whose next turn is its own (turn() alone reads the file): stood by
+                # for a terminal, the line waited for a -p turn days later (the stop note's second
+                # review, 2026-12-05)
                 _note_stopped(tid, [i for i in owed if i not in took],
                               [i for i in ids if i not in owed and i not in took])
             if ids:
@@ -1483,6 +1487,17 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     # never cut: "answered", still true for `wb attach --stop`, which asks only whether one ran;
     # POST /api/interrupt read it as stopped (the interrupt's thirteenth review, 2026-12-05)
     return True if cut else "answered"
+
+
+def _held_since(tid: str, ts: float) -> bool:
+    """Whether a terminal or a tmux host took thread ``tid`` after ``ts``: a registration (`open`,
+    `attach`) or a stand-by row of it since. Its turns ran there, so a stop's line recorded before
+    is stale by wb's next turn (the stop note's second review, 2026-12-05)."""
+    return any(isinstance(r, dict) and r.get("thread") == tid and r.get("kind") in ("open", "attach", "standby")
+               and float(r.get("ts") or 0) > ts for r in store.read_jsonl_tail(chat.chat_dir() / chat.THREADS, THREADS_TAIL))
+
+
+THREADS_TAIL = 1 << 20  # threads.jsonl's tail _held_since reads: a stop's line waits for the next turn, not for weeks
 
 
 def _note_stopped(tid: str, told: list[str], acked: list[str]) -> None:

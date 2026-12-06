@@ -833,8 +833,8 @@ const answersOf = (w: ReturnType<typeof world>) => w.calls.filter(c => c.args[1]
 const ev = (w: ReturnType<typeof world>, id: string, type: string, sid = 'ses_root', extra: Record<string, unknown> = {}) =>
   w.lane.event({ id, type: `session.${type}`, data: { sessionID: sid, ...extra } })
 // a listening ses_root (its thread registered) running a turn that took message ``id`` and said ``text``
-async function busyTurn(id: string, text = 'Half of it') {
-  const w = world({ 'open.json': waiting(message(id, 'status?')) })
+async function busyTurn(id: string, text = 'Half of it', extra: Record<string, unknown> = {}) {
+  const w = world({ 'open.json': waiting(message(id, 'status?', extra)) })
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
   w.mine()
   await ev(w, 's', 'execution.started')
@@ -942,6 +942,29 @@ test('wb chat interrupt holds every delivery into the stopped session until its 
   await ending
   await w.lane.poll()
   expect(order).toEqual(['note acked', 'answer', 'prompt [web chat] something'])
+})
+
+// the stop note's second review, 2026-12-05: a reply with no `to` settles the agent's message the
+// turn took (wb's rule), so wb tells that agent nothing, and the line said it was told "Interrupted";
+// a user's message the user settled by typing in the TUI during the stop got no line at all
+test('wb chat interrupt: a message the turn replied to with no `to`, or one the user settled by typing during the stop, gets the line that says no one was told', async () => {
+  const id = '1800000000000-abc123'
+  const acked = `[workbench] Your last turn was stopped by an interrupt (message ${id}). That request is cancelled: ` +
+    'don\'t continue or redo it unless asked again.'
+  for (const how of ['replied', 'typed'] as const) {
+    const w = await busyTurn(id, 'Half of it', how === 'replied' ? { from: 'hermes', role: 'agent' } : {})
+    const notes: string[] = []
+    w.lane.sessions!.synthetic = async input => { notes.push(String(input.text)); return {} }
+    if (how === 'replied') await replyTool(w.lane, async () => ({ ok: true, out: 'sent' })).execute({ text: 'On it' }, { sessionID: 'ses_root' })
+    hostStop(w)
+    stopReqs(w, rq(w, 'aaaaaaaaaaaaaab2', { session: 'ses_root' }))
+    await w.lane.poll()
+    await flush()
+    if (how === 'typed') await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'never mind' } })
+    await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+    expect([how, notes]).toEqual([how, [acked]])
+    if (how === 'typed') expect(answersOf(w)).toEqual(['chat interrupt aaaaaaaaaaaaaab2 stopped --thread opencode:ses_root @ses_root'])
+  }
 })
 
 test('wb chat interrupt for an idle session answers idle once OpenCode says nothing ran, and keeps no stop', async () => {

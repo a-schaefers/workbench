@@ -168,7 +168,8 @@ class Interrupt(Served):
         chat.reply("Looking at the queue", to=[acked], thread=tid)
         store.write_json(d / "turn.json", {"pid": os.getpid(), "ts": began, "turn_ts": began, "ids": [mid, acked]})
         with mock.patch.object(headless, "_live", return_value=True), \
-                mock.patch.object(chat, "_alive", return_value=False), mock.patch.object(headless, "start"):
+                mock.patch.object(chat, "_alive", return_value=False), mock.patch.object(headless, "start"), \
+                mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid):
             self.assertIs(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now()), True)
         self.assertEqual([(r["text"], r.get("re")) for r in self.said(tid)][-1], (chat.INTERRUPTED, [mid]))
         self.assertEqual({k: v for k, v in store.read_json(d / headless.STOPPED_FILE).items() if k != "ts"},
@@ -192,6 +193,39 @@ class Interrupt(Served):
         self.assertNotIn("stopped by an interrupt", prompts[1])                 # once
         self.assertFalse((d / headless.STOPPED_FILE).exists())
         self.assertTrue(headless.prompt(t, [], False, stopped={"told": [mid]}).startswith(chat.stopped_note([mid])))
+
+    def test_a_headless_stop_whose_next_turn_runs_in_a_terminal_never_tells_a_later_wb_turn(self):
+        # the stop note's second review, 2026-12-05: turn() alone reads stopped.json, so a stop of a
+        # conversation stood by for a terminal, or one a terminal took after the stop, left the line
+        # for wb's next -p turn, days and many terminal turns later
+        tid = self.live("s-app", self.app)
+        d = headless.thread_dir(tid)
+        d.mkdir(parents=True, exist_ok=True)
+        def stopped(wbs: bool) -> str:
+            began = store.now() - 5
+            mid = self.taken(tid, "play some music")
+            store.write_json(d / "turn.json", {"pid": os.getpid(), "ts": began, "turn_ts": began, "ids": [mid]})
+            with mock.patch.object(headless, "_live", return_value=True), \
+                    mock.patch.object(chat, "_alive", return_value=False), mock.patch.object(headless, "start"), \
+                    mock.patch.object(chat, "dispatched", lambda t: wbs and bool(t) and t.get("thread") == tid):
+                self.assertIs(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now()), True)
+            return mid
+        stopped(False)                                                          # stood by: a terminal's next
+        self.assertFalse((d / headless.STOPPED_FILE).exists())
+        stopped(True)
+        self.assertTrue((d / headless.STOPPED_FILE).exists())
+        time.sleep(0.01)
+        chat.thread_register("claude", "s-app", self.proc(), events=self.proc(), cwd=self.app)  # a terminal took it
+        prompts = []
+        def argv(t, p, resumed, model):
+            prompts.append(p)
+            return ["claude"], {}
+        with mock.patch.object(headless, "unavailable", return_value=None), mock.patch.object(headless, "_argv", argv), \
+                mock.patch.object(headless, "_run", return_value=subprocess.CompletedProcess([], 1, "", "a test")):
+            m = chat.send("what's next?", "user", thread=tid)
+            headless.turn(chat.thread_record(tid), [chat.inbound_at(m["id"])])
+        self.assertNotIn("stopped by an interrupt", prompts[0])
+        self.assertFalse((d / headless.STOPPED_FILE).exists())
 
     def test_only_the_debts_the_host_dropped_are_answered_never_one_it_keeps_for_the_next_turn(self):
         # its review: wb's own id set answered a message the mod kept for the next turn, whose

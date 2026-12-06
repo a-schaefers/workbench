@@ -101,12 +101,6 @@ export type WbPane = { open: string; focus: string; minimized: boolean }
  * `on` or `off`); null before its first context block. */
 export type WbSaid = { notes: string; wakeOff: boolean; coding: string; routes: string; workflows: string }
 
-/** A conversation (`session`, its Claude Code session id) whose turn `wb chat interrupt` stopped,
- * the messages wb answered "Interrupted" for it (`ids`) and those the turn had replied to already
- * (`acked`, wb told their senders nothing): its next turn carries deliver.ts's stoppedNote once
- * (the owner's report, 2026-12-05; the stop note's first review). */
-export type WbStopped = { session: string; ids: string[]; acked?: string[] }
-
 declare module 'claude-code' {
   interface PluginState {
     workbench: {
@@ -118,9 +112,6 @@ declare module 'claude-code' {
       /** this session's first /workbench has come, and with it the opening animation (#963):
        * kept across a reload, so nothing plays it again */
       splash: Shaped<boolean>
-      /** the conversations whose next prompt is told their last turn was stopped (WbStopped):
-       * kept across a reload between the stop and that prompt */
-      stopped: Shaped<WbStopped[]>
     }
   }
 }
