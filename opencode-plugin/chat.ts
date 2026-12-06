@@ -948,7 +948,7 @@ export class ChatLane {
     // a mode still pending for a session no longer running (its end's switch missed): switched now;
     // a root whose chain runs is left to it and the next poll
     for (const root of [...this.modePending.keys()]) {
-      if (this.executing.has(root) || (root === this.listening && this.busy) || this.modeChains.has(root)) continue
+      if (this.modeChains.has(root) || await this.busyNow(root)) continue
       void this.modeChain(root, () => this.modeDue(root))
     }
     let file: Row = {}
@@ -991,7 +991,7 @@ export class ChatLane {
       // fifth review, 2026-12-05); with the lane's feed record, as driver() reads it: an empty wake's
       // equal times read as running for good, and an idle session's compaction was answered
       // `next_turn` (the batch's sixth review, 2026-12-05)
-      const busy = running(info, this.startedAt.get(root), this.endedAt.get(root)) || this.executing.has(root) || (root === this.listening && this.busy)
+      const busy = running(info, this.startedAt.get(root), this.endedAt.get(root)) || await this.busyNow(root)
       if (!(await answer(busy ? 'next_turn' : 'now'))) return false
       const text = typeof req.instructions === 'string' ? req.instructions.trim() : ''
       if (text) compactAsks().set(root, { text, started: false })
@@ -1008,7 +1008,7 @@ export class ChatLane {
       if (!agent || !this.sessions?.switchAgent) return answer('refused', "this OpenCode can't switch a session's agent from a plugin")
       if (!(await answer('switched'))) return false
       this.modePending.set(root, agent) // the newest request, whichever switch runs last applies it
-      if (this.executing.has(root) || (root === this.listening && this.busy)) return true
+      if (await this.busyNow(root)) return true
       await this.modeDue(root)
       return true
     }
@@ -1041,8 +1041,7 @@ export class ChatLane {
     // does: a successor stamped in its predecessor's millisecond, its started event handed over
     // during the get, is idle by running()'s equal times and was switched after its first step (the
     // batch's seventh review, 2026-12-05)
-    if (this.executing.has(root) || (root === this.listening && this.busy) ||
-      running(info, this.startedAt.get(root), this.endedAt.get(root))) { this.modePending.set(root, agent); return }
+    if (await this.busyNow(root) || running(info, this.startedAt.get(root), this.endedAt.get(root))) { this.modePending.set(root, agent); return }
     const was = this.chatMode(root)
     if (agent === AGENT) this.chatAgent.delete(root)
     else this.chatAgent.set(root, agent)
@@ -1135,8 +1134,7 @@ export class ChatLane {
     const effort = typeof s.effort === 'string' && s.effort ? s.effort : ''
     const key = JSON.stringify([model, effort, s.ts ?? null])
     if (this.driverDone.get(root) === key) return
-    if (this.executing.has(root) && !(await this.typedStale(root))) return
-    if (root === this.listening && this.busy) return
+    if (await this.busyNow(root)) return
     if (byThread && !this.hostsThread(`opencode:${root}`)) return
     this.driverDone.set(root, key)
     this.driverSet.delete(root)
@@ -1206,6 +1204,15 @@ export class ChatLane {
     if (set.ts) this.driverApplied(root, set, tried.refused)
     const back = pending ? pending.prev : prev
     this.driverTried.set(root, { ...tried, ...(back ? { prev: back } : {}) })
+  }
+
+  // Whether a turn runs in ``root`` by the feed: in `executing` (a typed prompt's mark gone stale
+  // dropped, typedStale), or the listened session busy. Every gate on a running turn reads it: only
+  // driverApply dropped a stale mark, so after a prompt that failed before admission a mode asked
+  // was answered `switched` and held for a later turn's end, that turn run on the old agent, and a
+  // compaction OpenCode ran at once was answered `next_turn` (the batch's tenth review, 2026-12-05)
+  async busyNow(root: string) {
+    return (this.executing.has(root) && !(await this.typedStale(root))) || (root === this.listening && this.busy)
   }
 
   // Whether ``root`` is in `executing` only by a typed prompt's mark that went stale, dropped here:

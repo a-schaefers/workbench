@@ -2237,6 +2237,43 @@ test('a mode asked of the session switches its agent, and a server that can\'t i
   expect(controls().at(-1)).toBe('dddddddddddddd02 switched')
 })
 
+test('a typed prompt that never started a turn holds a mode or a compaction back only briefly: once its mark is stale a mode switches at once and a compaction is answered now, with no driver setting (the batch\'s tenth review, 2026-12-05)', async () => {
+  // only driverApply dropped a stale mark: after a prompt OpenCode refused before admission (an
+  // oversized attachment, a skill mention gone) a mode asked was answered `switched` and held for a
+  // later turn's end, that turn run on the old agent, and a compaction OpenCode ran at once was
+  // answered `next_turn`
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'see @huge.bin' } })
+  w.mine()
+  const switched: unknown[] = [], compacted: unknown[] = []
+  w.lane.sessions!.switchAgent = async input => { switched.push(input) }
+  w.lane.sessions!.compact = async input => { compacted.push(input) }
+  const controls = () => w.calls.filter(c => c.args[1] === 'control').map(c => c.args.slice(2).join(' '))
+  const ask = async (id: string, extra: Record<string, unknown>) => {
+    w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, id, { session: 'ses_root' }), ...extra }] })
+    await w.lane.poll()
+    await flush()
+  }
+  await ask('ffffffffffffff01', { kind: 'mode', mode: 'plan' })
+  expect(controls()).toEqual(['ffffffffffffff01 switched'])
+  expect(switched).toEqual([])                                           // a start may still be on its way
+  w.tick(TYPED_STALE_MS)
+  await w.lane.poll()                                                    // none came: the pending switch, before any turn
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_root', agent: 'plan' }])
+  expect(w.lane.executing.has('ses_root')).toBe(false)
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'see @huge.bin' } })
+  w.tick(TYPED_STALE_MS)
+  await ask('ffffffffffffff02', { kind: 'compact' })
+  expect(controls().at(-1)).toBe('ffffffffffffff02 now')
+  expect(compacted).toEqual([{ sessionID: 'ses_root', delivery: 'queue' }])
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'see @huge.bin' } })
+  w.tick(TYPED_STALE_MS)
+  await ask('ffffffffffffff03', { kind: 'mode', mode: 'workbench' })
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', agent: 'workbench' })
+  expect(w.lane.modePending.has('ses_root')).toBe(false)
+})
+
 // the batch's second review, 2026-12-05: a thread registered after its turn began never reported
 // that turn (upkeep.ts reports through this)
 test('the lane says when it begins hosting a session: its claim taken, its thread registered, each once', async () => {

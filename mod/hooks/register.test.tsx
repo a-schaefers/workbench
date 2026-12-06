@@ -10128,6 +10128,39 @@ test('controls: a compaction asked while idle is answered nothing with no contex
   expect(compactions).toEqual(['keep the plan', undefined])
 })
 
+test("controls: a compaction, the client's or the person's, reports the context after it (tokensAfter, else null) at once, and a /clear's conversation null, never the fill before (the batch's tenth review, 2026-12-05)", async ($, on) => {
+  // only session.measure set the usage, after a turn's end: a client compacting at 92% read 92% in
+  // GET /api/usage until the next turn ended and asked again; a cleared conversation reported the
+  // old one's fill
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens: 184_000, window: 200_000, percent: 92 } } }))
+  let after: number | undefined = 30_000
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }], ...(after != null ? { tokensAfter: after } : {}) }))
+  const { clock, files, line, sess } = await interruptSession($, on)
+  const usage = () => JSON.parse(files['/wb/chat/listener.json']).usage
+  const limits = [{ kind: 'five_hour', percent: 12.5, resets_at: null }]
+  const measure = async (tokens: number) => {
+    await $.session.measure({ context: { tokens, window: 200_000 }, changed: ['context'], rateLimits: [{ kind: 'five_hour', percentUsed: 12.5 }] } as any)
+    await clock.advance(31_000)
+  }
+  await measure(184_000)
+  expect(usage()).toEqual({ context: { used: 184_000, limit: 200_000, percent: 92 }, limits })
+  files['/wb/chat/control.json'] = JSON.stringify({ requests: [{ id: 'c1', kind: 'compact', ts: clock.now() / 1000, thread: T1,
+    session: null, pid: null, by: 'web' }] })
+  await line()
+  await clock.advance(31_000)
+  expect(usage()).toEqual({ context: { used: 30_000, limit: 200_000, percent: 15 }, limits })   // the client's: after it
+  await measure(184_000)
+  after = undefined
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
+  await clock.advance(31_000)
+  expect(usage()).toEqual({ context: null, limits })                                          // the person's /compact: unknown
+  await measure(184_000)
+  sess.id = 'sess-2'                                                                         // /clear: another conversation
+  await clock.advance(31_000)
+  expect(usage()).toEqual({ context: null, limits })
+})
+
 test("controls: a turn's end is the claim's since at once, while its answer still posts, never the turn before's end (the batch's first review, 2026-12-05)", async ($, on) => {
   // the end was read only after the answer's post (up to 15 s), and the poll that post's write
   // woke claimed idle since the last turn's end, perhaps hours old: every stream's activity said so

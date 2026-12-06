@@ -292,7 +292,7 @@ export interface Sess {
 
 export const EVENTS = ['session.agent.selected', 'session.execution.started', 'session.execution.succeeded',
   'session.execution.failed', 'session.execution.interrupted', 'session.step.ended', 'session.compaction.started',
-  'session.compaction.ended', 'session.compaction.failed']
+  'session.compaction.ended', 'session.compaction.failed', 'session.revert.committed']
 
 export class Upkeep {
   readonly sessions = new Map<string, Sess>()
@@ -615,6 +615,11 @@ export class Upkeep {
     const ask = ev.type.startsWith('session.compaction.') && ev.data?.reason === 'manual' ? compactAsks().get(sid) : undefined
     if (ask && ev.type === 'session.compaction.started') ask.started = true
     else if (ask?.started) compactAsks().delete(sid)
+    // or until a revert committed drops the queued one unrun: OpenCode deletes the inbox rows queued
+    // after its boundary and says nothing of them (core projector.ts RevertEvent.Committed), so an
+    // /undo of the running turn and the next prompt left the client's text in every later compaction
+    // of the session (the batch's tenth review, 2026-12-05)
+    if (ev.type === 'session.revert.committed' && compactAsks().get(sid)?.started === false) compactAsks().delete(sid)
     // a switch to the Workbench agent names a session too: its blocks are there before its first request
     if (ev.type === 'session.agent.selected' && ev.data?.agent === AGENT && sid && !this.sessions.has(sid)) await this.learn(sid)
     const s = this.sessions.get(sid)

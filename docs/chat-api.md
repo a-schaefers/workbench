@@ -933,8 +933,8 @@ undo permanent.
 #### `GET /api/usage`
 `200 {thread, context: {used, limit, percent}|null, limits: [{kind, percent, resets_at|null}]|null}`.
 `context`: the last request's input tokens (`used`) over the model's window (`limit`), `percent`
-0 to 100; `null` before its host reported a turn, and on OpenCode from a compaction to the next
-turn's first request. `limits`: the rate-limit windows the last
+0 to 100; `null` before its host reported a turn, and from a compaction to the next turn's first
+request (Claude Code says the size after it when it knows it), and after a `/clear`. `limits`: the rate-limit windows the last
 response reported, `kind` as the host names it (Claude Code says `five_hour`, `seven_day`, or a
 gateway's `spend_limit`: show it as given), `percent` used (past 100 on an exceeded spend limit),
 `resets_at` ISO 8601 or `null`; `null` off a subscription, on OpenCode, and with no report. The

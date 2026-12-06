@@ -571,6 +571,32 @@ test('a client\'s instructions reach every compaction of that session until the 
   }
 })
 
+test('a client\'s instructions go with the queued compaction a committed revert drops unrun, never into a later one; one under way keeps them (the batch\'s tenth review, 2026-12-05)', async () => {
+  // /undo of the running turn, then a prompt: OpenCode deleted the queued compaction with the turn's
+  // inbox rows and published no compaction event, and every later automatic compaction (and the
+  // user's own /compact) got the client's text
+  const w = world({})
+  const u = new Upkeep(core, entriesHost().host, w.io, HOME)
+  const hook = (sessionID: string) => {
+    const system: { type: 'text'; text: string }[] = []
+    u.compaction({ sessionID, system })
+    return system.map(p => p.text)
+  }
+  try {
+    expect(EVENTS.includes('session.revert.committed')).toBe(true)
+    compactAsks().set('s1', { text: 'keep the plan', started: false })
+    compactAsks().set('s2', { text: 'keep the tests', started: false })
+    await u.event({ type: 'session.revert.committed', data: { sessionID: 's1', to: 'msg_1' } })
+    expect(hook('s1')).toEqual([])                                                       // the next automatic one
+    expect(hook('s2')).toEqual(['keep the tests'])                                       // another session's stands
+    await u.event({ type: 'session.compaction.started', data: { sessionID: 's2', reason: 'manual' } })
+    await u.event({ type: 'session.revert.committed', data: { sessionID: 's2', to: 'msg_2' } })
+    expect(hook('s2')).toEqual(['keep the tests'])                                       // under way: its own end clears it
+  } finally {
+    compactAsks().clear()
+  }
+})
+
 // the batch's first review, 2026-12-05: GET /api/activity said idle for a conversation whose
 // terminal ran a turn but didn't listen: its host now reports each turn's start and end
 test('a conversation of the chat\'s reports working at its turn\'s start and not at its end, once each change', async () => {

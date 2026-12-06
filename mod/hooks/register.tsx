@@ -2080,6 +2080,7 @@ const mem = {
   ranSaid: '', // the roster report last made (`<thread>|<what ran>`): made once a change (reportRan)
   ranOff: false, // wb has no `chat thread --model`: not asked again this load
   usage: null as HostUsage | null, // the session's usage as session.measure last said it (a conversation's controls, 2026-12-05)
+  usageSid: '', // the session id that usage was measured in: another one's context is no report of this one's (usageMoved)
   mode: '', // the permission mode the main loop's classic hooks last named ('' none seen yet)
   hostSaid: '', // the roster report of usage and mode last made (`<thread>|<usage>|<mode>`): once a change (reportHost)
   hostOff: false, // wb has no `chat thread --usage` (RAN_UNKNOWN): not asked again this load, the one stop
@@ -2267,6 +2268,7 @@ const delegatedWork = (st: Partial<StatusFile>) => {
 // /clear's new one counts before its first `wb start` is read.
 async function noteSession($: any): Promise<void> {
   const id = await $.session.id().catch(() => '')
+  usageMoved($, id)
   if (!id || mem.ids.has(id)) return
   mem.ids.add(id)
   await update($, sessions, ids => (ids.includes(id) ? ids : [...ids, id]))
@@ -4310,6 +4312,32 @@ async function compactFor($: any, id: string, instructions: string) {
   if (!(Number(used) > 0)) { await answerControl($, id, 'nothing'); return }
   if (await answerControl($, id, 'now')) await compactNow($, instructions)
 }
+// The context after a compaction: tokensAfter of the window last measured, else unknown (null),
+// reported at once. Only session.measure set it, after a turn's end: GET /api/usage, the stream and
+// the claim kept the fill from before (92%) until the next turn ended, and a client compacting at a
+// threshold asked again, while OpenCode said null (the batch's tenth review, 2026-12-05)
+export function afterCompaction(usage: HostUsage | null, r: { skip?: string; messages?: unknown; tokensAfter?: number } | undefined): HostUsage | null {
+  if (!usage || !r || r.skip || !r.messages) return usage
+  const limit = usage.context?.limit ?? 0, used = Number(r.tokensAfter)
+  return { ...usage, context: limit > 0 && r.tokensAfter != null && Number.isFinite(used) && used >= 0
+    ? { used: Math.round(used), limit, percent: Math.round(100 * used / limit) } : null }
+}
+function compacted($: any, r: any) {
+  const usage = afterCompaction(mem.usage, r)
+  if (usage === mem.usage) return
+  mem.usage = usage
+  void reportHost($)
+}
+// A /clear (or an in-process /resume) is another conversation: the fill measured in the last one is
+// unknown here (null) until its own turn ends. session.start never fires for it: the poll sees the id
+// move (noteSession; the batch's tenth review, 2026-12-05: a cleared conversation reported the old one's 92%)
+function usageMoved($: any, id: string) {
+  if (!id || !mem.usageSid || id === mem.usageSid) return
+  mem.usageSid = id
+  if (!mem.usage?.context) return
+  mem.usage = { ...mem.usage, context: null }
+  void reportHost($)
+}
 // One compaction, the person's /compact's call: a turn begun meanwhile rejects it, and it waits
 // for that turn's end; any other refusal (a hook's veto, nothing to compact) is the engine's own
 // line, never retried at a poll: retrying it would call compact at every one. Refused with no turn
@@ -4339,7 +4367,7 @@ async function compactNow($: any, instructions: string, last = false, asked = ''
     const session = await $.session.id().catch(() => '')
     if (asked && session !== asked) return // asked in another conversation: dropped with it
     try {
-      await $.session.compact(instructions ? { instructions } : {})
+      compacted($, await $.session.compact(instructions ? { instructions } : {}))
     } catch (err) {
       if (!turnRefused(err)) return // the engine's own line, as a veto's: the summary request failed, compaction off
       if (turnRunning()) mem.compactDue = { instructions, session }
@@ -5267,6 +5295,7 @@ export const register: Register = (on, options) => {
   // a conversation's controls (2026-12-05): the usage and permission mode it reports (reportHost)
   on('session.measure', async ($, e, next) => {
     mem.usage = usageOf(e)
+    mem.usageSid = await $.session.id().catch(() => '')
     void reportHost($)
     return next(e)
   })
@@ -5296,10 +5325,13 @@ export const register: Register = (on, options) => {
   on('classic.Stop', async ($, e, next) => { noteMode($, e as any); return next(e) })
 
   on('session.compact', async ($, e, next) => {
-    if (!e.agentId) mem.skillTurn = false // the blocks computed after it say everything again
-    if (e.agentId || !mem.open.size || e.instructions?.includes(KEEP_ON_COMPACT)) return next(e)
-    if (!mem.delegated && !(await read($, chat)).delegating) return next(e)
-    return next({ ...e, instructions: [e.instructions, KEEP_ON_COMPACT].filter(Boolean).join('\n\n') })
+    if (e.agentId) return next(e)
+    mem.skillTurn = false // the blocks computed after it say everything again
+    const keep = !!mem.open.size && !e.instructions?.includes(KEEP_ON_COMPACT) &&
+      (mem.delegated || !!(await read($, chat)).delegating)
+    const r = await next(keep ? { ...e, instructions: [e.instructions, KEEP_ON_COMPACT].filter(Boolean).join('\n\n') } : e)
+    if (e.trigger !== 'precompute') compacted($, r) // the person's /compact, the engine's own, a plugin's
+    return r
   })
 
   // A fresh or just-compacted conversation is told which of its tasks are open, from wb itself.

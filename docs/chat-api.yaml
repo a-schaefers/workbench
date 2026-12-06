@@ -1129,8 +1129,9 @@ paths:
       summary: How full a conversation's context is, and the account's rate limits.
       description: >-
         From what its host last reported (after each turn), never waiting on it: context from the
-        last request's tokens over the model's window, null with no report (on OpenCode, from a
-        compaction to the next turn's first request too); limits the rate-limit
+        last request's tokens over the model's window, null with no report, and from a compaction
+        to the next turn's first request (Claude Code says the size after it when it knows it) and
+        after a /clear; limits the rate-limit
         windows Claude Code names (kind as the host names it, five_hour, seven_day, a gateway's
         spend_limit), null off a subscription and on OpenCode. The conversation is chosen as POST
         /interrupt chooses it.
