@@ -323,7 +323,8 @@
             live: (d, out) => {
                 const l = d.found.listening;
                 out.className = `cn-check ${l ? 'cn-ok' : 'cn-none'}`;
-                out.textContent = l ? t('Listening: these answer for it when nothing is named, unless your token is scoped to projects (then its own).') : t('Nothing is listening now: name a conversation by its project or thread.');
+                // a token scoped to several projects gets a 400 with nothing named, never "its own" (the batch's fourth review, 2026-12-05)
+                out.textContent = l ? t('Listening: these answer for it when nothing is named, unless your token is scoped: to one project, that one\'s; to several, name one.') : t('Nothing is listening now: name a conversation by its project or thread.');
             } },
     ];
     // ---- drawing ----

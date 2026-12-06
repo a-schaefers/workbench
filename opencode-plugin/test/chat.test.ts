@@ -28,7 +28,7 @@ function world(files: Record<string, string> = {}) {
     'chat away': { ok: true, out: 'here' },
   }
   // on the Workbench agent (#1695): a prompt typed in a session on another one moves nothing
-  const sessions: Record<string, { id: string; parentID?: string; agent?: string; revert?: unknown; time?: { created?: number } }> = {
+  const sessions: Record<string, { id: string; parentID?: string; agent?: string; revert?: unknown; time?: { created?: number; busy?: number; idle?: number } }> = {
     ses_root: { id: 'ses_root', agent: 'workbench' }, ses_child: { id: 'ses_child', parentID: 'ses_root' },
     ses_two: { id: 'ses_two', agent: 'workbench' },
   }
@@ -2166,6 +2166,105 @@ test('two modes asked in one poll switch in order and keep the conversation the 
   expect(switched).toEqual(['plan', 'build'])
   expect(w.said().filter(c => c.includes('--standby') || c.includes('--drop'))).toEqual([])
   expect([w.lane.threads.get('ses_root'), w.lane.mode, w.lane.chatAgent.get('ses_root')]).toEqual(['on', true, 'build'])
+})
+
+// the batch's fourth review, 2026-12-05: OpenCode publishes nothing for a switch to the agent the
+// session is on, so that request's mark stayed, and a terminal's switch back to that agent within
+// CHAT_SWITCH_MS read as the chat's: the conversation went back to the chat against the terminal
+test('a mode asked for the agent the session is on leaves no mark: a terminal switch away and back to it stands the conversation by', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')
+  w.mine()
+  w.lane.sessions!.switchAgent = async ({ sessionID, agent }) => {
+    if (w.sessions[sessionID]!.agent === agent) return                  // core session.ts: no event
+    w.sessions[sessionID]!.agent = agent
+    await w.lane.event({ type: 'session.agent.selected', data: { sessionID, agent } })
+  }
+  for (const id of ['jjjjjjjjjjjjjj01', 'jjjjjjjjjjjjjj02']) {           // plan, then plan again
+    w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, id, { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
+    await w.lane.poll()
+    await flush()
+  }
+  expect(w.lane.chatSwitches.has('ses_root')).toBe(false)
+  // the terminal: to build, then back to plan, each as the next prompt goes
+  for (const agent of ['build', 'plan']) {
+    w.sessions.ses_root!.agent = agent
+    await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_root', agent } })
+  }
+  expect([w.lane.mode, w.lane.threads.get('ses_root'), w.lane.chatAgent.has('ses_root')]).toEqual([false, 'standby', false])
+})
+
+// the batch's fourth review, 2026-12-05: a mode waiting for a turn's end was switched at that end even
+// when OpenCode had started the next execution by itself (a parked item's wake), or switched at once
+// on a turn begun before the feed subscribed, and that turn's later steps ran on the new agent
+test('a mode is never switched while the session runs by its own record: it waits for that execution\'s end', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x0', 'execution.succeeded')
+  w.mine()
+  const switched: unknown[] = []
+  w.lane.sessions!.switchAgent = async input => { switched.push(input) }
+  // a turn the feed never saw start: idle to the lane, running by the session's times
+  w.sessions.ses_root!.time = { busy: w.now(), idle: w.now() - 5_000 }
+  w.files['control.json'] = JSON.stringify({ requests: [{ ...rq(w, 'kkkkkkkkkkkkkk01', { session: 'ses_root' }), kind: 'mode', mode: 'plan' }] })
+  await w.lane.poll()
+  await flush()
+  expect(switched).toEqual([])
+  expect(w.lane.modePending.get('ses_root')).toBe('plan')
+  // it ends, and the next execution has begun already: still waiting
+  w.sessions.ses_root!.time = { busy: w.now() + 2, idle: w.now() + 1 }
+  await ev(w, 'x1', 'execution.succeeded')
+  await flush()
+  expect(switched).toEqual([])
+  // that one ends: switched
+  w.sessions.ses_root!.time = { busy: w.now() + 2, idle: w.now() + 3 }
+  await ev(w, 'x2', 'execution.succeeded')
+  await flush()
+  expect(switched).toEqual([{ sessionID: 'ses_root', agent: 'plan' }])
+})
+
+// the batch's fourth review, 2026-12-05: OpenCode gives each step its own message, and a step that
+// fails writes no text, so the turn's text was an earlier step's preamble: posted as the answer, the
+// agent's wait came back done, and nobody was told the turn hit its usage limit
+test('a turn that fails a step after its text posts the error rows, never that earlier step\'s text as its answer', async () => {
+  const a = '1800000000001-bbbbbb'
+  const w = world({ 'open.json': waiting({ id: a, ts: 1_800_000_001, from: 'hermes', role: 'agent', text: 'fix the tests' }) })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  await ev(w, 's', 'execution.started')
+  await w.lane.poll()
+  await w.lane.event({ id: 'd', type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(a) } })
+  await ev(w, 'p1', 'step.started', 'ses_root', { assistantMessageID: 'm1' })
+  await ev(w, 't1', 'text.ended', 'ses_root', { assistantMessageID: 'm1', text: "I'll run the tests first." })
+  await ev(w, 'p2', 'step.started', 'ses_root', { assistantMessageID: 'm2' })
+  await ev(w, 'x', 'execution.failed', 'ses_root', { error: { type: 'provider.quota', message: 'quota exceeded', status: 429 } })
+  const posts = w.said().filter(s => s.startsWith('chat reply'))
+  expect(posts).toEqual([`chat reply --error usage_limit --text=quota exceeded --retry manual --to=${a}`])
+  expect(w.lane.owed.size).toBe(0)
+  // the failing step's own text is its answer, as ever
+  const b = '1800000000002-cccccc'
+  w.files['open.json'] = waiting({ id: b, ts: 1_800_000_002, from: 'hermes', role: 'agent', text: 'and now?' })
+  await ev(w, 's2', 'execution.started')
+  await w.lane.poll()
+  await w.lane.event({ id: 'd2', type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(b) } })
+  await ev(w, 'p3', 'step.started', 'ses_root', { assistantMessageID: 'm3' })
+  await ev(w, 't3', 'text.ended', 'ses_root', { assistantMessageID: 'm3', text: 'Nothing left.' })
+  await ev(w, 'x2', 'execution.failed', 'ses_root', { error: { type: 'provider.quota', message: 'quota exceeded', status: 429 } })
+  expect(w.said().filter(s => s.startsWith('chat reply')).slice(1)).toEqual([`chat reply --turn-answer --if-owed --text=Nothing left. --to=${b}`])
+  // an error row that didn't go leaves the debt owed, the preamble never its answer
+  const c = '1800000000003-dddddd'
+  w.files['open.json'] = waiting({ id: c, ts: 1_800_000_003, from: 'hermes', role: 'agent', text: 'again?' })
+  w.answers['chat reply --error'] = { ok: false, out: 'wb: no server' }
+  await ev(w, 's3', 'execution.started')
+  await w.lane.poll()
+  await w.lane.event({ id: 'd3', type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(c) } })
+  await ev(w, 'p4', 'step.started', 'ses_root', { assistantMessageID: 'm4' })
+  await ev(w, 't4', 'text.ended', 'ses_root', { assistantMessageID: 'm4', text: 'Looking.' })
+  await ev(w, 'p5', 'step.started', 'ses_root', { assistantMessageID: 'm5' })
+  await ev(w, 'x3', 'execution.failed', 'ses_root', { error: { type: 'provider.quota', message: 'quota exceeded', status: 429 } })
+  expect(w.said().filter(s => s.startsWith('chat reply --turn-answer')).length).toBe(1)
+  expect(w.lane.owed.has(c)).toBe(true)
 })
 
 // A turn that failed tells its senders (2026-12-05): the usage limit left an agent's messages owed

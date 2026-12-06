@@ -890,9 +890,10 @@ summary must keep, a string of up to 2,000 characters, as typed after `/compact`
 string: `400 {"error": "instructions are what the summary must keep: text of up to 2,000
 characters", "code": "bad_instructions"}`. `applies: "now"`: the host is compacting it; `"next_turn"`: a turn runs, and it compacts
 once that turn ends (Claude Code compacts only between turns; OpenCode queues it behind the turn).
-`compacted: false` (`applies: "now"`): nothing to compact yet, said only by Claude Code; OpenCode
-answers `true` once the compaction is queued and finds out only when it runs that there was nothing
-to compact. The Claude Code mod compacts with
+`compacted: false` (`applies: "now"`): nothing to compact yet, said only by Claude Code. OpenCode
+answers `true` as it takes the request and starts the compaction only once Workbench has that
+answer, so nothing to compact, or a compaction OpenCode then refuses, is seen only in its
+terminal. The Claude Code mod compacts with
 its host's own call, the one `/compact` makes (Workbench's delegation summary rule still applies);
 the OpenCode plugin through `session.compact`, the instructions added to the prompt of each
 compaction until that one ends (a summary OpenCode made ahead of time and swaps in ignores them).
@@ -1312,7 +1313,9 @@ A **message** (`messages`, `replies`, `message`):
   host's one line, at most 500 characters), `resets_at?` (epoch seconds when the limit resets) and
   `retry`: `manual` (the message is settled: send it again, after `resets_at` if given) or `auto`
   (the host runs it again by itself: its real answer follows as a second reply). Show it as an
-  error and stop waiting; `GET /api/usage`'s `limits` warn before one comes.
+  error and stop waiting; `GET /api/usage`'s `limits` warn before one comes. A message that
+  reached a Claude Code turn after its last request began was never read by it: the next turn
+  answers it, and it gets no error row from the failed one.
 - `thread?` (workbench 2.6.3): the orchestrator conversation a driver's row, a notice or a receipt
   (`received.thread`) came from: `claude:<session id>` (a Claude Code process's conversation, its
   first session's id) or `opencode:<root session id>`. Served only while two or more conversations

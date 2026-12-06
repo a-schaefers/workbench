@@ -5345,7 +5345,14 @@ export const register: Register = (on, options) => {
       void reportHost($) // idle, at once: the poll below waits on the answer's post
       mem.skillTurn = false
       if (mem.chatQueued.size) void readQueued($)
-      const unseen = stopped ? unseenAtStop(owedIds) : new Set<string>() // before the record below takes its ids
+      // failed on the host (StopFailure, or an end by error): its senders get an error row, not silence
+      const failure = mem.turnFailure ?? ((e as any).reason === 'error' ? { error: 'unknown', details: '' } : null)
+      mem.turnFailure = null
+      // a failed turn's last request never read a message given after it began either: Claude Code
+      // runs it as the next turn, as after a Stop, so it is that turn's to answer, never told the
+      // failure; it was, and the agent resent it (the batch's fourth review, 2026-12-05). Its grace
+      // of 1 makes failedAtTurnEnd (or owedAtTurnEnd, an answer said) step past it as owedStopped does
+      const unseen = stopped || failure ? unseenAtStop(owedIds) : new Set<string>() // before the record below takes its ids
       // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's
       // subagents ended with it, and one left open here would hold every later notice back.
       // Settled before the answers go, as before: one the turn ended under brings the user back
@@ -5355,9 +5362,6 @@ export const register: Register = (on, options) => {
       // agent's wait could end on the record before the answer was in the thread (#1352). The
       // record takes its ids and start size at once, before a next turn's start replaces them, and
       // the end waits on the post alone, as it did, not on the record's stat
-      // failed on the host (StopFailure, or an end by error): its senders get an error row, not silence
-      const failure = mem.turnFailure ?? ((e as any).reason === 'error' ? { error: 'unknown', details: '' } : null)
-      mem.turnFailure = null
       const answer = String(e.answer ?? '')
       const owed = dialogs.catch(() => {}).then(() => stopped ? turnEndStopped($, stop!, owedIds, unseen)
         : failure && !answer.trim() ? failedAtTurnEnd($, failure, owedIds)

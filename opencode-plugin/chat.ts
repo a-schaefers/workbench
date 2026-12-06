@@ -112,8 +112,9 @@ export type Run = (args: string[], opts?: { session?: string; cwd?: string }) =>
 // The part of OpenCode's server plugin context the chat uses (plugin/src/promise/plugin.ts
 // `Context`; session.ts, tool.ts, event.ts there; the client's generated types for the inputs).
 export interface ChatSessions {
+  // `time.busy`: the newest execution's start, `time.idle` the newest one's end (schema session.ts)
   get(input: { sessionID: string }): Promise<{ id: string; parentID?: string; agent?: string; revert?: unknown; location?: { directory?: string }
-    time?: { created?: number }; model?: ModelRef }>
+    time?: { created?: number; busy?: number; idle?: number }; model?: ModelRef }>
   // the driver's model and effort set through wb (chat/driver.json): plugin/src/promise/session.ts
   // `SessionDomain.switchModel` (core session.ts: publishes session.model.selected, which the next
   // turn's model selection reads; it checks nothing, so a ref OpenCode can't run fails that turn)
@@ -168,9 +169,16 @@ export interface OcEvent { readonly id?: string; readonly type: string; readonly
 export const EVENTS = [
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed',
   'session.execution.interrupted', 'session.inbox.delivered', 'session.inbox.cancelled',
-  'session.text.ended', 'session.revert.staged', 'session.revert.cleared', 'session.revert.committed',
+  'session.text.ended', 'session.step.started', 'session.revert.staged', 'session.revert.cleared', 'session.revert.committed',
   'session.agent.selected', 'session.model.selected', 'permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled',
 ]
+
+// Whether a session's execution runs now, by its info (`session.get`): its newest start after its
+// newest end (OpenCode projects both as it publishes the events); unknown reads idle, as before
+export function running(info?: { time?: { busy?: unknown; idle?: unknown } }): boolean {
+  const busy = info?.time?.busy, idle = info?.time?.idle
+  return typeof busy === 'number' && (typeof idle !== 'number' || busy > idle)
+}
 
 // Another agent's name, as wb makes them, else '' (the mod's agentOf)
 export function agentOf(m: Partial<ChatMsg>): string {
@@ -260,7 +268,8 @@ export type DriverSet = { ts: number; model: string; variant?: string; refused?:
 type Stop = { rids: string[]; thread: string; at: number; accepted: boolean }
 // a session's turn as its events tell it: the messages it took, messages.jsonl's size at its
 // start, and the last assistant message's text (its answer)
-type Turn = { ids: string[]; size: number; message: string; parts: string[] }
+// ``stepAfter``: a step began since the last text, so a failed turn's text is an earlier step's
+type Turn = { ids: string[]; size: number; message: string; parts: string[]; stepAfter?: boolean }
 type Dialog = { session: string; kind: string; tool: string; text: string; at: number; due: number; id: string; sending: boolean; done: boolean }
 
 export interface LaneDeps {
@@ -929,14 +938,22 @@ export class ChatLane {
 
   // ``root`` switched to ``agent``, the chat's own switch: chatAgent and its mark set before the
   // call, as its session.agent.selected may come before it resolves; a refusal (wb told already)
-  // undoes both and is said once
+  // undoes both and is said once.
+  // A root running again waits for that turn's end (modePending): OpenCode starts the next execution
+  // by itself (a wake that lands as one ends, a turn begun before the feed subscribed, never in
+  // ``executing``), and the switch reached its later steps (the batch's fourth review, 2026-12-05).
+  // No mark for the agent it is on already: OpenCode publishes nothing for that switch (core
+  // session.ts `switchAgent`), and the mark left over took a terminal's switch back to that agent
+  // within CHAT_SWITCH_MS for the chat's, the conversation handed back to it (the same review)
   async modeApply(root: string, agent: string) {
     if (!this.sessions?.switchAgent) return
+    const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
+    if (running(info)) { this.modePending.set(root, agent); return }
     const was = this.chatAgent.get(root)
     if (agent === AGENT) this.chatAgent.delete(root)
     else this.chatAgent.set(root, agent)
     const mark = { agent, at: this.deps.now() }
-    this.chatSwitches.set(root, [...(this.chatSwitches.get(root) ?? []), mark])
+    if (info?.agent !== agent) this.chatSwitches.set(root, [...(this.chatSwitches.get(root) ?? []), mark])
     try {
       await this.sessions.switchAgent({ sessionID: root, agent })
     } catch (e) {
@@ -1278,7 +1295,14 @@ export class ChatLane {
     const t = this.turns.get(sid)
     if (!t) return
     if (message !== t.message) { t.message = message; t.parts = [] }
-    if (text.trim()) t.parts.push(text)
+    if (text.trim()) { t.parts.push(text); t.stepAfter = false }
+  }
+
+  // A step began (`session.step.started`, published at its first output, or as it fails: core
+  // runner/publish-llm-event.ts `startAssistant`): the turn's text so far was an earlier step's
+  step(sid: string) {
+    const t = this.turns.get(sid)
+    if (t && t.parts.length) t.stepAfter = true
   }
 
   // The turn ended: its answer posted to whoever it still owes (one post per sender, #1273), then
@@ -1370,8 +1394,14 @@ export class ChatLane {
   // that its text doesn't answer get an error row each sender, `wb chat reply --error CODE --text
   // LINE --retry manual [--resets-at S] --to ID…` (OpenCode has given up its own retries by then),
   // CODE OpenCode's error in Claude Code's words (errorCode), S when it said how long to wait. Told, they leave ``debts``: no turn answer follows
+  // The failing step's own text is the turn's answer; an earlier step's is not (its preamble before a
+  // tool call: "I'll run the tests first." settled an agent's debt as the answer to a turn that hit its
+  // usage limit a step later, and no error row went: the batch's fourth review, 2026-12-05), and goes
   async failed(sid: string, failure: unknown, debts: Set<string>, t?: Turn) {
-    if (t && t.parts.join('').trim()) return // it said something: that is its answer
+    if (t && t.parts.join('').trim()) {
+      if (!t.stepAfter) return // it said something: that is its answer
+      t.parts = []
+    }
     const due = new Map<string, string[]>()
     for (const id of debts) {
       const o = this.owed.get(id)
@@ -1487,6 +1517,7 @@ export class ChatLane {
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
       case 'session.text.ended': return this.text(sid, String(d.assistantMessageID ?? ''), String(d.text ?? ''))
+      case 'session.step.started': return this.step(sid)
       case 'session.agent.selected': return this.selected(sid, String(d.agent ?? ''))
       case 'session.model.selected': return this.modelSelected(sid, d.model as ModelRef | undefined, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.revert.staged': if (sid === this.listening) this.reverting = true; return

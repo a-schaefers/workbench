@@ -10003,6 +10003,35 @@ test("controls: failed host reports never stop for the load: past three in a row
   expect(working().slice(before)).toEqual(['0', '1'])                 // and later turns still report
 })
 
+// The batch's fourth review, 2026-12-05: a message given into a turn after its last step began was
+// in no request, and when that step failed the end told it the failure; Claude Code ran it as the
+// next turn all the same, and the agent, its wait ended on "retry: manual", resent it
+test('failed turns: a message given into the turn after its last step began is never told the failure, and the next turn answers it', async ($, on) => {
+  on('classic.StopFailure', () => ({}))
+  const { clock, files, calls, asked, line, into } = await interruptSession($, on)
+  into.delivers = true
+  await messageTo(files, line, 'm1')
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'm', messageCount: 1 })) { /* the model reads m1 */ }
+  await clock.advance(1000)
+  await messageTo(files, line, 'm1', 'm2')                            // into the running turn, after its step
+  expect(into.sent.filter(t => t.includes('Status m2'))).toHaveLength(1)
+  await $.classic.StopFailure({ error: 'overloaded' } as any)        // that step's request died
+  await $.turn.complete({ ...endTurn('t1'), answer: '', reason: 'error' } as any)
+  await clock.advance(3000)
+  const errors = () => calls.filter(a => a[0] === 'chat' && a[1] === 'reply' && a.includes('--error'))
+  expect(errors().map(a => a.filter(x => x.startsWith('--to=')))).toEqual([['--to=m1']]) // m2 never told
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(ended()).toEqual([['m1']])                                   // m2's turn is the next one's
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m1'], ['m2']])
+  expect(errors()).toHaveLength(1)
+})
+
 // A turn that failed tells its senders (2026-12-05): the 5-hour limit left an agent's messages owed
 // for good, the turn's answer empty
 test('failed turns: one ended at the usage limit posts an error row to the agent whose message it held, its window and reset in the line; one refused with no turn running tells its debts at once', async ($, on) => {

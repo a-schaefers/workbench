@@ -1068,7 +1068,8 @@ paths:
         Claude Code mod between turns, the OpenCode plugin's session compaction queued behind a running
         turn), with instructions, what the summary must keep, when given. applies now: compacting;
         next_turn: a turn runs, it compacts at its end. compacted false: nothing to compact yet (Claude
-        Code only: OpenCode answers true once it is queued). 409
+        Code only: OpenCode answers true as it takes the request, before it compacts; nothing to compact,
+        or a compaction it then refuses, is seen only in its terminal). 409
         not_here for a conversation Workbench runs headless (it compacts by itself when full), refused
         with the host's why (OpenCode: while an undo is staged in its terminal), no_answer when no host answered in 5 seconds (one older than this route,
         or none; the request is withdrawn). A Workbench before this route answers 404 not_found to a

@@ -271,6 +271,18 @@ class ControlsApi(Served):
         code, got = self.call("POST", "/api/v1/mode", {"mode": "build"})
         self.assertEqual((code, got["code"], got["error"]), (409, "refused", "its host refused: the session is gone"))
 
+    def test_an_agent_token_named_as_a_cli_caller_is_still_named_in_the_mode_row(self):
+        # the batch's fourth review, 2026-12-05: a token named `terminal` read "by you", one named
+        # `opencode` or `other` "by the orchestrator", as the driver's did before its second review
+        self.opencode(mode="build", modes=["build", "plan", "workbench"])
+        host = Host(self, "switched")
+        for name in ("terminal", "opencode", "other"):
+            code, _ = self.call("POST", "/api/v1/mode", {"mode": "plan"}, chat.agent_add(name))
+            self.assertEqual(code, 200)
+            said = [r["text"] for r in chat.thread(50) if r.get("auto") and r.get("note") == "mode"]
+            self.assertEqual(said[-1], f"Mode: plan, from the next prompt (by {name})")
+        self.assertEqual([r["by"] for r in host.asked], ["agent:terminal", "agent:opencode", "agent:other"])
+
     def test_activity_says_the_page_lines_words_and_the_stream_sends_activity_and_usage_as_they_change(self):
         tid = self.listening()
         f = chat.chat_dir() / "listener.json"
@@ -379,6 +391,15 @@ class ControlsApi(Served):
         rows = {(r["method"], r["path"]): r for r in chat.route_table()}
         for method, path in (("POST", "compact"), ("GET", "usage"), ("GET", "activity"), ("GET", "mode"), ("POST", "mode")):
             self.assertTrue(rows[(method, f"/api/v1/{path}")]["agent"] and rows[(method, f"/api/v1/{path}")]["says"])
+
+    def test_a_token_scoped_to_several_projects_names_one_for_a_conversations_controls(self):
+        # the batch's fourth review, 2026-12-05: the line said a token scoped to projects got "its
+        # own" conversation, while one scoped to several gets a 400 with nothing named
+        self.listening()
+        other = Path(self.tmp.name) / "other-app"
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        code, got = self.call("GET", "/api/v1/usage", tok=chat.agent_add("two", repos=[self.app, str(other)]))
+        self.assertEqual((code, got["error"]), (400, "this token reaches several repositories: name one with repo"))
 
     def test_a_field_the_state_drops_goes_as_null_in_the_next_patch_and_an_unknown_threads_state_is_no_thread(self):
         # the commander's questions (2026-12-05): a patch without `asks` read as unchanged after

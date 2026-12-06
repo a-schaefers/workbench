@@ -8074,7 +8074,9 @@ class Handler(BaseHTTPRequestHandler):
             said = ", with " + " and ".join(sorted(need | fields)) if fields else ""
             self._json(400, {"error": f"{what} is {{repo: <abs path>}} or {{thread: <id>}} or neither{said}"})
             return None
-        by = self.agent or (f"via:{self.delegate}" if self.delegate else "user")
+        # an agent's token by its kind and name, as the driver's: one named `terminal`, `opencode` or
+        # `other` read "by you" or "by the orchestrator" (the batch's fourth review, 2026-12-05)
+        by = f"agent:{self.agent}" if self.agent else f"via:{self.delegate}" if self.delegate else "user"
         try:
             return self._driver_target(body.get("repo"), body.get("thread")), by
         except RouteRefused as e:
