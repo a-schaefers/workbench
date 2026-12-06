@@ -86,6 +86,11 @@ export const SHOWN_NOW_MS = SHOWN_AGAIN_MS + 2_500
 // A Workbench session first typed in this soon after it was made is a /new (the TUI makes a new
 // session at its first prompt): its thread follows the one the listener left
 export const FOLLOWS_MS = 60_000
+// A typed prompt's `executing` mark this old with no execution begun since in OpenCode's record is
+// a prompt that failed before admission (an unreadable or oversized attachment, a skill mention
+// gone: core session/prompt.ts prepare, after the hook): dropped, so a driver setting no longer
+// waits for a later turn's end (the driver's twelfth review, 2026-12-05)
+export const TYPED_STALE_MS = 5_000
 export const WEB = '[web chat]'
 // The tool's id as the model sees it: OpenCode names a namespaced tool `<namespace>_<name>`
 // (core/src/tool/runtime.ts `effectiveName`), so every text names REPLY_ID, never the bare name
@@ -381,6 +386,9 @@ export class ChatLane {
   // its turn's end), each session's setting last handled (its JSON), and one just applied, until
   // its next turn shows whether OpenCode runs it (``prev``: the model to go back to)
   readonly executing = new Set<string>()
+  // the sessions in `executing` only by a typed prompt's mark, and when it was made (the lane's
+  // clock): a started event, an end or a wake takes the entry out (typedStale)
+  readonly typedAt = new Map<string, number>()
   readonly driverDone = new Map<string, string>()
   // (``ts``, ``refused``: the setting's, for the beat once OpenCode refuses it)
   readonly driverTried = new Map<string, { ref: string; prev?: ModelRef; ts: number; refused: string }>()
@@ -589,8 +597,13 @@ export class ChatLane {
     // model halfway through (the driver's third review, 2026-12-05); its end clears it, the feed
     // live by then. Every prompt, the lane's own deliveries too: their started event waited in the
     // feed behind a slow turn end's wb calls, and a setting made meanwhile switched their turn
-    // halfway through, OpenCode reading the model at every step (the driver's fifth review, 2026-12-05)
-    if (e.sessionID) this.executing.add(e.sessionID)
+    // halfway through, OpenCode reading the model at every step (the driver's fifth review, 2026-12-05).
+    // A prompt that fails before admission never starts or ends one: typedStale drops its mark
+    // (the driver's twelfth review, 2026-12-05)
+    if (e.sessionID) {
+      if (!this.executing.has(e.sessionID) || this.typedAt.has(e.sessionID)) this.typedAt.set(e.sessionID, this.deps.now())
+      this.executing.add(e.sessionID)
+    }
     if (!typedByUser(e)) return
     const root = await this.root(e.sessionID)
     if (!root || root !== e.sessionID) return
@@ -1121,7 +1134,9 @@ export class ChatLane {
     const model = typeof s.model === 'string' && s.model ? s.model : ''
     const effort = typeof s.effort === 'string' && s.effort ? s.effort : ''
     const key = JSON.stringify([model, effort, s.ts ?? null])
-    if (this.driverDone.get(root) === key || this.executing.has(root) || (root === this.listening && this.busy)) return
+    if (this.driverDone.get(root) === key) return
+    if (this.executing.has(root) && !(await this.typedStale(root))) return
+    if (root === this.listening && this.busy) return
     if (byThread && !this.hostsThread(`opencode:${root}`)) return
     this.driverDone.set(root, key)
     this.driverSet.delete(root)
@@ -1191,6 +1206,25 @@ export class ChatLane {
     if (set.ts) this.driverApplied(root, set, tried.refused)
     const back = pending ? pending.prev : prev
     this.driverTried.set(root, { ...tried, ...(back ? { prev: back } : {}) })
+  }
+
+  // Whether ``root`` is in `executing` only by a typed prompt's mark that went stale, dropped here:
+  // TYPED_STALE_MS old, with no started event since, and OpenCode's record shows no execution begun
+  // since it (`time.busy` missing or older) and none running. OpenCode's prompt hook fires in
+  // prepare, before the attachments and skill mentions that can still fail it ("Failed to send
+  // prompt"): no execution, no end, and the mark held every setting back until a later turn ended,
+  // that turn run on the old model (the driver's twelfth review, 2026-12-05). A start not yet on
+  // the feed (the third and fifth reviews') shows in the record, and keeps the mark.
+  async typedStale(root: string) {
+    const at = this.typedAt.get(root)
+    if (at === undefined || this.deps.now() - at < TYPED_STALE_MS) return false
+    const info = await this.sessions?.get({ sessionID: root }).catch(() => undefined)
+    if (!info || this.typedAt.get(root) !== at || !this.executing.has(root)) return false // a prompt, a start or an end meanwhile
+    const busy = info.time?.busy
+    if ((typeof busy === 'number' && busy >= at) || running(info, this.startedAt.get(root), this.endedAt.get(root))) return false
+    this.typedAt.delete(root)
+    this.executing.delete(root)
+    return true
   }
 
   // A setting OpenCode refused (its ref, the switch, or the turn after it): the beat reports what the
@@ -1379,7 +1413,7 @@ export class ChatLane {
   }
 
   async started(sid: string, at?: number) {
-    if (sid) this.executing.add(sid)
+    if (sid) { this.executing.add(sid); this.typedAt.delete(sid) } // begun: no longer a typed mark alone
     if (sid && at !== undefined) when(this.startedAt, sid, at)
     if (!this.ours(sid) && !this.mirrored(sid)) return
     const t = this.turn(sid) // its ids stay: a message delivered to an idle session comes first
@@ -1429,7 +1463,7 @@ export class ChatLane {
   // ``failure``: the error a failed execution ended on (session.execution.failed), its debts told
   async ended(sid: string, done = false, interrupted = false, at?: number, failure?: unknown) {
     if (sid && at !== undefined) when(this.endedAt, sid, at) // before any await (review round 9)
-    if (sid) this.executing.delete(sid)
+    if (sid) { this.executing.delete(sid); this.typedAt.delete(sid) }
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
     void this.driver().catch(() => undefined) // a setting made during the turn, before the next begins
@@ -1493,6 +1527,7 @@ export class ChatLane {
     // marks it, its started event waits behind the rest of ended(), and a setting made meanwhile
     // switched the woken turn halfway through (the driver's sixth review, 2026-12-05); its end clears it
     this.executing.add(sid)
+    this.typedAt.delete(sid) // a wake's mark, never dropped as a failed prompt's
     await this.sessions.prompt({ sessionID: sid, id: inbox, text: f.text, metadata: { source: SOURCE, chat: f.id }, delivery: 'steer' })
       .catch(() => { this.executing.delete(sid) }) // delivered meanwhile, or gone: nothing parked to wake
   }

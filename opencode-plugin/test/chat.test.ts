@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
 import {
-  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, CHECK_MS, CONTROL_STALE_S, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS,
-  SOURCE, WEB_NOTE,
-  WorkbenchChat, chat, chatPrompt, chatTui, compactAsks, errorCode, hostedHooks, inboxId, replyTool, type Run,
+  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, CHECK_MS, CONTROL_STALE_S, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID,
+  RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS, SOURCE, TYPED_STALE_MS, WEB, WEB_NOTE, WorkbenchChat, chat, chatPrompt,
+  chatTui, compactAsks, errorCode, hostedHooks, inboxId, replyTool, type Run,
 } from '../chat.ts'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -2796,4 +2796,44 @@ test('OpenCode\'s errors read in Claude Code\'s words', () => {
   expect(errorCode({ type: 'provider.rate-limit', message: 'wait', retryAfterMs: 30_000 }, 1_800_000_000_000).resetsAt).toBe(1_800_000_030)
   expect(errorCode({ type: 'provider.rate-limit', message: 'wait' }).resetsAt).toBeUndefined()
   expect(errorCode({ type: 'provider.auth', message: 'no key', retryAfterMs: 30_000 }).resetsAt).toBeUndefined()
+})
+
+test('a typed prompt that fails before any execution starts holds a setting back only briefly: OpenCode\'s record showing none begun since, its mark goes and the setting applies before the next turn (the driver\'s twelfth review, 2026-12-05)', async () => {
+  // OpenCode's prompt hook fires before the attachments and skill mentions that can still fail the
+  // prompt ("Failed to send prompt"): no started or ended event ever came, the mark stayed, and the
+  // retyped prompt ran its whole turn on the old model while wb said the setting (2026-12-05)
+  const { w, switched, set } = driverWorld()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'see @huge.bin' } })
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  const time = (busy: number, idle: number) => { (w.sessions.ses_root as Record<string, unknown>).time = { created: 1, busy, idle } }
+  const typedAt = w.now()
+  time(typedAt - 9_000, typedAt - 8_000)                                 // its last turn, long over
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([])                                           // a start may still be on its way
+  w.tick(TYPED_STALE_MS)
+  time(typedAt + 10, typedAt - 8_000)                                    // an execution begun since, not yet on the feed
+  await w.lane.driver()
+  expect(switched).toEqual([])
+  time(typedAt + 10, typedAt + 20)                                       // begun and ended since, its end not yet on the feed
+  await w.lane.driver()
+  expect(switched).toEqual([])
+  time(typedAt - 9_000, typedAt - 8_000)                                 // none begun since: the prompt failed
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+  expect(w.lane.executing.has('ses_root')).toBe(false)
+  // a turn whose started event came is never a failed prompt, however old and whatever the record
+  // says: a delivery's prompt into a thread that isn't the listener (no `busy` to hold it)
+  secondThread(w)
+  modelOf(w, 'ses_two', { providerID: 'p', id: 'm' })
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: `${WEB} hi` }, metadata: { source: SOURCE } })
+  await ev(w, 's2', 'execution.started', 'ses_two')
+  w.tick(TYPED_STALE_MS)
+  set('threads', 'opencode:ses_two', { model: 'p/big', ts: 1_800_000_002 })
+  await w.lane.driver()
+  expect(switched.length).toBe(1)
+  await ev(w, 'x2', 'execution.succeeded', 'ses_two')
+  await flush()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_two', model: { providerID: 'p', id: 'big' } })
 })

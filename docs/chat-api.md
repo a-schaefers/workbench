@@ -814,7 +814,8 @@ no_thread`. The answer is `200`:
 
 - `thread`: the conversation the request resolved to (by `repo`, `thread` or neither, as above),
   `null` for a listening session with none on the roster yet (its setting is then kept by that
-  session).
+  session, and goes with its conversation once that registers, a request arriving as it registers
+  too: the host then reads only the conversation's).
 - `driver`: what its next turn runs on. `model` and `effort` are the setting where one is set,
   else what its host last reported running, else `null` (a model set but not run yet has no
   effort of the model before it: its own default, `null`, unless one is set; once the host reports
