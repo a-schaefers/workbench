@@ -376,6 +376,32 @@ class DriverApi(Served):
                 self.assertEqual(chat.driver_view({"thread": hl})["model"], "prov/back")
                 self.assertEqual(chat.driver_view({"thread": hl})["effort"], "max")
 
+    def test_an_effort_sent_with_a_model_clear_is_checked_on_the_model_the_next_turn_runs(self):
+        # the driver's tenth review, 2026-12-05: it was checked on the cleared model, so an effort only
+        # the model the session goes back to has was refused, and one only the cleared model had was
+        # taken, then refused by OpenCode at the turn: the clear never carried out
+        levels = {"prov/set": ["max"], "prov/back": ["fast"], "prov/own": ["deep"]}
+        for host, back, ok, bad in (("service", "prov/back#low", "fast", "max"), (None, None, "deep", "max")):
+            hl = chat.thread_register("opencode", f"ses_clr{host}", self.proc(), cwd=self.app)[0]
+            log = headless.thread_dir(hl) / "turns.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(json.dumps({"outcome": "ran", "model": "prov/set", "set_ts": 5,
+                                       **({"host": host} if host else {}), **({"back": back} if back else {})}) + "\n")
+            with mock.patch.object(chat, "driver_variants", side_effect=lambda m: levels.get((m or "").split("#")[0])), \
+                    mock.patch.object(headless, "opencode_model", return_value="prov/own"):
+                for effort in (bad, ok):
+                    store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {hl: {
+                        "model": "prov/set", "effort": None, "ts": 5, "by": "user"}}, "sessions": {}})
+                    if effort == bad:
+                        with self.assertRaises(chat.RouteRefused) as no:
+                            chat.driver_set({"thread": hl}, model="", effort=bad)
+                        self.assertEqual(no.exception.code, "bad_effort", host)
+                    else:
+                        view = chat.driver_set({"thread": hl}, model="", effort=ok)
+                        self.assertEqual(view["effort"], ok, host)
+                        if back:
+                            self.assertEqual(view["model"], "prov/back")
+
     def test_an_effort_set_after_a_model_clear_reads_the_sessions_own_model_not_the_cleared_one(self):
         # the driver's fourth review, 2026-12-05: the clear popped the row with its `was`, and an
         # effort set before the next turn read the claim of a step on the cleared model again
@@ -442,12 +468,29 @@ class DriverApi(Served):
         store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {
             "claude:s-h": {"model": "fixture-b", "effort": "high", "ts": 1, "by": "user"},
             "opencode:ses_h": {"model": None, "effort": "deep", "ts": 1, "by": "user"}}, "sessions": {}})
-        with mock.patch.object(headless, "_claude_has_effort", return_value=True):
-            self.assertEqual(headless.driver_args(t, ""), (["--model", "fixture-b", "--effort", "high"], {}, ""))
+        with mock.patch.object(headless, "_claude_has_effort", return_value=True):   # the variable too: tenth review
+            self.assertEqual(headless.driver_args(t, ""),
+                             (["--model", "fixture-b", "--effort", "high"], {headless.EFFORT_ENV: "high"}, ""))
         with mock.patch.object(headless, "_claude_has_effort", return_value=False):   # an older claude reads the variable
             self.assertEqual(headless.driver_args(t, ""), (["--model", "fixture-b"], {headless.EFFORT_ENV: "high"}, ""))
         oc = {"thread": "opencode:ses_h", "driver": "opencode", "session": "ses_h"}
         self.assertEqual(headless.driver_args(oc, "p/m1#fast"), ([], {}, "p/m1#deep"))  # the effort on its own model
+
+    def test_a_headless_claude_turn_runs_at_the_set_effort_over_an_inherited_effort_level(self):
+        # the driver's tenth review, 2026-12-05: a CLAUDE_CODE_EFFORT_LEVEL the chat server inherited
+        # reached the child and outranks --effort in claude, while the row and GET said the setting's
+        t = {"thread": "claude:s-e", "driver": "claude", "session": "s-e"}
+        store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {
+            "claude:s-e": {"model": None, "effort": "max", "ts": 1, "by": "user"}}, "sessions": {}})
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.dict(os.environ, {headless.EFFORT_ENV: "low"}), \
+                mock.patch.object(headless, "_claude_has_effort", return_value=True), \
+                mock.patch.object(headless, "_run", return_value=done) as run:
+            row = headless.turn(t, [{"id": "m-eff", "from": "user", "text": "status?"}])
+        argv, child = run.call_args.args[1], run.call_args.args[2]
+        self.assertEqual(argv[argv.index("--effort") + 1], "max")
+        self.assertEqual(child[headless.EFFORT_ENV], "max")
+        self.assertEqual(row.get("effort"), "max")
 
     def test_the_claude_help_decides_between_the_effort_flag_and_its_variable(self):
         d = Path(self.tmp.name) / "bin"

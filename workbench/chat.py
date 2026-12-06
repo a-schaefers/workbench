@@ -4920,8 +4920,20 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
     if effort is not None and not isinstance(effort, str):
         raise RouteRefused(400, "an effort is a level's name", "bad_effort")
     if effort:
-        # the model it goes with: the one named, the host's own when the call clears it, else the next turn's
-        on = model or (driver_ran(target, lst).get("model") if model == "" else driver_view(target, lst)["model"])
+        # the model it goes with: the one named, else the next turn's; with a clear, the one the next turn
+        # runs once the clear applies (_driver_next on the setting after it), never the cleared one: a
+        # service session goes back to its `back`, a headless OpenCode one off it to opencode_model(), and
+        # an effort only that model has was refused while one only the cleared model had was taken, then
+        # refused by OpenCode at the turn, the clear never carried out (the driver's tenth review, 2026-12-05)
+        if model == "":
+            ran = driver_ran(target, lst)
+            on = _driver_next({"model": None, "effort": effort, "cleared": float("inf"), "ts": float("inf")},
+                              ran, tool == "claude" or bool(ran.get("reverts")))[0]
+            if on is None and ran.get("reverts"):
+                from . import headless
+                on = headless.opencode_model() or None
+        else:
+            on = model or driver_view(target, lst)["model"]
         levels = driver_efforts(tool, on)
         if not levels:
             raise RouteRefused(400, f"{on} has no effort levels" if on else

@@ -225,7 +225,7 @@ too (an unsupported method, a malformed request line):
 | 409 | `cannot_create` | a new project git won't make (no git identity, or `wb init`'s refusal): nothing was made |
 | 409 | `no_thread` | a scoped token's project where no conversation can take its message now, nor does the listener work there: try later |
 | 404 | `no_thread` | `POST /api/interrupt`, `GET` or `POST /api/driver` with no such live conversation, none live in that project, or nothing listening |
-| 400 | `bad_model` | `POST /api/driver` with an empty model, one that isn't a string, over 200 characters, with control characters or spaces around it, or on OpenCode not `provider/id` |
+| 400 | `bad_model` | `POST /api/driver` with an empty model, one that isn't a string, over 200 characters, with control characters or spaces around it, with `<` or `>` (a placeholder left in, as the Connect page's `<model>`), or on OpenCode not `provider/id` |
 | 400 | `bad_effort` | `POST /api/driver` with an effort that isn't a string or a level the model doesn't take |
 | 400 | `no_effort` | `POST /api/driver` with an effort for a model that has no effort levels, or isn't known yet |
 | 403 | `new_chat_off` | `POST /api/thread/new` while Settings' New chat is off (the default) |
@@ -829,8 +829,10 @@ anyone's message, never a reply a wait gets, pushed to no phone).
   session's own can't be forced onto another model set with it (the engine takes a hook's effort
   only when it names another level): with no level of the session's the new model runs at its own
   default, and once a turn ran on it `effort` reads `null` likewise. On OpenCode a model is `provider/id`; `provider/id#variant` sets the variant as the effort.
-- A refusal lasts until the next `POST` that changes the setting (a model, an effort or a clear):
-  that one tries the set model again, and reads as refused again only if the host refuses it again.
+- A refusal lasts until the next setting: any later `POST` (a model, an effort, or the same values
+  again) or a clear by `wb driver --thread T --model ""` / `--effort ""` (a `POST` has no clear: an
+  empty field is a `400`) tries the set model again, and reads as refused again only if the host
+  refuses it again.
 - `400 bad_effort`: `<level> is no effort level here: low, medium, high, xhigh or max` (on OpenCode,
   the model's variants). `400 no_effort`: `<model> has no effort levels`. Each `error` reads well
   alone.
@@ -849,7 +851,9 @@ anyone's message, never a reply a wait gets, pushed to no phone).
   changes; on the service a model or variant OpenCode doesn't offer is never switched to, and a
   clear switches the session back to the model it ran on before.
 - `wb driver --thread T --model M --effort E` sets the same from a terminal (`""` clears one;
-  `wb chat thread list` names the ids). Inside an orchestrator's own shell `--thread` defaults to
+  `wb chat thread list` names the ids). An effort sent with a model clear is checked on the model the
+  next turn runs once the clear applies (on the service the model the session goes back to; a
+  headless OpenCode turn off it, its own), not the cleared one. Inside an orchestrator's own shell `--thread` defaults to
   its own conversation.
 
 A Workbench from before these routes answers `404 not_found` to a user's token, and `403

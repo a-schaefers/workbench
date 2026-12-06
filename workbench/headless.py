@@ -439,8 +439,9 @@ def _argv(t: dict, text: str, resumed: bool, model: str) -> tuple[list[str], dic
 
 # The conversation's model and effort set through wb (chat.driver_set, 2026-12-05): a headless turn
 # wb runs has no host to apply them, so its argv carries them. Claude Code: `--model` as given, the
-# effort as `--effort` where the installed claude's --help lists it, else CLAUDE_CODE_EFFORT_LEVEL
-# in the child's environment (an older claude reads that); OpenCode: `-m provider/id#variant`, the
+# effort as `--effort` where the installed claude's --help lists it, and always as
+# CLAUDE_CODE_EFFORT_LEVEL in the child's environment (an older claude reads only that, and an
+# inherited one would outrank the flag); OpenCode: `-m provider/id#variant`, the
 # effort its variant, on the model the turn would run on when only the effort is set (on the
 # service, the session's own: _service_turn).
 EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
@@ -475,10 +476,12 @@ def driver_args(t: dict, model: str) -> tuple[list[str], dict, str]:
         return [], {}, m or model
     flags, add = [*(("--model", m) if m else ())], {}
     if e:
+        # Both, always (the driver's tenth review, 2026-12-05): a CLAUDE_CODE_EFFORT_LEVEL the chat
+        # server inherited reached the child and outranks --effort in claude, so the turn ran at the
+        # inherited level while its row, GET and health said the setting's.
+        add[EFFORT_ENV] = e
         if _claude_has_effort(shutil.which("claude") or "claude"):
             flags += ["--effort", e]
-        else:
-            add[EFFORT_ENV] = e
     return flags, add, ""
 
 

@@ -1652,8 +1652,9 @@ components:
         on the roster; a setting kept for a listening session with no thread may be applied again after
         a restart) until the next POST and reads as refused likewise, within about a second. A conversation Workbench runs
         headless reads as refused likewise when the engine can't find the set model (that turn runs
-        again on the session's own). A refusal lasts until the next POST that changes the setting (a model,
-        an effort or a clear): that one tries the set model again
+        again on the session's own). A refusal lasts until the next setting: any later POST (a model, an
+        effort, or the same values again) or a clear by `wb driver --model ""` / `--effort ""` (a POST
+        has no clear: an empty field is a 400) tries the set model again
       required: [tool, model, effort]
       properties:
         tool:

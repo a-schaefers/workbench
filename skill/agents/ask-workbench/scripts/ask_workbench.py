@@ -314,13 +314,17 @@ NO_DRIVER = ("this Workbench can't set the orchestrator's model and effort (it i
 def driver_line(got: dict) -> str:
     """A driver answer ({thread, driver: {tool, model, effort}}) in words: "Claude Code in
     <thread>: model M, effort E"; a null model is the driver's own default, a null effort its own
-    level: under Claude Code the session's (/effort) where it has one, else the model's default (the driver's seventh review,
+    level: under Claude Code the session's (/effort) where it has one, else the model's default; on
+    OpenCode the model's default variant (the driver's seventh review,
     2026-12-05: "its default effort" read as the model's default, which a session's level overrides)."""
     d = got.get("driver") if isinstance(got.get("driver"), dict) else {}
     name = DRIVERS.get(d.get("tool"), "The orchestrator")
     where = f" in {got['thread']}" if got.get("thread") else ""
     model = f"model {d['model']}" if d.get("model") else "its default model"
-    effort = f"effort {d['effort']}" if d.get("effort") else "the session's own effort"
+    # OpenCode's null is the model's default variant: its host switches with none (the driver's tenth
+    # review, 2026-12-05: "the session's own effort" read as keeping the variant it had)
+    effort = f"effort {d['effort']}" if d.get("effort") else \
+        "its default variant" if d.get("tool") == "opencode" else "the session's own effort"
     return f"{name}{where}: {model}, {effort}"
 
 
