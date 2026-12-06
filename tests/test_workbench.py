@@ -34461,7 +34461,8 @@ class WebChat(Base):
             got += page.recv(1 << 20) or self.fail("the stream ended before its first state")
         self.addCleanup(page.close)
         made = []
-        with mock.patch.object(self.chat, "snapshot", side_effect=lambda: made.append(1) or {}):
+        # any arguments: a stream's snapshot takes the wake's driver (the driver's twenty-first review)
+        with mock.patch.object(self.chat, "snapshot", side_effect=lambda *a, **k: made.append(1) or {}):
             hub.close()
             deadline = time.monotonic() + 5
             while hub.open and time.monotonic() < deadline:

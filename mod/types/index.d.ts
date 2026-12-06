@@ -112,6 +112,9 @@ declare module 'claude-code' {
       /** this session's first /workbench has come, and with it the opening animation (#963):
        * kept across a reload, so nothing plays it again */
       splash: Shaped<boolean>
+      /** the driver settings the user picked over at the terminal (`model|<key>`, `effort|<key>`:
+       * driverPick, the driver's twenty-first review): kept across a reload */
+      driverPicked: Shaped<string[]>
     }
   }
 }

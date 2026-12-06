@@ -183,6 +183,49 @@ class DriverApi(Served):
             self.assertEqual(worked.call_count, before + 1)                           # the next wake reads again
         self.assertEqual({k[0] for k in hub.drivers}, {v + 1})                        # an older wake's are dropped
 
+    def test_the_snapshots_listening_driver_is_worked_out_once_a_wake_across_every_stream(self):
+        # the driver's twenty-first review, 2026-12-06: once driver.json had held a row, every open
+        # stream's snapshot ran interrupt_target and driver_view again on every wake
+        tid = self.listening(model="fixture-a")
+        chat.driver_set({"thread": tid}, model="fixture-b")
+        chat.agent_add("hermes", repos=[self.app])
+        hub = self.srv.RequestHandlerClass.hub
+        def stream(agent=None):
+            h = type("Stream", (), {})()
+            h.hub, h.agent, h.delegate = hub, agent, None
+            h._listening = lambda version: chat.Handler._listening(h, version)
+            return h
+        v = 10 ** 9
+        with mock.patch.object(chat, "listening_driver", wraps=chat.listening_driver) as worked:
+            snaps = [chat.Handler._snap(stream(), v), chat.Handler._snap(stream("hermes"), v)]
+            self.assertEqual(worked.call_count, 1)                                    # two streams, one lookup
+            self.assertEqual([x["listener"]["driver"]["model"] for x in snaps], ["fixture-b"] * 2)
+            chat.driver_set({"thread": tid}, model="fixture-c")
+            self.assertEqual(chat.Handler._snap(stream(), v + 1)["listener"]["driver"]["model"], "fixture-c")
+            self.assertEqual(worked.call_count, 2)                                    # the next wake reads again
+            chat.Handler._snap(stream())                                              # a state that is no stream's: its own
+            self.assertEqual(worked.call_count, 3)
+        self.assertEqual(set(hub.listening), {v + 1})                                 # an older wake's are dropped
+
+    def test_the_connect_pages_listening_names_the_setting_over_the_hosts_report(self):
+        # the driver's twenty-first review, 2026-12-06: the card said the host's last report ("Now on
+        # fixture-a, effort high") while health and the stream said the model set since
+        tid = self.listening(model="fixture-a", effort="high")
+        self.assertEqual(chat.connect_data(self.port)["found"]["listening"],
+                         {"tool": "claude", "model": "fixture-a", "effort": "high"})
+        chat.driver_set({"thread": tid}, model="fixture-b")
+        self.assertEqual(chat.connect_data(self.port)["found"]["listening"], {"tool": "claude", "model": "fixture-b"})
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude", "model": "fixture-b"})
+
+    def test_a_driver_note_never_fills_a_push(self):
+        # the driver's twenty-first review, 2026-12-06: marked seen, news() never pushed it, but
+        # /api/latest (the push's words) took the newest row of Claude's, the note a POST had just made
+        tid = self.listening(model="fixture-a")
+        reply = chat.send("Two tasks run.", "claude")
+        chat.driver_set({"thread": tid}, model="fixture-b")
+        self.assertEqual(self.said(tid)[-1], "Model: fixture-b, from the next turn (by you)")
+        self.assertEqual([m["id"] for m in chat.latest()["messages"]], [reply["id"]])
+
     def test_wb_driver_sets_a_named_conversation_clears_it_and_never_runs_in_an_agents_shell(self):
         tid = self.listening(model="fixture-a", effort="high")
         self.assertEqual(run_wb("driver", "--thread", tid, "--model", "fixture-b").strip(),

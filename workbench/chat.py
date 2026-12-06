@@ -651,8 +651,10 @@ class RateLimit:
 
 def _for_user(r: dict) -> bool:
     """Whether a row of Claude's is news for the user: a reply only to agents is pushed to no phone,
-    nor a turn's mirrored answer (#1706: the terminal's own words, drawn quietly)."""
-    return "user" in (r.get("to") or ["user"]) and not r.get("mirror")
+    nor a turn's mirrored answer (#1706: the terminal's own words, drawn quietly), nor a note (a
+    driver change's: news() skipped it as seen, but latest() filled a push due meanwhile with it, the
+    driver's twenty-first review, 2026-12-06)."""
+    return "user" in (r.get("to") or ["user"]) and not r.get("mirror") and not r.get("note")
 
 
 def _inbound(r: dict) -> bool:
@@ -1618,9 +1620,9 @@ def in_view(row: dict, agent: str) -> bool:
                                       or addressed(row, agent))
 
 
-def agent_snapshot(agent: str) -> dict:
-    """What GET /api/state (and the stream) carries for an agent's token."""
-    return {"api": API_VERSION, "messages": thread(keep=lambda r: in_view(r, agent)), "listener": listener_view(listener()),
+def agent_snapshot(agent: str, drv: dict | None = None) -> dict:
+    """What GET /api/state (and the stream) carries for an agent's token; ``drv`` as listener_view's."""
+    return {"api": API_VERSION, "messages": thread(keep=lambda r: in_view(r, agent)), "listener": listener_view(listener(), drv),
             "uploads": upload_limits(), "expire": MESSAGE_EXPIRE, "now": store.now()}
 
 
@@ -1650,14 +1652,15 @@ def _push_key_or_none() -> str | None:
 _no_key: set[str] = set()
 
 
-def snapshot() -> dict:
+def snapshot(drv: dict | None = None) -> dict:
+    """The state for the user's page and a delegate; ``drv`` as listener_view's."""
     roster = threads()
     # the threads' stamps and list, only with two that can take a message (#1702, #1703), or a
     # headless one (#1713)
     shown = _shown([t for t in roster if t["live"]])
     rows, lst = thread(stamps=shown), listener()
     tasks = open_tasks(shown)
-    return {"api": API_VERSION, "messages": rows, "listener": listener_view(lst), "driver": driver_state(lst, rows),
+    return {"api": API_VERSION, "messages": rows, "listener": listener_view(lst, drv), "driver": driver_state(lst, rows),
             "push": {"key": _push_key_or_none(), "test": (store.read_json(chat_dir() / "push-test.json", None)
                                                  or {}).get("ts")},
             "spend": week_spend(), "uploads": upload_limits(), "build": build(), "expire": MESSAGE_EXPIRE,
@@ -5105,8 +5108,10 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
 
 def listening_driver(lst: dict) -> dict:
     """listener_driver with the listening conversation's setting over it (driver_view): what its
-    next turn runs on, as the page's header, /api/health and the commander show it. Read only when
-    driver.json holds a setting: nobody else pays for the lookup."""
+    next turn runs on, as the page's header, /api/health and the commander show it. The lookup runs
+    only while driver.json holds a row, and rows stay until cleared (a closed conversation's too), so
+    after a first setting every call pays for it: a stream's snapshot takes it once a wake from
+    Handler._listening, shared by every stream (the driver's twenty-first review, 2026-12-06)."""
     d = listener_driver(lst)
     doc = driver_doc()
     def own() -> dict:  # no setting: a Claude claim of a step on one cleared since is the session's own again
@@ -5183,10 +5188,11 @@ def listener_driver(lst: dict) -> dict:
     return _driver_row({"tool": "opencode", **(row if isinstance(row, dict) else {})})
 
 
-def listener_view(lst: dict | None) -> dict | None:
+def listener_view(lst: dict | None, drv: dict | None = None) -> dict | None:
     """The listener as the API serves it: the claim, with its `driver` ({tool, model?, effort?}:
-    what its next turn runs on, a setting over the host's report, listening_driver)."""
-    return {**lst, "driver": listening_driver(lst)} if lst else None
+    what its next turn runs on, a setting over the host's report, listening_driver; ``drv`` that,
+    already worked out this wake: Handler._listening)."""
+    return {**lst, "driver": drv if drv is not None else listening_driver(lst)} if lst else None
 
 
 # The driver's state (#1355): the one line the page keeps at the top of the chat, from the facts
@@ -5314,6 +5320,9 @@ class Hub:
         # never once a stream (sixteen streams each ran two roster folds a wake for it: the driver's
         # sixth review, 2026-12-05)
         self.drivers: dict = {}
+        # the snapshots' listening_driver by version, the same way: every stream's snapshot ran it
+        # again (the driver's twenty-first review, 2026-12-06)
+        self.listening: dict = {}
         self.open: list = []  # the open streams' handlers, oldest first
         # the directory it started with: resolved again on each restart, a hub outliving its
         # server (a test's) made the next WB_HOME's chat/ before that test's setUp did (#134)
@@ -6285,7 +6294,10 @@ def connect_data(port: int) -> dict:
             "links": {"api": blob + "docs/chat-api.md", "openapi": raw + "docs/chat-api.yaml",
                       "skill": blob + "skill/agents/ask-workbench/SKILL.md",
                       "architecture": blob + "ARCHITECTURE.md#the-web-chat", "a2a": blob + "docs/chat-api.md#a2a"},
-            "found": {"wb": shutil.which("wb") is not None, "listening": listener_driver(lst) if lst else None}}
+            "found": {"wb": shutil.which("wb") is not None,
+                      # what the next turn runs on, as health and the stream say it: the host's
+                      # last report alone named a model set over it (the driver's twenty-first review)
+                      "listening": listening_driver(lst) if lst else None}}
 
 
 def driver_pids(lst: dict | None) -> list[int]:
@@ -7087,12 +7099,30 @@ class Handler(BaseHTTPRequestHandler):
         return {"tier": "user", **({"name": self.delegate} if self.delegate else {}),
                 **({"driver_pids": pids} if pids else {})}
 
-    def _snap(self) -> dict:
+    def _snap(self, version: int | None = None) -> dict:
         """The state for whoever calls: the whole of it for the user and a delegate (its cards
-        too: it answers them as the user, #1724), an agent's own view (#1042)."""
+        too: it answers them as the user, #1724), an agent's own view (#1042). A stream's, at hub
+        ``version``, takes the listener's driver worked out once that wake (_listening)."""
+        drv = self._listening(version) if version is not None else None
         if self.agent:
-            return agent_snapshot(self.agent)
-        return snapshot()
+            return agent_snapshot(self.agent, drv)
+        return snapshot(drv)
+
+    def _listening(self, version: int) -> dict | None:
+        """listening_driver of the listener at hub ``version`` (None with no listener), worked out
+        once a wake for every stream, as _stream_driver's: it reads no caller (the driver's
+        twenty-first review, 2026-12-06: each stream's snapshot ran interrupt_target and driver_view
+        again on every wake once driver.json had held a row)."""
+        hub = self.hub
+        with hub.cond:
+            if version in hub.listening:
+                return hub.listening[version]
+        lst = listener()
+        got = listening_driver(lst) if lst else None
+        with hub.cond:
+            hub.listening = {v: x for v, x in hub.listening.items() if v >= version}  # an older wake's: never read again
+            hub.listening[version] = got
+        return got
 
     def _gate(self, method: str, path: str) -> bool:
         """Every /api/ request and every PUT and POST, before its path's own handler: a web page
@@ -7351,7 +7381,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.evicted or self._revoked() or hub.closed.is_set():
                     return
                 if woke:
-                    snap = self._snap()
+                    snap = self._snap(seen)
                     if had is None:  # the first: the whole state, recorded for the patches
                         had = {}
                         patch(had, snap)
