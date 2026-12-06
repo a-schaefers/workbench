@@ -1719,6 +1719,66 @@ test('a conversation wb took back is never this host\'s: wb\'s own service switc
     w.lane.driverDone.has('ses_root')]).toEqual([false, false, false, false])
 })
 
+// the conversation left for Build on this same server: wb's record names this pid, stood by
+const standBy = async (w: ReturnType<typeof world>) => {
+  await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_root', agent: 'build' } })
+  w.sessions.ses_root!.agent = 'build'
+  w.files['threads.jsonl'] += JSON.stringify({ kind: 'standby', thread: 'opencode:ses_root', session: 'ses_root', pid: 4242, ts: 2 }) + '\n'
+  w.grow()
+}
+
+test('a /models pick made while stood by on this server stands: recorded as refused, and the setting never switched back in once the conversation registers again (the driver\'s nineteenth review, 2026-12-06)', async () => {
+  // the eighteenth review's guard read this server's own standby as a takeover: the pick in Build
+  // was dropped, a poll forgot the setting was applied, and the turn back in Workbench ended with
+  // a switch to the setting over the user's pick (2026-12-06)
+  const { w, switched, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/big', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+  await standBy(w)
+  expect(w.lane.threads.get('ses_root')).toBe('standby')
+  await w.lane.driver()                                                   // a poll while stood by
+  w.tick(5_000)
+  await w.lane.event({ id: 'm1', type: 'session.model.selected', created: w.now(), data: { sessionID: 'ses_root', model: { providerID: 'p', id: 'other' } } })
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'other' })
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_001, model: 'p/other', refused: 'p/big' })
+  expect(w.said().includes('chat thread --model p/other --effort  --set-ts 1800000001 --refused p/big --thread opencode:ses_root --pid 4242')).toBe(true)
+  w.sessions.ses_root!.agent = 'workbench'                                // back in Workbench: registered again
+  w.files['threads.jsonl'] += JSON.stringify({ kind: 'open', thread: 'opencode:ses_root', session: 'ses_root', pid: 4242, ts: 3 }) + '\n'
+  w.grow()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'back' } })
+  expect(w.lane.threads.get('ses_root')).toBe('on')
+  await ev(w, 's', 'execution.started')
+  await ev(w, 'x', 'execution.succeeded')
+  await flush()
+  expect(switched.length).toBe(1)                                         // the pick stands
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_001, model: 'p/other', refused: 'p/big' })
+})
+
+test('a setting OpenCode can\'t run, refused by a turn while stood by on this server, goes back to the model before it and is reported refused (the driver\'s nineteenth review, 2026-12-06)', async () => {
+  // the eighteenth review's guard dropped the way back at this server's own standby: no switch
+  // back, no refusal, and the session stayed on the unrunnable model, read as applied (2026-12-06)
+  const { w, switched, warned, set, typedOver } = driverWorld()
+  await typedOver('go')
+  w.mine()
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  set('threads', 'opencode:ses_root', { model: 'p/gone', ts: 1_800_000_001 })
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'gone' } }])
+  await standBy(w)
+  await w.lane.driver()                                                   // a poll while stood by
+  await ev(w, 's', 'execution.started')
+  await w.lane.event({ id: 'f', type: 'session.execution.failed', data: { sessionID: 'ses_root', error: { type: 'unknown', message: 'Model unavailable: p/gone' } } })
+  await flush()
+  expect(switched.at(-1)).toEqual({ sessionID: 'ses_root', model: { providerID: 'p', id: 'm' } })
+  expect(warned.at(-1)).toBe("OpenCode can't run p/gone (Model unavailable: p/gone): the conversation is back on p/m")
+  expect(w.lane.driverSet.get('ses_root')).toEqual({ ts: 1_800_000_001, model: 'p/m', refused: 'p/gone' })
+  expect(w.said().includes('chat thread --model p/m --effort  --set-ts 1800000001 --refused p/gone --thread opencode:ses_root --pid 4242')).toBe(true)
+})
+
 test('the setting a session was switched to, or already ran, is kept for the beat\'s set_ts; cleared, it goes; refused, it says so beside the model the session went back to (the driver\'s second review, 2026-12-05)', async () => {
   const { w, set, typedOver } = driverWorld()
   await typedOver('go')

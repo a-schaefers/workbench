@@ -501,6 +501,26 @@ class DriverApi(Served):
         self.assertEqual((code, got["thread"]), (200, tid))
         self.assertEqual(list(chat.driver_doc()["threads"]), [tid])
 
+    def test_wb_driver_from_a_stood_by_conversations_own_shell_is_not_registered_and_its_row_never_shown(self):
+        # the driver's nineteenth review, 2026-12-06: a Claude Code session out of workbench mode (its
+        # thread stood by, the mod reading no row) took `wb driver --model` from its own Bash, said
+        # "from the next turn" and wrote a row nothing applies; the show read that row as its driver
+        claude, events = self.proc(), self.proc()
+        tid = chat.thread_register("claude", "s-own", claude, events=events, cwd=self.app)[0]
+        chat.driver_set({"thread": tid}, model="fixture-a")
+        env = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-own", "CLAUDE_PID": "", "OPENCODE_SESSION_ID": ""}
+        with mock.patch.dict(os.environ, env):
+            self.assertIn("Model: fixture-a", run_wb("driver"))               # on: its row
+            self.assertEqual(chat.thread_mark("standby", "claude", "s-own", claude), tid)
+            self.assertEqual(chat.thread_record(tid)["state"], "standby")
+            before = (chat.chat_dir() / chat.DRIVER_FILE).read_bytes()
+            err = io.StringIO()
+            with self.assertRaises(SystemExit) as out, mock.patch("sys.stderr", err):
+                run_wb("driver", "--model", "fixture-x")
+            self.assertEqual((out.exception.code, err.getvalue().strip()), (1, f"wb: wb driver: {chat.DRIVER_NOT_REGISTERED}"))
+            self.assertEqual((chat.chat_dir() / chat.DRIVER_FILE).read_bytes(), before)   # nothing written
+            self.assertEqual(run_wb("driver").strip(), "driver: Claude Code (fixed)")   # never the stood-by row
+
     def test_while_a_mods_events_restart_get_names_the_setting_it_runs_and_post_is_409(self):
         # the driver's fourteenth review, 2026-12-05: a restarted `wb events` leaves the thread not live
         # while the mod still holds it and runs its row; the target is the listener key: GET names the

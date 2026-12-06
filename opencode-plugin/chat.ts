@@ -856,9 +856,11 @@ export class ChatLane {
     // a root wb's record no longer names this server for (wb took it back with a `dispatch` row, or
     // another server hosts it) forgets what was applied and tried here: kept, wb's own service switch
     // read as a /models pick and a refusal of wb's turn switched wb's conversation back (the driver's
-    // eighteenth review, 2026-12-06); a takeover later starts clean
+    // eighteenth review, 2026-12-06); a takeover later starts clean. This server's own standby is
+    // no takeover: purged there, a /models pick made in Build was lost and the setting switched back
+    // in over it, and a refusal there never reverted (the driver's nineteenth review, 2026-12-06)
     for (const root of new Set([...this.driverMeta.keys(), ...this.driverTried.keys(), ...this.driverSet.keys(), ...this.driverDone.keys()])) {
-      if (this.hostsThread(`opencode:${root}`)) continue
+      if (!this.takenAway(root)) continue
       this.driverMeta.delete(root)
       this.driverTried.delete(root)
       this.driverSet.delete(root)
@@ -1004,8 +1006,10 @@ export class ChatLane {
   driverReport(root: string) {
     const set = this.driverSet.get(root)
     // only while wb's record names this server: never a report of a conversation wb runs (the
-    // driver's eighteenth review, 2026-12-06)
-    if (!set?.ts || this.threads.get(root) !== 'on' || !this.hostsThread(`opencode:${root}`)) return
+    // driver's eighteenth review, 2026-12-06); stood by here it still does, a pick made in Build
+    // kept by wb (the driver's nineteenth review, 2026-12-06)
+    const state = this.threads.get(root)
+    if (!set?.ts || (state !== 'on' && state !== 'standby') || this.takenAway(root)) return
     void this.deps.run(['chat', 'thread', '--model', set.model, '--effort', set.variant ?? '', '--set-ts', String(set.ts),
       ...(set.refused ? ['--refused', set.refused] : []), '--thread', `opencode:${root}`, '--pid', String(this.deps.pid)],
     { session: root }).catch(() => undefined)
@@ -1051,10 +1055,11 @@ export class ChatLane {
   // that switch's or older.
   // Only while wb's record names this server: a switch in a conversation wb runs on this server (its
   // service turn's) is wb's own, never the user's pick (the driver's eighteenth review, 2026-12-06).
+  // Stood by here (Build) it is the user's: recorded (the driver's nineteenth review, 2026-12-06).
   modelSelected(sid: string, m: ModelRef | undefined, at?: number) {
     const meta = this.driverMeta.get(sid)
     if (!meta || !m?.providerID || !m.id || (at !== undefined && at <= meta.at)) return
-    if (!this.hostsThread(`opencode:${sid}`)) return
+    if (this.takenAway(sid)) return
     const set = meta.left ?? this.driverSet.get(sid)
     if (!set || set.refused) return
     if (refText(m) === set.model && (variantOf(m) ?? '') === (set.variant ?? '')) {
@@ -1071,6 +1076,15 @@ export class ChatLane {
   hostsThread(tid: string): boolean {
     const t = this.threadHost(tid)
     return t?.state === 'on' && t.pid === this.deps.pid
+  }
+
+  // Whether wb's record of root ``root``'s thread says someone else has it: another server's pid,
+  // none (a `dispatch` drops it: wb runs it), or closed. This server's own standby is not: a
+  // conversation left for Build here is still this host's to record and revert (the driver's
+  // nineteenth review, 2026-12-06); applying a setting still asks hostsThread
+  takenAway(root: string): boolean {
+    const t = this.threadHost(`opencode:${root}`)
+    return !t || t.pid !== this.deps.pid || t.state === 'closed'
   }
 
   // wb's record of thread ``tid``, folded (hostsThread), or undefined when it names none
@@ -1099,12 +1113,12 @@ export class ChatLane {
   // the setting changes. Any other failure ran the setting (OpenCode resolved it): its model is the
   // way back from the next one, never the model before it (the driver's tenth review, 2026-12-05)
   // A turn of a conversation wb runs (its record no longer names this server) is wb's to revert,
-  // never this host's (the driver's eighteenth review, 2026-12-06).
+  // never this host's (the driver's eighteenth review, 2026-12-06); one stood by here is this
+  // host's, and the way back kept until then (the driver's nineteenth review, 2026-12-06).
   driverRefused(sid: string, message: string) {
     const tried = this.driverTried.get(sid)
-    if (!tried) return
+    if (!tried || this.takenAway(sid)) return
     this.driverTried.delete(sid)
-    if (!this.hostsThread(`opencode:${sid}`)) return
     if (!/Model unavailable|Variant unavailable|No model is available/.test(message)) return
     // a later setting refused before any switch (driverApply leaves the way back alone then) keeps
     // its own stamp and refusal, only what runs now changed: the earlier setting's ts in the beat

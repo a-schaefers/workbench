@@ -864,7 +864,8 @@ anyone's message, never a reply a wait gets, pushed to no phone).
   `wb chat thread list` names the ids). An effort sent with a model clear is checked on the model the
   next turn runs once the clear applies (on the service the model the session goes back to; a
   headless OpenCode turn off it, its own), not the cleared one. Inside an orchestrator's own shell `--thread` defaults to
-  its own conversation.
+  its own conversation; stood by or closed there (out of workbench mode, the chat off), it exits 1
+  with `not_registered`'s line and writes nothing.
 
 A Workbench from before these routes answers `404 not_found` to a user's token, and `403
 agent_forbidden` (`agent tokens can't use /api/driver`) to an agent's, whose allow-list it checks
