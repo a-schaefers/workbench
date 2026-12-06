@@ -455,14 +455,71 @@ class DriverApi(Served):
         doc = chat.driver_doc()
         self.assertEqual((doc["sessions"], doc["threads"][tid]["model"], doc["threads"][tid]["ts"]), ({}, "fixture-b", ts))
         self.assertEqual(self.call("GET", f"/api/v1/driver?thread={tid}")[1]["driver"]["model"], "fixture-b")
-        # a row the registration didn't move (written after it): read for the thread, moved by its next change
+        # a row the registration didn't move (an adopt that failed): no host reads it for the thread, so
+        # neither does wb (the driver's twelfth review, 2026-12-05); its next change starts from it
         store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {}, "sessions": {"key-1": {
             "model": "fixture-c", "effort": None, "ts": ts, "by": "user"}}})
-        self.assertEqual(chat.driver_setting({"thread": tid})["model"], "fixture-c")
+        self.assertEqual(chat.driver_setting({"thread": tid}), {})
+        self.assertEqual(chat.driver_setting({"thread": None, "session": "key-1"}), {})
         self.assertEqual(chat.driver_set({"thread": tid}, effort="low")["model"], "fixture-c")
         doc = chat.driver_doc()
         self.assertEqual((doc["sessions"], doc["threads"][tid]["model"], doc["threads"][tid]["effort"]),
                          ({}, "fixture-c", "low"))
+
+    def test_a_setting_for_the_listener_key_whose_conversation_registered_meanwhile_goes_to_its_thread(self):
+        # the driver's twelfth review, 2026-12-05: the target was worked out before the registration and
+        # written after it (driver_adopt had run with nothing to move), under a key no host read once it
+        # held a thread, while GET, health and the note said it applied; an effort alone so aimed read
+        # no row and wrote one beside the thread's model
+        claude, events = self.proc(), self.proc()
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": "key-1", "pid": events, "parent": claude, "cwd": self.app, "ts": store.now()})
+        target = chat.interrupt_target()
+        self.assertEqual(target, {"thread": None, "session": "key-1"})
+        reg = []
+        def registers(*a, **kw):  # the registration lands between the target and driver.lock
+            reg.append(chat.thread_register("claude", "s-app", claude, events=events, cwd=self.app)[0])
+            return ""
+        with mock.patch.object(chat, "driver_repo", side_effect=registers):
+            chat.driver_set(target, model="fixture-b")
+        tid, doc = reg[0], chat.driver_doc()
+        self.assertEqual((doc["sessions"], doc["threads"][tid]["model"]), ({}, "fixture-b"))
+        self.assertEqual(self.said(tid)[-1], "Model: fixture-b, from the next turn (by you)")
+        self.assertEqual(chat.driver_set(target, effort="low"), {"tool": "claude", "model": "fixture-b", "effort": "low"})
+        self.assertEqual(chat.driver_doc()["sessions"], {})
+
+    def test_a_setting_for_the_listener_key_goes_to_the_thread_a_mod_still_holds_after_its_events_restart(self):
+        # the driver's twelfth review, 2026-12-05: a restarted `wb events` and a failed re-registration
+        # leave the thread not live while the mod still holds it (mem.thread) and reads only its row:
+        # the request went to the key, reported as applying while every turn ran on the thread's row
+        claude, old = self.proc(), subprocess.Popen(["sleep", "300"])
+        tid = chat.thread_register("claude", "s-app", claude, events=old.pid, cwd=self.app)[0]
+        old.kill()
+        old.wait()
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": "key-1", "pid": self.proc(), "parent": claude, "cwd": self.app, "ts": store.now()})
+        self.assertEqual(chat.interrupt_target(), {"thread": None, "session": "key-1"})
+        code, got = self.call("POST", "/api/v1/driver", {"model": "fixture-b"})
+        self.assertEqual((code, got["driver"]["model"]), (200, "fixture-b"))
+        doc = chat.driver_doc()
+        self.assertEqual((doc["sessions"], doc["threads"][tid]["model"]), ({}, "fixture-b"))
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"]["model"], "fixture-b")
+        self.assertEqual(self.said(tid)[-1], "Model: fixture-b, from the next turn (by you)")
+
+    def test_an_effort_alone_on_a_thread_is_checked_on_the_listener_keys_model_its_change_carries_over(self):
+        # the driver's twelfth review, 2026-12-05: a key's row no host reads is no longer read for the
+        # thread, but its next change still starts from it: an effort alone is checked on that model
+        server = self.proc()
+        tid = chat.thread_register("opencode", "ses_keyrow", server, cwd=self.app)[0]
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "tool": "opencode", "session": "ses_keyrow", "pid": server, "cwd": self.app, "ts": store.now()})
+        store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {}, "sessions": {"ses_keyrow": {
+            "model": "prov/set", "effort": None, "ts": 5, "by": "user"}}})
+        self.assertEqual(chat.driver_setting({"thread": tid}), {})
+        with mock.patch.object(chat, "driver_variants", side_effect=lambda m: {"prov/set": ["max"]}.get(m or "")):
+            self.assertEqual(chat.driver_set({"thread": tid}, effort="max"),
+                             {"tool": "opencode", "model": "prov/set", "effort": "max"})
+        self.assertEqual(chat.driver_doc()["sessions"], {})
 
     def test_an_effort_set_after_a_model_clear_reads_the_sessions_own_model_not_the_cleared_one(self):
         # the driver's fourth review, 2026-12-05: the clear popped the row with its `was`, and an

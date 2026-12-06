@@ -952,7 +952,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
-                    description: the conversation the request resolved to; null for a listening session with none on the roster yet
+                    description: the conversation the request resolved to; null for a listening session with none on the roster yet (its setting goes with its conversation once that registers)
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   models:
@@ -1028,7 +1028,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
-                    description: the conversation the request resolved to; null for a listening session with none on the roster yet
+                    description: the conversation the request resolved to; null for a listening session with none on the roster yet (its setting goes with its conversation once that registers)
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   applies:

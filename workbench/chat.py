@@ -4663,6 +4663,20 @@ def _listener_row(tid: str, doc: dict, lst: dict | None = None) -> tuple[str, di
     return (key, doc["sessions"][key]) if t and _listens_in(t, lst) else None
 
 
+def _key_thread(key, lst: dict | None) -> str | None:
+    """The registered conversation listening with listener key ``key``, whose host reads its
+    setting under the thread from then on (the mod: `threads[mem.thread]`; the plugin: its hosted
+    root's), never under the key; None for none. Live or not: a Claude Code whose `wb events` child
+    was restarted and whose next `wb chat thread` failed still holds its thread (mem.thread), and
+    wb wrote and read the key's row while every turn ran on the thread's (the driver's twelfth
+    review, 2026-12-05)."""
+    if not (lst and isinstance(key, str) and key and lst.get("session") == key):
+        return None
+    mine = [t for t in threads(live=False) if t.get("state") == "on" and not dispatched(t)
+            and _listens_in(t, lst) and _alive(t.get("pid"), t.get("start"))]
+    return max(mine, key=lambda t: t.get("ts") or 0)["thread"] if mine else None
+
+
 def driver_adopt(tid: str) -> None:
     """Thread ``tid``, just registered, takes the setting kept under the listener key it holds, its
     `ts` kept (a setting already run never reads as new), under driver.lock. A request made while the
@@ -4685,14 +4699,19 @@ def driver_adopt(tid: str) -> None:
         store.write_json(path, doc)
 
 
-def driver_setting(target: dict, doc: dict | None = None, lst: dict | None = None) -> dict:
+def driver_setting(target: dict, doc: dict | None = None, lst: dict | None = None, kept: bool = False) -> dict:
     """The setting for interrupt_target's ``target``: `{model, effort, ts, by}` (`model`/`effort`
-    None: the host's own), {} for none. A thread with no row of its own reads the one kept under
-    the listener key it holds, until driver_adopt or driver_set moves it (the driver's eleventh review)."""
+    None: the host's own), {} for none. The row a host reads, and only it: a thread's own; a
+    listener key's while no registered thread listens with it, else that thread's (_key_thread).
+    A key's row beside a registered thread was read for it while no host applied it (the driver's
+    twelfth review, 2026-12-05). ``kept``: a thread with no row reads the one kept under the
+    listener key it holds, the row driver_set starts from (driver_effort_model's)."""
     doc = driver_doc() if doc is None else doc
     tid, key = target.get("thread"), target.get("session")
+    if not tid and key and (doc["threads"] or key in doc["sessions"]):
+        tid = _key_thread(key, listener() if lst is None else lst)
     row = doc["threads"].get(tid) if tid else doc["sessions"].get(key) if key else None
-    if tid and not row and (got := _listener_row(tid, doc, lst)):
+    if kept and tid and not row and (got := _listener_row(tid, doc, lst)):
         row = got[1]
     if not row:
         return {}
@@ -4822,7 +4841,7 @@ def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> st
     after a refusal was checked on the model the host ran instead, while the next turn tried the set
     model again at it, and one after a clear off the service was refused `no_effort` (the driver's
     eleventh review, 2026-12-05; a clear's, its tenth). GET's `efforts` are this model's."""
-    s, ran, tool = driver_setting(target, None, lst), driver_ran(target, lst), driver_tool(target, lst)
+    s, ran, tool = driver_setting(target, None, lst, kept=True), driver_ran(target, lst), driver_tool(target, lst)
     inf = float("inf")
     if model is not None:
         new = {"model": model or None, **({} if model else {"cleared": inf})}
@@ -5007,10 +5026,19 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
     path, hpath = chat_dir() / DRIVER_FILE, chat_dir() / DRIVER_HISTORY
     with store.locked(chat_dir() / "driver.lock"):
         doc = driver_doc()
+        if not tid and (got := _key_thread(key, lst)):
+            # the conversation registered since the target was worked out (outside this lock): its
+            # host reads the thread's row from then on, and driver_adopt had already run with
+            # nothing to move, so the key's row was read by no host while GET, health and the note
+            # said it applied (the driver's twelfth review, 2026-12-05)
+            tid, target = got, {"thread": got, "session": None}
         bucket, k = ("threads", tid) if tid else ("sessions", key)
         had, now = doc[bucket].get(k, {}), store.now()
-        if tid and not had and (got := _listener_row(tid, doc, lst)):
-            had = doc["sessions"].pop(got[0])  # its listener key's row, moved here (driver_adopt)
+        if tid and (got := _listener_row(tid, doc, lst)):
+            # its listener key's row: moved here where the thread has none (driver_adopt), dropped
+            # where it has, as no host reads it
+            kept = doc["sessions"].pop(got[0])
+            had = had or kept
         cur = {**{f: _text(had.get(f)) for f in ("model", "effort")},
                **({"was": had["was"]} if isinstance(had.get("was"), dict) else {}),
                **({"cleared": had["cleared"]} if isinstance(had.get("cleared"), (int, float)) else {})}
