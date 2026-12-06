@@ -142,8 +142,10 @@ TOOLS = [
          "Show the model and reasoning effort the orchestrator agent's next turn runs on, with the "
          "models offered and the effort levels (no model or effort), or set either: it applies "
          "from its next turn, a turn running now going on as it began. Any model id the driver "
-         "takes works, listed or not; a new model goes back to its default effort unless effort "
-         "is given too. Set one only when you were asked to."),
+         "takes works, listed or not; a new model drops an effort set before it unless effort "
+         "is given too: under Claude Code it then runs at the session's own level where there is "
+         "one, else at the model's default; on OpenCode, at the model's default variant. "
+         "Set one only when you were asked to."),
      "inputSchema": {"type": "object", "properties": {
          "repo": {"type": "string", "description": (
              "optional, the project's absolute path: its conversation's (with neither this nor thread, your "

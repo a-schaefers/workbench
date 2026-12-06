@@ -157,15 +157,17 @@ turn; a turn running now goes on as it began.
 
 ```sh
 python3 scripts/ask_workbench.py --driver --repo ~/src/app        # what it runs on, and the choices
-python3 scripts/ask_workbench.py --model MODEL --repo ~/src/app   # a model (back to its default effort)
+python3 scripts/ask_workbench.py --model MODEL --repo ~/src/app   # a model (an effort set before dropped)
 python3 scripts/ask_workbench.py --effort high --repo ~/src/app   # an effort level, or both at once
 ```
 
 `--repo` or `--thread` names the conversation, as for a request; with neither, your token's one
 project if it is scoped to one (`--repo` needed if it has several), else the one listening.
 Any model id the driver takes works, listed or not; the efforts are Claude Code's `low`,
-`medium`, `high`, `xhigh` and `max`, or the OpenCode model's variants (`--driver` lists them). Over
-MCP, `set_driver`; over HTTP, `GET /api/v1/driver?repo=<path>` (`{thread, driver: {tool, model,
+`medium`, `high`, `xhigh` and `max`, or the OpenCode model's variants (`--driver` lists them). A new
+model drops an effort set before it unless `--effort` names one: under Claude Code it then runs at
+the session's own level (`/effort`) where there is one, else at the model's default; on OpenCode, at
+its default variant. Over MCP, `set_driver`; over HTTP, `GET /api/v1/driver?repo=<path>` (`{thread, driver: {tool, model,
 effort}, models: [{id, source}], efforts, free_text}`) and `POST /api/v1/driver` with `{"repo":
 "<path>", "model": "<id>"}`, `{"effort": "<level>"}` or both (`400 bad_effort` or `no_effort` for
 a level it hasn't). A Workbench older than this answers your token `403 agent_forbidden` (`agent
