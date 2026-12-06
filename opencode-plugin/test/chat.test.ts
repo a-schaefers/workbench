@@ -654,6 +654,47 @@ test('a Workbench-agent root session registers its thread once, stands by when i
   expect(threads().slice(4)).toEqual([['--pid 4242 --follows ses_two', 'ses_new']])  // failed: not again
 })
 
+test('a registration that failed otherwise than by an older wb is tried again at the next typed prompt, and the conversation then takes its setting (the driver\'s fifteenth review, 2026-12-05)', async () => {
+  // a `wb chat thread` that timed out under load left the root refused for the server's life: it
+  // never registered, and every setting for it was 409 not_registered
+  const { w, switched, set, typedOver } = driverWorld()
+  w.answers['chat thread'] = { ok: false, out: 'timed out' }
+  await typedOver('go')
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  w.mine()
+  expect(w.lane.threads.get('ses_root')).toBeUndefined()
+  delete w.answers['chat thread']
+  await typedOver('again')
+  expect(w.calls.filter(c => c.args[1] === 'thread' && c.args[2] === '--pid').length).toBe(2)
+  expect(w.lane.threads.get('ses_root')).toBe('on')
+  set('threads', 'opencode:ses_root', { model: 'p/big' })
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+})
+
+test('a failed registration again of a headless conversation wb\'s record still names this server for keeps it on, so it still takes its setting (the driver\'s sixteenth review, 2026-12-05)', async () => {
+  // a headless root registers again at each typed prompt; a `wb chat thread` that timed out there
+  // dropped a conversation wb still routes here: its settings, messages and stops were ignored
+  const { w, switched, set, typedOver } = driverWorld()
+  w.files['headless/index.json'] = JSON.stringify({ ses_root: { thread: 'opencode:ses_root', by: 'hermes' } })
+  await typedOver('go')
+  modelOf(w, 'ses_root', { providerID: 'p', id: 'm' })
+  w.mine()
+  expect(w.lane.threads.get('ses_root')).toBe('on')
+  w.answers['chat thread'] = { ok: false, out: 'timed out' }
+  await typedOver('again')
+  expect(w.calls.filter(c => c.args[1] === 'thread' && c.args[2] === '--pid').length).toBe(2)
+  expect(w.lane.threads.get('ses_root')).toBe('on')
+  set('threads', 'opencode:ses_root', { model: 'p/big' })
+  await w.lane.driver()
+  expect(switched).toEqual([{ sessionID: 'ses_root', model: { providerID: 'p', id: 'big' } }])
+  // wb's record names another server now: a failure there leaves it to that one
+  w.files['threads.jsonl'] += JSON.stringify({ kind: 'open', thread: 'opencode:ses_root', session: 'ses_root', pid: 777, ts: 2 }) + '\n'
+  w.grow()
+  await typedOver('elsewhere')
+  expect(w.lane.threads.get('ses_root')).toBeUndefined()
+})
+
 test('a session wb runs for an agent registers again at each typed prompt, so each visit hands it to the user (#1748)', async () => {
   const w = world({ 'headless/index.json': JSON.stringify({ ses_two: { thread: 'opencode:ses_two', by: 'hermes' } }) })
   await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'go' } })

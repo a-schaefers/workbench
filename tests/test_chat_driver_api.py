@@ -491,9 +491,9 @@ class DriverApi(Served):
 
     def test_while_a_mods_events_restart_get_names_the_setting_it_runs_and_post_is_409(self):
         # the driver's fourteenth review, 2026-12-05: a restarted `wb events` leaves the thread not live
-        # while the mod still holds it and runs its row; the target is the listener key, which has no
-        # setting: GET reads the claim as it is while the setting it names is still a row, and says
-        # the session's own once that row is cleared
+        # while the mod still holds it and runs its row; the target is the listener key: GET names the
+        # setting it runs while it is still a row (the sixteenth, 2026-12-05: the listener's own
+        # thread's row, as when it is live), and says the session's own once that row is cleared
         claude, old = self.proc(), subprocess.Popen(["sleep", "300"])
         tid = chat.thread_register("claude", "s-app", claude, events=old.pid, cwd=self.app)[0]
         old.kill()
@@ -505,12 +505,46 @@ class DriverApi(Served):
             "driver": {"tool": "claude", "model": "fixture-a-1", "effort": "high", "set_ts": 5}})
         self.assertEqual(chat.interrupt_target(), {"thread": None, "session": "key-1"})
         code, got = self.call("GET", "/api/v1/driver")
-        self.assertEqual((code, got["thread"], got["driver"]["model"]), (200, None, "fixture-a-1"))
-        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"]["model"], "fixture-a-1")
+        self.assertEqual((code, got["thread"], got["driver"]), (200, None, {"tool": "claude", "model": "fixture-a", "effort": "high"}))
+        self.assertEqual(chat.driver_view({"thread": tid}), got["driver"])          # as when it is live
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"]["model"], "fixture-a")
         self.assertEqual(self.call("POST", "/api/v1/driver", {"model": "fixture-b"})[1]["code"], "not_registered")
         chat.driver_set({"thread": tid}, model="")                              # cleared by thread
         self.assertEqual(self.call("GET", "/api/v1/driver")[1]["driver"]["model"], None)
         self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude"})
+
+    def test_while_a_mods_events_restart_a_setting_replaced_since_its_step_reads_as_the_replaced_row(self):
+        # the driver's fifteenth review, 2026-12-05: the claim names the row its last step ran (ts 5),
+        # a POST by thread replaced it (ts 10), then `wb events` restarted: no row holds ts 5, and GET
+        # and health said the session's own default while the mod runs the replaced row's model.
+        # The driver's sixteenth review, 2026-12-05: they then said the claim's fixture-a-1/high, the
+        # step before; the mod's readDriver reads its thread's row, so GET reads that row too
+        claude, old = self.proc(), subprocess.Popen(["sleep", "300"])
+        tid = chat.thread_register("claude", "s-app", claude, events=old.pid, cwd=self.app)[0]
+        old.kill()
+        old.wait()
+        store.write_json(chat.chat_dir() / chat.DRIVER_FILE, {"threads": {tid: {
+            "model": "fixture-b", "effort": None, "ts": 10, "by": "user"}}})
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": "key-1", "pid": self.proc(), "parent": claude, "cwd": self.app, "ts": store.now(),
+            "driver": {"tool": "claude", "model": "fixture-a-1", "effort": "high", "set_ts": 5}})
+        self.assertEqual(chat.interrupt_target(), {"thread": None, "session": "key-1"})
+        code, got = self.call("GET", "/api/v1/driver")
+        self.assertEqual((code, got["thread"], got["driver"]), (200, None, {"tool": "claude", "model": "fixture-b", "effort": None}))
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude", "model": "fixture-b"})
+        self.assertEqual(chat.driver_view(chat.interrupt_target()), got["driver"])   # the stream's `event: driver`
+        self.assertEqual(self.call("POST", "/api/v1/driver", {"model": "fixture-c"})[1]["code"], "not_registered")
+        self.assertEqual(chat.driver_setting({"thread": tid})["model"], "fixture-b")   # read, never written
+        chat.driver_set({"thread": tid}, model="")                              # now cleared
+        self.assertEqual(self.call("GET", "/api/v1/driver")[1]["driver"], {"tool": "claude", "model": None, "effort": None})
+        self.assertEqual(self.call("GET", "/api/v1/health")[1]["driver"], {"tool": "claude"})
+
+    def test_the_not_registered_line_says_when_a_conversation_registers(self):
+        # the driver's fifteenth review, 2026-12-05: outside workbench mode or with the chat off a
+        # conversation never registers, and "set it again once it has" sent it to retry forever
+        line = chat.DRIVER_NOT_REGISTERED
+        self.assertIn("workbench mode with the web chat on", line)
+        self.assertNotIn("once it has", line)
 
     def test_an_older_files_listener_key_rows_are_never_read(self):
         # the driver's fourteenth review, 2026-12-05: driver.json's `sessions` is gone; one an older wb

@@ -970,7 +970,7 @@ paths:
                 properties:
                   thread:
                     type: [string, "null"]
-                    description: the conversation the request resolved to; null for a listening session not on the roster yet, which has no setting (settings are per registered conversation), its driver what its host reports
+                    description: the conversation the request resolved to; null for a listening session not on the roster yet, which has no setting (settings are per registered conversation), its driver what its host reports (a Claude Code conversation registered before whose events child restarted reads its thread's setting, the one its next turn runs on)
                   driver:
                     $ref: "#/components/schemas/DriverNow"
                   models:
@@ -1017,8 +1017,9 @@ paths:
         characters, control characters or spaces around it, < or >: a placeholder left in, as the Connect page's <model>;
         on OpenCode not provider/id); 400 "name the conversation by
         repo or by thread, not both" for both (GET's too). 409 not_registered ("that conversation isn't
-        on the roster yet (it registers at its first prompt or a few seconds after it starts): set it
-        again once it has") for one that listens with no thread on the roster: nothing set.
+        on Workbench's roster: one registers when it runs in workbench mode with the web chat on (at its
+        first prompt, or a few seconds after it starts): set it then") for one that listens with no
+        thread on the roster: nothing set.
       requestBody:
         required: true
         content:
@@ -1972,9 +1973,7 @@ components:
         its service) reads as its own default, null, until its host reports a turn (an effort set
         meanwhile too); a session Workbench switched on that service reads as the model it ran on
         before, which its next turn switches back to. On OpenCode a model
-        picked in its /models since the setting stands (after OpenCode restarts too, for a conversation
-        on the roster; a setting kept for a listening session with no thread may be applied again after
-        a restart) until the next POST and reads as refused likewise, within about a second. A conversation Workbench runs
+        picked in its /models since the setting stands (after OpenCode restarts too) until the next POST and reads as refused likewise, within about a second. A conversation Workbench runs
         headless reads as refused likewise when the engine can't find the set model (that turn runs
         again on the session's own). A refusal lasts until the next setting: any later POST (a model, an
         effort, or the same values again) or a clear by `wb driver --model ""` / `--effort ""` (a POST

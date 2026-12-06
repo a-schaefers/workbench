@@ -4710,8 +4710,10 @@ CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DRIVER_SAID = "Model: {model}{effort}, from the next turn (by {by})"
 # 409 `not_registered`: the conversation a request resolved to listens but has no thread on the
 # roster yet, so there is no row a host reads for it (the driver's fourteenth review, 2026-12-05)
-DRIVER_NOT_REGISTERED = ("that conversation isn't on the roster yet (it registers at its first prompt or a few "
-                         "seconds after it starts): set it again once it has")
+# It says when a conversation registers: one outside workbench mode or with the chat off never does,
+# and "set it again once it has" sent it to retry forever (the driver's fifteenth review, 2026-12-05)
+DRIVER_NOT_REGISTERED = ("that conversation isn't on Workbench's roster: one registers when it runs in workbench "
+                         "mode with the web chat on (at its first prompt, or a few seconds after it starts): set it then")
 
 
 def driver_doc() -> dict:
@@ -4864,21 +4866,42 @@ def driver_view(target: dict, lst: dict | None = None, doc: dict | None = None) 
     the session's own (the driver's second review, 2026-12-05). A report of a setting cleared since
     reads as the session's own where its host goes back to it (_driver_next)."""
     lst = listener() if lst is None else lst
-    s, ran, tool = driver_setting(target, doc, lst), driver_ran(target, lst), driver_tool(target, lst)
-    model, effort = _driver_next(s, ran, _reverts(target, tool, ran, doc))
+    tool = driver_tool(target, lst)
+    read = _driver_read(target, tool, lst)
+    s, ran = driver_setting(read, doc, lst), driver_ran(target, lst)
+    model, effort = _driver_next(s, ran, _reverts(read, tool, ran, doc, lst))
     return {"tool": tool, "model": model, "effort": effort}
 
 
-def _reverts(target: dict, tool: str, ran: dict, doc: dict | None = None) -> bool:
+def _driver_read(target: dict, tool: str, lst: dict | None = None) -> dict:
+    """The target whose row is read as ``target``'s setting: itself, or for a Claude one by listener
+    key (a mod whose `wb events` restarted: its thread not live yet) the listener's own registered
+    thread (state on, its process alive), the row the mod's readDriver goes on reading. Read, never
+    written: a POST there still answers 409 not_registered. GET said the host's report of the step
+    before a row replaced since, a model the next turn doesn't run (the driver's sixteenth review,
+    2026-12-05)."""
+    if target.get("thread") or tool != "claude":
+        return target
+    lst = listener() if lst is None else lst
+    own = next((x for x in threads() if _listens_in(x, lst) and x.get("state") == "on"
+                and _alive(x.get("pid"), x.get("start"))), None)
+    return {**target, "thread": own["thread"]} if own is not None else target
+
+
+def _reverts(target: dict, tool: str, ran: dict, doc: dict | None = None, lst: dict | None = None) -> bool:
     """_driver_next's ``reverts`` for ``target``: a Claude conversation's, or OpenCode's off the
-    service (its report's `reverts`). For one not on the roster yet (a target by listener key, no
-    setting read for it) only while the setting its host's report names (`set_ts`) is no thread's
-    row now, cleared: a mod whose `wb events` restarted runs its thread's setting on, and GET said
-    its own default (the driver's fourteenth review, 2026-12-05)."""
+    service (its report's `reverts`); a Claude one by listener key whose listener has its own thread
+    (_driver_read) the thread's rule, that thread's row read as its setting. For one not on the
+    roster at all (no setting read for it) only once no row holds the report's `set_ts`: a mod whose
+    `wb events` restarted runs its thread's setting on, and GET said its own default (the driver's
+    fourteenth review, 2026-12-05)."""
+    target = _driver_read(target, tool, lst)
     if target.get("thread"):
         return tool == "claude" or bool(ran.get("reverts"))
-    st, rows = ran.get("set_ts"), (driver_doc() if doc is None else doc)["threads"].values()
-    return tool == "claude" and not any(r.get("ts") == st for r in rows)
+    if tool != "claude":
+        return False
+    doc = driver_doc() if doc is None else doc
+    return not any(r.get("ts") == ran.get("set_ts") for r in doc["threads"].values())
 
 
 def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> str | None:
@@ -4889,7 +4912,9 @@ def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> st
     after a refusal was checked on the model the host ran instead, while the next turn tried the set
     model again at it, and one after a clear off the service was refused `no_effort` (the driver's
     eleventh review, 2026-12-05; a clear's, its tenth). GET's `efforts` are this model's."""
-    s, ran, tool = driver_setting(target, None, lst), driver_ran(target, lst), driver_tool(target, lst)
+    tool = driver_tool(target, lst)
+    read = _driver_read(target, tool, lst)  # a mod's `wb events` restarting: its own thread's row (driver_view)
+    s, ran = driver_setting(read, None, lst), driver_ran(target, lst)
     inf = float("inf")
     if model is not None:
         new = {"model": model or None, **({} if model else {"cleared": inf})}
@@ -4897,7 +4922,7 @@ def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> st
         new = {"model": s.get("model"), **({"cleared": s["cleared"]} if "cleared" in s else {})}
     else:
         new = {"model": None, "cleared": inf}  # an effort alone on no row: driver_set stamps the clear's time
-    on = _driver_next({**new, "effort": "-", "ts": inf}, ran, _reverts(target, tool, ran))[0]
+    on = _driver_next({**new, "effort": "-", "ts": inf}, ran, _reverts(read, tool, ran, None, lst))[0]
     if on is None and ran.get("reverts"):
         from . import headless
         on = headless.opencode_model() or None
