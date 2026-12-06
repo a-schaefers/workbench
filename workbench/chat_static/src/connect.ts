@@ -300,7 +300,7 @@
       live: (d, out) => {
         const l = d.found.listening
         out.className = `cn-check ${l ? 'cn-ok' : 'cn-none'}`
-        out.textContent = !l ? t('Nothing is listening now. A conversation named by its project still takes a setting, from its next turn.')
+        out.textContent = !l ? t('Nothing is listening now. By project, a setting reaches only a conversation Workbench runs there or one still live; otherwise it is 404 no_thread until one listens.')
           : l.model && l.effort ? t('Now on {model}, effort {effort}.', { model: l.model, effort: l.effort })
           : l.model ? t('Now on {model}.', { model: l.model }) : t('Listening.')
       } },

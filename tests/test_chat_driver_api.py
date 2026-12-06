@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import chat, headless, models, store  # noqa: E402
+from workbench import chat, cli, headless, models, store  # noqa: E402
 from tests.test_chat_route import Served  # noqa: E402
 from tests.test_workbench import run_wb  # noqa: E402
 
@@ -520,6 +520,32 @@ class DriverApi(Served):
             self.assertEqual((out.exception.code, err.getvalue().strip()), (1, f"wb: wb driver: {chat.DRIVER_NOT_REGISTERED}"))
             self.assertEqual((chat.chat_dir() / chat.DRIVER_FILE).read_bytes(), before)   # nothing written
             self.assertEqual(run_wb("driver").strip(), "driver: Claude Code (fixed)")   # never the stood-by row
+
+    def test_a_headless_conversations_shell_sets_only_its_own_conversations_model(self):
+        # the driver's twentieth review, 2026-12-06: a headless turn's shell (CLAUDECODE, no WB_TASK)
+        # ran `wb driver --thread <the user's conversation> --model`, and with no token's record
+        # interrupt_target checked no scope: another agent's words set any conversation's model
+        other = self.listening(model="fixture-a")
+        claude, events = self.proc(), self.proc()
+        own = chat.thread_register("claude", "s-own", claude, events=events, cwd=self.app)[0]
+        chat.driver_set({"thread": other}, model="fixture-b")
+        env = {"CLAUDECODE": "1", "WB_HEADLESS": own, "CLAUDE_CODE_SESSION_ID": "s-own", "CLAUDE_PID": "",
+               "OPENCODE_SESSION_ID": ""}
+        refused = "wb: " + cli.USER_DECIDES.format(who=f"a headless conversation ({own})",
+                                                   what="setting another conversation's model", command="wb driver")
+        with mock.patch.dict(os.environ, env):
+            before = (chat.chat_dir() / chat.DRIVER_FILE).read_bytes()
+            for argv in (("--model", "fixture-x"), ("--effort", "max"), ("--model", "")):
+                err = io.StringIO()
+                with self.assertRaises(SystemExit) as out, mock.patch("sys.stderr", err):
+                    run_wb("driver", "--thread", other, *argv)
+                self.assertEqual((out.exception.code, err.getvalue().strip()), (1, refused), argv)
+                self.assertEqual((chat.chat_dir() / chat.DRIVER_FILE).read_bytes(), before)   # nothing written
+            self.assertTrue(run_wb("driver", "--thread", other).startswith(f"{other}: Model: fixture-b"))  # shown
+            self.assertEqual(run_wb("driver", "--model", "fixture-own").strip(), f"{own}: Model: fixture-own, from the next turn")
+            self.assertEqual(run_wb("driver", "--thread", own, "--effort", "high").strip(),
+                             f"{own}: Model: fixture-own · effort: high, from the next turn")
+        self.assertEqual(chat.driver_doc()["threads"][other]["model"], "fixture-b")
 
     def test_while_a_mods_events_restart_get_names_the_setting_it_runs_and_post_is_409(self):
         # the driver's fourteenth review, 2026-12-05: a restarted `wb events` leaves the thread not live

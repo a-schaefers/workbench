@@ -6056,6 +6056,12 @@ def driver_setting(a) -> None:
             target = chat.interrupt_target(thread=a.thread)
         except chat.RouteRefused as e:
             die(f"wb driver: {e}")
+        # a headless conversation's or scheduled fire's shell sets only its own conversation's: with
+        # no token's record here, interrupt_target checks no scope, so another's was the way around
+        # the API's 403s (the driver's twentieth review, 2026-12-06); as `wb chat interrupt` refuses
+        if (a.model is not None or a.effort is not None) and target["thread"] != chat.writer_thread() \
+                and (refused := user_decides("setting another conversation's model", "wb driver")):
+            die(refused)
     elif own := chat.writer_thread():
         # stood by or closed, no host applies it: POST's 409 (the driver's nineteenth review,
         # 2026-12-06: a stood-by thread took the setting and said "from the next turn", run never)

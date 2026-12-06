@@ -3,8 +3,9 @@
 // a steer: it enters a running turn at its next step, or opens one), the driver answers with the
 // `workbench_chat_reply` tool (wb chat reply as that session), and the listener is this OpenCode server,
 // by its pid and heartbeat (chat.listener). wb stays the system of record: every write goes
-// through a `wb chat` command; the plugin reads only chat/open.json (what waits) and the size of
-// messages.jsonl, as the Claude Code mod reads them. The same outcomes as the mod's (ARCHITECTURE.md,
+// through a `wb chat` command; the plugin reads chat/open.json (what waits) and the size of
+// messages.jsonl, as the Claude Code mod reads them, and the files ARCHITECTURE.md's *The web chat on
+// OpenCode* lists (listener, interrupt, driver, driver-ran, threads.jsonl, headless/index.json). The same outcomes as the mod's (ARCHITECTURE.md,
 // *The web chat listener*), OpenCode-native, with #1340's simplifications: no relay of any dialog
 // (the page's one line while one waits in the terminal; with Settings' Web app row on, a permission
 // ask or question is a card the web answers through OpenCode's own reply path: answers.ts, #1708), no handoff between sessions (the listener
