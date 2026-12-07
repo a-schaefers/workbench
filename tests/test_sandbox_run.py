@@ -281,6 +281,12 @@ class InTheLane(Base):
 class ConnectBlocks(Base):
     """The Connect page's Sandboxes blocks (chat.connect_blocks), each run or parsed as pasted."""
 
+    def setUp(self):
+        super().setUp()
+        # a last-use stamp another test's token of the same name wrote this minute, in this process:
+        # chat.note_used then skipped `cmdr`'s, red when run after another suite (2026-12-07)
+        chat._used_at.clear()
+
     def blocks(self) -> dict:
         _, d = self.call("GET", "/api/connect", tok=self.user)
         return {k: v.replace("{name}", "cmdr") for k, v in d["blocks"].items()}

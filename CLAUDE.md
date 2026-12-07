@@ -77,7 +77,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `mcp_shim.py`: a profile's one MCP server, stdio to its socket; `netns.py`: its agent's own network namespace (3b); files as `lane.py` is.
 - `keyhole.py`: the per-task key proxy, outside the lane: only the task's model, the key swapped
   in, errors redacted (ARCHITECTURE.md, *The keyhole*); `runner.drive` starts it for an API task,
-  and `keyhole_overlay` goes in both the layer and `rules_env`'s restatement.
+  and `keyhole_overlay` goes in both the layer and `rules_env`'s restatement; keyless before a sandboxed local model (`start_local`).
 - `gitops.py`: worktrees, the review diff, commits (no hooks); a call on a task's worktree is
   pinned to its git dir (`gitdir.json`).
 - `patches.py`: `wb patch`, the user's own fixes to workbench (ARCHITECTURE.md, *Local patches*):

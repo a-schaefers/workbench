@@ -2,7 +2,8 @@
 plan, built 2026-12-07): nothing but its own loopback, the model's endpoint bridged in over a UNIX
 socket and its OpenCode server's port bridged out the same way.
 
-    python3 -I -S netns.py --net DIR --port P [--port P ...] --serve-port S -- COMMAND...
+    python3 -I -S netns.py --net DIR --port P [--port P ...] --serve-port S [--report FD] -- COMMAND...
+    python3 -I -S netns.py --net DIR --client-port C [--report FD] -- COMMAND...
     python3 -I -S netns.py --probe
 
 The allow-only lane (lane.py's `--only-ports`) refuses a TCP connect to every port but the model's,
@@ -28,16 +29,28 @@ connects only to its two fixed places), and ends when COMMAND does, or with its 
   connection is carried to the UNIX socket `DIR/m<P>.sock`, which the turn's other end (Bridges,
   in Workbench's own process) carries on to the model's one address;
 - the UNIX socket `DIR/serve.sock`, whose every connection is carried to 127.0.0.1:S, the port
-  the server listens on inside (fixed: the namespace is the turn's alone), which Bridges'
-  listener on the host's loopback carries the client (`opencode run --server`) to.
+  the server listens on inside (fixed: the namespace is the turn's alone);
+- with `--client-port C` instead (the client's own namespace, the review of 2026-12-07): a listener
+  on 127.0.0.1:C whose every connection is carried to `DIR/serve.sock`, so `opencode run --server
+  http://127.0.0.1:C` reaches the server and nothing else. Outside, real OpenCode 2.4.1's client
+  followed a 302 or 307 to any address a poisoned server named; here no address but that one
+  answers. Nothing of a turn listens on the host's network at all.
+
+Each namespace is a PID namespace too (the review of 2026-12-07: a setsid'd double fork outlived the
+turn, with the profile's socket in reach): COMMAND's parent is a small reaper, PID 1 there, which
+passes SIGTERM, SIGINT and SIGHUP on, reaps what is left to it and ends when COMMAND does, and the
+kernel then kills every process left in the namespace, whatever it did to leave its group.
 
 UNIX sockets named in the file system cross network namespaces; abstract ones don't. DIR is the
 backing task's `net/`, 0700, which no lane reads or writes: the relay reaches it before the lane
 is drawn. Each end carries one target and no other, PARALLEL connections at most (more wait in the
-listen queue) and BYTES each way on one connection. A kernel that refuses any step stops COMMAND
-before it runs: REFUSED on stderr and exit 126, as lane.py does, never COMMAND on the host's
-network. `--probe` makes the namespace and asks its loopback (context.profile_net_closed, once a
-boot). Only the standard library, and nothing of the package: it runs as a file, as lane.py does.
+listen queue), BYTES each way on one connection, and none idle past IDLE_SECS. A kernel that
+refuses any step stops COMMAND before it runs: REFUSED on stderr and exit 126, as lane.py does,
+never COMMAND on the host's network; and with `--report FD`, REFUSED on that descriptor too, which
+only this process holds (closed before COMMAND runs): a server's stderr and exit code are its own
+to fake, so the turn trusts that line alone (the review of 2026-12-07). `--probe` makes the
+namespaces and asks the loopback (context.profile_net_closed, once a boot). Only the standard
+library, and nothing of the package: it runs as a file, as lane.py does.
 """
 from __future__ import annotations
 
@@ -46,6 +59,7 @@ import ctypes
 import errno
 import fcntl
 import os
+import select
 import signal
 import socket
 import struct
@@ -54,15 +68,27 @@ import sys
 import threading
 import time
 
-CLONE_NEWUSER, CLONE_NEWNET = 0x10000000, 0x40000000
+CLONE_NEWUSER, CLONE_NEWNET, CLONE_NEWPID = 0x10000000, 0x40000000, 0x20000000
 SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 0x1
 PR_SET_PDEATHSIG = 1
 CAP_V3 = 0x20080522                 # _LINUX_CAPABILITY_VERSION_3: two 32-bit words each
 SERVE = "serve.sock"                # DIR's socket the client's connections come in by
 SERVE_PORT = 4096                   # the server's port inside, or the next no model port takes
+# What the client dials in its own namespace (`--client-port`): a privileged port (the relay binds
+# it there before it drops its capabilities) and not one fetch refuses, so a client run by mistake
+# outside the namespace finds nothing of an unprivileged user's on this machine at that address
+# (4096, OpenCode's own `serve` default, would have been the user's server: 2026-12-07)
+CLIENT_PORT = 1023
 PARALLEL = 32                       # connections one end carries at once; more wait to be accepted
 BYTES = 1 << 30                     # bytes one connection carries each way: a runaway is cut there
 CHUNK = 65536
+# a bridged connection with no byte either way this long is cut: 64 idle ones held every slot of
+# the model's end for the whole turn (a nit of the review, 2026-12-07). Long: a slow GPU's prefill
+# of a long prompt sends nothing back for minutes, and its keyhole holds a provider's limit 300 s
+IDLE_SECS = 1800
+IDLE_POLL = 30                      # how often a quiet connection looks at its clock
+_now = time.monotonic               # that clock (a test's to move)
+TERMINAL_SIGNALS = (signal.SIGINT, signal.SIGQUIT)  # a terminal's ^C and ^\: COMMAND's alone
 DIAL_SECS = 10                      # an end's connect to its target
 CLOSE_SECS = 5                      # close() waits this long, at most, for its threads to end
 PROBE_SECS = 20                     # `--probe` as context runs it
@@ -97,12 +123,24 @@ def at(dirfd: int, name: str) -> str:
     return f"/proc/self/fd/{dirfd}/{name}"
 
 
-def wrap(net: str, ports, serve: int, cmd: list[str]) -> list[str]:
+def wrap(net: str, ports, serve: int, cmd: list[str], report: int | None = None) -> list[str]:
     """The command that runs ``cmd`` (lane.py's, already wrapped) in a namespace of its own, with
-    model ports ``ports`` bridged in through ``net`` and the server's port ``serve`` out."""
+    model ports ``ports`` bridged in through ``net`` and the server's port ``serve`` out;
+    ``report``, a descriptor the caller passes on, gets REFUSED alone."""
     return [sys.executable, "-I", "-S", os.path.abspath(__file__), "--net", net,
             *(a for p in sorted(set(ports)) for a in ("--port", str(int(p)))),
-            "--serve-port", str(int(serve)), "--", *cmd]
+            "--serve-port", str(int(serve)), *(("--report", str(int(report))) if report is not None else ()),
+            "--", *cmd]
+
+
+def client_wrap(net: str, port: int, cmd: list[str], report: int | None = None) -> list[str]:
+    """The command that runs ``cmd`` (the client, `opencode run --server http://127.0.0.1:<port>`,
+    in its lane) in a namespace of its own whose one address is ``port`` on its loopback, carried
+    to the turn's server through ``net``'s serve.sock: a redirect the server answers with leads
+    nowhere else (the review of 2026-12-07)."""
+    return [sys.executable, "-I", "-S", os.path.abspath(__file__), "--net", net,
+            "--client-port", str(int(port)), *(("--report", str(int(report))) if report is not None else ()),
+            "--", *cmd]
 
 
 # ---- what a machine allows ---------------------------------------------------------------------
@@ -174,6 +212,15 @@ def enter() -> None:
         fcntl.ioctl(s, SIOCSIFFLAGS, struct.pack("16sH22x", b"lo", flags | IFF_UP))
 
 
+def new_pids() -> None:
+    """This process's next child the first process (pid 1) of a PID namespace of its own. Never
+    the relay's: a process that unshared one can't start a thread any more (the kernel refuses
+    CLONE_THREAD while its children's PID namespace isn't its own), and the relay's ends are
+    threads. So a helper the relay forks makes it (_helper)."""
+    if _libc().unshare(ctypes.c_int(CLONE_NEWPID)) != 0:
+        raise OSError(ctypes.get_errno(), "unshare(CLONE_NEWPID)")
+
+
 def drop_caps() -> None:
     """Every capability the namespace gave this process, dropped: what it needed (`lo`, a low
     port's bind) is done, and the relay keeps none while the lane's server runs beside it."""
@@ -183,10 +230,11 @@ def drop_caps() -> None:
         raise OSError(ctypes.get_errno(), "capset")
 
 
-def die_with_parent() -> None:
+def die_with_parent(parent: int | None = None) -> None:
     """The kernel kills this process when the one that started it dies, even by SIGKILL: set
-    after the namespace and capset, which change credentials and may clear it."""
-    parent = os.getppid()
+    after the namespace and capset, which change credentials and may clear it. ``parent``: the
+    parent's pid as this process sees it (a PID namespace's first process sees 0)."""
+    parent = os.getppid() if parent is None else parent
     if _libc().prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "prctl")
     if os.getppid() != parent:
@@ -294,9 +342,10 @@ class End:
                 return  # its target is not there: the connection ends, as a refused one does
             if not self._keep(conn, peer):
                 return
-            back = threading.Thread(target=_pump, args=(peer, conn), name="netns-pump", daemon=True)
+            last = [_now()]  # the connection's last byte, either way: its idle clock
+            back = threading.Thread(target=_pump, args=(peer, conn, last), name="netns-pump", daemon=True)
             back.start()
-            _pump(conn, peer)
+            _pump(conn, peer, last)
             back.join()
         finally:
             with self.lock:
@@ -332,13 +381,22 @@ class End:
             left[0].join(wait)
 
 
-def _pump(src: socket.socket, dst: socket.socket) -> None:
-    """``src``'s bytes to ``dst`` until its end (passed on as a half-close) or BYTES; an error
-    or the cap ends both ways."""
+def _pump(src: socket.socket, dst: socket.socket, last: list | None = None) -> None:
+    """``src``'s bytes to ``dst`` until its end (passed on as a half-close) or BYTES; an error,
+    the cap, or IDLE_SECS with no byte either way (``last``, the connection's clock, both pumps')
+    ends both ways."""
     carried = 0
+    last = last if last is not None else [_now()]
+    poll = select.poll()  # never select(): a driver's descriptors may pass FD_SETSIZE
+    poll.register(src, select.POLLIN | select.POLLHUP | select.POLLERR)
     try:
         while True:
+            if not poll.poll(int(IDLE_POLL * 1000)):
+                if _now() - last[0] > IDLE_SECS:
+                    break
+                continue
             data = src.recv(CHUNK)
+            last[0] = _now()
             if not data:
                 dst.shutdown(socket.SHUT_WR)
                 return
@@ -355,9 +413,10 @@ def _pump(src: socket.socket, dst: socket.socket) -> None:
 
 class Bridges:
     """A turn's ends on the host (Workbench's own process, no lane): for each model port, the
-    UNIX socket the relay inside dials, carried on to the model's one address; and a listener on
-    the host's 127.0.0.1 for the client, carried to the relay's serve.sock. close() ends them and
-    takes their socket files with them."""
+    UNIX socket the relay inside dials, carried on to the model's one address (the turn's
+    keyhole). Nothing listens on the host's network: the client dials the server from a
+    namespace of its own (client_wrap), and Workbench's own requests go to serve.sock itself.
+    close() ends them and takes their socket files, serve.sock too, with them."""
 
     def __init__(self, net: str):
         self.net = net
@@ -370,12 +429,6 @@ class Bridges:
         name = model_sock(port)
         self.ends.append(End(listen_unix(at(self.dirfd, name)), dial_tcp(host, int(port))).start())
         self.names.append(name)
-
-    def client(self) -> int:
-        """A listener on the host's 127.0.0.1 (its port returned) carried to DIR/serve.sock."""
-        lst = listen_tcp(socket.AF_INET, "127.0.0.1", 0)
-        self.ends.append(End(lst, dial_unix(at(self.dirfd, SERVE))).start())
-        return lst.getsockname()[1]
 
     def close(self) -> bool:
         """Every end closed and its threads waited for (CLOSE_SECS at most), their socket files
@@ -393,13 +446,16 @@ class Bridges:
 
 
 # ---- the relay inside --------------------------------------------------------------------------
-def _inside(net: str, ports: list[int], serve: int) -> list[End]:
-    """The namespace entered and the relay's ends bound (not yet started)."""
+def _inside(net: str, ports: list[int], serve: int | None, client: int | None = None) -> list[End]:
+    """The namespace entered and the relay's ends bound (not yet started): a server's (``ports``
+    in, ``serve`` out), or a client's (``client``: its one address, carried to serve.sock)."""
     enter()
     dirfd = os.open(net, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
     ends = []
-    for port in ports:
-        dial = dial_unix(at(dirfd, model_sock(port)))
+    inward = [(port, dial_unix(at(dirfd, model_sock(port)))) for port in ports]
+    if client is not None:
+        inward.append((client, dial_unix(at(dirfd, SERVE))))
+    for port, dial in inward:
         for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
             try:
                 ends.append(End(listen_tcp(family, host, port), dial))
@@ -408,9 +464,97 @@ def _inside(net: str, ports: list[int], serve: int) -> list[End]:
                 if family == socket.AF_INET6 and e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
                     continue
                 raise
-    ends.append(End(listen_unix(at(dirfd, SERVE)), dial_tcp("127.0.0.1", serve)))
-    drop_caps()
+    if serve is not None:
+        ends.append(End(listen_unix(at(dirfd, SERVE)), dial_tcp("127.0.0.1", serve)))
     return ends
+
+
+def _code(status: int) -> int:
+    code = os.waitstatus_to_exitcode(status)
+    return 128 - code if code < 0 else code
+
+
+def _refuse(report: int | None, cmd: list[str], e: BaseException) -> int:
+    """REFUSED said (stderr, and ``report`` when given), 126: COMMAND never runs."""
+    line = f"{REFUSED} ({e}); not running {cmd[0]}"
+    print(line, file=sys.stderr, flush=True)
+    if report is not None:  # the one word the turn trusts: nothing of COMMAND's holds this descriptor
+        with contextlib.suppress(OSError):
+            os.write(report, (line + "\n").encode())
+    return 126
+
+
+def _helper(cmd: list[str], shut: list[int], report: int | None) -> None:
+    """The relay's child (never returns): the PID namespace made (new_pids), every capability
+    dropped, the relay's listeners closed, then its own child, the reaper, PID 1 there (_reap);
+    it waits for that one and ends with its code. ``report`` closed once all of it held."""
+    try:
+        for fd in shut:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        new_pids()
+        drop_caps()
+        die_with_parent()
+    except (OSError, AttributeError) as e:
+        os._exit(_refuse(report, cmd, e))
+    if report is not None:
+        with contextlib.suppress(OSError):
+            os.close(report)
+    for sig in TERMINAL_SIGNALS:  # as the relay (main): the command's to take; it resets them (_reap)
+        signal.signal(sig, signal.SIG_IGN)
+    child = os.fork()
+    if child == 0:
+        _reap(cmd)
+    null = os.open(os.devnull, os.O_RDWR)  # the command alone holds the turn's pipes
+    for fd in (0, 1):
+        os.dup2(null, fd)
+    os.close(null)
+    while True:
+        try:
+            _, status = os.waitpid(child, 0)
+            break
+        except InterruptedError:
+            continue
+    os._exit(_code(status))
+
+
+def _reap(cmd: list[str]) -> None:
+    """PID 1 of the namespace (never returns): COMMAND forked and exec'd, the signals a stop
+    sends passed on to it (PID 1 gets only those it handles), every orphan reaped, and its end
+    COMMAND's: once it exits, the kernel kills whatever is left in the namespace (a setsid'd
+    double fork included). A terminal's ^C and ^\\ are never passed on: the terminal sends them
+    to its whole foreground group, COMMAND with it, and passed on too it got each twice."""
+    try:
+        die_with_parent(parent=0)  # the helper is in the namespace's parent: seen as pid 0 here
+    except OSError:
+        os._exit(1)
+    child = os.fork()
+    if child == 0:
+        for sig in (signal.SIGTERM, signal.SIGHUP, *TERMINAL_SIGNALS):  # an ignored one survives exec
+            signal.signal(sig, signal.SIG_DFL)
+        try:
+            os.execvp(cmd[0], cmd)
+        except OSError as e:
+            os.write(2, f"workbench netns: can't run {cmd[0]} ({e.strerror})\n".encode())
+            os._exit(127)
+
+    def passed(sig, _frame):
+        with contextlib.suppress(OSError):
+            os.kill(child, sig)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, passed)
+    # the command alone holds the turn's pipes: their ends are its own
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1):
+        os.dup2(null, fd)
+    os.close(null)
+    while True:
+        try:
+            pid, status = os.waitpid(-1, 0)
+        except ChildProcessError:
+            os._exit(1)
+        if pid == child:
+            os._exit(_code(status))
 
 
 def _probe() -> int:
@@ -427,7 +571,13 @@ def _probe() -> int:
             links = [ln.split(":", 1)[0].strip() for ln in f.read().splitlines()[2:] if ":" in ln]
         if links != ["lo"]:
             raise OSError(errno.EEXIST, f"links besides lo: {len(links) - 1}")
+        new_pids()
         drop_caps()
+        first = os.fork()  # the PID namespace's first process: pid 1 there
+        if first == 0:
+            os._exit(0 if os.getpid() == 1 else 3)
+        if _code(os.waitpid(first, 0)[1]) != 0:
+            raise OSError(errno.ESRCH, "no PID namespace of its own")
     except (OSError, AttributeError) as e:
         print(f"{type(e).__name__}: {e}", file=sys.stderr)
         return 1
@@ -441,27 +591,37 @@ def main(argv: list[str]) -> int:
     sep = argv.index("--")
     pick = lambda flag: [argv[i + 1] for i in range(sep) if argv[i] == flag]  # noqa: E731
     cmd = argv[sep + 1:]
-    net, ports, serve = pick("--net")[0], sorted({int(p) for p in pick("--port")}), int(pick("--serve-port")[0])
+    net, ports = pick("--net")[0], sorted({int(p) for p in pick("--port")})
+    serve = int(pick("--serve-port")[0]) if pick("--serve-port") else None
+    client = int(pick("--client-port")[0]) if pick("--client-port") else None
+    report = int(pick("--report")[0]) if pick("--report") else None
     try:
-        ends = _inside(net, ports, serve)
+        if (serve is None) == (client is None):
+            raise OSError(errno.EINVAL, "one of --serve-port and --client-port")
+        ends = _inside(net, ports, serve, client)
         die_with_parent()
     except (OSError, AttributeError) as e:  # never COMMAND on the host's network instead
-        print(f"{REFUSED} ({e}); not running {cmd[0]}", file=sys.stderr, flush=True)
-        return 126
+        return _refuse(report, cmd, e)
     child = os.fork()
-    if child == 0:  # the listeners and DIR's descriptor are close-on-exec
-        try:
-            os.execvp(cmd[0], cmd)
-        except OSError as e:
-            os.write(2, f"workbench netns: can't run {cmd[0]} ({e.strerror})\n".encode())
-            os._exit(127)
+    if child == 0:  # the listeners and DIR's descriptor are close-on-exec, and the helper closes them
+        _helper(cmd, [e.listener.fileno() for e in ends], report)
+    try:
+        drop_caps()  # the relay's own: it keeps none while the lane's server runs beside it
+    except (OSError, AttributeError) as e:
+        with contextlib.suppress(OSError):
+            os.kill(child, signal.SIGKILL)
+        os.waitpid(child, 0)
+        return _refuse(report, cmd, e)
+    if report is not None:  # nothing to say: closed before anything of COMMAND's can run
+        with contextlib.suppress(OSError):
+            os.close(report)
     # A terminal's ^C or ^\ reaches the whole foreground group (wb sandbox-run's program runs in
     # the user's terminal, 2026-12-07): COMMAND decides what it means, and the relay carries on
     # until COMMAND ends, never dying first with a traceback and cutting its connections. Set after
-    # the fork, so COMMAND keeps the default handlers (an ignored signal would survive its exec).
-    for sig in (signal.SIGINT, signal.SIGQUIT):
+    # the fork; the helper ignores them too, and the reaper resets them for COMMAND (_reap)
+    for sig in TERMINAL_SIGNALS:
         signal.signal(sig, signal.SIG_IGN)
-    # the server alone holds the turn's pipes: its stdin's end ends it, its stdout's its reader
+    # the helper, the reaper and the command alone hold the turn's pipes: their ends end it
     null = os.open(os.devnull, os.O_RDWR)
     for fd in (0, 1):
         os.dup2(null, fd)
@@ -474,14 +634,13 @@ def main(argv: list[str]) -> int:
             break
         except InterruptedError:
             continue
-    code = os.waitstatus_to_exitcode(status)
-    return 128 - code if code < 0 else code
+    return _code(status)
 
 
 if __name__ == "__main__":
     # not sys.exit: a thread still carrying a connection is not waited for
-    _code = main(sys.argv[1:])
+    _exit = main(sys.argv[1:])
     for _f in (sys.stdout, sys.stderr):
         with contextlib.suppress(OSError, ValueError):
             _f.flush()
-    os._exit(_code)
+    os._exit(_exit)

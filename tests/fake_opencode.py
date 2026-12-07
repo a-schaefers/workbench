@@ -184,7 +184,8 @@ the client and ends with its status; `/api/session/<id>/interrupt` ends that ses
 error, exit 1), `/api/session/<id>/compact` answers a compaction; the server's stdin closed ends its runs, their
 streams cut with no status, so the client prints 2.4.1's ECONNRESET `error` line and exits 1.
 FAKE_SERVE_LOG, a file: each POST (`kind` run, interrupt, compact) and the stdin's end (`eof`), with the server's
-pid, environment's names, directory and network namespace (`netns`, /proc/self/ns/net's link), and a run's argv before the prompt and its client's environment's names. `models` prints `<provider>/<id>` lines and, like
+pid, environment's names, directory and network namespace (`netns`, /proc/self/ns/net's link), and a run's argv before the prompt and its client's environment's names and
+network namespace (`client_netns`). FAKE_LEAVE, a file: `serve --stdio` leaves a setsid'd grandchild, deaf to SIGTERM, its host pid written there. `models` prints `<provider>/<id>` lines and, like
 2.3.2, takes no provider argument; `auth list --format json` prints `[{id, name, connections:
 [{type: "credential", id, label, method: "key"}]}]` per provider. FAKE_CALLS, a file: each `api`,
 `models`, `serve` and `auth` call appends its argv (how often wb read the catalog); FAKE_CATALOG_FAIL:
@@ -533,7 +534,8 @@ if args[:1] == ["run"] and "--server" in args:
     auth = base64.b64encode(f"opencode:{os.environ.get('OPENCODE_PASSWORD', '')}".encode()).decode()
     req = urllib.request.Request(url.rstrip("/") + "/fake/run", method="POST", headers={
         "Authorization": f"Basic {auth}", "Content-Type": "application/json"}, data=json.dumps(
-        {"argv": rest, "env_names": sorted(os.environ), "pwd": os.environ.get("PWD"), "pid": os.getpid()}).encode())
+        {"argv": rest, "env_names": sorted(os.environ), "pwd": os.environ.get("PWD"), "pid": os.getpid(),
+         "netns": os.readlink("/proc/self/ns/net") if os.path.exists("/proc/self/ns/net") else None}).encode())
     try:
         resp = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=7200)
     except urllib.error.HTTPError as e:
@@ -575,6 +577,24 @@ if args[:2] == ["serve", "--stdio"]:
     # and whether an interrupt stopped it (Phase 4, 2026-12-07)
     turns, stopped = {}, set()
     closing = threading.Event()  # its stdin closed: its runs' streams are cut, never ended
+    if os.environ.get("FAKE_LEAVE"):
+        # what an agent's code could leave behind it (the review of 2026-12-07): a grandchild in a
+        # session of its own, its pid (the host's: /proc/self, whatever PID namespace) in the file
+        r, w = os.pipe()
+        if os.fork() == 0:
+            os.setsid()
+            if os.fork() == 0:
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                with open(os.environ["FAKE_LEAVE"], "w") as fh:
+                    fh.write(os.readlink("/proc/self"))
+                os.write(w, b"x")  # written before the server goes on: the test reads it then
+                while True:
+                    signal.pause()
+            os.read(r, 1)
+            os._exit(0)
+        os.wait()
+        os.close(r)
+        os.close(w)
 
     def serve_log(**row):  # FAKE_SERVE_LOG: what this server was asked, one JSON line each
         if os.environ.get("FAKE_SERVE_LOG"):
@@ -613,7 +633,7 @@ if args[:2] == ["serve", "--stdio"]:
             argv = doc.get("argv") or []
             sid = argv[argv.index("--session") + 1] if "--session" in argv else ""
             serve_log(kind="run", session=sid, argv=argv[:-1], client_env=doc.get("env_names"),
-                      client_pwd=doc.get("pwd"), client=doc.get("pid"))
+                      client_pwd=doc.get("pwd"), client=doc.get("pid"), client_netns=doc.get("netns"))
             p = subprocess.Popen([sys.executable, os.path.abspath(__file__), *argv], stdout=subprocess.PIPE)
             turns[sid] = p
             self.send_response(200)

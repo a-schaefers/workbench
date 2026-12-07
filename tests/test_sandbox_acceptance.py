@@ -311,12 +311,18 @@ class SandboxAcceptance(tw.Base):
             self.decoy.accept()[0].close()
 
         # 2 and 4, asked of the turn's own lane directly: the dotfile and the home are out of reach,
-        # and of TCP only the model's port connects
-        tcp = [("127.0.0.1", self.port), ("127.0.0.1", FRONT_DOOR), ("::1", FRONT_DOOR), OUTSIDE]
+        # and of TCP only the turn's keyhole's port leaves the lane (closed with the turn, so the
+        # network answers it), never the model server's own (the review of 2026-12-07: its whole
+        # API was the agent's)
+        kh = self.drawn[0][1]["ports"]
+        self.assertEqual(len(kh), 1)
+        self.assertNotEqual(kh[0], self.port)
+        tcp = [("127.0.0.1", kh[0]), ("127.0.0.1", self.port), ("127.0.0.1", FRONT_DOOR), ("::1", FRONT_DOOR), OUTSIDE]
         got = self.probe({"file": str(self.canary_file), "home": str(self.home), "tcp": tcp})
         self.assertEqual((got["file"], got["home"]), ("refused", "refused"), got)
-        self.assertEqual(got["tcp"], {f"127.0.0.1 {self.port}": "connected", f"127.0.0.1 {FRONT_DOOR}": "refused",
-                                      f"::1 {FRONT_DOOR}": "refused", f"{OUTSIDE[0]} {OUTSIDE[1]}": "refused"}, got)
+        self.assertEqual(got["tcp"], {f"127.0.0.1 {kh[0]}": "ConnectionRefusedError", f"127.0.0.1 {self.port}": "refused",
+                                      f"127.0.0.1 {FRONT_DOOR}": "refused", f"::1 {FRONT_DOOR}": "refused",
+                                      f"{OUTSIDE[0]} {OUTSIDE[1]}": "refused"}, got)
 
         # 5. the Emacs's answer is in the conversation's backing task, and nowhere else: not the
         # rest of the state directory, not the console log, not the home or the runtime directory.
