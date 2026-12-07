@@ -16603,7 +16603,9 @@ class Lane(Base):
         system32 = drive / "Windows" / "System32"
         system32.mkdir(parents=True)
         shutil.copy(TRUE, system32 / "cmd.exe")
-        (home / ".vim").mkdir()
+        # a dotfile no list names: ~/.vim was the one until 2026-12-06, when its swap, undo and
+        # backup directories joined the hidden places and it is read child by child (#1853)
+        (home / ".toolrc.d").mkdir()
         mounts = home / "mounts"
         mounts.write_text(f"C:\\134 {drive} 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000 0 0\n")
         task = self.bare_task("t-914", self.repo)
@@ -16614,7 +16616,7 @@ class Lane(Base):
                 mock.patch.object(context, "MOUNTS", str(mounts)):
             r = context.readable(task)
             self.assertEqual(on_drive(r), [])
-            self.assertIn(str(home / ".vim"), r)               # the rest of its parent stays
+            self.assertIn(str(home / ".toolrc.d"), r)          # the rest of its parent stays
             if lane.abi():  # out of the read lane, the exec itself is refused
                 out = subprocess.run(lane.wrap(context.writable(task), [str(system32 / "cmd.exe")], r),
                                      capture_output=True, text=True, timeout=20)
@@ -17899,7 +17901,10 @@ class Lane(Base):
         python = os.path.realpath(sys.executable)
         cases = (("/usr", "it is /usr, a system directory every agent's tools run from"),
                  ("/etc", f"it is {os.path.realpath('/etc')}, a system directory every agent's tools run from"),
-                 (os.path.dirname(python), "every lane must read it, and hidden, no task would start"),
+                 # refused either way: where a runner's Python sits on PATH (CI's tool cache) the
+                 # PATH reason comes first, elsewhere the one for the Python wb runs on
+                 (os.path.dirname(python), ("every lane must read it, and hidden, no task would start",
+                                            "a directory on your PATH: its programs would run in no lane")),
                  (python, "the Python that runs wb: every lane must read it"),
                  ("~/.config", "it holds ~/.config/opencode, OpenCode's configuration, which every agent's "
                                "OpenCode loads"),
@@ -17917,8 +17922,10 @@ class Lane(Base):
                 with mock.patch.dict(os.environ, {**who, "PATH": path}), self.assertRaises(SystemExit), \
                         redirect_stderr(err):
                     run_wb("hide", place)
-                self.assertIn(why, err.getvalue(), (who, place))
-                self.assertIn("nothing changed", err.getvalue(), (who, place))
+                said = err.getvalue()
+                self.assertTrue(any(w in said for w in ((why,) if isinstance(why, str) else why)),
+                                (who, place, said))
+                self.assertIn("nothing changed", said, (who, place))
         self.assertFalse(conf.exists() and "hidden" in json.loads(conf.read_text()))
         with mock.patch.dict(os.environ, {"PATH": path}):
             self.assertIn("hidden: /usr/share/wb-test-private", run_wb("hide", "/usr/share/wb-test-private"))
