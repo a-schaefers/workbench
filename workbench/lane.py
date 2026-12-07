@@ -12,8 +12,17 @@ to a process outside it (the runner, other tasks, Claude Code). From ABI 4 it re
 to each `--deny-port` (context.deny_ports: local daemons that take commands, a debugger's port),
 on any address: Landlock only allows ports, so every other port gets a rule; its rule sees TCP
 sockets only, so a seccomp filter refuses making an MPTCP or SMC one then, and io_uring (which
-makes sockets past the filter), as a kernel without them does. Listing directories,
-binding and the rest of the network stay as they were. Landlock doesn't cover metadata: chmod,
+makes sockets past the filter), as a kernel without them does. A lane may instead name the
+only ports it connects to (`--only-ports`, each `--only-port`; context.profile_lane, a sandboxed
+conversation's, 2026-12-07): those get the rules and every other port is refused, and so may it
+name the least Landlock version it can be drawn with (`--need-abi`), and have listing a
+directory outside its read lane refused as reading a file there is (`--no-list`). None of the
+three is ever dropped: a kernel that cannot hold one (no Landlock, an older ABI, Seatbelt, whose
+profile here has no network rule) stops the command, exit 126, as a refused lane does. Such a
+lane's seccomp filter is strict too: an IPv4 or IPv6 socket is TCP or nothing (no UDP, ICMP,
+SCTP or raw socket: the port rule sees none of them), and no family but UNIX, IPv4, IPv6 and
+netlink. Else listing directories, binding and the rest of the network (UDP) stay as they
+were. Landlock doesn't cover metadata: chmod,
 chown, utimes and xattrs on a file outside the lane still succeed. A write or a denied connect
 fails with "Permission denied", and the agent asks Claude for the directory (`wb allow --path`)
 or the port (`wb allow --port`). context.py decides the lane; OpenCode's own
@@ -54,6 +63,7 @@ RULE_PATH_BENEATH, RULE_NET_PORT = 1, 2
 PR_SET_NO_NEW_PRIVS = 38
 PR_SET_PDEATHSIG = 1
 WRITE_FILE, READ_FILE, REMOVE_DIR, REMOVE_FILE = 1 << 1, 1 << 2, 1 << 4, 1 << 5
+READ_DIR = 1 << 3                                # listing a directory: handled only with --no-list
 MAKE = sum(1 << b for b in range(6, 13))        # char, dir, reg, sock, fifo, block, sym
 REFER, TRUNCATE = 1 << 13, 1 << 14               # ABI 2 and 3
 RESOLVE_UNIX = 1 << 16                           # ABI 9: connect to a socket made outside
@@ -74,6 +84,7 @@ SEATBELT_REFUSED = ("/usr/bin/sudo", "/usr/bin/su", "/usr/bin/login",
                     "/usr/libexec/security_authtrampoline", "/usr/bin/open", "/bin/launchctl",
                     "/usr/bin/osascript")
 CONNECT_TCP = 1 << 1                             # ABI 4: ruleset_attr.handled_access_net
+NET_ABI = 4                                      # the first Landlock with a TCP rule (Linux 6.7)
 
 # seccomp, for the stream sockets Landlock's TCP rule doesn't see (#1197's review, 2026-11-24):
 # an MPTCP socket (protocol 262) connected to a denied port on Linux 7.2, ABI 10, and SMC's
@@ -81,8 +92,19 @@ CONNECT_TCP = 1 << 1                             # ABI 4: ruleset_attr.handled_a
 PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 22, 2
 RET_ALLOW, RET_ERRNO = 0x7FFF0000, 0x00050000
 LD_ABS, JEQ, RET = 0x20, 0x15, 0x06              # BPF_LD|W|ABS, BPF_JMP|JEQ|K, BPF_RET|K
-AF_INET, AF_INET6, AF_SMC = 2, 10, 43
-IPPROTO_SMC, IPPROTO_MPTCP = 256, 262
+AND = 0x54                                       # BPF_ALU|BPF_AND|BPF_K
+AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, AF_SMC = 1, 2, 10, 16, 43
+IPPROTO_TCP, IPPROTO_SMC, IPPROTO_MPTCP = 6, 256, 262
+SOCK_STREAM, SOCK_TYPE_MASK = 1, 0xF             # socket(2)'s type, less SOCK_NONBLOCK|SOCK_CLOEXEC
+# An allow-only lane's (`only_ports`, a sandboxed conversation's) filter is stricter (the 3a
+# review, 2026-12-07: from such a lane with no port allowed an SCTP socket's INIT and an ICMP
+# echo, which ping_group_range lets any user send, both left the machine, beside UDP): only these
+# families, and on IPv4 and IPv6 only a TCP stream (protocol 0 or IPPROTO_TCP)
+STRICT_FAMILIES = (AF_UNIX, AF_INET, AF_INET6, AF_NETLINK)
+# socketcall(2), where an arch has it: its arguments are in memory, out of a filter's sight, so
+# the strict filter refuses it (glibc uses socket(2) itself on these since Linux 4.3)
+SOCKETCALL_NR = {0x40000003: 102, 0x00000014: 102, 0x80000015: 102, 0xC0000015: 102,
+                 0x00000016: 102, 0x80000016: 102}
 X86_64, X32 = 0xC000003E, 0x40000000           # x32's bit on x86_64's syscall numbers
 IO_URING_SETUP = 425                              # the same on every arch the unified table has
 # AUDIT_ARCH_* and socket(2)'s number on it, the compat ones too (a 32-bit program on a 64-bit
@@ -152,15 +174,44 @@ def unstable_devices() -> set[int]:
     return out
 
 
+class Unheld(OSError):
+    """A lane asked for what this kernel cannot hold (`only_ports`, `need_abi`; main says the
+    same of `--no-list` without Landlock): never drawn weaker, never run without (main: exit
+    126, REFUSED)."""
+
+
+def unheld(only_ports, need_abi: int, version: int) -> str:
+    """Why a lane asking for `only_ports` (None: not asked) or at least Landlock `need_abi`
+    cannot be drawn on Landlock `version` (0: none), or ""."""
+    need = max(int(need_abi or 0), NET_ABI if only_ports is not None else 0)
+    if version >= need:
+        return ""
+    what = "connecting to its own TCP ports only" if need == NET_ABI and only_ports is not None \
+        else "this lane"
+    have = f"this kernel has ABI {version}" if version else "this machine has no Landlock"
+    return f"{what} needs Landlock ABI {need}, {have}"
+
+
 def restrict(writable: list[str], readable: list[str] | None = None,
-             unix: list[str] | None = None, deny_ports: list[int] | None = None) -> int:
+             unix: list[str] | None = None, deny_ports: list[int] | None = None,
+             only_ports: list[int] | None = None, need_abi: int = 0,
+             no_list: bool = False) -> int:
     """Forbid this process and its children every write outside `writable` (directories, and
     files such as /dev/null) and, given `readable`, reading a file outside it and `writable`;
     connecting to a UNIX socket made outside the lane except beneath `unix`, signalling a
-    process outside it, and connecting over TCP to a port of `deny_ports`. A rule on a mount of
+    process outside it, and connecting over TCP to a port of `deny_ports`, or, given
+    `only_ports` (a list, empty for no port at all), to any port but those. With `no_list` (and
+    `readable`), listing a directory outside both lists is refused too: a task's lane leaves
+    every listing open (its tools walk the machine), a sandboxed conversation's sees no file's
+    name it may not read. A rule on a mount of
     UNSTABLE_INODES keeps its fd open into the exec (PINNED). Returns the ABI used, 0 when
-    Landlock isn't there."""
+    Landlock isn't there. Raises Unheld, before anything is restricted, when `only_ports` or
+    `need_abi` (the least Landlock version the lane may be drawn with) asks for more than this
+    kernel holds: below ABI 4 the port rules were dropped in silence, right for a list of
+    refused daemons and wrong for a lane whose whole network is its list (2026-12-07)."""
     version = abi()
+    if why := unheld(only_ports, need_abi, version):
+        raise Unheld(errno.EOPNOTSUPP, why)
     libc = _libc()
     # Before Landlock: no-new-privileges holds on any Linux, so sudo is refused even where the
     # lane can't be drawn (the 2026-11-16 audit: it was set only with Landlock, and the docs
@@ -181,6 +232,8 @@ def restrict(writable: list[str], readable: list[str] | None = None,
     if version >= 3:
         write |= TRUNCATE
     handled = write | (READ_FILE if readable is not None else 0)
+    if no_list and readable is not None:
+        handled |= READ_DIR
     # Handled and granted nowhere but `unix`: the agent can't reach the user's session bus (and
     # through systemd-run, a command outside the lane), keyring or SSH agent by their paths (the
     # 2026-11-16 audit). Sockets the lane's own processes make are theirs whatever the rules.
@@ -191,7 +244,12 @@ def restrict(writable: list[str], readable: list[str] | None = None,
     # reach the servers they start on any port (#1197, 2026-11-24: 65,530 rules and
     # restrict_self took 0.05 s on ABI 10). Binding stays unhandled.
     deny = {p for p in deny_ports or () if 0 <= p <= 65535} if version >= 4 else set()
-    net = CONNECT_TCP if deny else 0
+    # An allow-only set (a sandboxed conversation's lane, 2026-12-07) is the same rule the other
+    # way round: TCP connect handled, a rule for each port named and for no other, so one or two
+    # rules where a list of refused ports takes 65,530. Handled with an empty set too: no rule,
+    # no TCP connect at all. `deny_ports` beside it says nothing more (a port is in or out).
+    only = None if only_ports is None else {p for p in only_ports if 0 < p <= 65535}
+    net = CONNECT_TCP if deny or only is not None else 0
     if version >= 6:
         attr = ctypes.create_string_buffer(
             struct.pack("=QQQ", handled, net, SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL), 24)
@@ -205,7 +263,7 @@ def restrict(writable: list[str], readable: list[str] | None = None,
         raise OSError(ctypes.get_errno(), "landlock_create_ruleset")
     unstable = unstable_devices()
     try:
-        read = handled & READ_FILE
+        read = handled & (READ_FILE | READ_DIR)  # a file's rule keeps READ_FILE alone, below
         sock = handled & RESOLVE_UNIX
         # `unix` gets the socket right alone: its reads and writes come from the split lists
         # (the 0.90 review: `read` there made a granted ~/.config's gh token readable again)
@@ -239,22 +297,30 @@ def restrict(writable: list[str], readable: list[str] | None = None,
                     PINNED.append(pfd)
                 else:
                     os.close(pfd)
-        if net:
+        if only is not None:
+            _only_ports(libc, fd, only)
+        elif net:
             _allow_ports(libc, fd, deny)
         if libc.syscall(RESTRICT_SELF, fd, ctypes.c_uint32(0)) < 0:
             raise OSError(ctypes.get_errno(), "landlock_restrict_self")
     finally:
         os.close(fd)
-    if net:  # else a denied port is a socket(…, 262) away
+    if only is not None:  # an allow-only lane's network is its list: only TCP leaves it
+        refuse_unseen_streams(libc, strict=True)
+    elif net:  # else a denied port is a socket(…, 262) away (a task's call, as it always was)
         refuse_unseen_streams(libc)
     return version
 
 
-def stream_filter() -> bytes:
+def stream_filter(strict: bool = False) -> bytes:
     """The seccomp program refusing what Landlock's TCP rule doesn't see: an MPTCP or SMC socket
     on IPv4 or IPv6 gets EPROTONOSUPPORT (as on a kernel without them: curl --mptcp and the
     rest fall back to TCP, which the rule covers), an AF_SMC one EAFNOSUPPORT, io_uring_setup
-    ENOSYS (as where it's off). Everything else is allowed."""
+    ENOSYS (as where it's off). Everything else is allowed. ``strict`` (an allow-only lane's):
+    a family but STRICT_FAMILIES is EAFNOSUPPORT, an IPv4 or IPv6 socket that is no stream
+    (UDP, ICMP, raw, SCTP's seqpacket) EACCES, a stream of any protocol but TCP's
+    EPROTONOSUPPORT, and socketcall ENOSYS. A task's lane gets the program it always had, byte
+    for byte (its agent's tools use UDP: DNS, QUIC, mDNS)."""
     big = sys.byteorder == "big"
     arg = lambda i: 16 + 8 * i + (4 if big else 0)  # noqa: E731 an int argument's low word
     prog: list[tuple] = [("ld", 4)]                 # seccomp_data.arch
@@ -265,14 +331,28 @@ def stream_filter() -> bytes:
         prog += [("jeq", nr, "socket") for nr in SOCKET_NR[a]]
         prog += [("jeq", nr, "nosys") for nr in (IO_URING_SETUP, X32 | IO_URING_SETUP)[
             :2 if a == X86_64 else 1]]
+        if strict and a in SOCKETCALL_NR:
+            prog.append(("jeq", SOCKETCALL_NR[a], "nosys"))
         prog.append(("ret", RET_ALLOW))
-    prog += [("label", "socket"), ("ld", arg(0)), ("jeq", AF_SMC, "noaf"),
-             ("jeq", AF_INET, "proto"), ("jeq", AF_INET6, "proto"), ("ret", RET_ALLOW),
-             ("label", "proto"), ("ld", arg(2)), ("jeq", IPPROTO_MPTCP, "noproto"),
-             ("jeq", IPPROTO_SMC, "noproto"), ("ret", RET_ALLOW),
-             ("label", "noproto"), ("ret", RET_ERRNO | errno.EPROTONOSUPPORT),
-             ("label", "noaf"), ("ret", RET_ERRNO | errno.EAFNOSUPPORT),
-             ("label", "nosys"), ("ret", RET_ERRNO | errno.ENOSYS)]
+    if strict:
+        prog += [("label", "socket"), ("ld", arg(0)),
+                 ("jeq", AF_INET, "inet"), ("jeq", AF_INET6, "inet"),
+                 *(("jeq", f, "allow") for f in STRICT_FAMILIES if f not in (AF_INET, AF_INET6)),
+                 ("ret", RET_ERRNO | errno.EAFNOSUPPORT),
+                 ("label", "inet"), ("ld", arg(1)), ("and", SOCK_TYPE_MASK),
+                 ("jeq", SOCK_STREAM, "proto"), ("ret", RET_ERRNO | errno.EACCES),
+                 ("label", "proto"), ("ld", arg(2)), ("jeq", 0, "allow"),
+                 ("jeq", IPPROTO_TCP, "allow"), ("ret", RET_ERRNO | errno.EPROTONOSUPPORT),
+                 ("label", "allow"), ("ret", RET_ALLOW),
+                 ("label", "nosys"), ("ret", RET_ERRNO | errno.ENOSYS)]
+    else:
+        prog += [("label", "socket"), ("ld", arg(0)), ("jeq", AF_SMC, "noaf"),
+                 ("jeq", AF_INET, "proto"), ("jeq", AF_INET6, "proto"), ("ret", RET_ALLOW),
+                 ("label", "proto"), ("ld", arg(2)), ("jeq", IPPROTO_MPTCP, "noproto"),
+                 ("jeq", IPPROTO_SMC, "noproto"), ("ret", RET_ALLOW),
+                 ("label", "noproto"), ("ret", RET_ERRNO | errno.EPROTONOSUPPORT),
+                 ("label", "noaf"), ("ret", RET_ERRNO | errno.EAFNOSUPPORT),
+                 ("label", "nosys"), ("ret", RET_ERRNO | errno.ENOSYS)]
     at, n = {}, 0
     for op in prog:
         if op[0] == "label":
@@ -288,6 +368,8 @@ def stream_filter() -> bytes:
             out.append(struct.pack("=HBBI", LD_ABS, 0, 0, op[1]))
         elif op[0] == "ret":
             out.append(struct.pack("=HBBI", RET, 0, 0, op[1]))
+        elif op[0] == "and":
+            out.append(struct.pack("=HBBI", AND, 0, 0, op[1]))
         else:  # true: the label, relative to the next instruction; false: the next
             jt = at[op[2]] - n
             if not 0 <= jt < 256:
@@ -296,9 +378,10 @@ def stream_filter() -> bytes:
     return b"".join(out)
 
 
-def refuse_unseen_streams(libc) -> None:
-    """Install stream_filter on this process and what it execs (no-new-privileges is set)."""
-    code = stream_filter()
+def refuse_unseen_streams(libc, strict: bool = False) -> None:
+    """Install stream_filter (``strict``: an allow-only lane's) on this process and what it execs
+    (no-new-privileges is set)."""
+    code = stream_filter(strict)
     buf = ctypes.create_string_buffer(code, len(code))
 
     class Prog(ctypes.Structure):  # struct sock_fprog
@@ -318,6 +401,16 @@ def _allow_ports(libc, fd: int, deny: set[int]) -> None:
             continue
         struct.pack_into("=QQ", rule, 0, CONNECT_TCP, port)
         if add(ADD_RULE, fd, RULE_NET_PORT, rule, flags) < 0 and port:  # 0: no connect's
+            raise OSError(ctypes.get_errno(), f"landlock_add_rule port {port}")
+
+
+def _only_ports(libc, fd: int, only: set[int]) -> None:
+    """A connect rule for each TCP port of `only` and no other: every port outside it is
+    refused, on any address (Landlock's rule sees the port alone)."""
+    rule = ctypes.create_string_buffer(16)  # landlock_net_port_attr: allowed_access, port
+    for port in sorted(only):
+        struct.pack_into("=QQ", rule, 0, CONNECT_TCP, port)
+        if libc.syscall(ADD_RULE, fd, RULE_NET_PORT, rule, ctypes.c_uint32(0)) < 0:
             raise OSError(ctypes.get_errno(), f"landlock_add_rule port {port}")
 
 
@@ -350,14 +443,27 @@ SEATBELT_GAPS = (
 def wrap(writable: list[str] | None, cmd: list[str],
          readable: list[str] | None = None, unix: list[str] | None = None,
          reads: list[tuple[str, str]] | None = None,
-         deny_write: list[str] | None = None, deny_ports: list[int] | None = None) -> list[str]:
+         deny_write: list[str] | None = None, deny_ports: list[int] | None = None,
+         only_ports: list[int] | None = None, need_abi: int = 0,
+         no_list: bool = False) -> list[str]:
     """The command that runs `cmd` inside the lane; `cmd` itself when there is no lane.
     `readable` is Landlock's read lane, `reads` Seatbelt's: ("deny" | "allow", path) in order;
     `deny_write` Seatbelt's places refused inside `writable` (Landlock's lane is split instead);
-    `deny_ports` the TCP ports Landlock refuses connecting to from ABI 4 (#1197)."""
+    `deny_ports` the TCP ports Landlock refuses connecting to from ABI 4 (#1197); `only_ports`
+    the only TCP ports it connects to (a list, empty for none: every other port refused) and
+    `need_abi` the least Landlock version it may be drawn with, both held or the command is
+    not run (restrict's Unheld); `no_list` refuses listing a directory outside the read lane
+    (Landlock; it needs `readable`). A lane that asks for one of the three is never "no lane":
+    a `writable` of None with one is a ValueError, not the command unwrapped."""
     if writable is None:
+        if only_ports is not None or need_abi or no_list:
+            raise ValueError("a lane that must be held can't be off")
         return cmd
-    return [sys.executable, "-I", os.path.abspath(__file__),
+    held_ = [*(["--no-list"] if no_list else []),
+             *(["--only-ports"] if only_ports is not None else []),
+             *(a for p in sorted(set(only_ports or ())) for a in ("--only-port", str(p))),
+             *(["--need-abi", str(int(need_abi))] if need_abi else [])]
+    return [sys.executable, "-I", os.path.abspath(__file__), *held_,
             *(a for p in writable for a in ("--write", p)),
             *(a for p in deny_write or [] for a in ("--deny-write", p)),
             *(["--reads"] if readable is not None else []),
@@ -486,6 +592,17 @@ def main(argv: list[str]) -> None:
     sep = argv.index("--")
     pick = lambda flag: [argv[i + 1] for i in range(sep) if argv[i] == flag]  # noqa: E731
     readable = pick("--read") if "--reads" in argv[:sep] else None
+    # what the lane must hold or not run at all (wrap's own numbers: a bad one is a traceback)
+    only = [int(p) for p in pick("--only-port")] if "--only-ports" in argv[:sep] else None
+    need = max([int(n) for n in pick("--need-abi")] or [0])
+    # said before either kernel's lane is tried: Seatbelt has no Landlock version, and a machine
+    # with neither would exec the command unrestricted below
+    why = unheld(only, need, abi())
+    if not why and "--no-list" in argv[:sep] and (kind() != "landlock" or readable is None):
+        why = "refusing directory listings needs Landlock and a read lane"
+    if why:
+        print(f"{REFUSED} ({why}); not running {argv[sep + 1]}", file=sys.stderr)
+        sys.exit(126)
     if kind() == "seatbelt":
         reads = [("deny" if argv[i] == "--hide" else "allow", argv[i + 1])
                  for i in range(sep) if argv[i] in ("--hide", "--show")]
@@ -497,7 +614,8 @@ def main(argv: list[str]) -> None:
         return  # never Landlock's below: execv doesn't return, but a test's stand-in does
     deny = [int(p) for p in pick("--deny-port")]  # wrap's own numbers: a bad one is a traceback
     try:
-        restrict(pick("--write"), readable, pick("--unix"), deny)
+        restrict(pick("--write"), readable, pick("--unix"), deny, only, need,
+                 "--no-list" in argv[:sep])
     except OSError as e:  # Landlock is there but refused the lane: don't run outside it
         print(f"{REFUSED} ({e}); not running "
               f"{argv[sep + 1]}", file=sys.stderr)

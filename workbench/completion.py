@@ -37,7 +37,7 @@ KINDS: dict[tuple[tuple[str, ...], str], str] = {
     (("run", "start"), "flow"): "flows", (("schedule", "add"), "flow"): "flows",
     **{(("card", c), "name"): "cards" for c in ("copy", "diff", "reset")},
     (("start",), "card"): "cards", (("flow", "import"), "card"): "cards",
-    (("start",), "role"): "roles", (("route",), "what"): "roles",
+    (("start",), "role"): "roles", (("route",), "what"): "roles", (("profiles", "add"), "role"): "roles",
     **{((c,), "role"): "roles" for c in ("image", "audio", "video")},
     (("start",), "model"): "models", (("try",), "model"): "models", (("bench", "run"), "model"): "models",
     (("model",), "id"): "models",

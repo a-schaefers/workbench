@@ -5491,3 +5491,490 @@ def layer(task: store.Task) -> dict:
             # here (it still imports the module, which does nothing at import time); restated in
             # the content after the user's own (runner.rules_env)
             "plugins": [PLUGIN_OFF]}
+
+
+# ---- A profile's lane and layer (sandboxed conversations, 2026-12-07) ----------------------------
+# A PROFILE is what the user picks (profiles.py: "mail", "browse"); its agent is held in a lane
+# of its own and may use one MCP server, reached over a UNIX socket through workbench/mcp_shim.py.
+# A task's lane reads most of the home's dotfiles and takes the user's standing grants, since a
+# coding agent runs the user's tools; this one is EMPTY, and so is its layer: no repository, no
+# grant of commands.json (paths, ports, servers), no tool of the user's PATH, no instruction
+# file, no skill, no shell and no file tool. So "browse holds nothing of yours" rests on the
+# kernel's rules, not on a tool rule. Where the kernel cannot hold all of it the profile is
+# refused (profile_refusal), never run on less.
+PROFILE_ABI = 9  # the first Landlock that holds a UNIX socket made outside the lane (lane.RESOLVE_UNIX)
+PROFILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")  # emacs-os-mcp's launcher's rule
+# The system, as READABLE says it for a task's file tools: programs, libraries, certificates,
+# /proc and /sys. Not the rest of `/` a task's read walk leaves open (/srv, /var, a /data): no
+# program the agent's side runs loads from there. /proc is whole, as in every lane: Landlock
+# rules sit on files that last, and /proc/<pid> is made with each process; another process's
+# command line is read there, never its environment, memory or files (Landlock refuses a
+# ptrace-checked read of a process outside the lane).
+PROFILE_SYSTEM = tuple(p for p in READABLE if p not in ("/Library", "/System", "/Applications"))
+# split out of those: OpenCode's managed config (2.4.1 reads /etc/opencode/opencode.json(c) before
+# the layer, as an administrator's), which could add servers or rules to a profile's agent (the
+# 3a review, 2026-12-07). A task's lane still reads it, as the user's OpenCode does
+PROFILE_UNREAD = ("/etc/opencode",)
+# and the device nodes a program opens to start: no terminal, no pty, no shared memory, no GPU
+PROFILE_DEVICES = ("/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom")
+# the one of them it writes: the sink every program opens for the output it drops
+PROFILE_SINK = "/dev/null"
+# OpenCode's own directories, each inside the task's OpenCode home (opencode_home) and nowhere
+# else: its config (the user's global one holds their MCP servers, AGENTS.md, skills, plugins
+# and may hold an apiKey: none of it is read here, so the layer must carry what the turn needs),
+# its package cache (a provider package OpenCode doesn't build in can't be fetched: the lane
+# has no network but the model's port), and the data and state a task's own already has
+PROFILE_HOME_PARTS = ("config", "cache", *OPENCODE_HOME_PARTS)
+PROFILE_WORK = "work"  # and beside them the empty directory its turns run in (profile_workdir)
+# and its temp and runtime directory (TMPDIR, XDG_RUNTIME_DIR), here and not a task's wb-run-* in
+# /tmp: every task's lane reads and writes /tmp whole, so a coding agent would read what the
+# profile's OpenCode puts there and plant what it finds (the 3a review, 2026-12-07); workbench's
+# state directory, this home's, is no other lane's. The path stays short enough for a socket
+PROFILE_TMP = "tmp"
+# how long OpenCode waits on the one server: emacs-os-mcp holds a call up to 55 s while Emacs
+# settles (its wire's rule, PLAN 4.2), and the shim answers for a dead socket at once
+PROFILE_TOOL_MS = {"startup": 15000, "execution": 120000}
+SHIM = PKG_ROOT / "workbench" / "mcp_shim.py"
+# a profile's socket is granted by its directory, so that directory must be the socket's own:
+# these hold the session bus, the user's agents, every other program's sockets (said first, by
+# name; profile_socket_dir_refusal then looks at whatever directory it is)
+PROFILE_SHARED_DIRS = ("/", "/run", "/var/run", "/tmp", "/var/tmp", "/dev", "/dev/shm")
+# OpenCode's own tools and permissions whose names hold an underscore (2.4.1, read in its binary,
+# 2026-12-07): the layer allows `<server>_*`, so a server named `apply` allowed `apply_patch`, a
+# file-writing tool (the 3a review). Such a server name is refused, and each is denied again
+# after the allow all the same (doom_loop is allowed by name: --auto's guard)
+OPENCODE_UNDERSCORED = ("apply_patch", "structured_output", "external_directory",
+                        "experimental_image_generate", "doom_loop")
+
+
+class ProfileRefused(ValueError):
+    """A profile's lane or layer was asked for though profile_refusal says no: nothing is built
+    weaker instead. `.rule` is the refusal's own word (PROFILE_RULES)."""
+
+    def __init__(self, why: str, rule: str = ""):
+        super().__init__(why)
+        self.rule = rule
+
+
+def profile_net_closed() -> bool:
+    """Whether the agent's network can be closed whole: a network namespace of its own with
+    nothing but its loopback, the model's endpoint bridged in over a UNIX socket. Not built
+    (Phase 3b of the 2026-12-06 plan), so False, and every profile whose model is "local" is
+    refused (profile_refusal): the allow-only TCP rule is blind to addresses and UDP is open,
+    which an agent that holds the user's mail may not have. 3b makes this true where it holds."""
+    return False
+
+
+def _profile_said(profile) -> str:
+    """A profile's name as a console line may say it: the name's own shape, else `?` (a file's
+    name is the user's word, or whoever wrote the file's)."""
+    name = getattr(profile, "name", None)
+    return name if isinstance(name, str) and PROFILE_NAME.fullmatch(name) else "?"
+
+
+def profile_server_refusal(server) -> str:
+    """Why ``server`` can't name a profile's MCP server, or "", as "<what> (<the fix>)": OpenCode
+    names an MCP tool <server>_<tool> and the layer allows `<server>_*`, so the name is letters,
+    digits and hyphens (an underscore or a `*` would allow another server's tools, or every
+    tool), none of those workbench keeps or denies (`opencode_*` would allow OpenCode's own),
+    and no first word of an OpenCode tool's (OPENCODE_UNDERSCORED: `apply_*` is apply_patch)."""
+    if not isinstance(server, str) or not MCP_NAME.match(server):
+        return "the server's name is not letters, digits and hyphens (rename it in the profile's file)"
+    if server == "workbench" or any(fnmatch.fnmatchcase(f"{server}_tool", p) for p in DENIED_TOOLS) \
+            or any(fnmatch.fnmatchcase(t, f"{server}_*") for t in OPENCODE_UNDERSCORED):
+        return (f"the server's name, {server!r}, is one workbench keeps for itself, denies, or "
+                "would allow one of OpenCode's own tools (rename it in the profile's file)")
+    return ""
+
+
+PROFILES_RUNTIME = "emacs-os-mcp-profiles"  # C1: <runtime>/emacs-os-mcp-profiles/<name>/s/mcp.sock
+
+
+def profile_socket_refusal(sock, must_exist: bool = False, name: str | None = None) -> str:
+    """Why a profile's socket path can't be granted, or "", as "<what> (<the fix>)": the lane
+    grants the socket's DIRECTORY (for connecting only), so the path is absolute and its
+    directory is the socket's own, never one other programs keep theirs in: first by name
+    (PROFILE_SHARED_DIRS, the home, the temp and runtime roots), then by what the directory is
+    and holds (profile_socket_dir_refusal), when it is there or ``must_exist``. Under C1's
+    tree (<runtime>/emacs-os-mcp-profiles/), only the profile's own <name>/s/: the rest of it
+    holds the other profiles' sockets and the launcher's tmux.sock, which would give the agent
+    the tmux of every sandboxed Emacs (the integrator, 2026-12-07)."""
+    raw = os.fspath(sock) if isinstance(sock, (str, os.PathLike)) else ""
+    if not raw or not os.path.isabs(raw) or raw.endswith(os.sep):
+        return "the socket is not an absolute path to a socket file (fix `socket` in the profile's file)"
+    parent = os.path.realpath(os.path.dirname(os.path.normpath(raw)))
+    shared = {os.path.realpath(p) for p in (
+        *PROFILE_SHARED_DIRS, Path.home(), tempfile.gettempdir(), f"/run/user/{os.getuid()}",
+        *filter(os.path.isabs, [os.environ.get("XDG_RUNTIME_DIR") or ""]))}
+    if parent in shared:
+        return (f"the socket's directory, {parent}, is shared with other programs' sockets, and "
+                "the lane grants the directory (give the socket a directory of its own)")
+    for run in {os.path.realpath(r) for r in (
+            f"/run/user/{os.getuid()}", *filter(os.path.isabs, [os.environ.get("XDG_RUNTIME_DIR") or ""]))}:
+        base = os.path.join(run, PROFILES_RUNTIME)
+        if parent == base or _under(parent, base):
+            rest = os.path.relpath(parent, base).split(os.sep)
+            if not (len(rest) == 2 and rest[1] == "s" and PROFILE_NAME.fullmatch(rest[0])
+                    and (name is None or rest[0] == name)):
+                own = f"{base}/{name}/s/mcp.sock" if isinstance(name, str) and PROFILE_NAME.fullmatch(name) \
+                    else f"{base}/<profile>/s/mcp.sock"
+                return (f"the socket's directory, {parent}, is in emacs-os-mcp's profiles but not "
+                        f"this profile's own s/, and holds other profiles' sockets or the "
+                        f"launcher's tmux socket (leave `socket` out of the profile's file, or "
+                        f"make it {own})")
+    return profile_socket_dir_refusal(raw, must_exist)
+
+
+def profile_socket_dir_refusal(sock: str, must_exist: bool = False) -> str:
+    """Why the directory of ``sock`` (an absolute path) can't be the one the lane grants, or "".
+    A short list of shared places by name missed /run/user/<uid>/emacs (the live Emacs's server
+    socket, which evaluates Lisp as the user), gnupg/, systemd/ and the launcher's own
+    directory with its tmux socket (the 3a review, 2026-12-07), so the directory itself is
+    looked at: a real directory (no link in its place), this user's, written by no group and no
+    other user, and holding no socket but the profile's own, which has no second name (a hard
+    link's other end is outside the grant's sight). An absent directory is the profile not
+    started: "" unless ``must_exist`` (the lane is being drawn). Read again each time: a socket
+    made there later by the user's own processes is theirs to have made."""
+    parent = os.path.dirname(os.path.normpath(sock))
+    where = f"the socket's directory, {parent},"
+    own = "give the socket a directory of its own, mode 0700"
+    try:
+        st = os.lstat(parent)
+    except FileNotFoundError:
+        return f"{where} does not exist (start the profile, then try again)" if must_exist else ""
+    except OSError as e:
+        return f"{where} can't be looked at: {e.strerror} ({own})"
+    if not stat.S_ISDIR(st.st_mode):
+        return f"{where} is not a directory but a link or a file ({own})"
+    if st.st_uid != os.getuid() or st.st_mode & 0o022:
+        return f"{where} is another user's or others may write it ({own})"
+    try:
+        names = os.listdir(parent)
+    except OSError as e:
+        return f"{where} can't be listed: {e.strerror} ({own})"
+    name = os.path.basename(os.path.normpath(sock))
+    for n in names:
+        try:
+            e = os.lstat(os.path.join(parent, n))
+        except OSError:
+            continue  # gone since the listing
+        if n == name and not stat.S_ISSOCK(e.st_mode):
+            return f"the socket, {sock}, is not a socket but a link or a file (restart the profile)"
+        if not stat.S_ISSOCK(e.st_mode):
+            continue
+        if n != name:  # never its name: whoever made it chose it
+            return f"{where} holds another socket, which the lane would reach too ({own})"
+        if e.st_nlink > 1:
+            return (f"the socket, {sock}, has a second name elsewhere, a hard link (restart the "
+                    "profile, so it makes its socket anew)")
+    return ""
+
+
+# Each refusal's own word (the console line's `rule`, a client's `code`), in the order asked
+PROFILE_RULES = ("macos", "no-lane", "lane-off", "no-tcp-rule", "old-landlock", "server-name",
+                 "socket", "local-net")
+
+
+def profile_refused(profile) -> tuple[str, str] | None:
+    """(rule, sentence) for why this machine cannot hold ``profile``'s agent, or None: the
+    fail-closed rules of a sandboxed conversation, each with its own sentence and the way out.
+    Never a weaker lane instead: with no lane, or the lane turned off for everything; on macOS,
+    whose Seatbelt lane has no network rule here; below Landlock ABI 4 (no TCP rule) or 9 (a
+    UNIX socket made outside the lane is not held); a server name or socket the layer and the
+    lane can't take as they are; and a "local" profile until its network is closed whole
+    (profile_net_closed). Each sentence is "<what is missing> (<the fix>)" and names no profile:
+    the caller does (wb profiles, the API's list). Asked by `wb profiles`, `wb doctor`, the
+    API's list and profiles.ready, so it logs nothing: profile_lane and profile_layer say the
+    line when a turn is refused (the integrator's rule, 2026-12-07)."""
+    if _macos():
+        return "macos", ("macOS's lane (Seatbelt) has no network rule here, so the agent would have "
+                         "the whole network (run it on a Linux machine whose kernel has Landlock "
+                         f"ABI {PROFILE_ABI} or newer)")
+    version = lane.abi()
+    if lane.kind() is None or not version:
+        return "no-lane", ("this machine has no lane (its kernel has no Landlock), so nothing would "
+                           f"hold the agent (run it on a kernel with Landlock ABI {PROFILE_ABI} or newer)")
+    if not lane_on():
+        return "lane-off", ("the lane is off for everything, and a sandboxed conversation never runs "
+                            f'without it (take "*" out of "paths" in {commands_path()})')
+    if version < NET_ABI:
+        return "no-tcp-rule", (f"this kernel's Landlock is ABI {version}, which has no TCP rule (ABI "
+                               f"{NET_ABI}), so the agent's network could not be closed to all but its "
+                               f"model (run it on a kernel with Landlock ABI {PROFILE_ABI} or newer)")
+    if version < PROFILE_ABI:
+        return "old-landlock", (f"this kernel's Landlock is ABI {version}, and below {PROFILE_ABI} a lane "
+                                "does not hold the UNIX sockets made outside it, your session bus, your "
+                                "SSH and GPG agents, another profile's socket (run it on a kernel with "
+                                f"Landlock ABI {PROFILE_ABI} or newer)")
+    if why := profile_server_refusal(getattr(profile, "server", None)):
+        return "server-name", why
+    if why := profile_socket_refusal(getattr(profile, "socket", None),
+                                     name=getattr(profile, "name", None)):
+        return "socket", why
+    if getattr(profile, "model", None) != "any" and not profile_net_closed():
+        return "local-net", ('model "local" needs the agent\'s network closed whole, in a network '
+                             "namespace of its own, which this Workbench does not build yet (until it "
+                             'does, only a profile whose model is "any", one that holds nothing of '
+                             "yours, can run)")
+    return None
+
+
+def _macos() -> bool:
+    """Whether this is macOS, with sandbox-exec or without: its lane is Seatbelt's or none."""
+    return sys.platform == "darwin" or lane.kind() == "seatbelt"
+
+
+def profile_refusal(profile) -> str | None:
+    """Why this machine cannot hold ``profile``'s agent, or None when it can: profile_refused's
+    sentence, "<what is missing> (<the fix>)"."""
+    why = profile_refused(profile)
+    return why[1] if why else None
+
+
+def _turn_refused(task: store.Task, profile, rule: str, why: str):
+    """A turn's lane or layer refused: the normal console line (the profile, the rule; never the
+    sentence, which holds paths of the profile's file), once a process for a task and a rule
+    (its lane and its layer both ask), and the ProfileRefused to raise."""
+    if _once("profile-refused", task.name, rule):
+        console.say("lane", "a profile's lane refused", task=task.name,
+                    profile=_profile_said(profile), rule=rule)
+    return ProfileRefused(why, rule)
+
+
+def _run_roots(program) -> set[str]:
+    """What running ``program`` reads of its own install, real paths, and no more of the
+    directory it sits in (a ~/.local/bin or ~/bin holds the user's other programs, and its
+    prefix their data): a binary is its file alone, as OpenCode's own is; a script is its file
+    and its interpreter's the same way (`#!/usr/bin/env node` runs the node the runner's PATH
+    finds), and, inside a `node_modules` tree (npm's wrapper, whose platform binary is a
+    package nested beside it), the package it belongs to. Nothing for a program that isn't
+    there."""
+    out, seen = set(), set()
+    while program and len(seen) < 4:
+        real = os.path.realpath(program)
+        if real in seen or not os.path.isfile(real):
+            break
+        seen.add(real)
+        out.add(real)
+        try:
+            with open(real, "rb") as f:
+                head = f.read(256)
+        except OSError:
+            break
+        if not head.startswith(b"#!"):
+            break
+        parts = Path(real).parts
+        if "node_modules" in parts[:-1]:  # .../node_modules/<package>[/<scoped>]/bin/<script>
+            at = parts.index("node_modules") + 1
+            out.add(os.path.join(*parts[:at + (2 if parts[at].startswith("@") else 1)]))
+        words = head[2:].split(b"\n", 1)[0].decode(errors="replace").split()
+        if words and os.path.basename(words[0]) == "env":
+            words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+        program = (words[0] if os.path.isabs(words[0]) else shutil.which(words[0])) if words else None
+    return out
+
+
+def opencode_program() -> str | None:
+    """The OpenCode a round runs, as runner.opencode_bin finds it: the tests' fake's first word,
+    else `opencode` on the runner's PATH."""
+    fake = shlex.split(os.environ.get("WB_OPENCODE_BIN") or "")
+    return shutil.which(fake[0] if fake else "opencode")
+
+
+def profile_home_env(task: store.Task) -> dict:
+    """The environment that keeps a sandboxed conversation's OpenCode inside its lane: HOME and
+    every XDG base in the task's own OpenCode home (PROFILE_HOME_PARTS), so OpenCode looks for
+    no config, skill, plugin, cache or credential of the user's (their places are not readable
+    there, and a program that finds a file it may not read often stops); its temp files and
+    runtime directory there too (PROFILE_TMP), no place of /tmp, which every task's lane reads
+    and writes. For OpenCode's process alone, on top of what the turn gives it."""
+    home = opencode_home(task)
+    run = str(home / PROFILE_TMP)
+    return {**opencode_home_env(task), "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / "config"), "XDG_CACHE_HOME": str(home / "cache"),
+            "XDG_RUNTIME_DIR": run, "TMPDIR": run, "TMP": run, "TEMP": run}
+
+
+def profile_workdir(task: store.Task) -> Path:
+    """The empty directory a sandboxed conversation's turns run in (`$PWD`, where OpenCode finds
+    its project): `work/` in the task's own OpenCode home, so inside the lane's writes. The
+    conversation's origin, the user's repository, is never the agent's directory."""
+    return opencode_home(task) / PROFILE_WORK
+
+
+def make_profile_home(task: store.Task) -> Path:
+    """The task's OpenCode home with a sandboxed conversation's parts (PROFILE_HOME_PARTS) and
+    its working directory (profile_workdir), each a private directory of its own, never a link
+    left in its place (make_opencode_home's rule)."""
+    home = make_opencode_home(task)
+    for d in (*(home / p for p in PROFILE_HOME_PARTS if p not in OPENCODE_HOME_PARTS),
+              home / PROFILE_TMP, profile_workdir(task)):
+        try:
+            if os.path.islink(d) or (os.path.lexists(d) and not os.path.isdir(d)):
+                os.unlink(d)
+            d.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(d, 0o700)
+        except OSError as e:
+            console.say("lane", "the task's OpenCode home can't be made", task=task.name,
+                        path=console.where(d), err=console.err(e))
+    return home
+
+
+def profile_lane(task: store.Task, profile, ports=()) -> dict:
+    """The EMPTY lane of a sandboxed conversation's backing ``task``, as lane.wrap takes it:
+    `writes`, `reads`, `unix` (the one directory it may connect to a UNIX socket in), `ports`
+    (the only TCP ports it connects to: ``ports``, the model server's or the keyhole's,
+    runner.profile_ports; none given, none allowed), `need_abi` (PROFILE_ABI: lane.py refuses to
+    run on less), and what the turn's OpenCode is started with: `env`, its own directories
+    (profile_home_env), and `cwd`, its empty working directory (profile_workdir). ProfileRefused
+    when profile_refusal says no, the socket's directory is not there or not the socket's own
+    (profile_socket_dir_refusal, looked at as the lane is drawn), or a port is one the lane
+    refuses every agent (daemon_ports): the normal console line then (_turn_refused).
+
+    Nothing of commands.json: no `paths`, `ports` or `mcp`, and "*" there is a refusal. No
+    repository, no tool root of the user's PATH. Of the home, only what running OpenCode and
+    the shim reads of their own installs, where those are under it."""
+    if why := profile_refused(profile):
+        raise _turn_refused(task, profile, *why)
+    if why := profile_socket_refusal(profile.socket, must_exist=True, name=profile.name):
+        raise _turn_refused(task, profile, "socket", why)
+    allowed = sorted({p for p in ports or () if _tcp_port(p)})
+    if len(allowed) != len(set(ports or ())):
+        raise _turn_refused(task, profile, "port", "the lane was asked for a TCP port that is none, "
+                            "not 1-65535 (check the model's URL in the role)")
+    if taken := sorted(set(allowed) & set(daemon_ports())):
+        raise _turn_refused(
+            task, profile, "port", f"the model is served on port {taken[0]}, where this machine may "
+            f"also have {daemon_ports()[taken[0]]}, and the lane's TCP rule sees the port alone "
+            "(serve the model on another port)")
+    home = make_profile_home(task)
+    hidden = _hidden()  # the secrets, workbench's own files, the user's hidden list
+    unread = hidden | {os.path.realpath(p) for p in PROFILE_UNREAD}
+    whole = {"/", os.path.realpath(Path.home())}
+    reads: list[str] = []
+    # 1. the system (PROFILE_SYSTEM) and the device nodes a program opens (PROFILE_DEVICES),
+    #    each split around a place of the user's hidden list, which no lane reads, and around
+    #    OpenCode's managed config (PROFILE_UNREAD). A link among a split's entries is left out:
+    #    lane.py grants what it reaches, and /etc/resolv.conf reaches into /run, which the
+    #    directory granted whole never gave (Landlock checks the file a link leads to)
+    for p in (*PROFILE_SYSTEM, *PROFILE_DEVICES):
+        if os.path.exists(p):
+            reads += [q for q in _split(p, unread) if q == p or not os.path.islink(q)]
+    # 2. OpenCode's install: the program a turn execs (_run_roots: the binary's file alone; for
+    #    npm's wrapper its package and its interpreter). Under /usr it is the system's already;
+    #    from OpenCode's own installer it is ~/.opencode/bin/opencode, the one entry of the home
+    #    a system-wide Python leaves in this list. Execve opens the program for reading.
+    # 3. the Python that runs the shim (and lane.py before it): the runner's own, with its
+    #    prefixes as tool_roots takes them, for its standard library (a pyenv, conda or venv
+    #    Python lives under the home; a system one adds nothing)
+    installs = _run_roots(opencode_program()) | _run_roots(sys.executable) | {
+        os.path.realpath(p) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix) if p}
+    for p in sorted(installs):
+        # never / or the home itself; one that holds a secret is granted around it, and one
+        # inside a secret not at all (the turn then fails to start: nothing is read instead)
+        if p not in whole and not any(p == q or _under(p, q) for q in map(os.path.realpath, reads)):
+            reads += _split(p, hidden)
+    # 4. the shim, the file alone: `python -I` imports nothing beside it, and the package's
+    #    directory (in ~/.claude/plugins from the marketplace install) stays unread
+    # 5. the task's rules directory: the config layer OpenCode is started on
+    own = [str(SHIM), str(rules_dir(task))]
+    reads += [p for p in own if os.path.exists(p)]
+    # Writes: the task's own OpenCode home (its HOME, every XDG base, its temp and runtime
+    # directory: profile_home_env) and the sink. Not /tmp, not /dev/shm, not /proc, no cache or
+    # tool home of the user's.
+    writes = [str(home), PROFILE_SINK]
+    # UNIX sockets: the directory of the profile's socket and nothing else. Not SYSTEM_SOCKETS:
+    # the resolver's and the user database's sockets answer questions about the network and the
+    # machine's accounts, and the log's takes whatever is written to it. libc resolves names
+    # from /etc/hosts alone (resolv.conf lies in /run), and DNS over UDP is refused with the rest
+    # of UDP (lane.py's strict filter): the model's address needs no lookup.
+    # The sandboxed Emacs writes that directory, so what it can plant there was run in a real
+    # lane (2026-12-07, Landlock ABI 11): a SYMLINK to another socket of the user's, or to its
+    # directory, is refused, since the rule follows the file that is reached; a HARD link is a
+    # second name inside the directory and connects, and what keeps it out is the mount, not
+    # the lane: link(2) never crosses a mount point, and the launcher's sandbox has the
+    # directory as a mount of its own (bwrap, run the same day: "Invalid cross-device link").
+    # Never the socket's FILE in the directory's place: lane.py opens what it grants following
+    # links, outside the lane, so a link planted AT the socket's name would have its target
+    # granted.
+    # The shim connects through an O_PATH|O_NOFOLLOW descriptor of the socket, by
+    # /proc/self/fd/N (a link swapped in between its checks and its connect reached another
+    # socket, the shim's review): /proc is read whole above, and the connect is the socket's own
+    # path to Landlock, so the grant holds it, and a link opened that way is no socket.
+    unix = [os.path.dirname(os.path.normpath(os.fspath(profile.socket)))]
+    out = {"writes": [p for p in writes if os.path.exists(p)],
+           "reads": list(dict.fromkeys(reads)), "unix": unix, "ports": allowed,
+           "need_abi": PROFILE_ABI, "env": profile_home_env(task),
+           "cwd": str(profile_workdir(task))}
+    if console.verbose() and _once("profile-lane", task.name, tuple(allowed), len(out["reads"])):
+        console.detail("lane", "a profile's lane drawn", task=task.name, profile=_profile_said(profile),
+                       kind=lane.kind() or "none", abi=lane.abi(), readable=len(out["reads"]),
+                       writable=len(out["writes"]), sockets=len(unix),
+                       socket_dir=console.where(unix[0]),
+                       only_ports=", ".join(map(str, allowed)) or "none")
+    return out
+
+
+def profile_wrap(task: store.Task, profile, ports=()):
+    """What runs a command in ``profile``'s lane for ``task`` (lane.wrap with profile_lane's
+    lists, drawn once), and the lane it drew: (wrap, lane). The command is never returned as it
+    is: lane.py stops it where the kernel holds less than was asked (lane.Unheld)."""
+    drawn = profile_lane(task, profile, ports)
+    return (lambda cmd: lane.wrap(drawn["writes"], cmd, drawn["reads"], drawn["unix"],
+                                  only_ports=drawn["ports"], need_abi=drawn["need_abi"],
+                                  no_list=True)), drawn
+
+
+def profile_server(profile) -> dict:
+    """The one MCP server of a profile's layer: a LOCAL command, the Python that runs wb (the
+    lane reads it), isolated (`-I`: no PYTHONPATH, no user site, no script directory) and with
+    no site machinery at all (`-S`: no .pth file of the install runs in the empty lane), the
+    shim by its path and the profile's socket, which comes from the profile's file and never
+    from the descriptor the launcher writes. No environment and no header: a profile serves
+    with no token, the socket's own permissions and the lane's grant are the check."""
+    return {"type": "local",
+            "command": [sys.executable, "-I", "-S", str(SHIM), os.fspath(profile.socket)],
+            "enabled": True,
+            # a direct tool whatever `execute` is: denied, OpenCode sends every tool direct
+            "codemode": False, "timeout": dict(PROFILE_TOOL_MS)}
+
+
+def profile_rules(profile) -> list[dict]:
+    """A sandboxed conversation's permission rules, whole. OpenCode takes the LAST rule that
+    matches, and a call no rule matches is asked, which `--auto` allows: so the first rule
+    denies every action, whatever a rule before it in the file says, and only then are the one
+    server's tools allowed, and `doom_loop`, the guard `--auto` gave it. DENIED_TOOLS again
+    after the allow, so no server name can ever lift `execute` or the `opencode_*` tools
+    (denying `execute` alone makes those direct tools), and OpenCode's own tools whose names a
+    server's `<server>_*` could match (OPENCODE_UNDERSCORED, refused as names too). No shell,
+    no file tool, no web tool, no subagent, no skill, no question, no ask_reviewer: none has a
+    rule after the first."""
+    again = dict.fromkeys([*DENIED_TOOLS, *(t for t in OPENCODE_UNDERSCORED if t != "doom_loop")])
+    return [{"action": "*", "resource": "*", "effect": "deny"},
+            {"action": f"{profile.server}_*", "resource": "*", "effect": "allow"},
+            {"action": "doom_loop", "resource": "*", "effect": "allow"},
+            *({"action": t, "resource": "*", "effect": "deny"} for t in again)]
+
+
+def profile_layer(task: store.Task, profile) -> dict:
+    """The OpenCode config layer of a sandboxed conversation's backing ``task``: profile_rules,
+    the one server (profile_server), every server of the user's OpenCode config stubbed off as
+    runner.users_servers_off does it (commands.json's `mcp` is not read: a task gets those, a
+    profile never), no instruction file (the user's, a project's, the handbook), no skill, wb's
+    agent made afresh and the OpenCode plugin removed as in a task's layer. Nothing here names a
+    model or a provider: the turn's writer adds those, whole, since this lane reads none of
+    the user's OpenCode config. ProfileRefused when profile_refusal says no (_turn_refused)."""
+    if why := profile_refused(profile):
+        raise _turn_refused(task, profile, *why)
+    theirs = users_mcp_servers()
+    servers = {**{name: {"type": "local", "command": ["false"], "enabled": False}
+                  for name in theirs if name != profile.server},
+               profile.server: profile_server(profile)}
+    rules = profile_rules(profile)
+    if console.verbose():  # counts, never a rule, a server's name or an entry
+        console.detail("lane", "a profile's layer built", task=task.name,
+                       profile=_profile_said(profile), rules=len(rules), servers=1,
+                       stubbed=len(servers) - 1, instructions=0, skills=0)
+    return {"instructions": [], "skills": [], "permissions": rules,
+            "agents": json.loads(json.dumps(AGENT_OFF)), "plugins": [PLUGIN_OFF],
+            "share": "disabled", "autoupdate": False, "mcp": {"servers": servers}}

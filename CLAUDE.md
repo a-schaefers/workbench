@@ -73,6 +73,8 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   lane's paths: `writable`, the worktree, `ask/` and the task's `opencode/`, `opencode_home`;
   `API_HIDDEN`, the token files an API task's lane hides too when they hold a credential; grants). `lane.py`: the Landlock lane, Seatbelt's on macOS. `gitguard.py`: the agent's read-only `git`.
   Neither imports the rest of the package: the lane runs as a file, the shim on every git call.
+  `profiles.py`: sandbox profiles (`wb profiles`; their empty lane and layer, `context.profile_*`);
+  `mcp_shim.py`: a profile's one MCP server, stdio to its socket, a file as `lane.py` is.
 - `keyhole.py`: the per-task key proxy, outside the lane: only the task's model, the key swapped
   in, errors redacted (ARCHITECTURE.md, *The keyhole*); `runner.drive` starts it for an API task,
   and `keyhole_overlay` goes in both the layer and `rules_env`'s restatement.
@@ -261,16 +263,12 @@ what: ARCHITECTURE.md, *The tests*; the detail: *The runner, inside*, *What the 
 - `OPENCODE_DB` moves only the db (the data dir's `auth.json` is still imported into it);
   `XDG_DATA_HOME` moves the whole data dir (`opencode debug paths`), so agents get the task's.
   It picks a command's flags by `$SHELL`'s name (zsh's `+o nomatch`): the shim bears its shell's.
-- A compaction keeps the newest `compaction.keep.tokens` (15,000 by default) verbatim beside its
-  summary: 2.3.2 from a user message after the first, 2.4.1 from any message, so the layer sizes
-  it to the window (`runner.compaction_keep`, #1185), and a drop of a step's growth, not half, is one.
+- A compaction keeps a verbatim tail, by default 15,000 tokens whatever the window: the layer sizes it
+  (`runner.compaction_keep`, #1185; ARCHITECTURE.md, *The runner, inside*).
 - The user's global MCP servers start even when `"enabled": false`, and a provider's
   `headerTimeout`/`chunkTimeout` cut a slow request: the layer undoes both (an API provider's
   header wait is 600 s, not none).
 - `-m <provider>/<id>#<variant>` picks a variant (the provider ends at the first `/`); an unknown
-  one is a resolution error, exit 1 before any request. A V1 layer variant on a catalog package
-  keeps only its settings (an npm package sends V1 keys in the body), so a body field there
-  (DeepSeek's `thinking`) needs V2 `providers`, and one provider in both forms loses its V1 entry
-  (`runner._as_v2` moves it whole; V2 says `package`, not `npm`). `small_model` takes `#<variant>`.
-  The title request to a catalog Anthropic or DeepSeek model sends `thinking: disabled` by itself:
-  check a variant on the request with tools.
+  one is a resolution error, exit 1 before any request. A body field in a catalog provider's
+  variant needs V2 `providers`, a provider in both forms loses its V1 entry (`runner._as_v2`), and
+  the title request sends `thinking: disabled` itself: ARCHITECTURE.md, *The task's thinking variant*.
