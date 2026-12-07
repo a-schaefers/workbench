@@ -1025,7 +1025,7 @@ class Runs(Base):
         os.environ["FAKE_SCENARIO"] = "ok"
 
     def tearDown(self):
-        # the drivers first, while WB_HOME is still the test's (Base.tearDown puts the user's back)
+        # the drivers first, while WB_HOME is the test's and before Base.tearDown waits on their runners
         for n in runs.all_runs():
             runs._stop_driver(runs.Run(n))
         super().tearDown()

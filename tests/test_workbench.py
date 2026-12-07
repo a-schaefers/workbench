@@ -431,9 +431,15 @@ class Base(unittest.TestCase):
         self.left_by_design: list[str] = []  # leaves_behind's
         self.addCleanup(self.remove_tmp)
         self.env_before = dict(os.environ)
-        # and again after every cleanup: a mock.patch.dict a test started (Lane.fake_home) stops
-        # after tearDown and put this test's WB_* back, so a later class read its WB_GPU_DIR
-        # (Privacy then test_portable's Optimize on Python 3.11, wave 2's merge, 2026-11-23)
+        # The environment goes back here, after every cleanup of the test's own, and nowhere
+        # sooner: cleanups run after tearDown, which once put the user's environment back first,
+        # so a cleanup that let a lease go, closed a keyhole or noted a provider did it against
+        # the user's own state. 516 lines `models[1] API slot released task=t-1 model=zen/coder …`
+        # stood in the developer's ~/.local/state/workbench/logs/wb.log (2026-12-07), from one
+        # test's addCleanup of two NoLease exits. (Before that, a mock.patch.dict a test started,
+        # Lane.fake_home, stopped after tearDown and put this test's WB_* back, so a later class
+        # read its WB_GPU_DIR: Privacy then test_portable's Optimize on Python 3.11, 2026-11-23.)
+        # tests/__init__.py fails a test, by name, whose line is said with no state of its own.
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(self.env_before)))
         # the suite may run in Claude Code's Bash: no task is a session's unless a test says so
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
@@ -564,8 +570,9 @@ class Base(unittest.TestCase):
                              [f"thread {th.name}" for th in threads if th.is_alive()]
         for t in store.all_tasks():  # the agents' runtime directories are in /tmp, not the state
             context.drop_runtime_dir(t)
-        os.environ.clear()
-        os.environ.update(self.env_before)
+        # The environment stays the test's until its cleanups have run (setUp's second cleanup
+        # puts the user's back): they run after this, and what one of them ends (a lease, a
+        # keyhole, a driver) writes its state and its log line where WB_HOME then points.
 
     def remove_tmp(self):
         """The last cleanup (setUp's first): the test's directory, never an error ignored."""
@@ -658,6 +665,31 @@ class TearDown(Base):
         let_go()  # EOF for the fake's server: the read goes on and writes its cache
         self.assertEqual(wait_writers(self.tmp.name, 20), [])
         self.assertTrue(hosted.exists())  # it had written when the wait said it was done
+
+    def test_a_tests_cleanups_run_while_its_own_state_directory_is_still_in_force(self):
+        # 2026-12-07: tearDown put the user's environment back, and the cleanups, which run after
+        # it, let a test's leases go against the user's own state: 516 lines `models[1] API slot
+        # released task=t-1 model=zen/coder …` in the developer's real logs/wb.log, from one
+        # addCleanup of two NoLease exits (test_console_corea's slots test)
+        from workbench import console
+        seen = []
+
+        class ATest(Base):
+            def test_it(inner):
+                seen.append(os.environ["WB_HOME"])
+                inner.addCleanup(lambda: seen.append((os.environ.get("WB_HOME"), str(console.path()),
+                                                      console.path().read_text())))
+                inner.addCleanup(console.say, "models", "API slot released", task="t-1")  # runs first
+        mine = dict(os.environ)
+        result = unittest.TestResult()
+        ATest("test_it").run(result)
+        self.assertEqual((result.testsRun, result.errors, result.failures), (1, [], []))
+        own, (at_cleanup, log, said) = seen
+        self.assertEqual((at_cleanup, log), (own, os.path.join(own, "logs", "wb.log")))
+        self.assertRegex(said, r"^\S+ N models\[\d+\] API slot released task=t-1\n$")  # in its own log
+        self.assertNotEqual(own, mine["WB_HOME"])
+        self.assertEqual(dict(os.environ), mine)  # and the environment is back once they have run
+        self.assertFalse(os.path.exists(own))
 
     def test_a_test_directory_made_again_after_its_removal_is_named_and_removed(self):
         # #1225's review: a writer that outlived its test made the directory again unseen
@@ -34282,6 +34314,7 @@ class WebChat(Base):
         finally:
             for srv in servers:
                 srv.server_close()
+            servers[0].RequestHandlerClass.hub.close()  # or its watcher outlives the test (#134)
 
     def test_the_suites_own_test_servers_listen_without_looking_their_host_name_up(self):
         # #950: 35 s per server on GitHub's macOS runners, before the server listened
@@ -34898,7 +34931,9 @@ class WebChat(Base):
         self.assertEqual([s["endpoint"] for s in wp.subscriptions()], [good])
 
         sent = []
-        pusher = chat.Pusher(chat.Hub(), send=lambda eps: sent.append(1) or {e: 201 for e in eps})
+        hub = chat.Hub()
+        self.addCleanup(hub.close)  # or its watcher outlives the test (#134)
+        pusher = chat.Pusher(hub, send=lambda eps: sent.append(1) or {e: 201 for e in eps})
         seen = chat.send("I saw this one on the page", "claude")
         missed = chat.send("Done: the tests pass.", "claude")
         self.assertEqual(self.call("/api/seen", {"ids": [seen["id"]]}, token=tok)[0], 200)
@@ -34924,7 +34959,9 @@ class WebChat(Base):
         wp.subscribe(good)
         wp.subscribe(flaky)
         calls, down = [], [True]
-        pusher = chat.Pusher(chat.Hub(), send=lambda eps: calls.append(eps) or {
+        hub = chat.Hub()
+        self.addCleanup(hub.close)  # or its watcher outlives the test (#134)
+        pusher = chat.Pusher(hub, send=lambda eps: calls.append(eps) or {
             e: (503 if down[0] and e == flaky else 201) for e in eps})
         news = chat.send("PERMISSION: may I push?", "claude")
         t = news["ts"] + chat.PUSH_DELAY + 1
@@ -35211,6 +35248,7 @@ class WebChat(Base):
             return real(d)
         with mock.patch.object(chat, "Watcher", flaky), redirect_stderr(io.StringIO()) as err:
             hub = chat.Hub()
+            self.addCleanup(hub.close)  # or its watcher outlives the test (#134)
             deadline = time.time() + 10
             while len(calls) < 2 and time.time() < deadline:
                 time.sleep(0.05)
@@ -35700,6 +35738,18 @@ class WebChat(Base):
         finally:
             srv.shutdown()
             srv.server_close()
+            # its hub closed and its stream ended here, in the test's own state (2026-12-07): left
+            # open, this hub woke the stream every second in whatever state came next (a quiet
+            # stream never learns its client went), and once the user's environment was back its
+            # snapshot made a push key beside the user's own chat token and chat/ in their state
+            # directory. `push key made`, said after the test: tests/__init__.py's guard fails
+            # the next test for it
+            hub = srv.RequestHandlerClass.hub
+            hub.close()
+            deadline = time.monotonic() + 5
+            while hub.open and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(hub.open, [], "the stream outlived its hub's close")
 
     def test_each_stream_event_is_followed_by_a_blank_line_of_its_own_so_webkit_hands_over_its_tail(self):
         # the #1284 review (2026-11-24): WebKit gives a streamed body to the page only up to the

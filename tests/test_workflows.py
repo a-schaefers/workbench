@@ -479,6 +479,58 @@ class SuiteHooks(unittest.TestCase):
                                 "SUITE_DEADLINE": "1"})
         self.assertEqual((r.returncode, r.stdout), (0, "done\n"), r.stderr)
 
+    def test_a_console_line_said_with_no_state_directory_of_a_tests_own_fails_it_by_name_and_is_never_written(self):
+        # 2026-12-07: 516 lines `models[1] API slot released task=t-1 model=zen/coder …` stood in
+        # the developer's own ~/.local/state/workbench/logs/wb.log: a test's cleanup let its leases
+        # go after the tests' Base had put the user's environment back. Base puts it back last
+        # now; this is the guard for every other way to say a line too late (tests/__init__.py)
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        outside, own = tmp / "outside", tmp / "own"  # the state directory the suite starts with, and a test's
+        outside.mkdir()
+        own.mkdir()
+        script = ("import os, sys, unittest\n"
+                  "sys.path.insert(0, sys.argv[1])\n"
+                  "import tests  # the hooks\n"
+                  "from workbench import console\n"
+                  "class A(unittest.TestCase):\n"
+                  "    def test_lets_a_lease_go_with_no_state_of_its_own(self):\n"
+                  "        self.addCleanup(console.say, 'models', 'API slot released', task='t-1')\n"
+                  "class B(unittest.TestCase):\n"
+                  "    def test_says_its_line_in_its_own_state(self):\n"
+                  "        self.addCleanup(os.environ.__setitem__, 'WB_HOME', os.environ['WB_HOME'])\n"
+                  "        os.environ['WB_HOME'] = sys.argv[2]\n"
+                  "        console.say('models', 'API slot taken', task='t-2')\n"
+                  "    @classmethod\n"
+                  "    def tearDownClass(cls):  # past the test's last cleanup, as a thread it left says one\n"
+                  "        console.say('server', 'stopped', why='late')\n"
+                  "class C(unittest.TestCase):\n"
+                  "    def test_the_next_one(self):\n"
+                  "        pass\n"
+                  "class D(unittest.TestCase):\n"
+                  "    def test_then_this(self):\n"
+                  "        pass\n"
+                  "unittest.main(argv=['x', '-v'])\n")
+        env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "WB_TEST_HANG_SECS", "SUITE_DEADLINE")}
+        r = subprocess.run([sys.executable, "-c", script, str(ROOT), str(own)], capture_output=True, text=True,
+                           env={**env, "WB_HOME": str(outside), "WB_CHAT_TOKEN": str(tmp / "chat-token")}, timeout=50)
+        self.assertNotEqual(r.returncode, 0)
+        a, b = "__main__.A.test_lets_a_lease_go_with_no_state_of_its_own", "__main__.B.test_says_its_line_in_its_own_state"
+        self.assertIn(f"FAIL: test_lets_a_lease_go_with_no_state_of_its_own ({a})", r.stderr)  # by name
+        self.assertRegex(r.stderr, r"AssertionError: 1 console line said with no test's state directory in force "
+                         rf"\(WB_HOME was the suite's own, {re.escape(str(outside))}: [^`]*"
+                         r"kept out of it: `N models\[\d+\] API slot released task=t-1`\. ")
+        self.assertIn(f"test_says_its_line_in_its_own_state ({b}) ... ok", r.stderr)
+        # one said between two tests fails the next, naming the one before
+        self.assertIn("FAIL: test_the_next_one (__main__.C.test_the_next_one)", r.stderr)
+        self.assertRegex(r.stderr, rf"`N server\[\d+\] stopped why=late` \(after {re.escape(b)}\)\. ")
+        self.assertIn("test_then_this (__main__.D.test_then_this) ... ok", r.stderr)
+        self.assertIn("Ran 4 tests", r.stderr)
+        self.assertIn("FAILED (failures=2)", r.stderr)
+        # neither line reached the log it was said into, and a test's own line is in its own
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), [])
+        self.assertRegex((own / "logs" / "wb.log").read_text(), r"^\S+ N models\[\d+\] API slot taken task=t-2\n$")
+
     def test_the_shards_deal_the_discovered_or_named_suite_test_by_test_with_none_lost(self):
         def ids(shard=None, named=False):
             env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "SUITE_DEADLINE")}

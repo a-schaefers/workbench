@@ -213,8 +213,13 @@ class FakeDrivers(Served):
         self.addCleanup(self.stop_turns)
 
     def stop_turns(self):
-        """No turn outlives its test: each was waited on, else it is ended here."""
+        """No turn outlives its test: each was waited on, else it is ended here. A cleanup, so
+        after tearDown: until 2026-12-07 Base.tearDown had put the user's environment back by
+        then, and this looked through the user's own conversations (and would have ended a turn
+        of theirs) and never the test's; in the test's own it meets index.json.lock too."""
         for d in (chat.chat_dir() / headless.DIR).glob("*"):
+            if not d.is_dir():
+                continue
             cur = store.read_json(d / "turn.json", None) or {}
             if chat._alive(cur.get("pid"), cur.get("start")):
                 with contextlib.suppress(ProcessLookupError, PermissionError):

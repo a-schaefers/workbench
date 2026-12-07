@@ -1360,7 +1360,12 @@ class LmStudioJustInTime(unittest.TestCase):
                             stop="true")
 
     def setUp(self):
-        fake = mock.patch.dict(os.environ, {"WB_FAKE_MODELS": ""})
+        # a state directory of its own (2026-12-07): make_resident says each load in the
+        # operator's log, and with none these two tests said theirs in the developer's own
+        # (`models loading coder into LM Studio with a 64K window`, tests/__init__.py's guard)
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        fake = mock.patch.dict(os.environ, {"WB_FAKE_MODELS": "", "WB_HOME": state.name})
         fake.start()
         self.addCleanup(fake.stop)
         models._FACTS.clear()
