@@ -1,0 +1,438 @@
+"""The orchestrator's door (door.py, Phase 7 of the 2026-12-06 plan, its 4.4; 2026-12-07): a role
+card that names a sandbox profile starts a report task whose agent runs as a sandboxed
+conversation's turn does (the profile's empty lane, its one server, its role's model under its
+rule), and only the object checked outside the lane against the card's schema leaves. A profile
+that holds the user's data (mail, its model "local") answers through a schema with no free text
+alone (schema.free_text), and only once its network is closed (context.profile_net_closed, Phase
+3b: mocked True where a test needs it).
+
+The OpenCode is the fake's (`serve --stdio`, `run --server`, its `door` scenario), the lane drawn
+as context draws it but not entered, and the runner's spawn recorded: each test drives the task in
+this process (door.drive), as test_sandbox_turn runs a turn."""
+import contextlib
+import io
+import json
+import os
+import sys
+import threading
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from workbench import cards, cli, console, context, door, models, netns, profiles, runner, runs, schema, store
+from tests import test_profile_lane as pl
+from tests import test_sandbox_turn as st
+
+MAIL_OK = {"needs_answer": ["4", "<CAFE.1@mail.example.org>"], "count": 2, "oldest": "2026-12-02"}
+BROWSE_OK = {"answer": "It opens at nine.", "sources": ["https://example.org/hours"]}
+REAL_VERDICT = profiles._verdict  # as it is, before SandboxCase stands in for it
+
+
+def wb(*argv) -> tuple[int, str]:
+    """`wb <argv>` in this process: its exit code and what it printed, both streams."""
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with redirect_stdout(out), redirect_stderr(err):
+        try:
+            cli.main(list(argv))
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 1
+    return code, out.getvalue() + err.getvalue()
+
+
+class DoorCase(st.SandboxCase):
+    """A profile on a machine that holds one (SandboxCase's), the role on a GPU model on this
+    machine's loopback, the fake's `door` scenario, and the runner's spawn recorded."""
+
+    def setUp(self):
+        super().setUp()
+        self.routed(self.gpu())
+        self.roles = Path(self.tmp.name) / "roles"
+        (self.roles / "schemas").mkdir(parents=True)
+        os.environ["WB_ROLES"] = str(self.roles)
+        self.spawned = []
+        patch = mock.patch.object(cli, "spawn_runner", lambda task: self.spawned.append(task.name) or 0)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.result(BROWSE_OK)
+
+    def result(self, obj, fix=None) -> None:
+        """What the fake's agent ends its message with (and its repair round, ``fix``)."""
+        more = {"FAKE_RESULT": obj if isinstance(obj, str) else json.dumps(obj)}
+        if fix is not None:
+            more["FAKE_RESULT_FIX"] = json.dumps(fix)
+        self.scenario("door", **more)
+
+    def mail(self, closed=True) -> None:
+        """The profile is mail: its model "local", its network closed (Phase 3b's: mocked when
+        ``closed``, this machine's own probe's verdict when None)."""
+        self.p = pl.profile(self.sock, name="mail", server="emacs-mail", model="local")
+        if closed:
+            patch = mock.patch.object(context, "profile_net_closed", lambda: True)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def start(self, name="ask-1", card="browse-report", question="When does the library open?", *flags):
+        q = Path(self.tmp.name) / f"{name}.question"
+        q.write_text(question)
+        return wb("start", name, "--card", card, "--spec", str(q), "--repo", str(self.repo), *flags)
+
+    def drive(self, name="ask-1") -> store.Task:
+        """The task's runner, in this process (door.drive), its pid let go after as main's does."""
+        task = store.Task(name)
+        door.drive(task)
+        task.set_status(pid=None, beat=None)
+        return task
+
+    def notices(self, name="ask-1") -> list[dict]:
+        return [r for r in store.read_jsonl(store.home() / "notify.jsonl")[0] if r.get("task") == name]
+
+    def sent(self) -> str:
+        """Every prompt the fake's runs were sent (FAKE_PROMPTS: one JSON string a line), joined."""
+        return "\n".join(json.loads(x) for x in self.prompts.read_text().splitlines()) if self.prompts.exists() else ""
+
+    def user_card(self, name: str, profile: str, sch: dict) -> None:
+        (self.roles / "schemas" / f"{name}.json").write_text(json.dumps(sch))
+        (self.roles / f"{name}.md").write_text(f"---\ndescription: a test's\nprofile: {profile}\nschema: {name}\n---\n"
+                                               "Answer the question.\n")
+
+
+class TheDoor(DoorCase):
+    def test_a_browse_card_runs_its_question_as_a_sandboxed_turn_and_hands_back_the_checked_object(self):
+        code, out = self.start()
+        self.assertEqual(code, 0, out)
+        self.assertIn("card browse-report on sandbox profile browse", out)
+        self.assertIn("what the question says is published", out)   # browse has the web
+        self.assertEqual(self.spawned, ["ask-1"])
+        task = self.drive()
+        st_ = task.status
+        self.assertEqual(st_["phase"], "review", st_)
+        self.assertEqual(json.loads((task.dir / runner.RESULT).read_text()), BROWSE_OK)
+        # the sandboxed turn's shape: the server alone in the lane, the client outside it
+        self.assertEqual(len(self.wrapped), 1)
+        self.assertEqual(self.wrapped[0][-6:], ["serve", "--stdio", "--port", "0", "--hostname", "127.0.0.1"])
+        argv = self.served("run")[0]["argv"]
+        self.assertEqual(argv[argv.index("--agent") + 1], context.AGENT)
+        self.assertEqual(argv[argv.index("--title") + 1], "door: browse-report")  # never anyone's words
+        self.assertEqual(self.drawn[0]["ports"], [11434])            # the loopback model server's alone
+        self.assertEqual(self.drawn[0]["task"], door.backing_name("ask-1"))
+        self.assertEqual(models.holders(), {})                       # the GPU given back
+        # the prompt went on stdin: the card's text, the question, the protocol and the schema
+        sent = self.sent()
+        for part in ("When does the library open?", door.MARK, '"sources"', "You answer the task's question"):
+            self.assertIn(part, sent)
+        self.assertNotIn(door.CLOSED.strip(), sent)                 # browse may answer in words
+        # the notice carries the object; the agent's words stay in its backing task
+        [n] = self.notices()
+        self.assertEqual(n["kind"], "review")
+        self.assertIn('"It opens at nine."', n["text"])
+        self.assertNotIn("canary", n["text"])
+        box = door.backing(task)
+        self.assertIn("canary-TOOL-out-9q", (box.dir / f"turn1.{st.headless.EVENTS}").read_text())
+        self.assertEqual(task.spec["model"], self.gpu().id)
+
+    def test_a_result_that_fails_its_schema_gets_one_repair_round_in_the_same_session(self):
+        self.result({"answer": "nine", "sources": ["not a url"]}, fix=BROWSE_OK)
+        self.assertEqual(self.start()[0], 0)
+        task = self.drive()
+        self.assertEqual(task.status["phase"], "review")
+        self.assertEqual(json.loads((task.dir / runner.RESULT).read_text()), BROWSE_OK)
+        first, second = [r["argv"] for r in self.served("run")]
+        self.assertEqual(first[first.index("--session") + 1], second[second.index("--session") + 1])
+        self.assertNotIn("--title", second)
+        self.assertIn("rejected: $.sources[0]: doesn't match its pattern", self.sent())
+        self.assertEqual([r["kind"] for r in self.served()], ["run", "run", "eof"])  # one server for both
+
+    def test_a_result_that_fails_twice_fails_the_task_saying_paths_and_never_the_agents_values(self):
+        self.mail()
+        bad = {"needs_answer": ["canary-VALUE with words"], "count": "canary-COUNT", "oldest": "canary-DATE",
+               "canary-KEY": 1}
+        self.result(bad, fix=bad)
+        self.assertEqual(self.start(card="mail-triage")[0], 0)
+        task = self.drive()
+        self.assertEqual(task.status["phase"], "failed")
+        self.assertFalse((task.dir / runner.RESULT).exists())
+        [n] = self.notices()
+        self.assertEqual(n["kind"], "failed")
+        for said in ("$.needs_answer[0]: doesn't match its pattern", "$.count: expected integer, got string",
+                     "$.oldest: not a date", "$: a key the schema doesn't have"):
+            self.assertIn(said, n["text"])
+        self.assertNotIn("canary", n["text"])
+        self.assertNotIn("canary", task.status["last"])
+        self.assertNotIn("canary", task.report(1))
+
+    def test_a_turn_with_no_object_fails_and_says_so_without_its_words(self):
+        self.result("no object here, canary-PROSE-9q")
+        self.assertEqual(self.start()[0], 0)
+        task = self.drive()
+        self.assertEqual(task.status["phase"], "failed")
+        self.assertIn(door.NO_RESULT, self.notices()[0]["text"])
+        self.assertNotIn("canary", self.notices()[0]["text"])
+
+
+class TheMailDoor(DoorCase):
+    def test_mail_through_the_door_runs_on_its_closed_schema_and_only_ids_counts_and_dates_leave(self):
+        self.mail()
+        self.result(MAIL_OK)
+        code, out = self.start(card="mail-triage", question="which unread mails need an answer?")
+        self.assertEqual(code, 0, out)
+        self.assertIn("its profile holds your data", out)
+        task = self.drive()
+        self.assertEqual(task.status["phase"], "review", task.status)
+        self.assertEqual(json.loads((task.dir / runner.RESULT).read_text()), MAIL_OK)
+        self.assertIn(door.CLOSED.strip(), self.sent())  # told: no words of what it read
+        self.assertEqual(self.drawn[0]["ports"], [11434])
+
+    def test_a_mail_card_is_refused_while_the_agents_network_is_not_closed(self):
+        # PLAN 4.1 and 4.4 (2026-12-06): mail does not start without its own network namespace,
+        # Phase 3b's, which says so through context.profile_net_closed (False until 3b lands)
+        self.mail(closed=False)
+        doc = cards.load_schema("mail-triage")
+        with mock.patch.object(profiles, "_verdict", REAL_VERDICT):  # profiles.ready's own steps
+            code, why = door.refusal("mail-triage", self.p, doc)
+            self.assertEqual(code, "profile_local_net", why)
+            self.assertIn("network", why)
+            started = self.start(card="mail-triage")
+            self.assertEqual(started[0], 3, started[1])
+            self.assertIn("can't run now", started[1])
+            self.assertFalse(store.Task("ask-1").dir.exists())        # nothing made
+            with mock.patch.object(context, "profile_net_closed", lambda: True):
+                code, why = door.refusal("mail-triage", self.p, doc)
+                self.assertNotEqual(code, "profile_local_net")      # past the machine's rule now
+        self.assertEqual(self.spawned, [])
+
+    def test_the_turns_lane_refuses_mail_while_its_network_is_not_closed_whatever_ready_said(self):
+        # the lane is the last word: context.profile_lane asks profile_refused again as it is drawn
+        self.mail(closed=True)
+        self.result(MAIL_OK)
+        self.assertEqual(self.start(card="mail-triage")[0], 0)
+        with mock.patch.object(context, "profile_net_closed", lambda: False):
+            task = self.drive()
+        self.assertEqual((task.status["phase"], task.status.get("code")), ("failed", "profile_local_net"))
+        self.assertEqual(self.wrapped, [])                            # no server started
+        self.assertEqual(models.holders(), {})
+
+    def test_a_card_whose_profile_turned_to_holding_data_is_refused_before_its_turn(self):
+        # the profile file read again at the turn: a browse card's profile made "local" since its
+        # start may not answer in words
+        self.assertEqual(self.start()[0], 0)
+        self.mail()
+        self.p.name = "browse"
+        task = self.drive()
+        self.assertEqual((task.status["phase"], task.status.get("code")), ("failed", door.FREE_TEXT))
+        self.assertIn("$.answer", task.status["last"])
+        self.assertEqual(self.wrapped, [])
+
+    def test_a_card_on_a_profile_that_holds_data_with_free_text_is_refused_at_check_and_at_start(self):
+        self.mail()
+        sch = {"type": "object", "additionalProperties": False, "required": ["ids"],
+               "properties": {"ids": {"type": "array", "maxItems": 5, "items": {"type": "integer"}},
+                              "summary": {"type": "string", "maxLength": 200}}}
+        self.user_card("mail-chat", "mail", sch)
+        code, out = wb("card", "check", "mail-chat")
+        self.assertEqual(code, 1, out)
+        self.assertIn("profile mail holds your data", out)
+        self.assertIn("$.summary: a string with no `enum`", out)
+        code, out = self.start(card="mail-chat")
+        self.assertEqual(code, 1, out)
+        self.assertIn("$.summary", out)
+        self.assertFalse(store.Task("ask-1").dir.exists())
+        # the same schema on a profile that holds nothing (browse): words allowed
+        self.p = pl.profile(self.sock)
+        self.user_card("web-chat", "browse", sch)
+        self.assertEqual(wb("card", "check", "web-chat")[0], 0)
+        self.assertEqual(wb("card", "check", "mail-triage")[0], 0)   # the shipped closed one, on any profile
+
+
+class Canary(DoorCase):
+    """The reach review's canary rule (test_sandbox_turn.Canary), for the door: the agent's tool
+    output and prose are only in the backing task, never under tasks/, in results.jsonl, the
+    console log, any other state file or a wb command's output; and at accept or discard the
+    backing task goes."""
+
+    CANARIES = (b"canary-TOOL-out-9q", b"canary-REPLY-9q")
+
+    def outside(self, box: Path) -> dict:
+        found = {}
+        for root in {Path(store.home()), Path(os.environ["HOME"]), console.path().parent}:
+            for f in root.rglob("*"):
+                if not f.is_file() or box in f.parents:
+                    continue
+                with contextlib.suppress(OSError):
+                    if hits := [c.decode() for c in self.CANARIES if c in f.read_bytes()]:
+                        found[str(f)] = hits
+        return found
+
+    def test_the_agents_words_stay_in_its_backing_task_and_go_with_it(self):
+        console.set_level("verbose")
+        self.mail()
+        self.result(MAIL_OK)
+        self.assertEqual(self.start(card="mail-triage", question="which need an answer? canary-ASKED-9q")[0], 0)
+        real, returned = door._turn, []
+
+        def turn(*a):  # door's client side, its return recorded: what leaves the sandbox's code
+            run = real(*a)
+            return lambda *b: returned.append(run(*b)) or returned[-1]
+        with mock.patch.object(door, "_turn", turn):
+            task = self.drive()
+        # what the turn hands out of the sandbox's code is fields and the object, never the agent's text
+        self.assertNotIn("text", returned[0])
+        self.assertNotIn("canary", json.dumps(returned[0]))
+        box = door.backing(task).dir
+        self.assertTrue(box.is_dir())
+        self.assertEqual(self.outside(box), {})
+        # the question is the orchestrator's: its task keeps it, the console log never (a size alone)
+        self.assertIn("canary-ASKED-9q", task.round_dir(1).joinpath("prompt.md").read_text())
+        logs = "".join(f.read_text() for f in console.path().parent.glob("*") if f.is_file())
+        self.assertIn("door task started", logs)
+        self.assertNotIn("canary-ASKED-9q", logs)
+        for argv in (("status",), ("report", "ask-1"), ("log", "ask-1", "-v"), ("logs", "-n", "500"), ("wait", "ask-1")):
+            code, out = wb(*argv)
+            self.assertNotIn("canary", out, argv)
+        self.assertEqual(wb("accept", "ask-1")[0], 0)
+        self.assertEqual(task.status["phase"], "accepted")
+        self.assertFalse(box.exists())                                 # its words go with it
+        self.assertEqual(json.loads((task.dir / runner.RESULT).read_text()), MAIL_OK)
+        self.assertNotIn("ask-1", json.dumps(store.read_jsonl(store.home() / "results.jsonl")[0]))  # no coding step
+        self.assertEqual(self.outside(box), {})
+
+    def test_a_discard_removes_the_backing_task_too(self):
+        self.assertEqual(self.start()[0], 0)
+        task = self.drive()
+        self.assertEqual(wb("discard", "ask-1")[0], 0)
+        self.assertEqual(task.status["phase"], "discarded")
+        self.assertFalse(door.backing(task).dir.exists())
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and not netns.probe(),
+                     "this machine makes no network namespace for an unprivileged user (netns.probe)")
+class TheDoorInItsNamespace(DoorCase):
+    """A mail door task where this machine closes the agent's network (Phase 3b, 2026-12-07):
+    context.profile_net_closed() is the probe's own verdict, never mocked, and the server runs in
+    a namespace of its own through sandbox._serve_and_run, the one copy (a door copy of it missed
+    the namespace, the coordinator's review, 2026-12-07)."""
+
+    NETNS = True
+
+    def test_a_mail_door_task_runs_its_server_in_a_namespace_of_its_own_and_answers_through_the_bridge(self):
+        self.mail(closed=None)
+        self.assertTrue(context.profile_net_closed())                 # this machine's probe, not a mock
+        self.result(MAIL_OK)
+        code, out = self.start(card="mail-triage")
+        self.assertEqual(code, 0, out)
+        task = self.drive()
+        self.assertEqual(task.status["phase"], "review", task.status)
+        self.assertEqual(json.loads((task.dir / runner.RESULT).read_text()), MAIL_OK)
+        inside = netns.serve_port(self.drawn[0]["ports"])
+        self.assertEqual(self.wrapped[0][-6:], ["serve", "--stdio", "--port", str(inside), "--hostname", "127.0.0.1"])
+        run = self.served("run")[0]
+        self.assertNotEqual(run["netns"], os.readlink("/proc/self/ns/net"))  # the server's namespace isn't ours
+        # the bridges' directory is the backing task's, and nothing of them is left: sockets, threads
+        self.assertEqual(os.listdir(door.backing(task).dir / context.PROFILE_NET), [])
+        self.assertFalse([th for th in threading.enumerate() if th.name.startswith("netns-")])
+
+
+class TheCommands(DoorCase):
+    def test_flags_that_would_give_its_agent_more_or_pick_its_model_are_refused_by_name(self):
+        for flags, said in ((("--model", "x/y"), "--model"), (("--allow", "make *"), "--allow"),
+                            (("--test", "true"), "--test"), (("--allow-path", "/srv"), "--allow-path"),
+                            (("--skill", "a"), "--skill"), (("--schema", "verdict"), "--schema")):
+            with self.subTest(flags):
+                code, out = self.start("ask-1", "browse-report", "q", *flags)
+                self.assertEqual(code, 2, out)
+                self.assertIn(said, out)
+        self.assertFalse(store.Task("ask-1").dir.exists())
+
+    def test_no_command_reaches_its_agent_and_resume_asks_again(self):
+        self.assertEqual(self.start()[0], 0)
+        self.drive()
+        for argv in (("feedback", "ask-1", "--text", "more"), ("takeover", "ask-1"), ("steer", "ask-1", "--text", "x"),
+                     ("watch", "ask-1", "--once"), ("allow", "ask-1", "ls")):  # --once: a regression fails, never follows
+            with self.subTest(argv):
+                code, out = wb(*argv)
+                self.assertEqual(code, 2, out)
+                self.assertIn("never in a terminal", out)
+        store.Task("ask-1").set_status(phase="failed")
+        self.spawned.clear()
+        code, out = wb("resume", "ask-1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.spawned, ["ask-1"])
+        self.assertIn("asked again", out)
+
+    def test_a_flow_may_not_name_a_door_card(self):
+        flow = {"name": "x", "stages": [{"id": "a", "card": "browse-report", "items": ["1"]}]}
+        self.assertTrue(any("door card" in e for e in runs.validate(flow)), runs.validate(flow))
+
+
+
+
+class FreeText(unittest.TestCase):
+    """schema.free_text: where a result could carry words of what the agent read."""
+
+    def closed(self, leaf: dict) -> list[str]:
+        return schema.free_text({"type": "object", "additionalProperties": False, "properties": {"x": leaf}})
+
+    def test_each_closed_leaf_kind_passes(self):
+        for leaf in ({"type": "integer"}, {"type": "number"}, {"type": "boolean"}, {"type": "null"},
+                     {"type": "string", "format": "date"}, {"type": "string", "format": "date-time"},
+                     {"type": "string", "format": "time"}, {"type": "string", "enum": ["yes", "later"]},
+                     {"enum": [1, "two", None]}, {"type": ["string", "null"], "format": "date"},
+                     {"type": "string", "pattern": "^[0-9]{1,10}$", "maxLength": 10},
+                     {"type": "string", "pattern": "^<?[A-Za-z0-9][A-Za-z0-9._%+=/:@-]{0,253}>?$", "maxLength": 256},
+                     {"type": "array", "maxItems": 3, "items": {"type": "integer"}},
+                     {"type": "object", "additionalProperties": False,
+                      "properties": {"n": {"type": "integer"}, "d": {"type": "string", "format": "date"}}}):
+            with self.subTest(leaf):
+                self.assertEqual(self.closed(leaf), [])
+
+    def test_each_open_leaf_is_refused_with_its_path(self):
+        for leaf, said in (({"type": "string"}, "$.x: a string with no `enum`"),
+                           ({"type": "string", "maxLength": 3}, "$.x: a string with no `enum`"),
+                           ({"type": "string", "pattern": "^.*$", "maxLength": 9}, "$.x: its `pattern` isn't a strict id's"),
+                           ({"type": "string", "pattern": "^[^,]+$", "maxLength": 9}, "isn't a strict id's"),
+                           ({"type": "string", "pattern": "^[\\s]+$", "maxLength": 9}, "isn't a strict id's"),
+                           ({"type": "string", "pattern": "^\\S+$", "maxLength": 9}, "isn't a strict id's"),
+                           ({"type": "string", "pattern": "^[a-z ]+$", "maxLength": 9}, "isn't a strict id's"),
+                           ({"type": "string", "pattern": "^a|b$", "maxLength": 9}, "isn't a strict id's"),
+                           ({"type": "string", "pattern": "[0-9]+", "maxLength": 9}, "isn't a strict id's"),
+                           ({"type": "string", "pattern": "^[0-9]+$"}, "$.x: an id string needs a `maxLength`"),
+                           ({"type": "string", "pattern": "^[0-9]+$", "maxLength": 9999}, "of at most 256"),
+                           ({"type": ["integer", "string"]}, "$.x: a string with no"),
+                           ({}, "$.x: any value"),
+                           ({"type": "array", "items": {"type": "integer"}}, "$.x: an array needs a `maxItems`"),
+                           ({"type": "array", "maxItems": 2}, "$.x: an array needs its `items`"),
+                           ({"type": "object", "properties": {}}, "$.x: an object needs `additionalProperties: false`")):
+            with self.subTest(leaf):
+                got = self.closed(leaf)
+                self.assertTrue(got and said in got[0], got)
+
+    def test_nested_free_text_is_found_by_its_whole_path(self):
+        doc = {"type": "object", "additionalProperties": False, "properties": {
+            "groups": {"type": "array", "maxItems": 4, "items": {
+                "type": "object", "additionalProperties": False, "properties": {
+                    "id": {"type": "integer"}, "note": {"type": "string", "maxLength": 80}}}}}}
+        self.assertEqual(schema.free_text(doc), ["$.groups[].note: a string with no `enum`, `format` (date, "
+                                                 "date-time, time) or id `pattern`"])
+
+    def test_the_check_holds_pattern_format_and_enum_without_quoting_a_value(self):
+        doc = cards.load_schema("mail-triage")
+        self.assertEqual(schema.check(MAIL_OK, doc), [])
+        errs = schema.check({"needs_answer": ["has a space"], "count": 1, "oldest": "2026-02-30"}, doc)
+        self.assertEqual(errs, ["$.needs_answer[0]: doesn't match its pattern", "$.oldest: not a date (YYYY-MM-DD)"])
+        self.assertEqual(schema.check({"needs_answer": ["12\n"], "count": 1, "oldest": None}, doc),
+                         ["$.needs_answer[0]: doesn't match its pattern"])   # `$` is the end, as ECMAScript's
+        self.assertEqual(door.said_errors(["$.v: \"secret words\" is not one of [\"a\"]", "$: unexpected key 'secret'"]),
+                         ["$.v: not one of its enum", "$: a key the schema doesn't have"])
+
+    def test_a_schema_with_an_unknown_format_or_a_broken_pattern_is_unusable(self):
+        self.assertTrue(schema.valid({"type": "object", "properties": {"d": {"type": "string", "format": "email"}}}))
+        self.assertTrue(schema.valid({"type": "object", "properties": {"d": {"type": "string", "pattern": "("}}}))
+
+    def test_the_shipped_mail_card_is_closed_and_the_browse_card_is_not(self):
+        self.assertEqual(schema.free_text(cards.load_schema("mail-triage")), [])
+        self.assertTrue(schema.free_text(cards.load_schema("browse-report")))
+
+
+if __name__ == "__main__":
+    unittest.main()

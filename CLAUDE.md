@@ -114,7 +114,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `verify.py`, `optimize.py`, `top.py` (API tasks under RUNNING, never in rack or queue), `images.py`, `audio.py`, `videos.py` (`media.py`, what
   those share; `services.py`, online services as engines): their `wb` commands. `progress.py`, `stats.py`, `lessons.py`: progress checks, the web
   app's Stats, lessons.jsonl. `transcript.py`: `wb watch`, and the runner's session `export`. `completion.py`: `wb completion`, `wb man`, `wb complete` (bin/wb's fast path), from the parser. `watch.py`:
-  inotify and pidfd waits. `chat.py` + `chat_static/`, `webpush.py`: the web chat (`headless.py`: headless threads, #1710; `sandbox.py`, a sandboxed one's turns; `sandbox_run.py`, `wb sandbox-run`; `permit.py`, their asks; `live.py`, its refresh); `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
+  inotify and pidfd waits. `chat.py` + `chat_static/`, `webpush.py`: the web chat (`headless.py`: headless threads, #1710; `sandbox.py`, a sandboxed one's turns, `door.py` a card's; `sandbox_run.py`, `wb sandbox-run`; `permit.py`, their asks; `live.py`, its refresh); `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
   its admin rows and their wb calls (*The admin table*). `try/`:
   `wb try`'s sample. `schedule.py`: `wb schedule` (a backlog on a timer, its driver headless: `claude -p` or `opencode run`; or a flow's run).
   `studio.py`: `wb studio`, what the driver can use for media (found.json, found in its shell only), How you work, the

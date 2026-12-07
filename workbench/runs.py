@@ -640,6 +640,9 @@ def validate(flow) -> list[str]:
             errs.append(f"{where}: kind is code, decide or absent")
         if c is not None and s.get("kind") == "code" and c.report:
             errs.append(f"{where}: kind code with a report card ({c.name})")
+        if c is not None and c.profile:  # the door (2026-12-07): a run's items start with --run, which it refuses
+            errs.append(f"{where}: card {c.name} is a door card (profile {c.profile}): the orchestrator starts "
+                        f"one with wb start <task> --card {c.name}, never a flow's stage")
         code = is_code(s)
         if s.get("role") is not None and s["role"] not in (roles := named_roles()):  # #1625: the user's own too
             errs.append(f"{where}: role is one of {', '.join(roles)}")

@@ -440,14 +440,21 @@ def _bridged(task: store.SandboxTask, net: str, ports: list[int]) -> tuple[netns
 
 
 def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dict, model: str, text: str,
-                   resumed: bool, compact: dict | None) -> dict:
+                   resumed: bool, compact: dict | None, turn=None) -> dict:
     """The server in the lane, the client outside it, one turn: the row's fields. The prompt
     ``text`` goes on the client's stdin, never its argv (the module's note). Where the lane has a
     network namespace (`net`, context.profile_lane: Phase 3b, 2026-12-07) the server runs in it
     (netns.py outside lane.py), on a port fixed inside, and the client and this process's own
     POSTs reach it through the bridge's listener on this side, whose URL stands in for the one
-    the server says."""
-    tid, session = t["thread"], t["session"]
+    the server says.
+
+    ``turn(url, env, drawn) -> dict``: the client side in place of a conversation's one run, its
+    fields merged into the row (the orchestrator's door, door.py, 2026-12-07: its runs and its
+    repair round, on this one server, its namespace and its bridges, never a copy of them). With
+    it, ``t`` has no `thread`: `who` names the caller in the console lines, and no thread is
+    marked."""
+    tid, session = t.get("thread"), t["session"]
+    who = t.get("who") or {"thread": headless._name(tid)}
     net, ports = drawn.get("net"), list(drawn.get("ports") or ())
     inside = netns.serve_port(ports) if net else 0
     serve_argv = [*runner.opencode_bin(), "serve", "--stdio", "--port", str(inside), "--hostname", "127.0.0.1"]
@@ -466,7 +473,8 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
             # server only after the driver asked it to interrupt the session (_end_serve's caller)
             serve = subprocess.Popen(argv, cwd=drawn["cwd"], env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=log, start_new_session=True)
-        headless._mark(tid, serve=serve.pid, serve_start=chat._started(serve.pid))
+        if tid:  # a conversation's: recover finds its server by it
+            headless._mark(tid, serve=serve.pid, serve_start=chat._started(serve.pid))
         url = _url(serve, SERVE_WAIT)
         if url and net:
             # the server's own word is its port inside, which only the relay reaches: anything else
@@ -476,15 +484,19 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
             size = (task.dir / SERVE_LOG).stat().st_size if (task.dir / SERVE_LOG).exists() else 0
             with contextlib.suppress(subprocess.TimeoutExpired):
                 serve.wait(timeout=1 if serve.poll() is None else 0)
-            console.say(SRC, "server didn't start", thread=headless._name(tid), ms=headless._ms(began),
+            console.say(SRC, "server didn't start", **who, ms=headless._ms(began),
                         exit=serve.poll(), stderr=console.size(size) if size else None, netns=bool(net))
             if refused := _lane_refused(task.dir / SERVE_LOG, serve.poll()):
                 return {"why": refused[0], "code": refused[1], "error": refused[1]}
             return {"why": "OpenCode's server didn't start in the sandbox (its stderr is serve.log in the "
-                           "conversation's backing task)"}
+                           f"{t.get('backing_said') or 'conversation'}'s backing task)"}
         drain = _drain(serve)
-        console.detail(SRC, "server up", thread=headless._name(tid), pid=serve.pid, ms=headless._ms(began),
+        console.detail(SRC, "server up", **who, pid=serve.pid, ms=headless._ms(began),
                        netns=bool(net))
+        if turn is not None:
+            out.update(turn(url, env, drawn))
+            done = True
+            return out
         password = env["OPENCODE_PASSWORD"]
         if compact is not None:
             # the API's ask (chat.compact writes it): on the server, before the prompt; the run then
@@ -508,19 +520,20 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
     finally:
         if url and not done:  # stopped mid-turn: the server's turn is interrupted, then it ends
             said = _post(url, env["OPENCODE_PASSWORD"], f"/api/session/{session}/interrupt", timeout=INTERRUPT_S)
-            console.detail(SRC, "session interrupted" if said is not None else "interrupt unanswered",
-                           thread=headless._name(tid))
+            console.detail(SRC, "session interrupted" if said is not None else "interrupt unanswered", **who)
         if serve is not None:
             _end_serve(serve, drain)
         if bridges is not None and not bridges.close():  # after the server: the interrupt went through them
-            console.say(SRC, "a bridge to the agent's namespace still running", thread=headless._name(tid))
+            console.say(SRC, "a bridge to the agent's namespace still running", **who)
 
 
 # ---- one turn ------------------------------------------------------------------------------------------
 def _leased(t: dict, task: store.SandboxTask, p, m: models.Model, routed: dict, model: str, text: str,
-            resumed: bool, compact: dict | None) -> dict:
+            resumed: bool, compact: dict | None, turn=None) -> dict:
     """The model held (the GPU lease, or a provider slot, its keyhole and its meter), the layer
-    written, the lane drawn, then the turn: the row's fields."""
+    written, the lane drawn, then the turn: the row's fields. ``turn``: _serve_and_run's client
+    side in place of a conversation's (the orchestrator's door, door.py, 2026-12-07: one copy of
+    the lease, the keyhole, the layer, the lane, the server and its namespace for both)."""
     api = m.kind == "api"
     spec = {**{k: v for k, v in task.spec.items() if k not in ("via", "model", "order")},
             "via": "api" if api else "gpu", "model": m.id, "role": routed.get("role"),
@@ -553,7 +566,8 @@ def _leased(t: dict, task: store.SandboxTask, p, m: models.Model, routed: dict, 
                 runner.write_catalog(task)
             layer = write_layer(task, p, m)
             wrap, drawn = context.profile_wrap(task, p, runner.profile_ports(task))
-            out = _serve_and_run(t, task, wrap, drawn, environment(task, drawn, layer), model, text, resumed, compact)
+            out = _serve_and_run(t, task, wrap, drawn, environment(task, drawn, layer), model, text, resumed, compact,
+                                 turn=turn)
             if api:
                 out["metered"] = True  # its money is the ledger's (headless.spend)
             return out

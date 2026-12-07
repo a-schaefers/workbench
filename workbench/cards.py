@@ -20,6 +20,15 @@ role it follows while it has no model of its own; routes.all_roles), `est` ({in,
 `mcp` (#1463 P8: the user's MCP servers this role may use, of those commands.json gives the repo;
 missing: all of them, `[]`: none; a card narrows that allow-list, never widens it: `narrow_mcp`).
 `permissions` and `model` are dropped and said: a card never lifts a deny nor picks a model.
+
+`profile` (the orchestrator's door, 2026-12-07, Phase 7 of the 2026-12-06 plan, its 4.4; door.py):
+a sandbox profile's name. Such a card's task runs as a sandboxed conversation's turn does, in the
+profile's empty lane with its one MCP server and the profile's role's model, never a task's lane,
+and only its checked object leaves. So it is a report card with no tools of its own (`tools`
+none), no `skills`, `mcp` or `steps` (none reach the empty lane) and no questions (`ask` 0); and
+on a profile that holds the user's data (its model not "any": mail) its schema may carry no free
+text (schema.free_text, `door_refusal`), refused here by the offending path and again at the
+task's start and its turn. A card with a profile is no role (it runs on the profile's role).
 """
 import json
 import os
@@ -34,7 +43,8 @@ SHIPPED = PKG_ROOT / "agent" / "roles"
 SCHEMAS = PKG_ROOT / "agent" / "schemas"
 BODY_MAX = 3000  # bytes of a card's body: it is in every prompt of its role (prefill time)
 TOOLS = ("read", "none", "code")
-KEYS = ("description", "tools", "schema", "steps", "skills", "ask", "role", "est", "from", "mcp")
+KEYS = ("description", "tools", "schema", "steps", "skills", "ask", "role", "est", "from", "mcp", "profile")
+DOOR_NOT = ("skills", "mcp", "steps", "role")  # a card with a `profile` can't have these: none reach its empty lane
 DROPPED = ("permissions", "permission", "model")  # a card's own: never the task's
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
 # The operator's log (console.py, 2026-12-06). Imported inside the functions that say something,
@@ -84,6 +94,7 @@ class Card:
     role: str | None = None
     est: dict = field(default_factory=dict)
     mcp: list | None = None  # None: every server commands.json gives the repo (#1463 P8)
+    profile: str | None = None  # a sandbox profile's name: the orchestrator's door (door.py)
     body: str = ""
     dropped: list = field(default_factory=list)  # the keys a card may not set, said at load
 
@@ -232,12 +243,59 @@ def load(name: str) -> Card:
         raise RuntimeError(f"{path}: a report card (tools {tools}) names its schema")
     if sch is not None and schema_path(str(sch)) is None:
         raise RuntimeError(f"{path}: no schema {sch!r} ({schemas_dirs_said()})")
+    profile = front.get("profile")
+    if profile is not None:
+        tools = _door_keys(path, front, profile)
+        if why := door_refusal(stem, profile, load_schema(str(sch))):
+            raise RuntimeError(f"{path}: {why}")
     _say_used("card", stem, path)
     return Card(name=stem, path=path, description=str(front.get("description") or ""), tools=tools,
                 schema=str(sch) if sch else None, steps=steps, skills=list(skills),
                 ask=ask, role=role, est=dict(est), mcp=list(mcp) if mcp is not None else None,
-                body=body.strip() + "\n",
+                profile=profile, body=body.strip() + "\n",
                 dropped=[k for k in front if k in DROPPED])
+
+
+def _door_keys(path: Path, front: dict, profile) -> str:
+    """A card with a `profile`'s other keys, checked (the module's note): its tools, `none`.
+    RuntimeError with what is wrong."""
+    from . import profiles
+    if not profiles.valid_name(profile):
+        raise RuntimeError(f"{path}: profile is a sandbox profile's name ({profiles.NAME_SAID}; wb profiles lists them)")
+    if front.get("tools", "none") != "none":
+        raise RuntimeError(f"{path}: a card with a profile has no tools of its own, only its profile's server's: "
+                           "tools none, or no tools key")
+    if given := [k for k in DOOR_NOT if k in front]:
+        raise RuntimeError(f"{path}: a card with a profile can't set {', '.join(given)}: its agent runs in the "
+                           "profile's empty lane, on the profile's role, with its one server's tools alone")
+    if front.get("ask") not in (None, 0):
+        raise RuntimeError(f"{path}: a card with a profile asks no questions (ask 0): its agent has no ask_reviewer")
+    return "none"
+
+
+def holds_data(p) -> bool:
+    """Whether profile ``p`` holds the user's data, by its model rule: anything but "any" (mail's
+    "local"), as context.profile_refused reads it (the plan's 4.4: mail through the door only
+    with no free text). A profile that can't be read counts as one that does."""
+    return getattr(p, "model", None) != "any"
+
+
+def door_refusal(card: str, profile: str, doc: dict) -> str:
+    """Why card ``card`` on profile ``profile`` can't have result schema ``doc``, or "": a
+    profile that holds the user's data (holds_data) takes a schema with no free text alone
+    (schema.free_text), said with the first offending path. A profile with no file yet is held
+    to that rule too: nothing says it holds nothing (its task's start asks again, the file there)."""
+    from . import profiles
+    p = profiles.load(profile)
+    if p.ok and not holds_data(p):
+        return ""
+    if not (free := schema.free_text(doc)):
+        return ""
+    whose = (f"profile {profile} holds your data (its model is {p.model})" if p.ok else
+             f"profile {profile} can't be read, so it counts as one that holds your data")
+    more = f" (and {len(free) - 1} more)" if len(free) > 1 else ""
+    return (f"card {card}: {whose}, so its result may carry no free text, only ids, counts, dates, yes/no "
+            f"and fixed choices: {free[0]}{more}")
 
 
 def role_for(card: "Card") -> str:
@@ -439,8 +497,31 @@ def rows() -> list[dict]:
     return out
 
 
+def check_said(name: str) -> str:
+    """`wb card check <name>`'s line: the card loaded as a task's start loads it (its keys, its
+    schema, a door card's profile and free-text rule); RuntimeError with what is wrong."""
+    c = load(name)
+    if c.profile:
+        from . import profiles
+        p = profiles.load(c.profile)
+        rule = ("no free text: ids, counts, dates, yes/no and fixed choices" if holds_data(p) else
+                "free text allowed: what you put in a question for it is published (it has the web)")
+        return (f"{c.name}: ok, a door card on profile {c.profile} ({rule}); result {c.schema}"
+                + ("" if p.ok else f"; profile {c.profile}: {p.why}"))
+    return f"{c.name}: ok, a {'report' if c.report else 'code'} card" + (f"; result {c.schema}" if c.schema else "")
+
+
+def schema_said(name: str) -> str:
+    """`wb card check --schema <name>`'s line: whether it can be used, and whether it is closed
+    (schema.free_text), which a door card on a profile that holds the user's data needs."""
+    free = schema.free_text(load_schema(name))
+    return (f"{name}: ok, a schema with no free text: any door card may name it" if not free else
+            f"{name}: ok, a schema with free text ({free[0]}): a door card on a profile that holds "
+            "your data may not name it")
+
+
 def cmd_card(a) -> None:
-    """wb card list | copy | reset [--schema]."""
+    """wb card list | check | copy | diff | reset [--schema]."""
     from .cli import die
     schema_ = getattr(a, "schema", False)
     shipped_dir, mine_dir, ext = (SCHEMAS, roles_dir() / "schemas", ".json") if schema_ else (SHIPPED, roles_dir(), ".md")
@@ -457,7 +538,9 @@ def cmd_card(a) -> None:
     if not NAME_RE.match(a.name or ""):
         die(f"{a.name!r}: a {'schema' if schema_ else 'card'} name is lowercase letters, digits and hyphens")
     try:
-        if a.card_cmd == "copy":
+        if a.card_cmd == "check":
+            print(schema_said(a.name) if schema_ else check_said(a.name))
+        elif a.card_cmd == "copy":
             print(copy_shipped(shipped_dir / f"{a.name}{ext}", mine_dir / f"{a.name}{ext}", a.force))
         elif a.card_cmd == "diff":
             print(diff_said(diff_shipped(shipped_dir / f"{a.name}{ext}", mine_dir / f"{a.name}{ext}"), a.name))
@@ -493,5 +576,6 @@ def said_dropped(card: Card) -> str:
 def dumps(card: Card) -> dict:
     """task.json's `card`: fixed at wb start, so an edited card never changes a running task."""
     return {"name": card.name, "tools": card.tools, "body": card.body,
-            **({"steps": card.steps} if card.steps is not None else {})}
+            **({"steps": card.steps} if card.steps is not None else {}),
+            **({"profile": card.profile} if card.profile else {})}
 
