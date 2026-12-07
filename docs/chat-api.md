@@ -386,7 +386,9 @@ library only, started by the agent's MCP client. It reads the same `WORKBENCH_UR
 `CLAUDE_WB_TOKEN`, their names before 2.2, still work; so does the old path,
 `skill/agents/claude-workbench/scripts/mcp_server.py`, and the tool's old name, `ask_claude`).
 
-It is for the user's own agents on this machine, talking to the user's own driver.
+It is for the user's own agents on this machine, talking to the user's own driver. It never
+reaches a sandboxed conversation (*Sandboxed conversations*): its tools send no `profile` and no
+`profiles=1`.
 It calls only the `/api/v1/` paths, so it needs a chat from workbench 2.1 or later (an older one
 is said so, nothing sent). It listens on nothing but stdio. It refuses a `WORKBENCH_URL` whose host isn't this machine's
 (`localhost`, `127.*` or `::1`): every tool says so, and nothing is sent. It follows no redirect.
@@ -540,6 +542,13 @@ loopback and the model bridged in; a `"local"` profile (mail) runs only there, a
 - **Opening one:** `POST /api/thread/new` with `profile` (*POST /api/thread/new*), the only way:
   the user's token, the page, or a delegate's token (which then reaches it too), never an agent's.
   `GET /api/thread/new` lists the profiles, `ok` or not and why, with each refusal's `code`.
+  This HTTP API is the one way a client has: the MCP server and `ask_workbench.py` (*An MCP
+  server*, the skill) send no `profile` and no `profiles=1`, so they neither open nor read one.
+- **Building one end to end** (any client, any MCP server): ARCHITECTURE.md, *Building on
+  Workbench's sandbox*: an MCP server on a unix socket, `wb profiles add` to make it a profile,
+  this API to talk to the agent, and `wb sandbox-run` to run the client itself in a lane that
+  reaches this API's port and nothing else (the token as `WORKBENCH_TOKEN`, this API's address as
+  `WORKBENCH_URL`). The web app's Connect page has each step's copy-paste setup, under Sandboxes.
 - **What marks one:** `profile` (the profile's name) on its `threads` row and at the top of its
   `GET /api/thread/state`. Its id is an ordinary `opencode:<ses_…>`: tell one by `profile`, never by
   its id. Its title is the fixed `sandbox: <profile>`, and it has no `resume` and no `attach`: no
@@ -1408,8 +1417,11 @@ The web app's Connect page's data: `url` (this machine's base), `routes` (every 
 token may), `tools` (the MCP server's: `name`, `tier`, `says`, `routes`, a route only a delegate's
 token calls marked `(speaks as you)`), `a2a` (`card`, `endpoint`, `versions`), `tokens` (each one's
 `name`, `tier`, `ts`, `used`, `sent`, `last`: never a secret), `blocks` (copy-paste setup for this
-machine, each reading the token from `WORKBENCH_TOKEN_FILE`), `paths`, `links` and `found` (whether
-the mod and the OpenCode plugin are installed). 403 `agent_forbidden` to an agent's or a delegate's
+machine, each reading the token from `WORKBENCH_TOKEN_FILE`; `sandbox_curl`, `profile_server`,
+`profile_add` and `sandbox_run` the Sandboxes section's), `paths`, `links` (`sandbox` this
+document's *Sandboxed conversations*, `builders` ARCHITECTURE.md's walk-through) and `found`
+(whether `wb` is on PATH, which driver listens, and `sandbox`: null when this machine can hold a
+sandbox's lane, else why not). 403 `agent_forbidden` to an agent's or a delegate's
 token.
 
 ### `GET /api/install` (the user's own)

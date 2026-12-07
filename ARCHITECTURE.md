@@ -17,7 +17,8 @@ is first class and a workbench orchestrator may technically be anything".
 
 Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-this-way) ·
 [A task, start to finish](#a-task-start-to-finish) · [The runner, inside](#the-runner-inside) ·
-[What the agent knows](#what-the-agent-knows) · [Talking to a running agent](#talking-to-a-running-agent) ·
+[What the agent knows](#what-the-agent-knows) · [Building on the sandbox](#building-on-workbenchs-sandbox) ·
+[Talking to a running agent](#talking-to-a-running-agent) ·
 [Context, on both sides](#context-on-both-sides) · [Waking the driver, exactly once](#waking-the-driver-exactly-once) ·
 [Seeing what the agent does](#seeing-what-the-agent-does) · [Models](#models-found-loaded-chosen) ·
 [Bench](#bench-real-tasks-replayed) · [The skill library](#the-skill-library) · [Images](#images) · [Audio](#audio) · [Git, commits and projects](#git-commits-and-projects) ·
@@ -122,7 +123,7 @@ wb-python` against a second hand-over; with none, exit 78 and one line (the chat
 | the git shim | the agent's shell (`<rules>/bin/git`) | a `/bin/sh` wrapper exec'ing `<python> -I -c` (quoted: a shebang splits at a space) with `sys.path.insert` |
 | the lane | the runner (`context.lane_wrap`); a sandboxed conversation's turn (`sandbox.py`, `context.profile_wrap`: its `opencode serve`) | `python -I lane.py …`, standard library only; on macOS it execs `/usr/bin/sandbox-exec -p <profile> -D… -- …` |
 | a sandbox profile's MCP shim | OpenCode, a profile's layer (`context.profile_server`, *Sandbox profiles*) | `[sys.executable, -I, -S, <root>/workbench/mcp_shim.py, <socket>]`: a file, standard library only, nothing of the package |
-| the agent's network namespace | a sandboxed conversation's turn (`sandbox.py`, `netns.wrap` around the lane's command), and `context.profile_net_why`'s probe | `[sys.executable, -I, -S, <root>/workbench/netns.py, --net DIR, --port P…, --serve-port S, --, <lane.py's argv>]`, or `… netns.py --probe`: a file, standard library only, nothing of the package |
+| the agent's network namespace | a sandboxed conversation's turn (`sandbox.py`, `netns.wrap` around the lane's command), `wb sandbox-run`'s program (`sandbox_run.run`, the same), and `context.profile_net_why`'s probe | `[sys.executable, -I, -S, <root>/workbench/netns.py, --net DIR, --port P…, --serve-port S, --, <lane.py's argv>]`, or `… netns.py --probe`: a file, standard library only, nothing of the package |
 | a scheduled fire | the user's systemd timer or launchd agent (`wb schedule add`), or `wb schedule run` | `[sys.executable, -X, utf8, <root>/bin/wb, schedule, fire, <name>]` by full path (`schedule.fire_argv`), from OpenCode's install the newest generation's (`schedule._NEWEST`, #1497), with the PATH it was added under |
 | a headless conversation's driver | `headless.start` (`chat.start_headless`: a send held for the thread, New chat) | `python -X utf8 -m workbench.headless <thread>`, cwd the package root, `cli.detach`ed and kept awake, its environment `headless.env` (`WB_HEADLESS`, no driver's marks), output to `turn.log` |
 | the asks server of a headless `claude -p` | a headless turn's or a fire's `claude -p`, its `--mcp-config` (`permit.claude_flags`, while the web app answers prompts) | `[sys.executable, -X, utf8, -m, workbench.permit, …]`, `PYTHONPATH` the package root and wb's path variables in its `env` |
@@ -4261,7 +4262,9 @@ whose exec as the user's own uid drops the namespace's capabilities (CapEff 0: i
 or add a link). The parent stays in the namespace as the relay, outside the lane (it runs this file
 alone and dials two fixed places; the lane's ABI 6 signal scope and Landlock's ptrace rule keep the
 server from it), holds neither of the server's pipes (its 0 and 1 are /dev/null) and ends with the
-server's exit or its own parent's death. Its ends (`netns.End`, a thread a connection, `PARALLEL` 32
+server's exit or its own parent's death; it ignores SIGINT and SIGQUIT once it has forked, so a
+terminal's ^C is COMMAND's to answer (`wb sandbox-run`'s program runs in the user's terminal, *Building
+on Workbench's sandbox*). Its ends (`netns.End`, a thread a connection, `PARALLEL` 32
 at once, the rest left in the listen queue, `BYTES` 1 GiB each way on one connection): each
 `--port P` (runner.profile_ports) a listener on 127.0.0.1:P and [::1]:P (OpenCode may take
 `localhost` either way; no ::1 with IPv6 off) carried to the UNIX socket `DIR/m<P>.sock`; and
@@ -4283,7 +4286,8 @@ and its verdict is kept in `$WB_HOME/netns.json` (`NET_CACHE`: `{key, ok, why, t
 this boot's id and the switches above, so a user who turns one is asked again; a verbose line `lane
 the agent's network namespace probed ok= err=`. An `"any"` profile runs on the lane alone where it
 can't be made (Phase 4's turn); a `"local"` one doesn't start. Not on macOS, where Seatbelt's
-sealed profile closes the network instead (*On macOS*).
+sealed profile closes the network instead (*On macOS*). `wb sandbox-run` runs
+a calling program in one the same way, its one bridged port the web app's (refused on macOS for now).
 
 **On macOS** (Phase 3m, 2026-12-07: the same features as on Linux, Workbench's side only; a
 sandboxed MCP server on a Mac is the server's own business). `profile_wrap` hands lane.py the same
@@ -4685,6 +4689,142 @@ tool's output and prose with canaries, then `FAKE_RESULT` as it is, a repair rou
 `test_door.py`'s; the `canary` and
 `canaryhang` scenarios put canaries in a tool's input and output and the reply (`Canary`: no canary
 outside the thread's rows and the backing task, in no process's argv, no `wb` output).
+
+## Building on Workbench's sandbox
+
+The builders' pathways (2026-12-07; the owner: "ensure you document the pathways you've built … for
+future builders. The emacs stuff is just a trial run, who knows what other people will build … you
+just provide the architecture and pathways for builders", and "support both the original
+unsandboxed ways AND sandboxed ones, AND sandboxing the applications that call in"). Three pieces,
+each for any client and any MCP server: an agent held in a lane with one tool server of the
+builder's (*Sandbox profiles*, *Sandboxed conversations*), the server itself, and the program that
+calls Workbench held in a lane too (`wb sandbox-run`). emacs-os-mcp and the Emacs commander are one
+integration built on them, never a requirement: nothing below names Emacs but C1's default socket
+path. The web app's Connect page says the same in its Sandboxes section (*The web chat*, *The
+Connect page*), each block from `chat.connect_blocks` and run by `tests/test_sandbox_run.py`.
+
+**End to end.**
+1. **An MCP server on a unix socket.** The wire the shim and `profiles.ping` speak (*Sandbox
+   profiles*, *The shim*): one connection a message, `POST /mcp HTTP/1.1` with a Content-Length and
+   one JSON-RPC message as the body; the answer 200 with one JSON-RPC message and its own
+   Content-Length (no chunked body), or 202 for a notification, with nothing written after its head
+   (the shim hangs up once it has it: the Connect page's example wrote an empty body there and logged
+   a broken pipe, 2026-12-07); no Authorization (the socket's mode and the lane's grant are the
+   check) and a request with an `Origin` refused, since no browser is a client. `initialize`,
+   `ping`, `tools/list` and `tools/call` are what an agent's OpenCode asks; a request the server
+   doesn't know is a JSON-RPC error, never silence. The socket sits in a directory of its own: the
+   user's, mode 700, holding no other socket, never `/tmp`, `/run`, the home or the runtime
+   directory itself (`context.profile_socket_refusal`: the lane grants the directory). The agent
+   sees the tools as `<server>_<tool>` and nothing else of the machine. A whole one, standard
+   library only, one tool (`hello`): `chat.PROFILE_SERVER_PY`, the Connect page's "A server" block.
+2. **A profile.** `wb profiles add <name> --server <server> --model any|local [--socket PATH]
+   [--role ROLE] [--description "<one sentence>"]` writes `~/.config/workbench/profiles/<name>.json`:
+   the user's own act, in their terminal (refused in an agent's shell, a headless conversation or a
+   scheduled run). `wb profiles` (`--json`) says whether each can run, by `profiles.ready`'s steps:
+   the file, the machine (the fail-closed list, `context.PROFILE_RULES`: macOS, no lane, the lane off,
+   Landlock below ABI 4 or 9, the server's name, the socket's directory, and `local` where the agent
+   can't have a network namespace of its own: `profile_local_net`), the launcher's descriptor (C1's layout only), the
+   ping, the model. `any` runs the role's model as set, which the lane must reach: the keyhole, or a
+   model server on this machine's loopback (`profile_model_unreachable` otherwise). Where the
+   namespace holds (`context.profile_net_closed`, *Sandbox profiles*, *Its own network namespace*)
+   every profile's agent runs in one, `any` and `local` alike; elsewhere `any` runs on the lane's
+   port rule alone. Each refusal is a `profile_*` code (docs/chat-api.md, *Sandboxed conversations*, its *Profile codes*).
+3. **A sandboxed conversation from the builder's client.** The HTTP API alone:
+   `GET /api/v1/thread/new` lists `profiles`, `POST /api/v1/thread/new` with `profile` opens one,
+   `POST /api/v1/send` with its `thread` (text only) talks to it, and `profiles=1` on the GETs that
+   return conversations or their text reads it (docs/chat-api.md, *Sandboxed conversations* and
+   *POST /api/thread/new*). With the user's own key or a delegate's token (`wbu-`), which is then the
+   one token besides the user's that reaches it; never an agent's: another program speaking as the
+   user, or an agent with a shell, reading its words would be an unsandboxed model reading what the
+   sandbox keeps in (*Who reaches it*). The MCP server (`mcp_server.py`) and the skill's
+   `ask_workbench.py` can't open or read one: their `new` sends no `profile` and their reads no
+   `profiles=1`, so a client that wants one speaks the HTTP API (the Connect page's `sandbox_curl`:
+   the profiles, one opened in `$PWD`'s project, its replies by `/api/v1/wait`).
+4. **(Optionally) the client itself in a lane:** `wb sandbox-run --token <name> -- <client> …`,
+   below, so a client handed a token reaches Workbench and nothing else of the user's.
+
+**`wb sandbox-run`** (`workbench/sandbox_run.py`). `wb sandbox-run [--token NAME] [--token-file
+FILE] [--dir DIR] [--read PATH]... -- PROGRAM [ARGS...]` runs PROGRAM in a sandboxed conversation's
+kind of lane, drawn for a program (`sandbox_run.draw`, as `context.profile_lane`, whose comments
+say why each part): it reads the system (`PROFILE_SYSTEM` split around the user's hidden list,
+workbench's own files and `PROFILE_UNREAD`, a link among a split's entries left out), the device
+nodes a program opens, its own file and the interpreter its `#!` line names (`context._run_roots`),
+the Python wb runs on (its prefixes) and what each `--read` names; it writes only an empty home of
+its own (`$WB_HOME/sandbox-run/<16 hex>/home/`, 0700, the run's directory removed when the program
+ends: in the state directory, which no other lane reads, never `/tmp`, which every task's lane reads
+and writes), the sink and `--dir`; it connects to no UNIX socket made outside it (`unix` empty) and
+to ONE TCP port, the web app's (`chat.port()`), through lane.py's allow-only mode (`--only-ports`,
+`--need-abi` `PROFILE_ABI`, `--no-list`, the strict seccomp filter: no UDP, no DNS, no raw socket).
+**Its own network** (Phase 3b's `netns.py`, reused unchanged in its parts, the coordinator,
+2026-12-07): where `context.profile_net_why` says the kernel makes an unprivileged namespace (its
+probe, kept once a boot in `netns.json`), the lane's command runs under `netns.wrap(net, [port],
+netns.serve_port([port]), …)`, as a sandboxed turn's server does: a namespace with `lo` alone,
+where the web app's port is the relay's, carried over `<run>/net/m<port>.sock` (`context.PROFILE_NET`,
+0700, beside `home/` and outside the lane) to wb's own end (`netns.Bridges.model(port,
+"127.0.0.1")`, closed when the program ends) and on to the web app and nowhere else; the relay's
+`serve.sock` end is unused here. Every other host is ENETUNREACH, netlink and `/proc/net` see `lo`
+alone, the host's other loopback services are in another namespace, and the lane's port rule, blind
+to addresses, stops mattering. A kernel that refuses a step at run time stops the program before it
+runs (`netns.REFUSED`, exit 126). Where the probe fails, the lane alone, as before 3b, and one line
+on stderr: `wb sandbox-run: no network namespace here (<why>); the program runs on the lane's port
+rule alone, which sees the port and not the address`; there only, the web app's port is refused
+when it is one of `context.daemon_ports`. Its working directory is its home, or `--dir`, granted read-write;
+`--dir` and `--read` must exist and pass `context.lane_refusal` (never `/` or the home, nothing in a
+place of credentials or workbench's own: the tokens' directory is one). Its environment is made from
+nothing: `PATH` (the directories of the program's run roots, then `os.defpath`), `LANG` (C.UTF-8),
+`HOME` and `TMPDIR` (its home), `WORKBENCH_URL` (`http://127.0.0.1:<port>`) and, with `--token`,
+`WORKBENCH_TOKEN`: `ask_workbench.py`'s and the MCP server's names (`sandbox_run.URL_VAR`,
+`TOKEN_VAR`), so the skill's script and any client built on them run as they are. The token is one
+of `wb server token`'s (an agent's or a delegate's; never the user's own key, which is no named
+token): Workbench keeps only its sha256, so it is read from where the Connect page has the user
+save it (`chat.tokens_dir()/NAME`, or `--token-file`), its first line checked against NAME's hash
+(`hmac.compare_digest`), never printed and never in an argv; the file stays outside the lane
+(`context.private_paths`), so the program holds the token and not where it is kept. Refused, exit
+3 and the program never run, with its own sentence: where the lane can't hold
+(`sandbox_run.refusal`, the machine's rules of `context.profile_refused`: macOS, no Landlock, the
+lane off for everything or a commands.json that doesn't parse, so whether it is on is unknown,
+Landlock below ABI 9; lane.py's own exit 126 behind it), under a model or
+an agent (`store.under_model`: `WB_TASK`, Claude Code's Bash, an OpenCode driver's, another
+driver's) or unattended (`store.unattended`: a headless conversation, a scheduled run),
+`cli.SANDBOX_RUN_REFUSED`, as minting a delegate's token is (an agent that could run a program of
+its choosing with a token would hand that token on); a token with no such name, its file unreadable
+or holding another; a `--dir` or `--read` refused; no program found (on the user's PATH, or by its
+path). No program at all, or `--token-file` without `--token`, is exit 2. Otherwise wb's exit status
+is the program's (128+N for a signal N); ^C reaches the program, and wb and the relay (which ignores
+SIGINT and SIGQUIT after its fork, so the program keeps the default handlers) wait for it. What
+stays open: `/proc` (another process's command line, never its environment), and without the
+namespace the web app's port on any host (Landlock's TCP rule has no address) and netlink. Its
+console line (src `sandbox`): `a program ran in its lane program=<file name> exit=<n> netns=<bool>`,
+beside the record every wb command leaves, whose words show its arguments as one `<N
+chars>` (`cli.RECORD_TEXT`).
+
+**The unsandboxed ways remain**, each as it was: the orchestrator agent (Claude Code or OpenCode)
+and its subagents' task lanes (*What the agent knows*), `wb allow --path` and `--port` and
+commands.json's standing grants, and `"paths": ["*"]`, the lane off on the user's word (every
+sandbox then refuses: `lane-off`); every way of *Connect a program* (the HTTP API, the MCP server,
+A2A, the skill) runs a client as it always ran, unsandboxed: `wb sandbox-run` is the builder's
+choice, never a gate on them.
+
+**The tests.** `test_sandbox_run.py`: `Refusals` (any kernel, the machine's rules stubbed: a
+model's, an agent's, another driver's shell, a headless conversation and a scheduled run; no
+Landlock, ABI 4 and 8, macOS, the lane off, a commands.json that doesn't parse (the Connect page's
+`found.sandbox` too); a token with no such name, its file missing, another
+token's, the user's own key; a `--dir` or `--read` in the tokens' directory, the state directory,
+the whole home or nowhere; the program's exit status passed through and its line naming the program
+alone, the lane stood in for; no program), `InTheLane` (skipped below Landlock ABI 9: wb run as the
+user runs it, the program reaching the web app's health with its token and refused a second local
+port, a dotfile of the home and the token's own file, its environment exactly the six names, its
+home written then removed; without a token the URL alone, `--dir` its directory read and written;
+skipped where `netns.probe()` fails: the program's network namespace not the test's, `lo` its one
+link, TEST-NET-1 at the web app's port ENETUNREACH, and a ^C to the group answered by the program,
+whose status is wb's, with no relay traceback; the probe's kept verdict a refusal: one stderr line
+and the host's namespace, the lane alone),
+`ConnectBlocks` (the Sandboxes blocks as pasted: `sandbox_curl`'s three requests from the project,
+`<profile>` and `<message id>` refused, an agent's token 403, a delegate's opening one and reading
+its reply; `PROFILE_SERVER_PY` answering `profiles.ping` and the real shim's `tools/list` and
+`tools/call`, its stderr empty; `profile_add`'s commands writing a profile `profiles.ready` finds up
+at its socket; `sandbox_run`'s lines parsed, and the skill's script run in the lane reaching the web
+app with its token).
 
 ## The orchestrator's door
 
@@ -9755,14 +9895,20 @@ client; the server needs no browser.
   listens: `liveView`); a read that brings what is drawn draws nothing, one asked for while one is
   out goes after it (`again`), and a redraw keeps each card's open sections and a half-typed token
   name (the owner, 2026-12-04). Under its intro and links the section bar (*The section bar*, ids `connect-<id>`; the
-  owner, 2026-12-04: "The connect tab also needs a top bar menu and natural headings with divisions"), then three
+  owner, 2026-12-04: "The connect tab also needs a top bar menu and natural headings with divisions"), then four
   sections, each a heading and a line saying what it is for: Programs connected (`tokens`: Tokens, then Check a token),
   Connect a program (`ways`: the HTTP API, MCP, A2A and the skill) and The orchestrator agent (`agent`: the wb CLI, the
   Claude Code plugin, the OpenCode plugin and Set the model and effort, `driver`, drawn only when the server sends
   `driver_curl`, its handoff's way `the model and effort` with the routes' shapes in full and every refusal by `code`:
   400 `bad_model`, `bad_effort`, `no_effort`, 404 `no_thread`, 403 `not_yours`, `out_of_scope`, 409 `not_registered`, an
   older Workbench's 404 `not_found` and 403 `agent_forbidden`, which its When refused line leaves out there: the driver's
-  twenty-fourth review), each its cards in `.cn-cols`. Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
+  twenty-fourth review), and Sandboxes (`sandbox`, the builders' pathways of 2026-12-07, *Building on Workbench's
+  sandbox*: Talk to a sandboxed agent, `sandboxed`, its `?` the lane's; Serve any MCP server as a profile, `profile`,
+  its `?` the profile's; Sandbox the program that calls in, `sandboxrun`; each drawn only when the server sends its
+  block, its live line `found.sandbox` (null when this machine holds a sandbox's lane, else `sandbox_run.refusal`'s
+  sentence), its handoff's way `a sandboxed conversation`, `a sandbox profile` or `wb sandbox-run` with the shapes in
+  full, and a line that the MCP server and the skill's script can't open or read a sandboxed conversation), each its
+  cards in `.cn-cols`; the head's links add the walk-through (`links.builders`; `links.sandbox`, the API's section). Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
   with `agent_may` and `owner_only` per route (`chat.route_table`, its line from `ROUTE_SAYS`,
   which a test holds to `ROUTES`, with no issue numbers), and the MCP server's own `TOOLS`, `TIER` and `TOOL_ROUTES`
   (`chat.mcp_tools`, the script loaded by its path; each tool's line the page's own, `chat.TOOL_SAYS`,
@@ -9771,6 +9917,11 @@ client; the server needs no browser.
   `mcpServers` map, the skill's link and client line, wb, the mod's and the plugin's installs, and `driver_curl`: GET the
   choices, POST a model, POST an effort, by the project's `$PWD`, `<model>` and `<effort>` the user's to fill, each refused 400 as pasted: the driver's ninth review),
   each reading the token from `WORKBENCH_TOKEN_FILE` (`chat.TOKEN_FILE_HINT`), never holding it;
+  the Sandboxes blocks: `sandbox_curl` (the profiles with `profiles=1`, a conversation opened on `<profile>` in
+  `$PWD`'s project with a fresh `cid`, its replies by `/api/v1/wait` after `<message id>`: as pasted, 400 and 404,
+  nothing opened), `profile_server` (`chat.PROFILE_SERVER_PY`, the smallest server a profile can serve),
+  `profile_add` (its socket's directory, the server started, `wb profiles add … --model any`, `wb profiles`) and
+  `sandbox_run` (the skill's script `--driver`, then a bot with `--dir`, under `wb sandbox-run --token {name}`);
   and the A2A way (`a2a`: the card's URL, the endpoint, the versions; `a2a_card`, `a2a_send`: curl).
 - **A2A** (#1724's addition of 2026-12-04; the spec read at the source that day: A2A 1.0.0, and a
   round trip made with the stock `a2a-sdk` 1.4.0 client, 1.0 and its 0.3 transport, streaming and
@@ -17256,7 +17407,9 @@ every `by=`, and `PatchError.said` and `UpstreamError.said` what a line says in 
   `the set model was refused: the role's own`, `a bridge to the agent's namespace still running thread=`
   (`netns.Bridges.close` waited `CLOSE_SECS` in vain). Verbose: `server up thread= pid= ms= netns=`, `session
   interrupted` or `interrupt unanswered`, `the set model is outside the profile's rule: the role's
-  own`. Never a prompt, a reply, an argv after `--`, the password or a URL with it.
+  own`. Never a prompt, a reply, an argv after `--`, the password or a URL with it. sandbox_run.py's
+  (`wb sandbox-run`, *Building on Workbench's sandbox*), normal: `a program ran in its lane program= exit=
+  netns=`, the program's file name alone, never an argument, its environment or the token.
 - `permit` (its stdout stays JSON-RPC, its stderr empty), normal: `server started thread= dir=
   mode= wait=`, `ask raised: it waits for the user on the web app kind= tool= card= thread=`, `ask
   ended … how=web|terminal|off|unsigned|gone|cancelled|refused|settled reply=`, an ask nobody
@@ -17323,6 +17476,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb hide [<path>]` | `--remove PATH` | *The user's hidden list* (2026-12-06): commands.json `hidden`, the places every agent's lane hides for reading and writing beyond the credentials, mail and browser files it hides by name. Bare, the list (`hidden from every agent's lane (commands.json "hidden"):`, an entry `(not there yet: kept)`, `NOT HIDDEN: <why>`, `context.hidden_unmet`, or `BREAKS TASKS: <why>`, `context.hidden_breaking`; `nothing on the hidden list: …` when empty; where the list hides nothing, the heading says so, `on the hidden list (commands.json "hidden"), which hides NOTHING here: <no lane on this machine \| "paths": ["*"]>:`, `cli._hide_gap`, and a last line names each open task whose own lane is off, `not hidden from <tasks>: its lane is off (--path '*')`). `<path>` adds one, read as a shell reads it (`~` expands, a relative path from the current directory) and kept with `~` for the home: `hidden: <path>, from every agent's lane (each task's next round)` (`; not there yet: kept for when it is`; `; <tasks> keeps its own repository inside it until it closes`), `already on the hidden list: <path>`; `, on the list, which hides NOTHING here: <why>` in place of the lane's words where there is no lane, and `; not from <tasks>, whose lane is off (--path '*')`; refused with why, `; nothing changed`, for what no lane could honour (`hidden_place`, `hidden_unmet_why`: no such user, the whole of `/` or the home or a place holding it, a temp directory, an open task's worktree or git directory, what git tracks in a repository; an untracked path in a repository is taken) and for what every lane must read (`hidden_breaks`: workbench's own package or state, the Python that runs it, OpenCode's configuration, OpenCode, git, the shell, a system directory, a directory on PATH, or a place holding one). The user's or a driver's: hiding more is never the dangerous direction. `--remove PATH` takes one away by the place it names, however it was written (`no longer on the hidden list: <path>, from each task's next round`, and `; every lane still hides it as one of its own …` for a credential or Emacs's directory; `<path> isn't on the hidden list`): the user's alone, exit 3 in a model's shell (`store.under_model`, `HIDE_REMOVE_REFUSED`) and for an unattended turn (`user_decides`). An agent's shell (`store.caller_kind`) is refused all three, exit 3. Written by `context.set_hidden` under the file's lock, its other keys kept (`store.edit_config`, as `wb allow --always`); the key goes with its last entry. |
 | `wb profiles` | `--json` (`[{profile, ok, why, code, description}]`, `why`, `code` (a row that can't run: `profiles.CODES`, *Sandboxed conversations*) and `description` left out when empty: `profiles.report`, the list GET /api/v1/thread/new answers as `profiles`; a file whose name is no profile name has no row) | *Sandbox profiles* (2026-12-07), the verify command: a line per profile file, `mail: ok` or `mail: cannot run: <what is missing> (<the fix>)` (the profile named once: no reason, `context.profile_refusal`'s included, names it again), a file not as `wb profiles add` wrote it marked `(its file changed since you confirmed it: wb profiles add mail … again confirms it)` or `(its file was written by hand and you never confirmed it: …)`, then its description indented; a file whose name is no profile name said by that name, `file "<name>.json": cannot run: …`, unmarked; no file: `no profile file in <dir>: wb profiles add <profile> --server <name> --model local\|any writes one (…)`. Exit 0 when every line says ok (or there is none), 1 otherwise, `--json` the same: its answer, never a refusal, nothing on stderr. A read (`cli.READS`). |
 | `wb profiles add <profile>` | `--server NAME` (required), `--model local\|any` (required), `--role ROLE` (default `significant`), `--socket PATH` (default C1's, from the name), `--description "<one sentence>"` (`mail` and `browse` default to emacs-os-mcp's own sentences, its README's *Two templates*: `profiles.DEFAULT_DESCRIPTIONS`), `--force` | Writes `~/.config/workbench/profiles/<profile>.json` (`store.edit_config`) and records its sha256 in `$WB_HOME/profiles.json`; prints `wrote <file>: profile mail, server emacs-mail, model local, role significant (the default), socket <path> (the default, from its name); description: "…"; wb profiles says whether it can run` (`replaced` with `--force`). Refused, nothing written: a name (`profiles.NAME_RE`), server, socket, role or description the file couldn't be followed with (exit 2); a server name another profile has, or a file there without `--force` (exit 1); an agent's shell or, `cli.user_decides`, a headless conversation or a scheduled run (exit 3). A driver runs it on the user's word, having shown them the file. Its record shows `--server` and `--description` as `<N chars>`, `--socket` as a path (`cli.RECORD_SHOWN`). |
+| `wb sandbox-run -- PROGRAM [ARGS...]` | `--token NAME` (one of `wb server token`'s, an agent's or a delegate's, read from `~/.workbench-tokens/NAME` and checked against its sha256; given as `WORKBENCH_TOKEN`), `--token-file FILE` (read `--token`'s secret there instead), `--dir DIR` (one directory it reads and writes, its working directory), `--read PATH` (a place it may read too, such as its interpreter's library; repeatable) | *Building on Workbench's sandbox* (2026-12-07): PROGRAM in an empty lane (`sandbox_run.py`) that reads the system and its own files, writes only an empty home of its own (and `--dir`), and connects only to the web app's port, from a network namespace of its own with `lo` alone where the kernel makes one (else one stderr line, and the lane's port rule alone); its environment PATH, LANG, HOME, TMPDIR, `WORKBENCH_URL` and with `--token` `WORKBENCH_TOKEN`, none of the user's. Exits with the program's status (128+N for a signal). Refused, exit 3, nothing run: where the lane can't hold (macOS, no Landlock, the lane off or commands.json unparsed, Landlock below ABI 9: `sandbox_run.refusal`), from a model's or an agent's shell or unattended (`cli.SANDBOX_RUN_REFUSED`), a token with no such name or a file not holding it (never printed), a `--dir` or `--read` refused (`context.lane_refusal`), no such program; exit 2 with no program, or `--token-file` without `--token`. Its record shows its arguments as one `<N chars>` (`cli.RECORD_TEXT`), `--dir` as a path. |
 | `wb steer <task> --text "…" \| --message <file>` | `--now`, `--step` (opens with `runner.STEP_NOTE`: a `smaller` intervention after a progress check, else a `hint`; delivered, status `step_note`: no auto-fix or self-review until Claude's next wb feedback or wb next, #1300) | Queued/running/testing/asking with a live runner only. steer.jsonl, delivered when the run ends, before the tests; `--now` at once. |
 | `wb note <task> --text "…"` | | A `captain` event. |
 | `wb splash [on\|off]` | | `$WB_HOME/splash.json`: the pane's opening (#963). |
@@ -17537,6 +17691,9 @@ $WB_HOME (~/.local/state/workbench)
                                  session.started (its session exists), compact.json ({ts, by}: the next turn's compact, chat.SANDBOX_COMPACT), interrupted.json (a cut turn's
                                  quote, headless.CUT_FILE), end.json (the turn's end while it is posted, headless.END_FILE), turns.jsonl (failed turns' rows with their `why`);
                                  removed by wb gc once its conversation is closed --days ago (sandbox.drop_closed)
+  sandbox-run/<16 hex>/          a wb sandbox-run program's run (sandbox_run.RUN_DIR, 0700; *Building on Workbench's sandbox*), removed when it
+                                 ends: home/ (sandbox_run.HOME_DIR: its HOME, TMPDIR and working directory without --dir, empty when it starts)
+                                 and, where the namespace holds, net/ (m<port>.sock, the web app's bridge; outside the lane)
   decide.jsonl  .lock            the decision model's ledger (decide.py, #1722): {ts, kind: "decision", point: image|flow, key, mode, model, pick, p,
                                  probs?, takes? (image), run?, stage?, threshold?, dropped? (flow), ms?, by? {model, host} (a command's report; model then its)} and {ts, kind: "outcome", point, key, actual (image: a take id; flow: confirmed|refuted)};
                                  hashes, ids, choices and probabilities only (decide._plain hashes any other text)
@@ -19074,7 +19231,7 @@ refused without the user's words; `AlwaysOnRows`, #1748: Start at boot (the Cons
 tmux and a Claude dispatch token too), each read back from chat.json and its `wb server` line (the old `wb chat` one
 too); `RestartRow`, 2026-12-04: Restart the web app's action, in the Console since 2026-12-06, runs `wb server restart` as the web's child, which
 detaches the delayed restart (with `--asked-by web`) and answers at once, no row of the change log, a server run by hand refused at the click, a
-model's shell gated as the old form is); `test_profiles.py`, `test_profile_lane.py`, `test_mcp_shim.py` and its stand-in `fake_mcp_socket.py`, `test_netns.py` (sandbox profiles, 2026-12-07: *Sandbox profiles*, its *The tests*); `test_chat_sandbox.py`, `test_sandbox_turn.py`, `test_wb_sandbox_hidden.py` and `test_sandbox_acceptance.py` (sandboxed conversations, 2026-12-07: *Sandboxed conversations*, its *The tests*); `test_door.py` (the orchestrator's door, 2026-12-07: *The orchestrator's door*, its *The tests*); `fake_opencode.py`, `capture_llm.py`, `e2e_chat.mts`. The tests' own
+model's shell gated as the old form is); `test_profiles.py`, `test_profile_lane.py`, `test_mcp_shim.py` and its stand-in `fake_mcp_socket.py`, `test_netns.py` (sandbox profiles, 2026-12-07: *Sandbox profiles*, its *The tests*); `test_chat_sandbox.py`, `test_sandbox_turn.py`, `test_wb_sandbox_hidden.py` and `test_sandbox_acceptance.py` (sandboxed conversations, 2026-12-07: *Sandboxed conversations*, its *The tests*); `test_sandbox_run.py` (`wb sandbox-run` and the Connect page's Sandboxes blocks: *Building on Workbench's sandbox*, its *The tests*); `test_door.py` (the orchestrator's door, 2026-12-07: *The orchestrator's door*, its *The tests*); `fake_opencode.py`, `capture_llm.py`, `e2e_chat.mts`. The tests' own
 `HTTPServer`/`ThreadingHTTPServer` (`_Listens`, 0.02 s tick) listen at once: http.server's looked the name up first, 35 s
 on macOS runners (#950), and the fake's `serve --stdio` server too, whose lookup outlasted `model_list`'s 30 s and
 failed every catalog read on macOS (nightly run 45454423406); not patched suite-wide, so `WebChat` still catches
@@ -20079,6 +20236,16 @@ doc needs its own `!/` line).
   stamps and `threads` while a sandboxed conversation's rows are in it, and the POSTs' unflagged `state`.
   **The 4.4 sentence** in `skill/workbench/SKILL.md` → emacs-os-mcp's instructions for the main Emacs and the
   commander's CLAUDE.md, each written by its own project.
+- **The builders' pathways** (`sandbox_run.py`, the Connect page's Sandboxes; *Building on Workbench's sandbox*):
+  `chat.PROFILE_SERVER_PY` → the shim's wire (`mcp_shim.exchange`, `profiles._ping`): a wire rule changed there is
+  changed in the example, which `test_sandbox_run`'s `ConnectBlocks` runs under both. `sandbox_run.URL_VAR`,
+  `TOKEN_VAR` → `ask_workbench.py`'s `URL_VARS`, `TOKEN_VARS` (the MCP server reads them through it).
+  `sandbox_run.refusal` → `context.profile_refused`'s machine rules, and `sandbox_run.draw` →
+  `context.profile_lane`'s reads (both widen or narrow together). `sandbox_run.run`'s namespace → `netns.wrap`,
+  `Bridges`, `serve_port` and `context.profile_net_why`, as `sandbox._serve_and_run` uses them (a change to their
+  arguments changes both callers); the relay's ignored SIGINT and SIGQUIT ↔ `wb sandbox-run`'s ^C. `connect_blocks`' `sandbox_curl`,
+  `profile_server`, `profile_add`, `sandbox_run` and `found.sandbox` → `connect.ts`'s Sandboxes cards and handoffs,
+  `tests/e2e_connect.mts`; `sandbox_curl`'s fields → POST `/api/thread/new`'s and `/api/wait`'s.
 - **The orchestrator's door** (`door.py`; *The orchestrator's door*): **`sandbox._serve_and_run`'s `turn`** → `door._turn`
   (one lease, keyhole, layer, lane, server, namespace and bridges for both: a change to how a sandboxed turn holds
   its model, draws its lane or starts its server is the door's too, with nothing to copy; a change to what the

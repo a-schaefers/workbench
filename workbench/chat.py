@@ -7373,6 +7373,67 @@ def tokens_dir() -> Path:
     return Path(os.path.expanduser(TOKEN_FILE_HINT)).parent
 
 
+# The Connect page's smallest MCP server a profile can serve (2026-12-07, the builders' pathways): the
+# wire mcp_shim.py and profiles' ping speak (ARCHITECTURE.md, *Sandbox profiles*), standard library
+# only, one tool. tests/test_sandbox_run.py's ConnectBlocks runs it under the real shim and ping.
+PROFILE_SERVER_PY = '''\
+# my_server.py: an MCP server on a unix socket, as a Workbench profile reaches one: one connection
+# a message, POST /mcp with a Content-Length, no token (the socket's mode and the lane are the check).
+# One tool, hello. Run: python3 my_server.py SOCKET, the socket in a directory of its own (mode 700).
+import json, os, socketserver, sys
+from http.server import BaseHTTPRequestHandler
+
+TOOLS = [{"name": "hello", "description": "Say hello to someone by name.",
+          "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}]
+
+
+def result(method, params):
+    if method == "initialize":
+        return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
+                "serverInfo": {"name": "my-server", "version": "1"}}
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return {"tools": TOOLS}
+    if method == "tools/call" and params.get("name") == "hello":
+        who = str((params.get("arguments") or {}).get("name", "you"))
+        return {"content": [{"type": "text", "text": "Hello, " + who + "!"}]}
+    return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/mcp" or self.headers.get("Origin"):  # a browser's request is never one
+            return self.reply(403, b"")
+        msg = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        if "id" not in msg:  # a notification: 202, nothing more
+            return self.reply(202, b"")
+        got = result(msg.get("method"), msg.get("params") or {})
+        out = {"result": got} if got is not None else {"error": {"code": -32601, "message": "no such method"}}
+        self.reply(200, json.dumps({"jsonrpc": "2.0", "id": msg["id"], **out}).encode())
+
+    def reply(self, status, body):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:  # a 202's client hangs up once it has the head: writing nothing more is no broken pipe
+            self.wfile.write(body)
+
+    def log_message(self, *args):  # a unix socket's client has no address to log
+        pass
+
+
+path = sys.argv[1]
+if os.path.exists(path):
+    os.unlink(path)
+os.umask(0o077)
+server = socketserver.ThreadingUnixStreamServer(path, Handler)
+print("serving on", path, flush=True)
+server.serve_forever()
+'''
+
+
 def connect_blocks(url: str, mcp: str, skill: str) -> dict:
     """The Connect page's copy-paste setup for this machine (#1724): {key: text}, `{name}` standing
     for the token's name the page fills in. Each client reads the token from WORKBENCH_TOKEN_FILE,
@@ -7423,6 +7484,29 @@ def connect_blocks(url: str, mcp: str, skill: str) -> dict:
              f'{url}/api/v1/{what}' for what in ("usage", "activity", "mode")]
             + [f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
                f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\"}}" {url}/api/v1/compact']),
+        # the builders' pathways (2026-12-07; the owner: "you just provide the architecture and
+        # pathways for builders"): a sandboxed conversation from any client, any MCP server as a
+        # profile, and the calling program itself in a lane. A conversation's three requests: the
+        # profiles, one opened in this directory's project (a delegate's token or the user's: an
+        # agent's is 403), then its replies; pasted as they are, `<profile>` and `<message id>` are
+        # refused (400, 404), nothing opened
+        "sandbox_curl": (f'curl -sS -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
+                         f"'{url}/api/v1/thread/new?profiles=1'\n"
+                         f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
+                         f'-H "Content-Type: application/json" -d "{{\\"repo\\": \\"$PWD\\", \\"driver\\": \\"opencode\\", '
+                         f'\\"profile\\": \\"<profile>\\", \\"text\\": \\"What can you do?\\", '
+                         f'\\"cid\\": \\"$(python3 -c \'import uuid; print(uuid.uuid4())\')\\"}}" {url}/api/v1/thread/new\n'
+                         f'curl -sS -G -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
+                         f'--data-urlencode "after=<message id>" --data "until=done&timeout=60&profiles=1" {url}/api/v1/wait'),
+        "profile_server": PROFILE_SERVER_PY,
+        "profile_add": ('mkdir -m 700 -p "$XDG_RUNTIME_DIR/my-server"\n'
+                        'python3 my_server.py "$XDG_RUNTIME_DIR/my-server/mcp.sock" &\n'
+                        'wb profiles add my-server --server my-server --model any '
+                        '--socket "$XDG_RUNTIME_DIR/my-server/mcp.sock" '
+                        '--description "Says hello: one tool, and nothing of yours."\n'
+                        'wb profiles'),
+        "sandbox_run": (f"wb sandbox-run --token {{name}} -- {q(str(Path(skill) / 'scripts' / 'ask_workbench.py'))} --driver\n"
+                        "wb sandbox-run --token {name} --dir ~/my-bot -- python3 bot.py"),
         # A2A (#1724): the card needs no token; a call is JSON-RPC with the bearer, as the API's
         "a2a_card":f"curl -sS {url}{A2A_CARD}",
         "a2a_send": (f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
@@ -7431,6 +7515,13 @@ def connect_blocks(url: str, mcp: str, skill: str) -> dict:
                      f'{{"messageId": "\'"$(python3 -c \'import uuid; print(uuid.uuid4())\')"\'", "role": "ROLE_USER", '
                      f'"parts": [{{"text": "status?"}}]}}}}}}\' {url}/api/v1/a2a'),
     }
+
+
+def _sandbox_refusal() -> str | None:
+    """Why this machine can't hold a sandbox's lane (sandbox_run.refusal: the machine's rules of
+    context.profile_refused), or None. Imported here: sandbox_run imports chat."""
+    from . import sandbox_run
+    return sandbox_run.refusal()
 
 
 def connect_data(port: int) -> dict:
@@ -7453,8 +7544,14 @@ def connect_data(port: int) -> dict:
             "paths": {k: str(v) for k, v in files.items() if v.exists()},
             "links": {"api": blob + "docs/chat-api.md", "openapi": raw + "docs/chat-api.yaml",
                       "skill": blob + "skill/agents/ask-workbench/SKILL.md",
-                      "architecture": blob + "ARCHITECTURE.md#the-web-chat", "a2a": blob + "docs/chat-api.md#a2a"},
+                      "architecture": blob + "ARCHITECTURE.md#the-web-chat", "a2a": blob + "docs/chat-api.md#a2a",
+                      # the builders' pathways (2026-12-07): the API's part, and the walk-through end to end
+                      "sandbox": blob + "docs/chat-api.md#sandboxed-conversations",
+                      "builders": blob + "ARCHITECTURE.md#building-on-workbenchs-sandbox"},
             "found": {"wb": shutil.which("wb") is not None,
+                      # whether this machine holds a sandbox's lane, as sandboxed conversations
+                      # and wb sandbox-run need it (2026-12-07): null when it does, else why not
+                      "sandbox": _sandbox_refusal(),
                       # what the next turn runs on, as health and the stream say it: the host's
                       # last report alone named a model set over it (the driver's twenty-first review)
                       "listening": listening_driver(lst) if lst else None}}
