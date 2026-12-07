@@ -26,6 +26,25 @@ check-in, when an agent asks for a command or a directory, a spec needs web rese
   needs; the agent can plant links in its lane), a place inside credentials or workbench's own
   state and config, one in the task's own repo (the user's checkout: take that file yourself),
   and one the lane always keeps out (`~/.cargo/bin`, rustup's toolchains, the user's active venv).
+  Two kinds of place no grant opens, and the refusal says what to do instead. Emacs's own
+  directory (`~/.emacs.d`, `~/.config/emacs`) is a personal profile hidden whole, its backups,
+  history and tokens with it; only its installed packages stay readable (`elpa`, `elpaca`,
+  `straight`, `tree-sitter`, `debug-adapters`). A task that needs a file from there works on
+  the repository's copy: put one in the repository yourself if it has none. And a path on the
+  user's hidden list (commands.json `hidden`): have the task do without it, or ask the user.
+- **The user's hidden list.** When the user says no agent should read something (a personal
+  settings file, a mail store, an outbox, a private directory), `wb hide <path>` adds it: every
+  agent's lane then hides it for reading and writing, from each task's next round, and no grant
+  brings it back. `wb hide` lists them, with any entry no lane can honour: in a repository,
+  one git tracks (the task's worktree carries a copy of it and the git directory its history;
+  an untracked file there is hidden like any other, from that repository's tasks too). It
+  refuses a place every lane must read (a system directory, a directory on PATH, OpenCode's
+  configuration, workbench's own files): name the private thing inside it. You may add to the
+  list; only the user takes one off, in a terminal of their own (`wb hide --remove <path>`),
+  so never try it for them: tell them the command. The same holds for turning a lane off while
+  there is a list: `wb allow <task> --path '*'` and `wb start --allow-path '*'` are refused to
+  you (exit 3), because with no lane nothing is hidden. Name the directory the task needs
+  instead, or tell the user the command if only the whole machine will do.
   A toolchain the build wants installed (a Python uv must download, a
   `rust-toolchain.toml` toolchain, `uv tool install`, `cargo install`, the gems a `bundle
   install` adds to an rbenv, rvm, asdf or mise Ruby, the package list a nimble home doesn't
@@ -43,7 +62,8 @@ check-in, when an agent asks for a command or a directory, a spec needs web rese
   the rest of `~/.docker` (its logins) stays hidden.
 - **Ports it asks for.** From Linux 6.7 the lane refuses a TCP connect to local daemons' ports
   (Docker's and Podman's API 2375 and 2376, adb 5037, GDB servers 3333 and 2331, Chrome's
-  DevTools 9222, Node's inspector 9229), listening or not; every other port, the model's and the
+  DevTools 9222, Node's inspector 9229, an Emacs MCP server's 8731 and the ports the user's
+  Emacsen registered, a moved front door and each one's own), listening or not; every other port, the model's and the
   keyhole's included, stays open. A request names a `port`: `wb allow <name> --port <N>`
   (`--always` keeps it in commands.json's `ports`; `wb start --allow-port <N>` up front). Grant one only when the task's own tests
   serve on it (a suite that starts Chrome on 9222 or a Node server with `--inspect`); a daemon

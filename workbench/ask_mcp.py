@@ -363,20 +363,24 @@ def notice(task: store.Task, qid: str, q: dict) -> str:
         from . import context  # the runner's side: the ask server never builds a notice
         path = shlex.quote(q["path"])
         body = f"PERMISSION to use the directory {path} (outside its lane)\nWhy: {question}\n"
-        # no grant reaches it: don't suggest one (#912; a file an API lane hides, #1093)
+        # no grant reaches it: don't suggest one (#912; a file an API lane hides, #1093; a place
+        # of the hidden class, Emacs's own directory or the user's hidden list, which says what
+        # it is and what to do instead, 2026-12-06)
         if why := context.kept_out(q["path"]) or context.api_hidden_refusal(task, q["path"]):
             body += f"No grant reaches it: {why}, or answer with another way."
+        elif why := context.hidden_why(q["path"]):
+            body += f"No grant reaches it: {why}."
         else:
             body += (f"Allow it with `wb allow {task.name} --path {path}` (--always to keep it), "
                      "or answer with another way.")
     elif q["port"]:
         from . import context
         body = f"PERMISSION to connect to TCP port {q['port']} (outside its lane)\nWhy: {question}\n"
-        if int(q["port"]) in context.DAEMON_PORTS:
-            body += (f"It is {context.DAEMON_PORTS[int(q['port'])]}'s port. Allow it with `wb allow "
+        if whose := context.daemon_ports().get(int(q["port"])):
+            body += (f"It is {whose}'s port. Allow it with `wb allow "
                      f"{task.name} --port {q['port']}` (--always to keep it), or answer with "
                      "another way.")
-        else:  # the lane refuses only DAEMON_PORTS: nothing a grant lifts
+        else:  # the lane refuses only daemon_ports: nothing a grant lifts
             body += ("The lane doesn't refuse that port, so no grant lifts it: answer with "
                      "another way.")
     else:

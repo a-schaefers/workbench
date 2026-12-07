@@ -748,8 +748,8 @@ def repo_test_at(repo: str | Path, sub: str | None) -> str:
 
 
 def commands_conf() -> dict:
-    """commands.json, checked: a file that doesn't parse, or an `allow`, `paths` or `env` that
-    isn't a list of strings, is refused, not read as {} (the 2026-11-16 audit: a trailing comma
+    """commands.json, checked: a file that doesn't parse, or an `allow`, `paths`, `env` or
+    `hidden` that isn't a list of strings, is refused, not read as {} (the 2026-11-16 audit: a trailing comma
     dropped every standing allowance silently, and `"allow": "make *"` was read letter by letter,
     its `*` allowing every command)."""
     path = commands_path()
@@ -771,6 +771,10 @@ def commands_conf() -> dict:
         raise RuntimeError(f'{path}: "ports" must be a list of TCP port numbers, e.g. [9229]')
     if why := mcp_list_refusal(conf.get("mcp")):
         raise RuntimeError(f"{path}: {why}")
+    v = conf.get("hidden")  # the user's own hidden list (wb hide, 2026-12-06): user_hidden
+    if v is not None and not (isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)):
+        raise RuntimeError(f'{path}: "hidden" must be a list of paths, e.g. ["~/private"] '
+                           "(what every agent's lane hides)")
     v = conf.get("denied_skills")  # the global OpenCode skills the user turned off (#1463 P4)
     if v is not None and not (isinstance(v, list) and all(isinstance(x, str) and x for x in v)):
         raise RuntimeError(f'{path}: "denied_skills" must be a list of skill names, e.g. ["my-skill"]')
@@ -1670,6 +1674,8 @@ def lane_refusal(raw: str) -> str | None:
         return f"{raw}: not the whole of / or your home; name the directory the task needs"
     if real in secret_sockets():
         return None
+    if why := hidden_why(raw):  # the hidden class says what it is and what to do instead
+        return f"{raw}: {why}"
     for h in secret_paths() | private_paths() | {os.path.realpath(skills.library())}:
         if real == h or _under(real, h):
             return (f"{raw}: in {h}, which holds credentials or workbench's own state and stays "
@@ -1749,7 +1755,7 @@ def read_repo_dirs(task: store.Task) -> set[str]:
     away, though wb start refuses to copy it unless it is named (#1091, 2026-11-23); the
     instruction files only the checkout holds go as copies (instruction_files)."""
     checkout, git = _repo_parts(task)
-    hidden = secret_paths() | private_paths() | api_hidden(task)
+    hidden = lane_hidden(task)
     # dropped here: readable() lists what this returns even inside a hidden directory (#1382)
     extra = {f for f in _config_includes(checkout, git) | _borrowed_objects(git)
              if not any(f == h or _under(f, h) for h in hidden)}
@@ -1854,9 +1860,33 @@ def siblings(task: store.Task) -> list[str]:
     return [sibling_real(repo, n) for n in task.spec.get("siblings") or () if repo]
 
 
+def lane_hidden(task: store.Task) -> set[str]:
+    """What ``task``'s read lane hides, real paths: the secrets (the listed ones and their
+    copies), the user's hidden list but what lies in the task's own worktree or git directory
+    (user_hidden), workbench's own files, and for an API task the files API_HIDDEN names with
+    the copies beside them (#1021)."""
+    return _listed_secrets() | user_hidden(task) | private_paths() | api_hidden(task)
+
+
+def checkout_hidden(task: store.Task) -> bool:
+    """Whether ``task``'s lane reads none of the user's checkout though it is no API task: the
+    repository is itself a place every lane hides whole, Emacs's own directory (2026-12-06: a
+    task for the user's Emacs configuration works on its worktree, the tracked files, and reads
+    the git directory and the package trees, never the backups, history and tokens beside
+    them). What only the checkout holds reaches it as an API task's does (_checkout_copies)."""
+    return bool(task.spec.get("repo")) and os.path.realpath(task.spec["repo"]) in _listed_secrets()
+
+
 def _hidden() -> set[str]:
-    """The secrets and workbench's own files that exist: what a lane entry is split around."""
-    return {h for h in secret_paths() | private_paths() if os.path.lexists(h)}
+    """What a lane entry is split around: the secrets and workbench's own files that exist, and
+    the user's hidden list whether each entry is there or not. An entry not made yet was no
+    part of the split, so a directory the lane writes whole (a standing grant, a tool home)
+    with nothing else hidden in it stayed whole: the verifiers' real lane made the missing
+    place itself, planted a file in it, and read and wrote what the user put there later in the
+    round (2026-12-06). Split around it, the place's other entries are granted one by one
+    (_split lists the deepest directory there is), as a cargo home's are around its bin/ made
+    or not; so a new entry at that directory's top is refused, which the refusal's grant names."""
+    return {h for h in _listed_secrets() | private_paths() if os.path.lexists(h)} | user_hidden()
 
 
 def _split(place: str, out_of: set[str]) -> list[str]:
@@ -2003,8 +2033,9 @@ def not_writable(made_only: bool = True) -> set[str]:
 
 def split_points() -> set[str]:
     """What a grant is split around, real paths (lane_grant): the secrets and workbench's own
-    files, the user's active Python environments (#825: the test report named `~/.cache`, which
-    a grant split around the same venv again) and NOT_WRITABLE's places, made or not."""
+    files, the user's hidden list (made or not), the user's active Python environments (#825:
+    the test report named `~/.cache`, which a grant split around the same venv again) and
+    NOT_WRITABLE's places, made or not."""
     return _hidden() | set(python_envs()) | not_writable(made_only=False)
 
 
@@ -2480,6 +2511,18 @@ def drop_stale_runtime_dirs(tasks) -> int:
     return n
 
 
+# Emacs's own directory (user-emacs-directory: ~/.emacs.d, or the XDG one, which secret_paths
+# follows under XDG_CONFIG_HOME), in SECRETS: a personal profile, hidden whole in every lane, for
+# reading and writing (2026-12-06, SECRETS' comment). Only EMACS_KEPT's children stay readable,
+# the installed-package trees a task's own `emacs --batch` may load from: package.el's, elpaca's
+# and straight's, the tree-sitter grammars and the debug adapters. Not eln-cache: it holds the
+# native-compiled copy of whatever Lisp that Emacs loaded, a personal file included. Each is
+# kept only as a real directory of that name (emacs_kept): a link there is whatever its target
+# is by its own path, so one out of the directory widens nothing and one to a hidden neighbour
+# (elpa -> backups) stays hidden.
+EMACS_DIRS = (".emacs.d", ".config/emacs")
+EMACS_KEPT = ("elpa", "elpaca", "straight", "tree-sitter", "debug-adapters")
+
 # Where credentials and the user's own records live, under the home directory: the agent's
 # processes can't read files there (Landlock), so a push, a gh call or a cloud login can't borrow
 # the user's keys, nor can an agent read Claude's own files or the user's mail. Found 2026-11-16:
@@ -2577,7 +2620,103 @@ SECRETS = (".ssh", ".gnupg", ".password-store", ".netrc", ".git-credentials", ".
            "Library/Application Support/dart/pub-credentials.json",
            "Library/Application Support/loadimpact/k6", ".config/loadimpact/k6",
            "Library/Application Support/doctl", "Library/Thunderbird",
-           "Library/Application Support/Chromium", "Library/Application Support/openstack")
+           "Library/Application Support/Chromium", "Library/Application Support/openstack",
+           # 2026-12-06, two findings in a day, neither exercised. The first (found while
+           # planning sandboxed conversations): emacs-os-mcp's bearer token lay in Emacs's own
+           # directory, a dotfile directory every lane read, and its server (DAEMON_PORTS)
+           # evaluates Lisp in the user's running Emacs, so with the token any agent, GPU or
+           # API, could have driven that Emacs as the user, outside its lane. The token was
+           # hidden by name, with Wanderlust's files and the copies beside them (~/.folders.bak,
+           # which the verifiers' real lane still read that day). The second: EaaLM (an Emacs
+           # configuration) sends every backup file to ~/.emacs.d/backups, so that directory
+           # held a plaintext copy of ~/.authinfo, which is hidden by name while its copy stayed
+           # readable to every agent. Naming files one by one kept missing things, so the class
+           # is hidden instead. Emacs's own directory is a personal profile, as a browser's is
+           # (backups, auto-save-list, history, recentf, places, tramp, transient, url's
+           # cookies, gnus, the token, whatever a package drops there later): hidden whole
+           # (EMACS_DIRS) but for its installed-package trees (EMACS_KEPT), with the init files
+           # kept in the home itself. A mail program's files in the home: Wanderlust's accounts
+           # (~/.wl, which it loads as .wl.el or .wl.elc too), folder list, address book and
+           # mail cache, Gnus's init and newsrc files, and the accounts of mbsync, msmtp,
+           # notmuch, fetchmail, offlineimap and mutt (neomutt too) where each reads them, the
+           # XDG place included. The embr browser's profile, as the other browsers'. And the
+           # copies an editor or a tool leaves beside any entry of this list go with it by rule
+           # (COPY_TAIL), no longer one by one
+           *EMACS_DIRS, ".emacs", ".emacs.el", ".emacs.elc",
+           ".wl", ".wl.el", ".wl.elc", ".folders", ".addresses", ".elmo",
+           ".gnus", ".gnus.el", ".newsrc", ".newsrc.eld", ".newsrc-dribble",
+           ".mbsyncrc", ".config/isyncrc", ".msmtprc", ".config/msmtp", ".notmuch-config",
+           ".config/notmuch", ".fetchmailrc", ".offlineimaprc", ".config/offlineimap",
+           ".muttrc", ".mutt", ".config/mutt", ".neomuttrc", ".config/neomutt",
+           ".local/share/embr",
+           # 2026-12-06, the same class one step away (the verifiers' real lane, the second
+           # pass): where the desktop and an editor keep their copies of any file, wherever it
+           # lived, so a hidden file's copy lands there under no name a rule could know. The
+           # Trash (a `~/.authinfo~` tidied away with the file manager is moved there whole;
+           # 261 files were listed and opened), Neovim's state (its swap, undo and backup
+           # directories are central, not beside the file as vim's are, so COPY_TAIL never sees
+           # `%home%u%.authinfo.swp`; shada holds the registers, yanked text), the same four
+           # where older Neovims kept them, vim's when a vimrc names the usual places and its
+           # viminfo (registers), the EmacsWiki's `~/.saves` for backup-directory-alist, VS
+           # Code's Local History and hot-exit Backups (a copy of every file saved or left
+           # unsaved there; VSCodium and Code - OSS alike), and Klipper's clipboard history.
+           # None is anything a tool an agent runs needs. A cache's own (`~/.cache/…`: JetBrains'
+           # LocalHistory, cliphist's db) is not here: a secret in ~/.cache splits a home every
+           # build writes; the hidden list names one (wb hide)
+           ".local/share/Trash", ".Trash", ".local/state/nvim", ".local/share/nvim/swap",
+           ".local/share/nvim/undo", ".local/share/nvim/backup", ".local/share/nvim/shada",
+           ".vim/swap", ".vim/undo", ".vim/backup", ".viminfo", ".saves", ".local/share/klipper",
+           *(f"{base}/{name}/{d}" for base in (".config", "Library/Application Support")
+             for name in ("Code", "Code - OSS", "VSCodium") for d in ("User/History", "Backups")))
+# The copies an editor or a tool leaves beside a file carry what it holds: with ~/.authinfo
+# hidden by name, `.authinfo~` or `.authinfo.bak` was one `cat` away (2026-12-06; the first pass
+# that day listed Wanderlust's `.folders.bak` and four `~` backups one by one). So each entry of
+# SECRETS, and of the user's hidden list, hides the siblings named as a copy of it, found as the
+# lane is drawn (_copies): the name with one of these tails, Emacs's and vim's backups (`name~`,
+# `name.~1~`), a copy made by hand or by a tool (`.bak`, `.backup`, `.bkp`, `.old`, `.orig`,
+# `.save`, `.copy`, with `-` or `_` for the dot, a number after, a `~` after that), vim's swap
+# and undo files and Kate's swap (`name.swp`, and behind a dot, `.name.swp`, `.name.un~`,
+# `.name.kate-swp`); and Emacs's auto-save, `#name#`. The whole name and a tail, never a prefix:
+# `.dockerignore` is no copy of `.docker`, `gh-dash` none of `gh`, `.netrc.gpg` none of `.netrc`.
+# A directory's copy counts as a file's (`cp -r ~/.ssh ~/.ssh.bak`), since an entry not there
+# can't say which it was, and a copy's copy (`.netrc.bak~`).
+COPY_TAIL = re.compile(r"(?:\.~\d+~|[._-](?:bak|backup|bkp|old|orig|save|copy)\d*~?|\.sw[a-p]"
+                       r"|\.un~|\.kate-swp|~)$", re.I)
+COPY_BEHIND_DOT = (".sw", ".un~", ".kate-swp")  # the tails whose file an editor hides behind a dot
+
+
+def copied_names(name: str) -> set[str]:
+    """The names the file name ``name`` is a copy of, by COPY_TAIL's forms: `.authinfo` for
+    `.authinfo~`, `#.authinfo#`, `.authinfo.swp` and `..authinfo.swp`; `.netrc` and `.netrc.bak`
+    for `.netrc.bak~`. None for a name in no such form."""
+    out, rest = set(), name
+    if len(name) > 2 and name[0] == name[-1] == "#":
+        out.add(name[1:-1])
+    for _ in range(3):
+        m = COPY_TAIL.search(rest)
+        if not m or not m.start():
+            break
+        rest = rest[:m.start()]
+        out.add(rest)
+        if len(rest) > 1 and rest[0] == "." and m.group().lower().startswith(COPY_BEHIND_DOT):
+            out.add(rest[1:])
+    return out
+
+
+def _copies(paths) -> list[Path]:
+    """The copies there are beside each of ``paths`` (copied_names), one listing per directory;
+    a directory that isn't there or can't be listed has none."""
+    names: dict[str, set[str]] = {}
+    for p in paths:
+        names.setdefault(os.path.dirname(str(p)), set()).add(os.path.basename(str(p)))
+    out: list[Path] = []
+    for d, mine in names.items():
+        try:
+            there = os.listdir(d)
+        except OSError:
+            continue
+        out += [Path(d) / n for n in there if n not in mine and copied_names(n) & mine]
+    return out
 # The sockets inside a secret that a grant may still reach, to connect only (unix_paths): Docker
 # Desktop's, under ~/.docker beside the registry logins in config.json, so `wb allow --path` was
 # refused and only turning the lane off let a Testcontainers suite run (#441, the audit of 1.8)
@@ -3047,10 +3186,96 @@ def interop_gap() -> str | None:
 # rule could only allow ports; it can refuse these by allowing every other one (#1197,
 # 2026-11-24), so the lane refuses connecting to them from ABI 4 (deny_ports), listening or not:
 # a daemon started after the lane is drawn is refused too.
+# 8731 is emacs-os-mcp's front door, an MCP server in the user's running Emacs whose tools
+# evaluate Lisp: 2026-12-06 (found while planning sandboxed conversations, never exercised), no
+# lane refused it and its token was readable (SECRETS), so any agent could have driven the
+# user's Emacs. A front door the user moved is refused too, and each Emacs's own port, which
+# serves the same tools: both from Emacs's registry (emacs_mcp_ports).
+EMACS_MCP = "an Emacs MCP server"
 DAEMON_PORTS = {2375: "a Docker or Podman API", 2376: "a Docker or Podman API (TLS)",
                 5037: "adb's server", 3333: "OpenOCD's GDB server", 2331: "J-Link's GDB server",
-                9222: "Chrome's DevTools", 9229: "Node's inspector"}
+                9222: "Chrome's DevTools", 9229: "Node's inspector", 8731: EMACS_MCP}
 NET_ABI = 4  # Landlock's TCP rule (Linux 6.7)
+# Where emacs-os-mcp keeps its registry when there is no $XDG_RUNTIME_DIR to hold it
+# (emacs-os-mcp-registry.el): in Emacs's own directory, under the home
+EMACS_MCP_REGISTRIES = (".emacs.d/emacs-os-mcp-instances", ".config/emacs/emacs-os-mcp-instances")
+EMACS_MCP_ENTRY_MAX = 65536  # bytes of an instance's entry read: Emacs writes a few hundred
+
+
+def emacs_mcp_registries() -> list[Path]:
+    """The directories emacs-os-mcp's registry may be: `$XDG_RUNTIME_DIR/emacs-os-mcp`, and
+    Emacs's own directory (EMACS_MCP_REGISTRIES, under XDG_CONFIG_HOME too), which it falls
+    back to. All of them: the Emacs that wrote one may not have had wb's environment."""
+    home, run, conf = Path.home(), os.environ.get("XDG_RUNTIME_DIR") or "", \
+        os.environ.get("XDG_CONFIG_HOME") or ""
+    return [*([Path(run) / "emacs-os-mcp"] if os.path.isabs(run) else []),
+            *(home / d for d in EMACS_MCP_REGISTRIES),
+            *([Path(conf) / "emacs" / "emacs-os-mcp-instances"] if os.path.isabs(conf) else [])]
+
+
+def _tcp_port(v) -> int | None:
+    """``v`` when it is a TCP port, 1-65535, as an integer and nothing like one (true, 8731.0)."""
+    return v if type(v) is int and 0 < v < 65536 else None
+
+
+def _emacs_mcp_entry_port(path: str) -> int | None:
+    """The `port` an instance's registry entry says, or None for anything but an entry Emacs
+    wrote: a regular file (no link followed, nothing waited on), EMACS_MCP_ENTRY_MAX at most, a
+    JSON object whose `port` is a port. The entry holds no secret (emacs-os-mcp-registry--entry:
+    name, pid, port, door, what the Emacs shows); the token is another file, never opened."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, EMACS_MCP_ENTRY_MAX + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        entry = json.loads(raw) if len(raw) <= EMACS_MCP_ENTRY_MAX else None
+    except (ValueError, RecursionError):  # not JSON, not UTF-8, nested past Python's stack
+        return None
+    return _tcp_port(entry.get("port")) if isinstance(entry, dict) else None
+
+
+def emacs_mcp_ports() -> set[int]:
+    """The ports the user's Emacsen registered (2026-12-06), read when the lane is drawn.
+    emacs-os-mcp keeps an entry per Emacs, `<registry>/<front door>/<instance>.json`: the front
+    door is the directory's name, so one moved off 8731 is known; and each Emacs listens on a
+    port of its own too, the kernel's pick, serving the same tools for the same token, which
+    only its entry's `port` says. Both: with 8731 alone refused, the verifiers' real lane
+    reached the running Emacs on that port, found in /proc/net/tcp (2026-12-06). A registry or
+    an entry that is missing, unreadable or not as Emacs writes it names none."""
+    found: set[int] = set()
+    for d in emacs_mcp_registries():
+        try:
+            doors = os.listdir(d)
+        except OSError:
+            continue
+        for door in doors:
+            if not (door.isascii() and door.isdigit() and len(door) <= 5
+                    and door == str(int(door)) and _tcp_port(int(door))):
+                continue
+            found.add(int(door))
+            try:
+                names = os.listdir(os.path.join(d, door))
+            except OSError:  # a file by that name, a directory that can't be listed
+                continue
+            # an entry is <name>.json; `.<name>.json.<pid>.tmp` is one being written
+            found |= {port for n in names if n.endswith(".json") and not n.startswith(".")
+                      if (port := _emacs_mcp_entry_port(os.path.join(d, door, n)))}
+    return found
+
+
+def daemon_ports() -> dict[int, str]:
+    """Every port the lane refuses, with whose it is: DAEMON_PORTS, and the ports the user's
+    Emacsen registered, front doors and their own (emacs_mcp_ports). What wb allow --port, the
+    `port` PERMISSION notice and wb doctor read, so each says what the lane does."""
+    return {**{p: EMACS_MCP for p in emacs_mcp_ports()}, **DAEMON_PORTS}
 
 
 def granted_ports(task: store.Task | None = None) -> set[int]:
@@ -3072,13 +3297,21 @@ def url_port(url: str) -> int | None:
 
 def deny_ports(task: store.Task | None = None, keep=()) -> list[int]:
     """The TCP ports the task's lane refuses connecting to (lane.wrap's `deny_ports`):
-    DAEMON_PORTS but the granted ones and ``keep``, the ports the round itself needs (its model
-    server's, its keyhole's: runner.lane_ports), so no setup is ever asked for."""
-    return sorted(set(DAEMON_PORTS) - granted_ports(task) - {p for p in keep if p})
+    daemon_ports (DAEMON_PORTS, and the Emacs MCP ports registered as the lane is drawn)
+    but the granted ones and ``keep``, the ports the round itself needs (its model server's, its
+    keyhole's: runner.lane_ports), so no setup is ever asked for."""
+    return sorted(set(daemon_ports()) - granted_ports(task) - {p for p in keep if p})
 
 
 def secret_paths() -> set[str]:
-    """SECRETS and Claude's directory, real paths, where the environment says they are too."""
+    """What every lane hides of the user's own, real paths: SECRETS and Claude's directory,
+    where the environment says they are too, the copies beside each (_copies), and the user's
+    hidden list (user_hidden: commands.json `hidden`, whose bad value is commands_conf's error)."""
+    return _listed_secrets() | user_hidden()
+
+
+def _listed_secrets() -> set[str]:
+    """secret_paths without the user's hidden list."""
     home = Path.home()
     paths = [*(home / h for h in SECRETS), claude_home()]
     for var, base in (("XDG_CONFIG_HOME", ".config/"), ("XDG_DATA_HOME", ".local/share/"),
@@ -3095,8 +3328,287 @@ def secret_paths() -> set[str]:
         paths += [home / n for n in os.listdir(home) if n.startswith(".claude.json")]
     except OSError:
         pass
+    paths += _copies(paths)  # an editor's or a tool's copy beside each (COPY_TAIL, 2026-12-06)
     whole = {"/", os.path.realpath(home)}  # a variable set to ~ must not hide the whole home
     return {r for r in map(os.path.realpath, paths) if r not in whole}
+
+
+def emacs_dirs() -> set[str]:
+    """Emacs's own directories (EMACS_DIRS), real paths, there or not: under the home, and the
+    XDG one where XDG_CONFIG_HOME says, as secret_paths hides them."""
+    home = Path.home()
+    places = [home / d for d in EMACS_DIRS]
+    if xdg := os.environ.get("XDG_CONFIG_HOME"):
+        places += [Path(xdg) / d[len(".config/"):] for d in EMACS_DIRS if d.startswith(".config/")]
+    whole = {"/", os.path.realpath(home)}
+    return {r for r in map(os.path.realpath, places) if r not in whole}
+
+
+def emacs_kept() -> set[str]:
+    """The installed-package trees every lane still reads in Emacs's own directory (EMACS_KEPT),
+    real paths: each that is a directory there by that very name. A link is not kept: its
+    target is read or not by its own path, so `elpa -> /srv/elisp` widens nothing and `elpa ->
+    backups` opens no backup (2026-12-06)."""
+    return {p for d in emacs_dirs() for n in EMACS_KEPT
+            if os.path.isdir(p := os.path.join(d, n)) and not os.path.islink(p)}
+
+
+def hidden_place(raw: str) -> tuple[str | None, str]:
+    """A hidden-list entry as (the path it names, "") or (None, why no lane can honour it): `~`
+    expands and a relative one is read from the home, as SECRETS' entries are; one not there
+    yet is kept (it may be made later). Not one whose `~name` names no user, which is no
+    absolute path, nor the whole of / or the home, or a place that holds the home (/home), which
+    would hide every tool's files and the task's own."""
+    p = os.path.expanduser(raw.strip())
+    if p.startswith("~"):
+        return None, "its ~name names no user here, so it is not an absolute path"
+    p = os.path.normpath(p if os.path.isabs(p) else os.path.join(Path.home(), p))
+    real, home = os.path.realpath(p), os.path.realpath(Path.home())
+    if real in ("/", home):
+        return None, "it is the whole of / or of your home: name what to hide inside it"
+    if _under(home, real):
+        return None, "it holds the whole of your home: name what to hide inside it"
+    return p, ""
+
+
+def user_hidden(task: store.Task | None = None) -> set[str]:
+    """The user's own hidden list (commands.json `hidden`, `wb hide`, 2026-12-06), real paths:
+    what code can't name, a personal settings file, a mail store, an outbox, any private
+    directory, hidden in every lane for reading and writing as a secret is, with the copies
+    beside each (_copies). For ``task``, less what lies in its own worktree or its repository's
+    git directory (task_own), which its lane can't hide from it. Its repository's checkout is
+    no exception: the first cut left out every entry under the task's repository, so `wb hide
+    ~/proj/.env.local` said "hidden from every agent's lane" and each GPU task started in
+    ~/proj read it, an untracked file its worktree holds no copy of (the verifiers,
+    2026-12-06); the read walk splits a kept checkout around what is hidden in it. What git
+    tracks there is another matter, said by wb hide, wb doctor and wb start (hidden_unmet_why,
+    hidden_tracked)."""
+    paths = [Path(p) for raw in commands_conf().get("hidden") or []
+             if (p := hidden_place(raw)[0])]
+    paths += _copies(paths)
+    whole = {"/", os.path.realpath(Path.home())}
+    real = {r for r in map(os.path.realpath, paths) if r not in whole}
+    if task is not None and real:
+        own = task_own(task)
+        real = {r for r in real if not any(r == w or _under(r, w) for w in own)}
+    return real
+
+
+def task_work(task: store.Task) -> set[str]:
+    """A task's own work, real paths: its repository (the checkout, the git directory) and its
+    worktree."""
+    return repo_dirs(task) | {os.path.realpath(task.worktree)}
+
+
+def task_own(task: store.Task) -> set[str]:
+    """What of a task's work no lane can hide from it, real paths: its worktree, the copy of
+    the repository its agent works in, and the repository's git directory, which its git reads."""
+    return _repo_parts(task)[1] | {os.path.realpath(task.worktree)}
+
+
+def git_tracking(path) -> tuple[str, int] | None:
+    """(the top of the repository whose git tracks ``path``, how many files of it): the file
+    itself, or files under the directory; None when no repository's index holds it, or git
+    can't say (no git, a repository git won't read). One not there yet is asked of the nearest
+    directory that is. Reads the index only: no fsmonitor program of that repository's config
+    runs for the question."""
+    real = os.path.realpath(path)
+    d = real if os.path.isdir(real) else os.path.dirname(real)
+    while not os.path.isdir(d) and d != os.path.dirname(d):
+        d = os.path.dirname(d)
+    quiet = ("-c", "core.fsmonitor=false")
+    try:
+        top = gitops.git(d, *quiet, "rev-parse", "--show-toplevel", check=False).strip()
+        if not top or not (real == (top := os.path.realpath(top)) or _under(real, top)):
+            return None
+        rel = os.path.relpath(real, top)
+        found = gitops.git(top, *quiet, "ls-files", "-z", "--", *([] if rel == "." else [rel]),
+                           check=False)
+    except (gitops.GitError, OSError):
+        return None
+    n = len([f for f in found.split("\0") if f])
+    return (top, n) if n else None
+
+
+def hidden_tracked(repo) -> list[tuple[str, int]]:
+    """The hidden-list entries git tracks in the repository at ``repo``, as (the entry as the
+    user wrote it, how many files): wb start's note. The checkout's copy of each is hidden, but
+    the task's worktree carries another and its git directory the history, which its lane
+    reads. No git call unless an entry lies in the repository."""
+    top = os.path.realpath(repo)
+    out = []
+    for raw in commands_conf().get("hidden") or []:
+        place = hidden_place(raw)[0]
+        if place and _under(os.path.realpath(place), top) and (hit := git_tracking(place)) \
+                and hit[0] == top:
+            out.append((raw, hit[1]))
+    return out
+
+
+def hidden_over(raw) -> str | None:
+    """The hidden-list entry, as the user wrote it, that hides the path ``raw`` (it or a place
+    it lies in; a copy beside an entry is that entry's), or None."""
+    real = os.path.realpath(Path(raw).expanduser())
+    for entry in commands_conf().get("hidden") or []:
+        if not (p := hidden_place(entry)[0]):
+            continue
+        for h in {os.path.realpath(q) for q in (p, *_copies([p]))}:
+            if real == h or _under(real, h):
+                return entry
+    return None
+
+
+def hidden_unmet() -> list[tuple[str, str]]:
+    """Each hidden-list entry no lane can honour, with why (wb doctor's line; wb hide refuses
+    one before it is listed): one hidden_place can't place, and one hidden_unmet_why names."""
+    out = []
+    for raw in commands_conf().get("hidden") or []:
+        path, why = hidden_place(raw)
+        if path:
+            why = hidden_unmet_why(path) or ""
+        if why:
+            out.append((raw, why))
+    return out
+
+
+def hidden_breaking() -> list[tuple[str, str]]:
+    """Each hidden-list entry that hides what every lane must read, with why (hidden_breaks):
+    one written by hand, since wb hide refuses it. It is hidden as written, so wb doctor says
+    what it stops."""
+    return [(raw, why) for raw in commands_conf().get("hidden") or []
+            if (path := hidden_place(raw)[0]) and (why := hidden_breaks(path))]
+
+
+def lane_needs() -> list[tuple[str, str, bool]]:
+    """What every lane must read for a task to run, as (the real path, what it is, whether a
+    place inside it is needed too): workbench's own package (the lane itself runs from it, and
+    the git shim and the ask server), its state (each task's files), the Python that runs it,
+    OpenCode's configuration, which every agent's OpenCode loads, the programs a round starts
+    (OpenCode, git, the shell), the system's directories and the directories on PATH."""
+    out = [(os.path.realpath(PKG_ROOT), "workbench itself", True),
+           (os.path.realpath(store.home()), "workbench's own state, each task's files in it", True),
+           (os.path.realpath(os.path.dirname(os.__file__)), "the Python that runs wb", True)]
+    out += [(os.path.realpath(d), "OpenCode's configuration, which every agent's OpenCode loads", True)
+            for d in opencode_dirs()]
+    for exe, what in ((sys.executable, "the Python that runs wb"), (shutil.which("opencode"), "OpenCode"),
+                      (shutil.which("git"), "git"), ("/bin/sh", "the shell every command runs in")):
+        if exe:
+            out += [(p, what, False) for p in dict.fromkeys((os.path.abspath(exe), os.path.realpath(exe)))]
+    out += [(os.path.realpath(r), "a system directory every agent's tools run from", False)
+            for r in READABLE if os.path.exists(r)]
+    out += [(os.path.realpath(d), PATH_DIR, False)
+            for d in (os.environ.get("PATH") or "").split(os.pathsep) if os.path.isabs(d) and os.path.isdir(d)]
+    return out
+
+
+PATH_DIR = "a directory on your PATH"
+
+
+def hidden_breaks(path: str) -> str | None:
+    """Why hiding the placed path ``path`` would break tasks, or None: it is, holds or (for
+    workbench's own and OpenCode's configuration) lies in what every lane must read
+    (lane_needs). The verifiers' `wb hide /usr`, `/usr/bin`, `~/.config`, `~/.local` and
+    workbench's own root were each accepted from a model's shell: no lane then read git, the
+    Python running wb or workbench's lane.py, every task failed at its start, and only the user
+    at a terminal could take one back off the list (2026-12-06)."""
+    real = os.path.realpath(path)
+    needs = lane_needs()
+    for how, hit in (("is", lambda need, inside: real == need),
+                     ("lies in", lambda need, inside: inside and _under(real, need)),
+                     ("holds", lambda need, inside: _under(need, real))):
+        for need, what, inside in needs:
+            if hit(need, inside):
+                cost = ("its programs would run in no lane (take it off PATH first if that is meant)"
+                        if what == PATH_DIR else "every lane must read it, and hidden, no task would start")
+                return f"it {how} {privacy.home_path(need)}, {what}: {cost}"
+    return None
+
+
+def hidden_unmet_why(path: str) -> str | None:
+    """Why no lane can hide the placed path ``path`` (hidden_place's), or None. Git tracks it:
+    the repository's tasks work on a copy of it and read its history, where no lane hides it
+    (git_tracking); an untracked file in a repository is hidden like any other. Or it lies in
+    an open task's worktree or git directory (work_holding), or in a temp directory, which
+    every lane writes whole."""
+    real = os.path.realpath(path)
+    temps = {os.path.realpath(t) for t in (tempfile.gettempdir(), *TEMP_ROOTS)}
+    if inside := next((t for t in sorted(temps) if real == t or _under(real, t)), None):
+        return f"it lies in {inside}, a temp directory every lane reads and writes whole"
+    if work := work_holding(path):
+        return (f"it lies in {work}, which that task's own lane must read and no lane can hide "
+                "from it")
+    if hit := git_tracking(path):  # after the temp roots: no git runs where an agent writes
+        top, n = hit
+        return (f"git tracks it in {privacy.home_path(top)} ({n} file{'s' if n != 1 else ''}): "
+                "that repository's tasks work on a copy of it, their worktree, and read its "
+                "history in the git directory, where no lane can hide it. Keep what agents "
+                "shouldn't read out of the repository's history (an untracked file there is "
+                "hidden like any other)")
+    return None
+
+
+def work_holding(path: str) -> str | None:
+    """Whose own the path is or lies in: "task <name>'s worktree or git directory" for a task
+    still open (task_own), else None."""
+    real = os.path.realpath(path)
+    for t in store.all_tasks():
+        if t.status.get("phase") in store.CLOSED or not t.spec.get("repo"):
+            continue
+        if any(real == w or _under(real, w) for w in task_own(t)):
+            return f"task {t.name}'s worktree or git directory"
+    return None
+
+
+def set_hidden(path: str, on: bool) -> bool:
+    """Add ``path`` to commands.json's `hidden` or take it away (`wb hide`), under the file's
+    lock and through a link, its other keys kept, as allow_always writes; whether the list
+    changed. Taken away by the place it names, however it was written (`~/x`, `/home/u/x`)."""
+    want = hidden_place(path)[0]
+    same = lambda h: h.strip() == path.strip() or bool(want) and hidden_place(h)[0] == want  # noqa: E731
+    with store.edit_config(commands_path(), commands_conf) as conf:
+        have = list(conf.get("hidden") or [])
+        if on:
+            new = have if any(same(h) for h in have) else [*have, path]
+        else:
+            new = [h for h in have if not same(h)]
+        if new:
+            conf["hidden"] = new
+        else:
+            conf.pop("hidden", None)
+    return new != have
+
+
+# What a path of the hidden class is and what to do instead, where a refusal names a grant for
+# anything else (lane_refusal, the `path` PERMISSION notice, a round's and a setup's "the lane
+# refused"): no grant reaches one (2026-12-06), so `wb allow --path` named for a file in Emacs's
+# directory would only be refused in turn
+EMACS_WHY = ("Emacs's own directory is a personal profile every lane hides whole (its backups, "
+             "history, cookies and tokens are there) and no grant opens: have the task work on "
+             "the repository's copy of the file instead (put one there yourself if it has "
+             "none); Emacs's installed packages stay readable (" + ", ".join(EMACS_KEPT) + ")")
+HIDDEN_WHY = ('the user\'s hidden list holds it ({entry}: commands.json "hidden"), so every lane '
+              "hides it and no grant opens it: have the task do without it, or ask the user; only "
+              "the user takes it off the list (wb hide --remove, in a terminal of their own)")
+
+
+def hidden_why(raw) -> str | None:
+    """Why no grant reaches the path ``raw`` when it is (in) a place of the hidden class, the
+    user's hidden list (HIDDEN_WHY) or Emacs's own directory (EMACS_WHY); None for any other."""
+    if entry := hidden_over(raw):
+        return HIDDEN_WHY.format(entry=entry)
+    real = os.path.realpath(Path(raw).expanduser())
+    if any(real == d or _under(real, d) for d in emacs_dirs()):
+        return EMACS_WHY
+    return None
+
+
+def no_grant_why(task: store.Task | None, raw) -> str | None:
+    """Why no `wb allow --path` reaches ``raw`` in ``task``'s lane, as a refusal says it: a
+    file its API lane hides (API_HIDDEN_WHY, #1093), a place of the hidden class (hidden_why);
+    None when a grant may."""
+    if task is not None and api_hidden_refusal(task, raw):
+        return API_HIDDEN_WHY
+    return hidden_why(raw)
 
 
 def api_hidden_paths() -> set[str]:
@@ -3106,8 +3618,13 @@ def api_hidden_paths() -> set[str]:
     return set(_api_hidden_tools())
 
 
-def _api_hidden_tools() -> dict[str, str]:
-    """api_hidden_paths, each with the tool that reads it (API_HIDDEN_TOOL)."""
+def _api_hidden_tools(copies: bool = True) -> dict[str, str]:
+    """api_hidden_paths, each with the tool that reads it (API_HIDDEN_TOOL). With ``copies``,
+    the copies an editor or a tool left beside each too (COPY_TAIL), each under its original's
+    tool and by its original's rule, so a copy that holds no credential stays readable: with a
+    key in ~/.bashrc hidden, `.bashrc~`, which stock Emacs leaves beside it, and `.npmrc.bak`
+    with the same text were read, on the lane where a read goes to the provider (2026-12-06,
+    the day's incident again). Without: the files a tool itself reads (api_hidden_note)."""
     home = Path.home()
     paths = [(home / h, None, None) for h in API_HIDDEN]
     if os.environ.get("XDG_CONFIG_HOME"):
@@ -3129,14 +3646,24 @@ def _api_hidden_tools() -> dict[str, str]:
         paths += [(Path(f), SHELL_TOOL, None) for f in privacy.shell_sourced(p)]
         paths += [(Path(f), SHELL_TOOL, SHELL_KEY_READ) for f in privacy.shell_key_reads(p)]
     whole = {"/", os.path.realpath(home)}
-    out = {}
+    rows = []  # (the path, its tool, the variable that named it, the original's name for a copy)
     for p, tool, var in paths:
         if os.path.isdir(p) and tool == SHELL_TOOL and var is None:
             continue                                     # a folder in a shell folder
         tool = tool or API_HIDDEN_TOOL.get(f"{p.parent.name}/{p.name}") or API_HIDDEN_TOOL.get(p.name, "npm")
-        if (r := os.path.realpath(p)) not in whole and (
-                privacy.holds_credential(r, shell=tool == SHELL_TOOL) or (
-                (p.name in API_HIDDEN_BARE or var in API_HIDDEN_BARE) and _filled(r))):
+        rows.append((p, tool, var, None))
+    if copies:
+        by = {(str(p.parent), p.name): (tool, var) for p, tool, var, _ in rows}
+        for c in _copies([p for p, *_ in rows]):
+            if of := next((n for n in sorted(copied_names(c.name)) if (str(c.parent), n) in by), None):
+                rows.append((c, *by[str(c.parent), of], of))
+    out = {}
+    for p, tool, var, of in rows:
+        r = os.path.realpath(p)
+        if r in whole or (of and r in out):  # a copy never takes its original's place
+            continue
+        if privacy.holds_credential(r, shell=tool == SHELL_TOOL) or (
+                ((of or p.name) in API_HIDDEN_BARE or var in API_HIDDEN_BARE) and _filled(r)):
             out[r] = tool
     return out
 
@@ -3211,7 +3738,7 @@ def api_hidden_note(task: store.Task) -> str:
         return ""
     home = os.path.realpath(Path.home())
     uses = _uses(task)
-    tools = {p: tool for p, tool in _api_hidden_tools().items() if tool in uses}
+    tools = {p: tool for p, tool in _api_hidden_tools(copies=False).items() if tool in uses}
     there = sorted(tools)  # each there and holding a credential (a file, or NuGet's config/)
     if not there:
         return ""
@@ -3373,11 +3900,15 @@ def _read_walk(task: store.Task) -> tuple[list[str], list[tuple[str, str]]] | No
     if lane is None:
         return None
     home = os.path.realpath(Path.home())
-    hidden = secret_paths() | private_paths() | api_hidden(task)  # API_HIDDEN: an API task's (#1021)
+    hidden = lane_hidden(task)  # API_HIDDEN too: an API task's (#1021)
     keep = {os.path.realpath(p) for p in (PKG_ROOT, *lane,                     # PKG_ROOT:
                                           *lane_paths(task), *siblings(task))  # the git shim,
             if p}                                                              # the ask server
-    keep |= tool_roots(hidden) | sdk_roots(hidden) | search_roots(hidden)
+    # (but the user's hidden list: one of those roots that holds an entry of it is kept and
+    # split around it by the walk below, where a root holding a secret is dropped whole, so
+    # `wb hide ~/apps/private` would have stopped every program in ~/apps/bin, 2026-12-06)
+    theirs = hidden - (user_hidden(task) - _listed_secrets())
+    keep |= tool_roots(theirs) | sdk_roots(theirs) | search_roots(theirs)
     keep |= mcp_roots(task)  # the user's MCP servers this task runs (#1202); their secrets stay hidden
     # OpenCode's global config where OPENCODE_CONFIG_DIR keeps it, outside the dotfiles: the
     # agent's OpenCode loads it itself (#370, the audit of 1.6)
@@ -3407,9 +3938,13 @@ def _read_walk(task: store.Task) -> tuple[list[str], list[tuple[str, str]]] | No
     # a clone in bench/runs/<run>/<task>/repo, so in every replay the agent's `git status` and
     # `git diff` failed, "gitfile does not point to a valid repository", and the agent spent its
     # round's calls on a git it took for broken (found in the probe pilot, 2026-11-21, #858)
+    # And of Emacs's own directory, hidden whole, its installed-package trees (emacs_kept,
+    # 2026-12-06): Landlock's list names each that is there, Seatbelt's rules deny the directory
+    # and allow each after it, as for the rest of `inner`
     own = (PKG_ROOT, task.dir, rules_dir(task), *repo)
-    inner = {r for r in map(os.path.realpath, own) if r not in hidden
+    inner = {r for r in (*map(os.path.realpath, own), *emacs_kept()) if r not in hidden
              and any(_under(r, h) for h in hidden)}
+    marks = hidden | inner  # the nearest of these at or above a place says which it is
     only_kept = {os.path.realpath(p) for p in ONLY_KEPT}
     # and WSL's drives wherever they are mounted: at /c (wsl.conf's `[automount] root = /`) a
     # drive was read whole, so the agent could exec cmd.exe by its path, outside the lane (#914)
@@ -3433,9 +3968,21 @@ def _read_walk(task: store.Task) -> tuple[list[str], list[tuple[str, str]]] | No
             return
         real = os.path.realpath(p)
         if real in hidden or any(under(real, h) for h in hidden):
-            if real in inner:
-                out.append(p)
-                say(real, p, True, was)
+            # kept out of a hidden place, or a place in one kept (reached by a link, or below):
+            # the nearest mark above decides, so what is hidden inside a kept tree stays hidden
+            # (the user's hidden list in a package tree, 2026-12-06)
+            if max((m for m in marks if real == m or under(real, m)), key=len) in inner:
+                if not any(under(h, real) for h in hidden):
+                    out.append(p)
+                    say(real, p, True, was)
+                    return
+                now = say(real, p, True, was)  # something hidden below: the rest, one by one
+                try:
+                    names = sorted(os.listdir(p))
+                except OSError:
+                    names = []
+                for name in names:
+                    visit(os.path.join(p, name), True, now)
                 return
             now = say(real, real, False, was)  # a secret, or a link into one: by any way there
             if any(under(i, real) for i in inner):
@@ -3475,6 +4022,11 @@ def _read_walk(task: store.Task) -> tuple[list[str], list[tuple[str, str]]] | No
         else:
             say(real, p, False, was)
     visit("/", True)
+    # A place on the user's hidden list that isn't there yet is in no list above, so Landlock
+    # refuses it once made (the walk lists a directory holding it entry by entry); Seatbelt's
+    # rules hold by path, and with none for it a place made during the round was read as its
+    # directory is. One deny each, made or not ("kept for when it is": 2026-12-06)
+    rules += [("deny", h) for h in sorted(user_hidden(task)) if not os.path.lexists(h)]
     # ancestors first, so each rule is over the wider ones (the last match wins), and an allow
     # over a deny of the same place: Landlock's rules add up, so a place granted by a link
     # elsewhere (~/bin to ~/tools/bin) is read whatever its own way there says
@@ -3919,24 +4471,51 @@ def _text_file(path: str) -> bool:
 
 def import_files(task: store.Task, roots: list[tuple[Path, Path, bool]]) -> list[Path]:
     """Each of ``roots`` (the path OpenCode loads, the file it was read from, whether it is the
-    user's own), followed by what it imports, depth first: the paths OpenCode should load."""
+    user's own), followed by what it imports, depth first: the paths OpenCode should load.
+    What an import takes from outside the worktree (the checkout's own file, a copy made in the
+    task's rules) reaches the agent only when a file the agent can't write names it: a file
+    outside its worktree, or for one in the worktree, which the agent writes, the checkout's
+    own copy of that file naming the same place (`named`). The verifiers' agent added
+    `@~/.emacs.d/backups/!home!u!.authinfo~` to its worktree's CLAUDE.md, and the next drawing
+    of the instructions copied that file into its rules, which its lane reads, and loaded it
+    into the prompt, on an API task for the provider too (2026-12-06; an API task's untracked
+    checkout files and `@~/.claude/…` went the same way before that day). Never a place on the
+    user's hidden list, whoever names it."""
     wt, repo = task.worktree, os.path.realpath(task.spec["repo"])
+    tree = os.path.realpath(wt)
     claude = os.path.realpath(claude_home())
     config = os.path.realpath(user_agents_md().parent)
     hidden = secret_paths() | private_paths()
+    listed = user_hidden()
     within = lambda p, d: p == d or _under(p, d)  # noqa: E731
     copies = rules_dir(task) / "imports"
     seen: set[str] = set()
     made: set[Path] = set()
     out: list[Path] = []
 
-    def where(real: str, users: bool) -> Path | None:
+    def named(real: str) -> set[str]:
+        """What the user's own copy of the worktree's file ``real`` names, as real paths: the
+        checkout's file at the same place, which no lane writes."""
+        twin = os.path.join(repo, os.path.relpath(real, tree))
+        try:
+            text = Path(twin).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return set()
+        return {os.path.realpath(os.path.join(os.path.dirname(twin), os.path.expanduser(p)))
+                for p in imports_in(text)}
+
+    def where(real: str, users: bool, own: bool) -> Path | None:
         """Where the agent reads the import at ``real``: the worktree's copy, the repo's, or a copy
-        in its rules; None when it may not have it."""
-        for base in (os.path.realpath(wt), repo):
+        in its rules; None when it may not have it. ``own``: a file the agent can't write names
+        it (`named`), which all but the worktree's own files need."""
+        for base in (tree, repo):
             if within(real, base):
                 rel = os.path.relpath(real, base)
-                return wt / rel if (wt / rel).is_file() else Path(real)
+                if (wt / rel).is_file():
+                    return wt / rel
+                return Path(real) if own and not any(within(real, h) for h in listed) else None
+        if not own:
+            return None
         if within(real, claude):
             mine = real.endswith(".md") and not any(
                 part.startswith(".") for part in Path(os.path.relpath(real, claude)).parts)
@@ -3959,7 +4538,10 @@ def import_files(task: store.Task, roots: list[tuple[Path, Path, bool]]) -> list
         made.add(copy)
         return copy
 
-    def visit(load: Path, real: str, users: bool, hops: int) -> None:
+    def visit(load: Path, real: str, users: bool, hops: int, sure: bool) -> None:
+        """``sure``: the text at ``real`` is the user's and the user's files led here, so all it
+        names is theirs. Else the agent wrote it or chose it (a file of its worktree, or one
+        reached through a link it made there): only what `named` confirms."""
         seen.add(real)
         out.append(load)
         if hops >= IMPORT_HOPS:
@@ -3968,15 +4550,20 @@ def import_files(task: store.Task, roots: list[tuple[Path, Path, bool]]) -> list
             text = Path(real).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return
+        theirs = None if sure else named(real) if within(real, tree) else set()
         for p in imports_in(text):
             target = os.path.realpath(os.path.join(os.path.dirname(real), os.path.expanduser(p)))
+            own = theirs is None or target in theirs
             if target not in seen and os.path.isfile(target) and _text_file(target) and \
-                    (at := where(target, users)):
-                visit(at, target, users, hops + 1)
+                    (at := where(target, users, own)):
+                visit(at, target, users, hops + 1, own and not within(target, tree))
 
     for load, source, users in roots:
         if (real := os.path.realpath(source)) not in seen:
-            visit(load, real, users, 0)
+            # the user's own unless it is the worktree's, by its real path or by the way there
+            visit(load, real, users, 0, not any(
+                within(q, t) for q in (real, os.path.abspath(source))
+                for t in (tree, os.path.abspath(wt))))
     for old in copies.glob("*/*") if copies.is_dir() else ():  # imports dropped since
         if old not in made:
             old.unlink(missing_ok=True)
@@ -4014,26 +4601,39 @@ def project_rules(task: store.Task, wt: Path) -> list[tuple[Path, Path, bool]]:
     rules/<task>/project-rules/, which the lane reads: loaded by its worktree path, the lane
     refused it, and a linked directory's files weren't listed at all, so Claude reviewed against
     rules the agent never received (#828). Not a secret or workbench's own; its imports reach
-    what a project's do; copies of rules gone since go too."""
+    what a project's do; copies of rules gone since go too. Only through an entry as it was
+    committed: in its worktree the agent can put a link in a tracked rule's place
+    (`.claude/rules/team.md -> ~/Documents/tax.txt`), and the next drawing would have copied
+    the target into its lane (2026-12-06, found closing the same way in for `@` imports:
+    import_files); one changed since its checkout is loaded only where it stays in the worktree."""
     base, repo = os.path.realpath(wt), os.path.realpath(task.spec["repo"])
     within = lambda p, d: p == d or _under(p, d)  # noqa: E731
     hidden = secret_paths() | private_paths()
     top, out_dir = wt / ".claude" / "rules", rules_dir(task) / "project-rules"
-    files: list[Path] = []
+    files: list[tuple[Path, str]] = []  # (the rule, the tracked entry it was reached by)
     for p in _tracked(wt, ".claude/rules"):  # a link is one entry, its files none
         f = wt / p
         if f.is_symlink() and f.is_dir():
-            files += _md_under(f)
+            files += [(m, p) for m in _md_under(f)]
         elif p.endswith(".md"):
-            files.append(f)
+            files.append((f, p))
+    # the entries the agent changed in its worktree, against the index, which it can't write
+    # (nothing to ask before the checkout, where the user's own stands in); all, if git can't say
+    changed: set[str] | None = set()
+    if files and base == os.path.realpath(task.worktree):
+        try:
+            changed = {n for n in gitops.git(wt, "diff-files", "--name-only", "-z", "--",
+                                             ".claude/rules").split("\0") if n}
+        except gitops.GitError:
+            changed = None
     out, made = [], set()
-    for f in files:
+    for f, entry in files:
         real = os.path.realpath(f)
         if not os.path.isfile(real):
             continue
         if within(real, base) or within(real, repo):
             out.append((f, f, False))
-        elif not any(within(real, h) for h in hidden):
+        elif changed is not None and entry not in changed and not any(within(real, h) for h in hidden):
             copy = out_dir / f.relative_to(top)
             _copy_rule(real, copy)
             made.add(copy)
@@ -4137,6 +4737,10 @@ def instruction_files(task: store.Task) -> tuple[list[Path], list[str]]:
         if d not in seen:
             seen.add(d)
             files.append(p)
+    # never a file on the user's hidden list, in the checkout as anywhere (CLAUDE.local.md
+    # hidden there: the lane refuses it, and a copy would hand it over all the same, 2026-12-06)
+    listed = user_hidden(task)
+    files = [p for p in files if not any((r := os.path.realpath(p)) == h or _under(r, h) for h in listed)]
     files = _checkout_copies(task, files)
     nested = [p for p in _tracked(wt, "*CLAUDE.md", "*AGENTS.md")
               if "/" in p and Path(p).name in ("CLAUDE.md", "AGENTS.md")
@@ -4149,16 +4753,25 @@ def _checkout_copies(task: store.Task, files: list[Path]) -> list[Path]:
     """For an API task, each of ``files`` the user's checkout holds and the worktree doesn't
     (CLAUDE.local.md, a gitignored package CLAUDE.md, one not committed yet, an import there) as a
     copy in rules/<task>/checkout/, which its lane reads: it doesn't read the checkout
-    (read_repo_dirs, #1091). A GPU task's as they are. Copies made afresh each call."""
+    (read_repo_dirs, #1091). A GPU task's as they are, but one whose checkout its lane hides
+    (checkout_hidden: Emacs's own directory as the repository). Copies made afresh each call.
+    Only a file named by its own path in the checkout (a root file found there, an import the
+    user's files name: import_files), never one reached through the worktree, which the agent
+    writes: `ln -s ~/.emacs.d/history CLAUDE.local.md` there would have had the next drawing
+    copy the checkout's file into the lane (2026-12-06). Such a path is dropped: its lane
+    refuses the link's target as it is."""
     copies = rules_dir(task) / "checkout"
     shutil.rmtree(copies, ignore_errors=True)
-    if task.spec.get("via") != "api":
+    if task.spec.get("via") != "api" and not checkout_hidden(task):  # (Emacs's own: 2026-12-06)
         return files
     repo, wt = os.path.realpath(task.spec["repo"]), os.path.realpath(task.worktree)
+    trees = {wt, os.path.abspath(task.worktree)}
     out = []
     for p in files:
         real = os.path.realpath(p)
         if _under(real, repo) and not (real == wt or _under(real, wt)):
+            if any(_under(os.path.abspath(p), t) for t in trees):
+                continue
             copy = copies / os.path.relpath(real, repo)
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_bytes(Path(real).read_bytes())

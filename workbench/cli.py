@@ -1261,7 +1261,18 @@ def _lane_fits(repo: Path, test: str | None, *, off: bool = False) -> None:
     if real in ("/", os.path.realpath(Path.home())):
         die(f"{repo} is your home directory: the agent's lane would read all of it. Delegate "
             "from the project's own repository")
-    if any(real == h or real.startswith(h + os.sep) for h in context.secret_paths()):
+    # the user's hidden list first, in its own words (2026-12-06): no agent reads the place,
+    # and only the user takes it off the list
+    if entry := context.hidden_over(real):
+        die(f"{repo} is on your hidden list ({entry}: commands.json \"hidden\"), which no "
+            "agent's lane reads: delegate from a repository outside it, or the user takes it "
+            "off the list (wb hide --remove, in a terminal of their own)")
+    # Emacs's own directory is hidden whole (context.EMACS_DIRS, 2026-12-06), but a repository
+    # there starts: the user's Emacs configuration is one, and its task works on the worktree
+    # and reads the git directory and the package trees, never the rest of the checkout (its
+    # backups, history and tokens: context.checkout_hidden)
+    emacs = context.emacs_dirs()
+    if any(real == h or real.startswith(h + os.sep) for h in context.secret_paths() - emacs):
         die(f"{repo} lies where credentials live (context.SECRETS), which the agent can't read: "
             "delegate from a repository outside it")
     _snap_test(test, "start with --allow-path '*'")
@@ -2391,6 +2402,15 @@ def cmd_start(a):
     if dirty:
         print("note: the repo has uncommitted changes; the agent's worktree starts from "
               f"{a.base}, without them")
+    if "*" in lane_dirs and (n := _hidden_count()):  # the user's own terminal (_lane_off_refused)
+        print("note: " + LANE_OFF_SAID.format(n=n, whom=a.name, its="its"))
+    # a hidden-list entry git tracks here (2026-12-06): the checkout's copy is hidden, the
+    # worktree's and the history's can't be, and a start that said nothing left the user
+    # believing `wb hide` had covered it
+    for raw, n in context.hidden_tracked(repo) if lane.held() and context.lane_on() else ():
+        print(f"note: {raw} is on your hidden list, but git tracks it here ({n} file"
+              f"{'s' if n != 1 else ''}): the agent's worktree carries a copy and its git "
+              "directory the history, which no lane hides from this task (wb doctor)")
     if subs:
         print(f"note: submodules ({', '.join(subs[:5])}) are empty in the agent's worktree (your "
               "checkout lacks them at the base's commit): a build or test that needs them fails there")
@@ -4248,6 +4268,34 @@ def _resume_prompt(asks: list[str], notes: str) -> str:
             + (f"\n\n{notes}" if notes else ""))
 
 
+# `--path '*'` over the user's hidden list (2026-12-06): the list is the user's word that no agent
+# reads a place, and `wb hide --remove` is refused to a model and to an unattended turn, yet one
+# `wb allow <task> --path '*'` (or `wb start --allow-path '*'`, or --always for every task) from
+# the same shell turned the lane off and the agent read every place on it, with "allowed the
+# directory *" the only word said. With a list, that is the user's alone, as taking a place off it
+# is; with none, as before. In the user's own terminal it goes through, and says what it lifts
+LANE_OFF_REFUSED = ("--path '*' turns the lane off, and with it the user's hidden list ({n}: "
+                    "commands.json \"hidden\", wb hide lists it), which only the user lifts, in a "
+                    "terminal of their own, and nothing changed: name the directory the task "
+                    "needs instead (--path <dir>)")
+LANE_OFF_SAID = ("the hidden list ({n}: commands.json \"hidden\") hides nothing from {whom} "
+                 "while {its} lane is off")
+
+
+def _hidden_count() -> str:
+    """"3 places" for the user's hidden list, "" for none."""
+    n = len(context.commands_conf().get("hidden") or [])
+    return f"{n} place{'s' if n != 1 else ''}" if n else ""
+
+
+def _lane_off_refused() -> str:
+    """Why this caller may not turn a lane off (`--path '*'`), or "": there is a hidden list,
+    and a model's shell or an unattended turn runs this wb (LANE_OFF_REFUSED)."""
+    if not (n := _hidden_count()) or not (store.under_model() or store.unattended()):
+        return ""
+    return LANE_OFF_REFUSED.format(n=n)
+
+
 def _lane_dir(raw: str, guard: set[str] = frozenset(), task: store.Task | None = None) -> str:
     """A directory Claude adds to an agent's lane, made if it isn't there yet (the kernel's rule
     is on a real directory). Not through a link: the agent can plant one in its lane (/tmp/out ->
@@ -4258,6 +4306,8 @@ def _lane_dir(raw: str, guard: set[str] = frozenset(), task: store.Task | None =
     and its retry was refused again (the 0.90 review); nor, for ``task``, a file its API lane hides
     (context.api_hidden_refusal, #1093). One that holds the repo is split around it."""
     if raw == "*":
+        if why := _lane_off_refused():
+            die(why, 3)
         return raw  # the lane off for this task
     given = os.path.abspath(os.path.expanduser(raw))
     real = os.path.realpath(given)
@@ -4324,9 +4374,10 @@ def cmd_allow(a):
                 "what the task needs from it yourself, or the user lifts local_only there", 3)
     dirs = [_lane_dir(p, context.repo_dirs(task), task) for p in a.path or [] if p.strip()]
     ports = list(dict.fromkeys(a.port or []))
-    if free := [p for p in ports if p not in context.DAEMON_PORTS]:  # nothing to lift: say so
+    refused = context.daemon_ports()  # the Emacs MCP ports its registry names too (2026-12-06)
+    if free := [p for p in ports if p not in refused]:  # nothing to lift: say so
         die(f"the lane doesn't refuse TCP port {', '.join(map(str, free))} (only local daemons' "
-            f"{', '.join(map(str, sorted(context.DAEMON_PORTS)))}): the agent can connect to it "
+            f"{', '.join(map(str, sorted(refused)))}): the agent can connect to it "
             "already, so a refusal there is something else")
     if not pats and not dirs and not ports:
         die("nothing to allow")
@@ -4360,7 +4411,105 @@ def cmd_allow(a):
     else:
         print(f"allowed {said} on {a.name}" + (" (always)" if a.always else "")
               + ": it applies from the next round")
+    if "*" in dirs and (n := _hidden_count()):  # the user's own terminal (_lane_off_refused)
+        print("note: " + LANE_OFF_SAID.format(n=n, whom="every task" if a.always else a.name,
+                                              its="the" if a.always else "its"))
     _ack_all(task, upto=handled)
+
+
+HIDE_REMOVE_REFUSED = ("wb hide --remove: only the user takes a place off the hidden list, in "
+                       "a terminal of their own, and nothing changed (hiding more is open to "
+                       "you: wb hide <path>)")
+
+
+def _hide_gap() -> str:
+    """What makes the hidden list hide nothing on this machine now, or "": no lane is drawn
+    here (no Landlock, no sandbox-exec), or commands.json `"paths": ["*"]` turns it off. `wb
+    hide` said "hidden from every agent's lane" all the same (2026-12-06)."""
+    if not lane.held():
+        return "this machine draws no lane (no Landlock, no sandbox-exec: wb doctor)"
+    if not context.lane_on():
+        return 'commands.json "paths": ["*"] turns every lane off'
+    return ""
+
+
+def _lanes_off() -> list[str]:
+    """The open tasks whose own grants turn their lane off (`--path '*'`)."""
+    return [t.name for t in store.all_tasks() if t.status.get("phase") not in store.CLOSED
+            and "*" in (context.grants(t).get("paths") or [])]
+
+
+def cmd_hide(a):
+    """`wb hide`: the user's hidden list (commands.json `hidden`, context.user_hidden,
+    2026-12-06), the places every agent's lane hides for reading and writing beyond the
+    credentials it knows by name: what code can't name, a personal settings file, a mail store,
+    an outbox, any private directory. Bare, it lists them, each one no lane can honour said so
+    (context.hidden_unmet) and each that would break tasks (context.hidden_breaking); with a
+    path it adds one, the user's or a driver's (hiding more is never the dangerous direction),
+    refused when no lane could honour it or every lane needs it (context.hidden_breaks);
+    `--remove` takes one away, the user's alone: refused in a model's shell and for an
+    unattended turn. Never an agent's, to read or to change. Lanes are drawn at a round's
+    start: a change holds from each task's next round. Where nothing is hidden (no lane here,
+    the lane off, a task's own `--path '*'`) it says so (_hide_gap)."""
+    if store.caller_kind() == "agent":
+        die("wb hide: the user's hidden list is never an agent's to read or change", 3)
+    if a.remove is not None and a.path is not None:
+        die("wb hide [<path>] | wb hide --remove <path>: one at a time", 2)
+    raw = a.remove if a.remove is not None else a.path
+    gap = _hide_gap()
+    off = [] if gap else _lanes_off()
+    if raw is None:
+        entries = context.commands_conf().get("hidden") or []
+        unmet, breaking = dict(context.hidden_unmet()), dict(context.hidden_breaking())
+        if not entries:
+            print("nothing on the hidden list: wb hide <path> adds a file or directory every "
+                  "agent's lane then hides (beyond the credentials, mail and browser files it "
+                  "hides by name)")
+            return
+        print("hidden from every agent's lane (commands.json \"hidden\"):" if not gap else
+              f"on the hidden list (commands.json \"hidden\"), which hides NOTHING here: {gap}:")
+        for e in entries:
+            place = context.hidden_place(e)[0]
+            print(f"  {e}" + (f"  NOT HIDDEN: {unmet[e]}" if e in unmet else
+                              f"  BREAKS TASKS: {breaking[e]}" if e in breaking else
+                              "" if os.path.lexists(place) else "  (not there yet: kept)"))
+        if off:
+            print(f"not hidden from {', '.join(off)}: its lane is off (--path '*')")
+        return
+    if not raw.strip():
+        die("wb hide <path>: a file or a directory", 2)
+    # as a shell reads it: `~` expands, a relative path is from here. Kept with `~` for the home
+    typed = os.path.expanduser(raw.strip())
+    if typed.startswith("~"):
+        die(f"{raw}: its ~name names no user here")
+    entry = privacy.home_path(os.path.abspath(typed))
+    if a.remove is not None:
+        if store.under_model():
+            die(HIDE_REMOVE_REFUSED, 3)
+        if refused := user_decides("a place comes off the hidden list", f"wb hide --remove {raw}"):
+            die(refused, 3)
+        listed = context.commands_conf().get("hidden") or []
+        if not context.set_hidden(raw if raw in listed else entry, False):
+            die(f"{raw} isn't on the hidden list (wb hide lists it)")
+        still = context.lane_refusal(entry)  # one of the lane's own: credentials, Emacs's directory
+        print(f"no longer on the hidden list: {entry}, from each task's next round"
+              + ("; every lane still hides it as one of its own (credentials, a personal "
+                 "profile, workbench's files)" if still else ""))
+        return
+    place, why = context.hidden_place(entry)
+    if why or (why := context.hidden_breaks(place) or context.hidden_unmet_why(place)):
+        die(f"{raw}: {why}; nothing changed")
+    added = context.set_hidden(entry, True)
+    real = os.path.realpath(place)
+    inside = [t.name for t in store.all_tasks() if t.status.get("phase") not in store.CLOSED
+              and any(context._under(w, real) for w in context.task_work(t))]
+    print((f"hidden: {entry}" if added else f"already on the hidden list: {entry}")
+          + (", from every agent's lane (each task's next round)" if not gap else
+             f", on the list, which hides NOTHING here: {gap}")
+          + ("" if os.path.lexists(place) else "; not there yet: kept for when it is")
+          + (f"; {', '.join(inside)} keeps its own repository inside it until it closes"
+             if inside else "")
+          + (f"; not from {', '.join(off)}, whose lane is off (--path '*')" if off else ""))
 
 
 def cmd_steer(a):
@@ -13018,11 +13167,12 @@ def cmd_doctor(a):
         # from ABI 4 the lane refuses local daemons' ports (#1197, 2026-11-24): checked by a
         # refused connect, as the write above is by a refused write
         if v >= context.NET_ABI:
+            refused = set(context.daemon_ports())
             try:
-                granted = sorted(context.granted_ports() & set(context.DAEMON_PORTS))
+                granted = sorted(context.granted_ports() & refused)
             except RuntimeError:  # commands.json doesn't parse: its own BAD line follows
                 granted = []
-            denied = sorted(set(context.DAEMON_PORTS) - set(granted))
+            denied = sorted(refused - set(granted))
             held, why = _tcp_refused() if denied else (True, "")
             line(held, f"local daemons' TCP ports are out of the lane ({len(denied)} ports)"
                  if held else f"the lane didn't refuse a TCP connect to a denied port: {why}")
@@ -13038,6 +13188,22 @@ def cmd_doctor(a):
     except RuntimeError as e:
         line(False, str(e))
         sys.exit(1)  # every task reads it: nothing runs until it is fixed
+    # the user's hidden list (wb hide, 2026-12-06): an entry no lane can honour is said, never
+    # dropped in silence; one not there yet is fine (kept for when it is made)
+    for raw, why in context.hidden_unmet():
+        line(False, f'commands.json "hidden": {raw} is not hidden: {why} (wb hide lists them)')
+    # one written by hand that hides what every lane must read: hidden as written, so said
+    for raw, why in context.hidden_breaking():
+        line(False, f'commands.json "hidden": {raw} breaks tasks: {why} (wb hide --remove {raw})')
+    # and where the list hides nothing at all: no lane here, the lane off for every task, or
+    # for an open task by its own `--path '*'` (the verifiers, 2026-12-06: only the
+    # commands.json form was said)
+    if n := _hidden_count():
+        if gap := _hide_gap():
+            line(False, f'commands.json "hidden" ({n}) hides nothing here: {gap}')
+        elif off := _lanes_off():
+            line(False, f'commands.json "hidden" ({n}) hides nothing from {", ".join(off)}: '
+                        "its lane is off (--path '*')")
     for name, where in _mcp_named().items():  # the user's MCP servers for agents (#1202)
         why = context.mcp_servers([name])[1]
         line(not why, why[0] if why else f"MCP server {name} (commands.json): the agents of {where}")
@@ -13654,6 +13820,14 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--always", action="store_true", help="for every task from now on (commands.json)")
     s.add_argument("--text", help="a word for the agent with it")
     s.set_defaults(f=cmd_allow)
+    s = sub.add_parser("hide", help="the places every agent's lane hides beyond the credentials "
+                       "it knows by name (commands.json \"hidden\"): list them, add one, or "
+                       "--remove one")
+    s.add_argument("path", nargs="?", help="a file or directory no agent then reads or writes "
+                   "(a personal settings file, a mail store, a private directory)")
+    s.add_argument("--remove", metavar="PATH", help="take one off the list: the user's own, in "
+                   "their terminal")
+    s.set_defaults(f=cmd_hide)
     s = sub.add_parser("steer", help="a note to a running agent: at the end of its current run, "
                        "or --now to interrupt it")
     s.add_argument("name")

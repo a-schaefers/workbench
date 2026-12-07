@@ -2950,7 +2950,9 @@ def lane_refused(task: store.Task, output: str) -> list[str]:
             continue
         for path in refused_paths(line):
             real = os.path.realpath(path)
-            if any(real == h or context._under(real, h) for h in hidden):
+            # (a place of the hidden class too, Emacs's own directory or the user's hidden
+            # list, 2026-12-06: unnamed, a test refused there read as the change's bug)
+            if any(real == h or context._under(real, h) for h in hidden) or context.hidden_why(path):
                 if path not in found and runner_may(path):
                     found.append(path)  # named as hidden, with no grant (#1093)
                 continue
@@ -3944,8 +3946,10 @@ def _prepare_now(task: store.Task) -> bool:
     proxy = f"\n{proxy_line(gone)}, if the setup needed it" if (gone := proxy_gap(output)) else ""
     # what the lane refused, as a test run's report names it: a first `npm ci` failed on a
     # ~/.npm not made yet, and the notice named no grant (#824)
-    proxy += "".join(f"\nthe lane refused {shlex.quote(n)}: {context.API_HIDDEN_WHY}"
-                     if context.api_hidden_refusal(task, n) else  # (#1093)
+    # (no grant reaches a file an API lane hides, #1093, nor a place of the hidden class,
+    # Emacs's own directory or the user's hidden list, 2026-12-06: each says what to do instead)
+    proxy += "".join(f"\nthe lane refused {shlex.quote(n)}: {why}"
+                     if (why := context.no_grant_why(task, n)) else
                      f"\nthe lane refused {shlex.quote(n)}: wb allow {task.name} --path "
                      f"{shlex.quote(lane_grant(n, task) or n)}, if the setup needs it"
                      for n in lane_refused(task, output))
@@ -5009,8 +5013,9 @@ def summary_text(task: store.Task, n: int, rnd: dict, tests) -> str:
         if not tests["ok"]:
             lines.append("```\n" + "\n".join(tests["tail"].splitlines()[-25:]) + "\n```")
         for node in tests.get("lane") or ():
-            if context.api_hidden_refusal(task, node):  # no grant reaches it (#1093)
-                lines.append(f"the lane refused {shlex.quote(node)}: {context.API_HIDDEN_WHY} "
+            # no grant reaches it (#1093; Emacs's own directory, the user's hidden list: 2026-12-06)
+            if why := context.no_grant_why(task, node):
+                lines.append(f"the lane refused {shlex.quote(node)}: {why} "
                              "(not the agent's bug)")
                 continue
             grant = lane_grant(node, task) or node
@@ -5472,14 +5477,19 @@ def not_the_code(task: store.Task, tests) -> str:
         # the grant that reaches each, as the report names it: the path itself, when it was a
         # file not made yet, sent Claude's `wb allow --path` to make a directory of that name (#670)
         # and one an API lane hides, which no grant reaches, as that (#1093)
-        hidden = [n for n in nodes if context.api_hidden_refusal(task, n)]
-        nodes = [n for n in nodes if n not in hidden]
+        # nor a place of the hidden class (Emacs's own directory, the user's hidden list,
+        # 2026-12-06): each kind with its own why (context.no_grant_why)
+        hidden: dict[str, list[str]] = {}
+        for n in nodes:
+            if why := context.no_grant_why(task, n):
+                hidden.setdefault(why, []).append(n)
+        nodes = [n for n in nodes if not any(n in ns for ns in hidden.values())]
         grants = list(dict.fromkeys(lane_grant(n, task) or n for n in nodes))
         said = [f"the lane refused {', '.join(map(shlex.quote, nodes))}: "
                 + "; ".join(f"wb allow {task.name} --path {shlex.quote(g)}" for g in grants)
                 + f"{THEN_FEEDBACK}, if the tests need it"] if nodes else []
-        return "; ".join(said + [f"the lane refused {', '.join(map(shlex.quote, hidden))}: "
-                                 f"{context.API_HIDDEN_WHY}"] if hidden else said)
+        return "; ".join(said + [f"the lane refused {', '.join(map(shlex.quote, ns))}: {why}"
+                                 for why, ns in hidden.items()])
     return ""
 
 
