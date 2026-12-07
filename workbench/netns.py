@@ -455,6 +455,12 @@ def main(argv: list[str]) -> int:
         except OSError as e:
             os.write(2, f"workbench netns: can't run {cmd[0]} ({e.strerror})\n".encode())
             os._exit(127)
+    # A terminal's ^C or ^\ reaches the whole foreground group (wb sandbox-run's program runs in
+    # the user's terminal, 2026-12-07): COMMAND decides what it means, and the relay carries on
+    # until COMMAND ends, never dying first with a traceback and cutting its connections. Set after
+    # the fork, so COMMAND keeps the default handlers (an ignored signal would survive its exec).
+    for sig in (signal.SIGINT, signal.SIGQUIT):
+        signal.signal(sig, signal.SIG_IGN)
     # the server alone holds the turn's pipes: its stdin's end ends it, its stdout's its reader
     null = os.open(os.devnull, os.O_RDWR)
     for fd in (0, 1):
