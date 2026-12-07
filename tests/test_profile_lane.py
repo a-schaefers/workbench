@@ -498,6 +498,8 @@ class ProfileLaneLists(ProfileCase):
         self.assertEqual(drawn["ports"], [4567])            # commands.json's 8731 opened nothing
 
     def test_the_empty_lane_writes_its_own_opencode_home_and_no_other_place(self):
+        # CI keeps the suite's state under /tmp, a temp root (red on #1859, 2026-12-07): move them apart
+        away_from_the_state(self)
         drawn = self.lane_of()
         own = context.opencode_home(self.task)
         run = own / "tmp"     # its temp and runtime directory: inside, no wb-run-* of /tmp
