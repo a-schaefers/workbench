@@ -596,10 +596,20 @@ if args[:2] == ["serve", "--stdio"]:
         os.close(r)
         os.close(w)
 
+    def host_pid():
+        # the pid the test can look for: in the turn's own PID namespace (the review of
+        # 2026-12-07) getpid() is that namespace's (2, the init's child), which on the host is
+        # another process altogether (CI's kthreadd, PR #1873); /proc is the host's, so its
+        # /proc/self names this process as the test sees it
+        try:
+            return int(os.readlink("/proc/self"))
+        except (OSError, ValueError):
+            return os.getpid()
+
     def serve_log(**row):  # FAKE_SERVE_LOG: what this server was asked, one JSON line each
         if os.environ.get("FAKE_SERVE_LOG"):
             with open(os.environ["FAKE_SERVE_LOG"], "a") as fh:
-                fh.write(json.dumps({**row, "server": os.getpid(), "env_names": sorted(os.environ),
+                fh.write(json.dumps({**row, "server": host_pid(), "env_names": sorted(os.environ),
                                      "cwd": os.getcwd(), "netns": os.readlink("/proc/self/ns/net")
                                      if os.path.exists("/proc/self/ns/net") else None}) + "\n")
 
