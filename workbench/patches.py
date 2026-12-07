@@ -14,6 +14,7 @@ an auditor's pre-push hook broke ship.sh, 2026-11-21) and without a terminal, so
 Everything this module needs is imported at the top: `wb patch init` deletes the copy wb runs
 from (Claude Code removes the old marketplace clone), and nothing may be imported from it after."""
 import ast
+import http.client
 import json
 import os
 import platform
@@ -31,7 +32,19 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
-from . import gitops, hardware, ocplugin, spend, store
+from . import console, gitops, hardware, ocplugin, spend, store
+
+# The operator's log (console.py, the design of 2026-12-06), from here as `patch`: every git, gh
+# and install step at its choke point (_git, _gh, _run, _trial: VERBOSE its command line through
+# console.argv, exit and milliseconds; NORMAL when it failed, timed out or didn't start), and each
+# state change, send to GitHub and refusal where it happens. Never a commit's subject or message,
+# a pull request's title or body, an author, a child's stdout or a remote's URL as git has it:
+# shas, branches, owner/name, counts and paths. console is imported here, at the top, as the
+# rest is: after `wb patch init`'s switch nothing can be imported from this copy.
+#
+# The lines' clock, bound at import as console's own are: a test that hands time.monotonic a list
+# of answers never finds the log taking one.
+_CLOCK = time.monotonic
 
 PATCH_BRANCH = "local"  # the branch a clone install keeps its patches on
 BEFORE = "refs/workbench/before-update"  # the tip before wb moved the branch; its reflog, the earlier ones
@@ -54,19 +67,126 @@ UPSTREAM_CONTACT = "adam.schaefers@icloud.com"
 
 
 class PatchError(RuntimeError):
-    """A refusal or a failure wb reports as one line (cli.main dies with it)."""
+    """A refusal or a failure wb reports as one line (cli.main dies with it). ``said``, when set
+    (open_pr's failed step): what a line of the operator's log says of it in the message's place."""
+    said: str | None = None
+
+
+def _refusal(msg: str, said: str) -> PatchError:
+    """A PatchError whose message names a commit by its subject (the user reads it), carrying what
+    a line of the operator's log says in its place (``said``: the commit by its sha). The record of
+    the command takes the message unless cli.die is handed ``said``."""
+    e = PatchError(msg)
+    e.said = said
+    return e
+
+
+def log_child(src, cmd, t0, code=None, *, fail="", err=None, cwd=None, **more) -> None:
+    """One line of the operator's log for a child that ended, at its choke point (patches' own, and
+    upstream's, toolupdates' and the studio's, which name their ``src``): VERBOSE its command line
+    through console.argv (a -m's, a title's and a field's value and all after `--` are sizes), its
+    exit status and milliseconds; NORMAL when it failed (``fail``: `failed`, `timed out`, `did not
+    start`). ``err``: what it said on stderr, never its stdout (a diff, a file, a body), as
+    child_said gives it: one line of it, never the lines after. Nothing is built for a line that
+    isn't written: git alone has 160 call sites here. Never raises."""
+    try:
+        if not fail and not console.verbose():
+            return
+        (console.say if fail else console.detail)(
+            src, (f"{fail}: " if fail else "") + console.argv(cmd), cwd=None if cwd is None else console.where(cwd),
+            exit=code, ms=int((_CLOCK() - t0) * 1000), err=child_said(err) or None, **more)
+    except Exception:  # noqa: BLE001: a log line never changes how a call ends
+        pass
+
+
+# The line of a child's stderr that says why it failed: git's `fatal:` or `error:` (a rejected push
+# opens with `To <url>`, a refused one with `remote: error: …`), else its first.
+_WHY_LINE = re.compile(r"\s*(?:remote:\s*)?(?:fatal|error):", re.I)
+# Where git names a commit by its subject: `error: could not apply ddf4435... <subject>` (a pick, a
+# rebase or a revert that conflicts), `dropping <sha> <subject> -- patch contents already upstream`,
+# `Patch failed at 0001 <subject>`. The sha stays (its first 12: a whole one is a run console.foreign
+# takes for a key), the subject goes.
+_SUBJECT = re.compile(r"(?i)\b((?:could not (?:apply|revert|pick)|dropping|patch failed at) [0-9a-f]{4,12})[0-9a-f]*\b.*")
+
+
+def _no_subject(text: str) -> str:
+    """``text`` of git's without the commit subjects it quotes (_SUBJECT): each such line ends at
+    its sha."""
+    return _SUBJECT.sub(r"\1", text)
+
+
+def child_said(err, n: int = 200) -> str:
+    """What a child said on stderr (bytes or text), for a line of the operator's log: ONE line of
+    it (_WHY_LINE: the one that says why, else the first), a GitHub token and a URL's userinfo out
+    (_unsecret), a commit's subject cut where git quotes one (_no_subject), then console.foreign.
+    Never through scrub(): that joins every line into one, so the log's `err` was the first 200
+    characters of ALL of stderr, and a patch that conflicted wrote its subject and git's hints at
+    verbose (the review of 2026-12-06). None or nothing is "". Never raises."""
+    try:
+        if not err:
+            return ""
+        text = err.decode("utf-8", "replace") if isinstance(err, bytes) else str(err)
+        lines = [ln for ln in text[:64 * 1024].splitlines() if ln.strip()]
+        line = next((ln for ln in lines if _WHY_LINE.match(ln)), lines[0] if lines else "")
+        return console.foreign(_no_subject(_unsecret(line)), n)
+    except Exception:  # noqa: BLE001: a log line never changes how a call ends
+        return ""
+
+
+def ran_by() -> str:
+    """Who runs this wb, for a `by=` of the operator's log: store.caller_kind(), or `web`
+    (`web:<name>` for a delegate's token) for the web app's own child, the rule of the command's
+    own record (cli._ran_by, which this module can't import). The four modules that log from here
+    (patches, upstream, toolupdates, studio) say every `by=` through it: a Settings press and a
+    delegate's change read `by=terminal`, the owner's own terminal, beside a record that said
+    `by=web:<name>` (the review of 2026-12-06). A data row's `by` stays store.caller_kind()."""
+    kind = store.caller_kind()
+    if kind == "terminal" and store.web_child():
+        return f"web:{via}" if (via := store.web_via()) else "web"
+    return kind
+
+
+def err_said(e) -> str:
+    """An exception for a line of the operator's log: console.err(e), but one that quotes the URL
+    it was given by its type alone: http.client's (InvalidURL says the `password@host` of a feed or
+    a server with basic-auth userinfo, no scheme before it: `nonnumeric port: 'pw@host'`, or the
+    path and query whole; BadStatusLine what a server answered) and urllib's ValueError (`unknown
+    url type: '<the URL>'`). A scrubber knows none of those by shape, and the first was written at
+    normal (the review of 2026-12-06)."""
+    if isinstance(e, http.client.HTTPException) or isinstance(e, ValueError) and "url" in str(e).lower():
+        return type(e).__name__
+    return console.err(e)
+
+
+def _unsecret(text: str) -> str:
+    """What git or an install step said, as wb repeats it in an error (the caller's stderr), without
+    a GitHub token or an https URL's user:password@: nothing else of it changes (scrub() makes one
+    line of it and cuts it at 300, which an error naming several files can't take). _git raised
+    git's stderr whole, and a fetch or a push that fails names its URL as the remote has it, a
+    token in it too (the secrets map of the 2026-12-06 log design)."""
+    return TOKEN.sub("<token>", re.sub(r"(https?://)[^@/\s]+@", r"\1", text))
 
 
 def _git(cwd, *args, check=True, env=None, timeout=None) -> subprocess.CompletedProcess:
+    t0, cmd = _CLOCK(), ("git", *args)
     try:
         r = subprocess.run(["git", "-C", str(cwd), *gitops.PLAIN, *gitops.NO_HOOKS, *args],
                            capture_output=True, stdin=subprocess.DEVNULL, start_new_session=True,
                            env={**os.environ, **(env or {})}, timeout=timeout)
     except subprocess.TimeoutExpired:
+        log_child("patch", cmd, t0, fail="timed out", cwd=cwd)
         raise gitops.GitError(f"git {args[0]}: no answer in {timeout}s") from None
+    except OSError as e:
+        log_child("patch", cmd, t0, fail="did not start", err=e.strerror, cwd=cwd)
+        raise
     if check and r.returncode:
-        err = (r.stderr or r.stdout).decode("utf-8", "replace").strip()
-        raise gitops.GitError(f"git {_verb(args)}: {err}")
+        err = _unsecret((r.stderr or r.stdout).decode("utf-8", "replace").strip())
+        log_child("patch", cmd, t0, r.returncode, fail="failed", err=r.stderr, cwd=cwd)
+        # its arguments and its answer apart, for the log's record of the command (gitops.GitError):
+        # the answer without a commit's subject, which the message (the caller's stderr) keeps
+        raise gitops.GitError(f"git {_verb(args)}: {err}", argv=args, err=_no_subject(err))
+    # a status that is the call's answer (check=False: no such ref, a conflict) is no failure
+    log_child("patch", cmd, t0, r.returncode, err=r.stderr if r.returncode else None, cwd=cwd)
     return r
 
 
@@ -306,6 +426,7 @@ def save_in_the_way(root, to) -> tuple[Path | None, list[str]]:
             shutil.copytree(src, dst, symlinks=True)
         else:
             shutil.copy2(src, dst, follow_symlinks=False)
+    console.say("patch", "saved the files a move would write over", dir=console.where(d), files=len(paths))
     return d, paths
 
 
@@ -351,6 +472,9 @@ def rescue(root, found: Changes) -> Path:
              f"refs/heads/{b}", "--not", "--remotes", "HEAD")
         _git(root, "bundle", "create", "-q", f"{out}.bundle", f"refs/heads/{b}", "--not", "--remotes")
     (d / "base").write_text(found.base + "\n")
+    console.say("patch", "rescued a clone's local changes", dir=console.where(d), clone=console.where(root),
+                commits=len(found.commits), merges=len(found.merges), uncommitted=len(found.dirty),
+                staged=len(found.staged), stashes=len(found.stashes), branches=len(found.branches))
     return d
 
 
@@ -363,6 +487,8 @@ def marketplace_refusal(root, runs_from=None) -> str | None:
     if not found:
         return None
     saved = rescue(root, found)
+    console.say("patch", "update refused: the marketplace clone has local changes its re-clone would wipe",
+                clone=console.where(root), saved=console.where(saved))
     fix = ("wb patch init moves workbench to a clone of your own that keeps them as patches and still "
            "updates" if runs_from is None else
            f"git am takes its patches into {runs_from}, and claude plugin marketplace add {runs_from} "
@@ -460,8 +586,10 @@ def _rebase(root, at, *args, env=None) -> tuple[str | None, str | None]:
         stopped = _out(wt, "rev-parse", "-q", "--verify", "REBASE_HEAD", check=False)
         _git(wt, "rebase", "--abort", check=False)
         if not stopped:  # not a conflict: no identity, a broken repo
-            err = (r.stderr or r.stdout).decode("utf-8", "replace").strip()
-            raise gitops.GitError(f"git rebase: {err[-300:]}")
+            err = _unsecret((r.stderr or r.stdout).decode("utf-8", "replace").strip())
+            console.say("patch", "failed: git rebase", cwd=console.where(root), exit=r.returncode,
+                        err=child_said(r.stderr) or None)
+            raise gitops.GitError(f"git rebase: {err[-300:]}", argv=("rebase", *args), err=_no_subject(err[-300:]))
         return None, _subject(root, stopped)
 
 
@@ -488,11 +616,14 @@ def _patch_id(root, sha) -> str | None:
     git gives none (an empty change)."""
     diff = _git(root, *DIFF_PLAIN, "diff-tree", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", sha,
                 check=False).stdout
+    t0, cmd = _CLOCK(), ("git", "patch-id", "--stable")
     try:
         r = subprocess.run(["git", "-C", str(root), *gitops.PLAIN, "patch-id", "--stable"], input=diff,
                            capture_output=True, start_new_session=True)
-    except OSError:
+    except OSError as e:
+        log_child("patch", cmd, t0, fail="did not start", err=e.strerror, cwd=root)
         return None
+    log_child("patch", cmd, t0, r.returncode, cwd=root)
     out = r.stdout.decode("utf-8", "replace").split()
     return out[0] if not r.returncode and out and re.fullmatch(r"[0-9a-f]{40,64}", out[0]) else None
 
@@ -548,11 +679,14 @@ def rebase_patches(root, skip=frozenset()) -> Rebased:
         tip, stopped = _rebase(root, old, up)
     if stopped:
         sha = stopped.split()[0]
-        raise PatchError(
+        console.say("patch", "rebase stopped: a local patch no longer applies on upstream, nothing changed",
+                    patch=sha, onto=up[:12], clone=console.where(root))
+        raise _refusal(
             f"the local patch {stopped} no longer applies on upstream's {up[:7]}: nothing changed. "
             f"Either rework it by hand (rebase {PATCH_BRANCH} onto @{{u}} in a scratch worktree, never "
             f"the live tree) or drop it (wb patch drop {sha}), then wb update "
-            f"(wb patch check {sha} first: if upstream fixed it another way, drop it)")
+            f"(wb patch check {sha} first: if upstream fixed it another way, drop it)",
+            f"the local patch {sha} no longer applies on upstream's {up[:7]}: nothing changed")
     before = [row for sha, row in mine if sha not in skip]
     after = _ident_rows(root, f"{up}..{tip}")
     landed, i = [], 0
@@ -561,6 +695,8 @@ def rebase_patches(root, skip=frozenset()) -> Rebased:
             i += 1
         else:
             landed.append(row.split("\0")[3])
+    console.detail("patch", "rebased in a scratch worktree", was=old[:12], onto=up[:12], tip=tip[:12],
+                   kept=len(after), landed=len(landed), merged=len(skip))
     return Rebased(old, up, tip, landed, len(after))
 
 
@@ -578,6 +714,8 @@ def check_move(root, tip, onto="the rebased patches") -> None:
     r = _git(root, "read-tree", "-m", "-u", "-n", "HEAD", tip, check=False)
     if r.returncode:
         err = " ".join((r.stderr or r.stdout).decode("utf-8", "replace").split())
+        console.say("patch", "branch not moved: the move would overwrite files in the tree, nothing changed",
+                    clone=console.where(root), tip=str(tip)[:12], err=child_said(r.stderr) or None)
         raise PatchError(f"moving {branch(root) or 'HEAD'} of {root} to {onto} would overwrite "
                          f"files in its tree, so nothing changed: {err[:400]} (move or remove them, then again)")
 
@@ -588,13 +726,16 @@ def move_branch(root, old, tip) -> None:
     as they were (BEFORE was written first once, and named a tip HEAD never left). The ref
     keeps a reflog of its own, so every earlier tip stays listed, not only the last one."""
     if _out(root, "rev-parse", "HEAD") != old:
+        console.say("patch", "branch not moved: the clone moved while wb worked", clone=console.where(root),
+                    was=old[:12], tip=tip[:12])
         raise PatchError(f"{root} moved from {old[:7]} while wb worked: nothing changed (run it again)")
     try:
         _git(root, "reset", "-q", "--keep", tip)
-    except gitops.GitError as e:
+    except gitops.GitError as e:  # said in the log by _git, where it failed
         raise PatchError(f"the patches are rebased at {tip[:7]}, but {branch(root) or 'HEAD'} is unchanged: "
                          f"{e}") from None
     keep_before(root, old)
+    console.say("patch", "branch moved", clone=console.where(root), was=old[:12], tip=tip[:12], before=BEFORE)
 
 
 def keep_before(root, old) -> None:
@@ -634,6 +775,8 @@ def track_upstream(root) -> str | None:
     if not _out(root, "rev-parse", "-q", "--verify", f"refs/remotes/{up}", check=False):
         return None
     _git(root, "branch", "-q", f"--set-upstream-to={up}", PATCH_BRANCH)
+    console.say("patch", "branch tracked no upstream: it tracks one now", clone=console.where(root),
+                branch=PATCH_BRANCH, upstream=up)
     return f"branch {PATCH_BRANCH} tracked no upstream: it tracks {up} now"
 
 
@@ -699,7 +842,8 @@ def drop(root, kind, commit) -> None:
     old, what = _out(root, "rev-parse", "HEAD"), _subject(root, sha)
     tip, stopped = _rebase(root, old, "--onto", f"{sha}^", sha)
     if stopped:
-        raise PatchError(f"without {what}, the later patch {stopped} doesn't apply: nothing changed")
+        raise _refusal(f"without {what}, the later patch {stopped} doesn't apply: nothing changed",
+                       f"without {sha[:12]}, the later patch {stopped.split()[0]} doesn't apply: nothing changed")
     check_move(root, tip)  # a dropped deletion brings its file back, over an untracked one
     # and over an ignored one without a word, as wb update's move does: a patch that stopped
     # tracking the user's settings file and ignored it, dropped, put upstream's back over theirs
@@ -709,6 +853,7 @@ def drop(root, kind, commit) -> None:
     except (gitops.GitError, OSError) as e:
         raise PatchError(f"couldn't save the files the drop would write over, so nothing changed: {e}") from None
     move_branch(root, old, tip)
+    console.say("patch", "patch dropped", patch=sha[:12], clone=console.where(root), saved=len(saved))
     print(f"dropped {what}; the tip before is kept at {BEFORE} (git reflog {BEFORE}: the earlier ones). "
           "wb update refreshes the mod")
     if saved:
@@ -774,6 +919,7 @@ def _trial(argv, cwd, env, skipped=None) -> tuple[str, str]:
     (0, else ``skipped`` when it names that exit, else a failure); on the timeout, a failure, its
     whole process group gone. The line is for a pull request's body, which is public: the
     worktree's path and the home directory in it are said as `.` and `~`."""
+    t0 = _CLOCK()
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -785,12 +931,15 @@ def _trial(argv, cwd, env, skipped=None) -> tuple[str, str]:
             except OSError:
                 pass
             proc.wait()
+            log_child("patch", argv, t0, fail="timed out", cwd=cwd)
             return "fail", f"no end in {CHECK_SECS} s"
         out.seek(max(0, out.seek(0, os.SEEK_END) - 4096))
         tail = out.read().decode("utf-8", "replace")
     last = next((ln.strip() for ln in reversed(tail.splitlines()) if ln.strip()), f"exit {code}")
     last = scrub(last.replace(str(cwd), ".").replace(str(Path.home()), "~"))[:200]
-    return ("pass" if code == 0 else "skipped" if skipped is not None and code == skipped else "fail"), last
+    verdict = "pass" if code == 0 else "skipped" if skipped is not None and code == skipped else "fail"
+    log_child("patch", argv, t0, code, cwd=cwd, verdict=verdict)  # never what it printed: a test's own text
+    return verdict, last
 
 
 def _own_runs(wt, tests, added) -> tuple[list[tuple[str, list[str], dict, int | None]], list[str]]:
@@ -870,6 +1019,8 @@ def check(root, kind, commit) -> None:
             verdicts.append(_trial(argv, wt, {**env, **extra}, skipped)[0])
             if verdicts[-1] == "skipped":
                 why.append("a test was skipped")
+    console.detail("patch", "checked a patch's own tests on plain upstream", patch=short, onto=up[:12],
+                   runs=len(verdicts), failed=verdicts.count("fail"), unrun=len(why))
     if "fail" in verdicts:
         print(f"upstream fails this patch's tests ({subject}): keep it")
     elif why:
@@ -928,6 +1079,7 @@ def note_install(root) -> None:
     url = _out(root, "config", "--get", f"remote.{_tracked(root)[0]}.url", check=False)
     with _noting() as noted:
         noted.update(source=str(root), upstream=_owner_repo(url))
+    console.detail("patch", "noted the clone install", source=console.where(root), upstream=_owner_repo(url))
 
 
 def _forget(slug) -> None:
@@ -1119,11 +1271,29 @@ def _guess_protocol(root=None) -> str:
     return "ssh" if GH_SSH.match(url) else "https"
 
 
+def gh_words(args) -> list[str]:
+    """A gh call's words for the log: `gh api`'s endpoint without its query (a line never holds
+    one); console.argv then hides a title's and a field's value."""
+    api = bool(args) and args[0] == "api"
+    return ["gh", *(str(a).split("?", 1)[0] if api and not str(a).startswith("-") else str(a) for a in args)]
+
+
 def _gh(*args, timeout=120, cwd=None) -> subprocess.CompletedProcess:
     """gh with no terminal and no prompt: a question it would ask fails the call instead."""
-    return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout, cwd=cwd,
-                          stdin=subprocess.DEVNULL, start_new_session=True,
-                          env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+    t0 = _CLOCK()
+    try:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout, cwd=cwd,
+                           stdin=subprocess.DEVNULL, start_new_session=True,
+                           env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+    except subprocess.TimeoutExpired:
+        log_child("patch", gh_words(args), t0, fail="timed out", cwd=cwd)
+        raise
+    except OSError as e:
+        log_child("patch", gh_words(args), t0, fail="did not start", err=e.strerror, cwd=cwd)
+        raise
+    # its exit status is often its answer (not logged in, no such fork): the caller says a failure
+    log_child("patch", gh_words(args), t0, r.returncode, err=r.stderr if r.returncode else None, cwd=cwd)
+    return r
 
 
 def _login_hint(protocol, expired=False) -> list[str]:
@@ -1173,6 +1343,15 @@ def gh_state(root=None) -> dict:
     """gh's state for github.com: 'missing', 'logged-out', 'error' or 'ready', with the login,
     its git protocol, the token's scopes and source (never the token), and `hint`: what the
     user does next, one line each."""
+    st = _gh_state(root)
+    # the log's line, verbose: wb doctor asks on every run. Never the hint (an install line, a path)
+    console.detail("patch", "gh's state", state=st.get("state"), protocol=st.get("protocol"),
+                   scopes=len(st.get("scopes") or ()), login_from=st.get("source"),
+                   err=console.foreign(st.get("error")) or None)
+    return st
+
+
+def _gh_state(root=None) -> dict:
     st = {"state": "missing", "login": None, "protocol": None, "scopes": [], "source": None,
           "hint": "", "error": None}
     if shutil.which("gh") is None:
@@ -1250,7 +1429,8 @@ def _claude_model(session) -> str:
         with open(path, "rb") as f:
             f.seek(max(0, f.seek(0, os.SEEK_END) - 262144))
             rows = f.read().decode("utf-8", "replace").splitlines()
-    except OSError:
+    except OSError as e:  # never a line of it: the conversation is in there
+        console.detail("patch", "the driver's transcript wasn't read for its model", err=console.err(e))
         return ""
     for line in reversed(rows):
         try:
@@ -1278,7 +1458,9 @@ def driver_line() -> str:
             model = str(store.driver_record(sid).get("model") or "")
         elif kind == "agent" and store.SESSION_RE.fullmatch(name := os.environ.get("WB_TASK", "")):
             model = str(store.Task(name).spec.get("model") or "")
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        console.detail("patch", "the driver's model wasn't read: its trailer names the tool alone", driver=kind,
+                       err=console.err(e))
         model = ""
     model = re.sub(r"\s+", "", model)[:120]
     return f"{TOOL_NAMES.get(kind, kind)} {model}".strip()
@@ -1292,9 +1474,12 @@ def stamp_driver(wt) -> str:
     value = driver_line()
     try:
         msg = _git(wt, "log", "-1", "--format=%B", "HEAD").stdout
+        t0 = _CLOCK()
         new = subprocess.run(["git", *gitops.PLAIN, "interpret-trailers", "--if-exists", "replace",
                               "--trailer", f"{DRIVER_TRAILER}: {value}"], input=msg, capture_output=True,
                              check=True, cwd=wt).stdout
+        log_child("patch", ("git", "interpret-trailers", "--if-exists", "replace", "--trailer", DRIVER_TRAILER), t0, 0,
+                  cwd=wt)
         with tempfile.NamedTemporaryFile(dir=wt.parent, prefix=".msg-", delete=False) as f:
             f.write(new)
         try:
@@ -1303,6 +1488,9 @@ def stamp_driver(wt) -> str:
         finally:
             Path(f.name).unlink(missing_ok=True)
     except (gitops.GitError, subprocess.CalledProcessError, OSError) as e:
+        if not isinstance(e, gitops.GitError):  # a git call's failure is in the log already (_git)
+            console.say("patch", "the driver's trailer wasn't added to the branch's commit", cwd=console.where(wt),
+                        err=console.err(e))
         return f"not added ({str(e).strip()[:200] or type(e).__name__})"
     return f"{value} (a trailer on {branch(wt)}'s commit, not the local one)"
 
@@ -1415,6 +1603,9 @@ def upstream(root, kind, commit, slug) -> None:
         # a hunk of its own, held by no ref, so only this tells the merged patch from an amend (#1788)
         _table(noted, "prepared")[slug] = {**_ident(root, sha), "local": sha,
                                            **({"patch_id": pid} if (pid := _patch_id(root, sha)) else {})}
+    console.say("patch", "prepared a branch for upstream: nothing pushed or opened", branch=pr, patch=sha[:12],
+                onto=up[:12], repo=repo or "not on GitHub", conflict="yes" if picked.returncode else None,
+                worktree=console.where(wt))
     # the body outside the worktree: a file left in it is an uncommitted change send refuses
     body, template = body_path(slug), wt / ".github/pull_request_template.md"
     had = body.exists()
@@ -1549,6 +1740,9 @@ def zip_patches(root, kind, commits=(), name=None) -> Path:
             os.replace(part, dest)
         finally:
             Path(part).unlink(missing_ok=True)
+    # the file and its counts, never an author or the address it names: nothing was sent
+    console.say("patch", "wrote a .zip of patches: nothing sent", file=console.where(dest), patches=len(mine),
+                base=base[:12])
     print(f"wrote {dest}: {len(mine)} patch(es) on upstream's {base[:7]}")
     print(f"email it to {UPSTREAM_CONTACT}, or send it any way you like; nothing was sent")
     print(f"the patch files name the commit author ({', '.join(authors)}); edit them before sending if "
@@ -1606,14 +1800,18 @@ def _approved(slug, title, body_file, draft, anyway) -> bool:
     not: renamed away first, so two sends can't both read it."""
     ok = store.take_approval(SEND_OK, SEND_OK_SECS)
     if ok is None:
+        console.detail("patch", "send approval: none, or one too old", slug=slug)
         return False
     try:
         text = Path(body_file).read_text(encoding="utf-8", errors="replace")
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        console.detail("patch", "send approval: the body file can't be read", slug=slug, err=console.err(e))
         return False
-    return (ok.get("slug"), ok.get("title"), ok.get("body_file"), ok.get("body"),
+    same = (ok.get("slug"), ok.get("title"), ok.get("body_file"), ok.get("body"),
             bool(ok.get("draft")), bool(ok.get("anyway"))) == (
         slug, title, os.path.abspath(body_file), text, draft, anyway)
+    console.detail("patch", "send approval: " + ("it names this send" if same else "it names another send"), slug=slug)
+    return same
 
 
 def _json(text):
@@ -1674,6 +1872,7 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
         raise PatchError(f"{remote} ({_shown_url(url)}) isn't on GitHub: wb patch send sends only there")
     st = gh_state(root)
     if st["state"] != "ready":
+        console.say("patch", "send refused: gh isn't ready, nothing was sent", branch=pr, repo=repo, gh=st["state"])
         # no gh, or no login: the zip is the way without GitHub (#1291)
         raise PatchError("gh can't send it yet, nothing was sent:\n" + gh_line(st)
                          + (f"\n{ZIP_HINT}" if st["state"] in ("missing", "logged-out") else ""))
@@ -1685,6 +1884,8 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
         from . import upstream
         m = upstream.effective_mode()  # Asking first's `github` read in (#1720)
         if m == "never":
+            console.say("patch", "send refused: Posting to GitHub is Never, nothing was sent", branch=pr, repo=repo,
+                        by=ran_by())
             raise PatchError(f"not sent: Posting to GitHub is Never (the user's Settings), so pr/{slug} stays "
                              "a branch here; tell the user it is ready (wb patch list)")
         if m == "daily":
@@ -1698,6 +1899,8 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
         again = " ".join(["wb patch send", slug, "--title", _quote(title), "--body-file",
                           shlex.quote(os.path.abspath(body_file)), *(["--draft"] if draft else []),
                           *(["--anyway"] if anyway else [])])
+        console.say("patch", "send refused: a model's call with no yes of the user's for this send, nothing was sent",
+                    branch=pr, repo=repo, by=ran_by())
         if store.caller_kind() == "agent":  # its reviewer or the user decides (#1310)
             raise PatchError("in an agent's shell wb patch send goes only on the user's yes in the driver's "
                              "dialog, and the user approved none for this send, so nothing was sent. Ask "
@@ -1733,6 +1936,8 @@ def _workflow_scope(st, what, workflows: str) -> None:
     workflow scope (#1005): refused here, before anything is sent. ``workflows``: the files under
     it that the change touches, as the caller's git found them (a failed git raises there)."""
     if workflows and st["protocol"] == "https" and "workflow" not in st["scopes"]:
+        console.say("patch", "send refused: the change touches .github/workflows/ and gh's login lacks the "
+                    "workflow scope, nothing was sent", branch=what)
         raise PatchError(f"{what} changes .github/workflows/, and GitHub refuses that push over https without "
                          "the token's workflow scope, so nothing was sent: "
                          + _user_runs("gh auth refresh -h github.com -s workflow", sep=" "))
@@ -1809,62 +2014,91 @@ def open_pr(root, repo, base, branch, sha, title, body_file, draft=False, *, rem
     owner = repo.split("/", 1)[0]
     done = []
 
-    def failed(step, err):
+    def failed(step, err, e=None, raw=None):
+        """The PatchError of a step that stopped the send, and its line in the log: the step, what
+        was done before it, and why. ``err``: what the child said, or str(e) of the exception ``e``;
+        ``raw``: the child's stderr as it came, where ``err`` is no longer that."""
         said = f"; done already: {', '.join(done)}" if done else "; nothing was sent"
-        return PatchError(f"{step} failed: {scrub(err) or 'no message'}{said}" +
-                          (f" ({rerun} again goes on from there)" if done and rerun else ""))
+        if isinstance(e, (subprocess.TimeoutExpired, subprocess.CalledProcessError)):
+            # str() of a timed-out child is its whole argv, for gh pr create the pull request's
+            # title: it went into this error, so to the caller's stderr, the outbox row's `error`,
+            # its `last try` and, through upstream.send, the log at normal (the review of
+            # 2026-12-06). How it ended and which program, never the argv
+            err = console.err(e)
+        why = (console.err(e) if e is not None else child_said(raw if raw is not None else err)) or "no message"
+        console.say("patch", "send failed", step=step, repo=repo, branch=branch, done="; ".join(done) or "nothing",
+                    err=why)
+        out = PatchError(f"{step} failed: {scrub(err) or 'no message'}{said}" +
+                         (f" ({rerun} again goes on from there)" if done and rerun else ""))
+        out.said = f"{step} failed: {why}"  # the outbox's own line of the log says this, never str() of it
+        return out
     if login and login.lower() == owner.lower() or ask_push and _can_push(repo):
         dest, where = remote, repo  # the user's own repository, or one they may push to: no fork
     else:
         try:
             r = _gh("repo", "fork", repo, "--clone=false", "--remote=false", cwd=cwd)  # --remote renames origin
         except (OSError, subprocess.TimeoutExpired) as e:
-            raise failed("gh repo fork", str(e)) from None
+            raise failed("gh repo fork", str(e), e) from None
         if r.returncode:
             raise failed("gh repo fork", r.stderr or r.stdout)
         done.append(f"forked {repo}")
         try:
             where = _fork_of(repo, login, f"{r.stderr}\n{r.stdout}")
         except (OSError, subprocess.TimeoutExpired, PatchError) as e:
-            raise failed("finding the fork", str(e)) from None
+            raise failed("finding the fork", str(e), e) from None
         done[-1] = f"forked {repo} to {where}"
+        console.say("patch", "forked on GitHub", repo=repo, url=f"github.com/{where}")
         dest = f"git@github.com:{where}.git" if protocol == "ssh" else f"https://github.com/{where}.git"
     for wait in (*PUSH_WAITS, None):
         try:
             r = _git(root, "push", "-q", "--", dest, f"{sha}:refs/heads/{branch}", check=False,
                      env=_net_env(root), timeout=NET_SECS)
         except gitops.GitError as e:  # no answer in NET_SECS: still a failed step, said as one
-            raise failed(f"git push to {where}", str(e)) from None
+            raise failed(f"git push to {where}", str(e), e) from None
         err = scrub(r.stderr or r.stdout)
         # only a fork not there yet is waited for: a refused login or a rejected push fails now
         if not r.returncode or wait is None or dest == remote or not re.search(
                 r"not found|does not exist|does not appear to be a git repository", err, re.I):
             break
+        console.detail("patch", "the push found no repository yet: waiting for the new fork", repo=where, wait=wait)
         time.sleep(wait)
     if r.returncode:
         if protocol == "https":
             err += ("; if git has no login for github.com over https: " + _setup_git("the user runs", " ")
                     + _setup_git_tail())
-        raise failed(f"git push to {where}", err)
+        raise failed(f"git push to {where}", err, raw=r.stderr or r.stdout)
     done.append(f"pushed {branch} to {where}")
+    console.say("patch", "pushed to GitHub", repo=where, branch=branch, sha=sha[:12], url=f"github.com/{where}",
+                forked_from=repo if where != repo else None)
     print(f"pushed {branch} to {where}" + (f" (forked from {repo})" if where != repo else ""))
     args = ["pr", "create", "-R", repo, "--base", base, "--head", f"{where.split('/')[0]}:{branch}",
             "--title", title, "--body-file", os.path.abspath(body_file)] + (["--draft"] if draft else [])
     try:
         r = _gh(*args, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise failed("gh pr create", str(e)) from None
+        raise failed("gh pr create", str(e), e) from None
     links = re.findall(r"https://github\.com/\S+/pull/\d+", f"{r.stdout}\n{r.stderr}")
     if r.returncode and links and "already exists" in f"{r.stdout}{r.stderr}":
         # opened by an earlier send whose answer was lost (a timeout): a rerun was promised to
         # go on from there, and failed on it forever (#1005, 2026-11-22)
+        console.say("patch", "pull request open already", repo=repo, base=base, head=branch, url=url_said(links[-1]))
         print(f"opened {links[-1]} (already open)")
     elif r.returncode:
         raise failed("gh pr create", r.stderr or r.stdout)
     else:
+        # its repository and its URL's host and path: never the title, never the body
+        console.say("patch", "pull request opened", repo=repo, base=base, head=branch,
+                    url=url_said(links[-1]) if links else None, draft="yes" if draft else None)
         print(f"opened {links[-1] if links else scrub(r.stdout) or 'the pull request'}"
               + (" (a draft)" if draft else ""))
     return links[-1] if links else ""
+
+
+def url_said(url) -> str | None:
+    """A URL as a log line names what a send made: its host and path, without the scheme, a
+    user:password@, a query or a fragment. None for what isn't one."""
+    m = re.match(r"\w+://(?:[^@/\s]*@)?([^\s?#]+)", url if isinstance(url, str) else "")
+    return m.group(1) if m else None
 
 
 def _can_push(repo) -> bool:
@@ -1872,10 +2106,16 @@ def _can_push(repo) -> bool:
     from a branch there, no fork (2026-12-02). False when GitHub can't say: a fork then, as before."""
     try:
         r = _gh("api", f"repos/{repo}", timeout=GH_SECS)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired):  # said in the log by _gh
         return False
     info = _json(r.stdout) if not r.returncode else None
-    return isinstance(info, dict) and (info.get("permissions") or {}).get("push") is True
+    may = isinstance(info, dict) and (info.get("permissions") or {}).get("push") is True
+    if r.returncode:  # GitHub didn't say: the send forks, where the login might have pushed
+        console.say("patch", "GitHub didn't say whether the login may push: a fork instead", repo=repo,
+                    exit=r.returncode, err=child_said(r.stderr) or None)
+    else:
+        console.detail("patch", "whether the login may push", repo=repo, may="yes" if may else "no")
+    return may
 
 
 def note_sent(root, slug, repo, url, pushed=None) -> None:
@@ -1897,6 +2137,9 @@ def note_sent(root, slug, repo, url, pushed=None) -> None:
                                            **{k: ident[k] for k in ("author", "email", "date", "subject")},
                                            **{k: ident[k] for k in ("local", "patch_id") if isinstance(ident.get(k), str)},
                                            **({"pushed": pushed} if pushed else {})}
+    console.detail("patch", "noted the sent pull request" if ident is not None else
+                   "the sent pull request isn't noted: no commit of the branch's own to tell it by",
+                   slug=slug, repo=repo, pr=number)
 
 
 # --- what became of a sent pull request (#1005, 2026-11-22) -------------------------------------
@@ -1957,7 +2200,10 @@ def settle_sent(root) -> Settled:
         sha, head = next((s for s, r in mine if r == ident), None), row.get("head")
         if not row.get("merged"):
             state, why, head = _pr_state(row["repo"], n, up, root)
+            console.detail("patch", "a sent pull request's state", repo=row["repo"], pr=n, state=state or "not asked")
             if state is None:
+                console.say("patch", "couldn't ask GitHub about a sent pull request: kept the local patch",
+                            repo=row["repo"], pr=n, why=console.foreign(why, 120))
                 lines.append(f"couldn't ask GitHub about pull request #{n} ({why}): kept the local patch")
                 continue
             if state in ("OPEN", "PENDING"):
@@ -1978,11 +2224,15 @@ def settle_sent(root) -> Settled:
             # Astra's review, 2026-12-04): kept, and the rebase replays it; what upstream has
             # already merges away, the new part stays a patch, and only a real conflict stops it
             if not row.get("kept_said"):
+                console.say("patch", "a sent pull request merged, but its local patch holds changes it didn't "
+                            "carry: kept", repo=row["repo"], pr=n, patch=sha[:12])
                 lines.append(f"your pull request #{n} merged, but the local patch {subject} holds changes it "
                              "didn't carry (amended since?): kept it; wb patch list shows it")
                 marks[slug] = {**(marks.get(slug) or {}), "kept_said": True}
         elif sha:
             skip.add(sha)
+            console.say("patch", "a sent pull request merged: its local patch leaves the rebase", repo=row["repo"],
+                        pr=n, patch=sha[:12])
             dropped.append(f"your pull request #{n} merged: dropped the local patch {subject}")
     if marks:
         with _noting() as noted:
@@ -2038,6 +2288,8 @@ def closed_lines(root, settled) -> list[str]:
     for slug, n, subject, ident in settled.closed:
         sha = next((s for s, r in mine if r == ident), None)
         if sha:
+            console.say("patch", "a sent pull request was closed without merging: kept the local patch", pr=n,
+                        patch=sha[:12])
             lines.append(f"your pull request #{n} was closed without merging: kept the local patch {subject} "
                          f"(wb patch check {_out(root, 'rev-parse', '--short', sha)} tells whether upstream "
                          "fixed it another way)")
@@ -2074,17 +2326,23 @@ def retire_sent(root) -> list[str]:
         if slug not in held_here:
             body_path(slug).unlink(missing_ok=True)
             _forget(slug)
+            console.detail("patch", "a merged pull request forgotten: its branch was gone already", slug=slug,
+                           pr=row.get("pr"))
             continue
         why, wt = f"pull request #{row.get('pr')} merged", held_here[slug]
         carried = _landed_pr(root, slug, tracked) or _carried(root, slug, row, remote)
         if carried:
             lines.append(_retire(root, slug, wt, why))
         elif carried is None:  # its head not fetched: the row kept, asked again at the next wb update
+            console.say("patch", "a merged pull request's head couldn't be fetched to check its branch against: "
+                        "kept for now", branch=f"pr/{slug}", pr=row.get("pr"), remote=remote)
             lines.append(f"{why}; couldn't fetch its head from {remote} to check pr/{slug} against it, "
                          "so it is kept for now")
         else:
             with _noting() as noted:  # said once; retire_landed takes the branch once it lands
                 _table(noted, "sent").pop(slug, None)
+            console.say("patch", "a merged pull request's branch holds commits it didn't carry: kept",
+                        branch=f"pr/{slug}", pr=row.get("pr"))
             lines.append(f"{why}; pr/{slug} has commits it didn't carry, so it is kept"
                          + (f", with {wt}" if wt and wt.is_dir() else ""))
     return lines
@@ -2216,14 +2474,19 @@ def _retire(root, slug, wt, why) -> str:
         if _out(wt, "status", "--porcelain", check=False) or _out(
                 wt, "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD", check=False):
             _forget(slug)
+            console.say("patch", "a sent branch is done with, but its worktree has changes of its own: kept",
+                        branch=f"pr/{slug}", why=why, worktree=console.where(wt))
             return f"pr/{slug} {why}; {wt} has changes of its own, so it is kept"
         if _git(root, "worktree", "remove", str(wt), check=False).returncode:
             _forget(slug)
+            console.say("patch", "a sent branch is done with, but git couldn't remove its worktree: kept",
+                        branch=f"pr/{slug}", why=why, worktree=console.where(wt))
             return f"pr/{slug} {why}; git couldn't remove {wt}, so it is kept"
     _git(root, "worktree", "prune", check=False)
     _git(root, "branch", "-q", "-D", f"pr/{slug}", check=False)
     body_path(slug).unlink(missing_ok=True)
     _forget(slug)
+    console.say("patch", "a sent branch removed, its worktree and body file too", branch=f"pr/{slug}", why=why)
     return f"{why}, removed pr/{slug}, its worktree and its body file"
 
 
@@ -2234,12 +2497,18 @@ def _same_origin(a: str, b: str) -> bool:
 
 def _run(step, cwd) -> str | None:
     """A step after the switch: its error, or None. ``cwd`` is the new clone: the old one is gone."""
+    t0 = _CLOCK()
     try:
         r = subprocess.run(step, capture_output=True, text=True, timeout=300, cwd=cwd,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
+        log_child("patch", step, t0, fail="timed out" if isinstance(e, subprocess.TimeoutExpired) else "did not start",
+                  err=getattr(e, "strerror", None), cwd=cwd)
         return str(e)
-    return (r.stderr or r.stdout).strip()[-300:] or f"exit {r.returncode}" if r.returncode else None
+    log_child("patch", step, t0, r.returncode, fail="failed" if r.returncode else "",
+              err=r.stderr if r.returncode else None, cwd=cwd)
+    # what the step said goes into init's refusal, the caller's stderr: without a token (_unsecret)
+    return _unsecret(r.stderr or r.stdout).strip()[-300:] or f"exit {r.returncode}" if r.returncode else None
 
 
 def init(root: Path, dest: Path) -> None:
@@ -2313,7 +2582,16 @@ def init(root: Path, dest: Path) -> None:
             _git(dest, "checkout", "-q", *([was[0]] if was[0] else ["--detach", was[1]]), check=False)
             if branch(dest) != PATCH_BRANCH:
                 _git(dest, "branch", "-q", "-D", PATCH_BRANCH, check=False)
+        console.say("patch", "init failed before the switch: the marketplace install is as it was",
+                    dest=console.where(dest), undone="the new clone removed" if made else
+                    "the reused clone put back" if was else "nothing to undo",
+                    saved=console.where(saved) or None, err=console.err(e))
         raise PatchError(f"{e}; nothing else changed: the marketplace install is as it was{keep}") from None
+    # the log's line before the switch, which deletes the copy this runs from: what a later line
+    # needs (its directory, its patterns) is in memory from here on
+    console.say("patch", "init: the clone is ready, switching the install to it", dest=console.where(dest),
+                clone="reused" if reuse else "made", branch=PATCH_BRANCH, carried=carried,
+                saved=console.where(saved) or None)
     # OpenCode's plugin, when it loads from (or runs the wb of) the clone Claude Code deletes at
     # the switch, moves to the new one too: init re-linked Claude Code's side alone (#1321, N2)
     opencode = ocplugin.loaded_from(root)
@@ -2331,6 +2609,8 @@ def init(root: Path, dest: Path) -> None:
             raise PatchError(f"{' '.join(Path(step[0]).name if i == 0 else s for i, s in enumerate(step[:4]))} "
                              f"failed: {err}{done}{keep}")
     note_install(dest)
+    console.say("patch", "init done: workbench runs from the clone", dest=console.where(dest), branch=PATCH_BRANCH,
+                carried=carried, opencode="moved too" if opencode else None)
     print(f"workbench runs from {dest} now, branch {PATCH_BRANCH} tracking origin/{track}; "
           f"{carried} patch(es) carried over from the marketplace clone{keep}")
     if found.stashes or found.branches or found.staged or found.merges:  # the marketplace clone is gone: rescued/ is their only copy

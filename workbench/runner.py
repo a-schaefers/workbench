@@ -34,8 +34,8 @@ import zlib
 from collections import deque
 from pathlib import Path
 
-from . import (ask_mcp, context, gitguard, gitops, hardware, keyhole, lane, lessons, models, progress,
-               routes, schema, skills, store, story, tuning)
+from . import (ask_mcp, console, context, gitguard, gitops, hardware, keyhole, lane, lessons, models,
+               progress, routes, schema, skills, store, story, tuning)
 from . import audio, images, videos  # a generator role's task (#1652; video, 2026-11-28)
 from . import meter
 from . import privacy
@@ -53,6 +53,103 @@ def _issue() -> str:
     run = uuid.uuid4().hex
     ISSUED.add(run)
     return run
+
+
+# The operator's log (console.py; the owner, 2026-12-06: two levels, normal and verbose). A task's
+# story was in four places, none an operator's: events.jsonl beside the agent's private text,
+# status `last` overwritten, notify.jsonl, and runner.log, undated and mixed with OpenCode's raw
+# stderr; the runner's start and exit, the agent's pid and exit code, a first load, a sweep's
+# count were said nowhere. Each line names its task; none carries a prompt, a command's text, a
+# child's output, or text the agent or a test controls: names, ids, counts, sizes, exit codes and
+# durations. The level is asked each time (console.verbose), never kept: a runner lives for hours.
+# runner.log stays what it was, byte for byte: these lines are added beside it.
+_LATER: list | None = None  # the lines held back while a lock other tasks wait on is held (_locked)
+_RUNNER = False  # this process is a task's runner (main sets it): who speaks in these lines
+
+
+def speaker() -> str:
+    """The src of this module's lines: `runner` in a task's runner, else `wb`. A wb command calls
+    these functions too (wb stop sets a self-review's edits aside, wb verify runs a command in the
+    lane, wb watch exports a session), and such a line is the command's, under its pid, beside
+    the command's own record."""
+    return "runner" if _RUNNER else "wb"
+
+
+def _line(write, src: str, task, text: str, fields: dict) -> None:
+    fields = {"task": getattr(task, "name", None), **fields}
+    if _LATER is not None:
+        _LATER.append((write, src, text, fields))
+    else:
+        write(src, text, **fields)
+
+
+def _say(task, text: str, /, **fields) -> None:
+    """A NORMAL line about ``task`` (a store.Task, or a scratch checkout's stand-in)."""
+    _line(console.say, speaker(), task, text, fields)
+
+
+def _detail(task, text: str, /, **fields) -> None:
+    """A VERBOSE line about ``task``: written only at level verbose."""
+    _line(console.detail, speaker(), task, text, fields)
+
+
+@contextlib.contextmanager
+def _locked(path):
+    """store.locked(``path``), with this runner's lines for the operator's log held back until
+    the lock is let go: the other tasks a provider stopped in the same second, or that the Agents
+    switch stops, wait on these locks, and none of them waits on the log's disk. Written in
+    order as the block ends, however it ends (a moment late by their stamps)."""
+    global _LATER
+    held: list = []
+    try:
+        with store.locked(path):
+            was, _LATER = _LATER, held
+            try:
+                yield
+            finally:
+                _LATER = was
+    finally:
+        if _LATER is not None:  # inside another such lock: written when that one is let go
+            _LATER.extend(held)
+        else:
+            for write, src, text, fields in held:
+                write(src, text, **fields)
+
+
+def _ms(began: float) -> int:
+    """Milliseconds since ``began`` (time.monotonic)."""
+    return int((time.monotonic() - began) * 1000)
+
+
+def _lane_said(wrapped: bool) -> str:
+    """The lane a command runs in, as a line says it: `off` (no lane for this task: the command
+    as it is), else what this machine draws (`landlock`, `seatbelt`), or `none`: lane.py runs the
+    command all the same, with nothing to hold it, which only wb doctor said. Never raises."""
+    if not wrapped:
+        return "off"
+    try:
+        return lane.kind() or "none"
+    except Exception:
+        return "?"
+
+
+def _lane_abi() -> int | None:
+    """The kernel's Landlock version for a line, None without it. Never raises."""
+    try:
+        return lane.abi() or None
+    except Exception:
+        return None
+
+
+def _s(secs) -> int | None:
+    """Whole seconds for a line, or None for what is no finite number: a line's field never
+    raises (a limit that is infinite, a clock not read yet)."""
+    try:
+        return int(secs)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 # Keep build droppings out of the worktree, so the review diff is only the agent's work.
 CLEAN_ENV = {"PYTHONDONTWRITEBYTECODE": "1"}
 
@@ -130,11 +227,15 @@ OPENCODE_GET = ("curl -fsSL https://opencode.ai/v2/install | bash (on 1.x: openc
 
 def opencode_version() -> tuple[int, int] | None:
     """OpenCode's major and minor version, or None when it doesn't run or say."""
+    cmd, began = [*opencode_bin(), "--version"], time.monotonic()
     try:
-        r = subprocess.run([*opencode_bin(), "--version"], capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        console.detail(speaker(), console.argv(cmd), err=console.err(e), ms=_ms(began))
         return None
     v = re.search(r"(\d+)\.(\d+)", r.stdout) if r.returncode == 0 else None
+    console.detail(speaker(), console.argv(cmd), exit=r.returncode, ms=_ms(began),
+                   version=f"{v[1]}.{v[2]}" if v else None)
     return (int(v[1]), int(v[2])) if v else None
 
 
@@ -155,7 +256,10 @@ def opencode_moved(task: store.Task) -> bool:
             task.set_status(opencode=now, opencode_note={
                 "round": task.status.get("round", 1),
                 "text": f"OpenCode now {now}" + (f": {drift}" if drift else "")})
+            _say(task, "OpenCode changed under the task: it carries on", was=was, now=now,
+                 untested=bool(drift) or None)
         return False
+    _say(task, "OpenCode is too old to run tasks: stopped as stuck", version=now)
     msg = (f"OpenCode {now} can't run tasks: workbench needs OpenCode 2.x: {OPENCODE_GET}; then wb "
            f"resume {task.name}")
     # status `infra` and the notice's `tasks`, as for an interruption: without them wb feedback
@@ -355,7 +459,7 @@ def write_config_layer(task: store.Task) -> Path:
     buffer = compaction_buffer(cfg)
     model = task.spec.get("opencode_model") or task.spec["model"]
     mine["agents"] = {**(mine.get("agents") or {}), **system_agents(model)}
-    store.write_json(path, thinking_layer({  # an API task's own thinking variant (#1018)
+    doc = thinking_layer({  # an API task's own thinking variant (#1018)
         "$schema": "https://opencode.ai/config.json",
         # the keyhole's base and token last: they are the provider's way out (#1012); an API
         # task's capped window and output (#1017) and OpenRouter's routing (#1021) before them
@@ -390,8 +494,15 @@ def write_config_layer(task: store.Task) -> Path:
             # the tool blocks until Claude answers; OpenCode must not give up on it first
             "timeout": {"startup": 15000, "execution": wait_ms},
         }}},
-    }, task.spec))
+    }, task.spec)
+    store.write_json(path, doc)
     os.chmod(path, 0o600)  # a provider copied in may carry its apiKey
+    # the layer's file and counts, never the layer: it holds the keyhole's token, and may hold a
+    # provider's apiKey and the user's own servers' headers
+    if console.verbose():
+        _detail(task, "wrote the task's config layer", path=console.where(path), keys=len(doc),
+                rules=len(doc.get("permissions") or ()),
+                servers=len((doc.get("mcp") or {}).get("servers") or ()), model=model)
     return path
 
 
@@ -824,6 +935,9 @@ def agent_env(task: store.Task, run: str = "") -> dict:
     through = set(context.commands_conf().get("env", []))
     keep = {k: v for k, v in os.environ.items()
             if env_kept(k, v, through) and k not in CLAUDE_CODE_OFF and k not in DRIVER_ENV}
+    if console.verbose():  # the variables' NAMES, never a value: what the agent's side was not given
+        _detail(task, "the agent's environment", kept=len(keep), passed_through=len(through) or None,
+                dropped=",".join(sorted(k for k in os.environ if k not in keep))[:800] or None)
     layer = write_config_layer(task)
     env = {**keep, "PWD": str(task.workdir),  # opencode finds the project from $PWD
            "OPENCODE_CONFIG": str(layer),
@@ -994,18 +1108,23 @@ EXIT_GRACE = 30  # seconds OpenCode has to exit once its output closes; past tha
 BG_GRACE = 120
 
 
-def _stop(proc: subprocess.Popen):
+def _stop(proc: subprocess.Popen) -> bool:
+    """Stop ``proc``'s group; True when SIGTERM wasn't enough and it took SIGKILL. It says nothing
+    in the operator's log itself: it runs inside the SIGTERM handler too (_on_term), where no
+    line may be written; its callers outside the handler say what it did."""
     # PermissionError: macOS's answer (EPERM, not Linux's ESRCH) for a group whose members have all
     # exited, the leader not yet reaped. OpenCode exits right after a failed compaction, and the
     # handover's stop crashed the runner there, the task failed (the macOS nightly, 2026-11-22)
     try:
         store.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=10)
-    except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+    except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired) as e:
         try:
             store.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+        return isinstance(e, subprocess.TimeoutExpired)
+    return False
 
 
 def _kill_group(pgid: int) -> None:
@@ -1028,7 +1147,7 @@ def sweep(task: store.Task, run: str = "", runs=()) -> int:
     runner's backstop on exit ends the runs it issued, not a wb verify's (#504)."""
     proc = Path("/proc")
     if not proc.joinpath("self").exists():
-        return _sweep_macos(task, run, runs) if sys.platform == "darwin" else 0
+        return _swept(task, _sweep_macos(task, run, runs) if sys.platform == "darwin" else 0, run, runs)
     want = {f"WB_TASK={task.name}".encode(), f"WB_HOME={store.home()}".encode(),
             *([f"WB_RUN={run}".encode()] if run else [])}
     anyof = {f"WB_RUN={r}".encode() for r in runs}
@@ -1044,8 +1163,18 @@ def sweep(task: store.Task, run: str = "", runs=()) -> int:
                 continue
             os.kill(int(d.name), signal.SIGKILL)
             n += 1
+            _detail(task, "killed a leftover process", pid=d.name)
         except OSError:
             continue
+    return _swept(task, n, run, runs)
+
+
+def _swept(task: store.Task, n: int, run: str, runs) -> int:
+    """sweep's count, said in the operator's log when it killed anything (the count was dropped:
+    a server the agent left running, an agent that outlived its runner, went unsaid)."""
+    if n:
+        _say(task, "leftover processes killed", n=n,
+             of="one run" if run else "this runner's runs" if runs else "the task")
     return n
 
 
@@ -1071,7 +1200,9 @@ def _sweep_macos(task: store.Task, run: str = "", runs=()) -> int:
                               check=True, timeout=10).stdout.split()
         buf = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
         sysctl = ctypes.CDLL(None).sysctl
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        # nothing was looked for, so nothing a round left was ended: said at verbose
+        _detail(task, "the sweep couldn't list this user's processes: none ended", err=console.err(e))
         return 0
     want = {os.fsencode(f"WB_TASK={task.name}"), os.fsencode(f"WB_HOME={store.home()}"),
             *([os.fsencode(f"WB_RUN={run}")] if run else [])}
@@ -1089,6 +1220,7 @@ def _sweep_macos(task: store.Task, run: str = "", runs=()) -> int:
             try:
                 os.kill(pid, signal.SIGKILL)
                 killed += 1
+                _detail(task, "killed a leftover process", pid=pid)
             except OSError:  # exited since ps
                 pass
     return killed
@@ -1175,7 +1307,10 @@ def _end_agent(task: store.Task) -> None:
     proc = CURRENT.pop("proc", None)
     if proc is not None:
         if proc.poll() is None:
-            _stop(proc)
+            # still running past its round (a stop, a crash in the runner): said, with whether
+            # SIGTERM was enough
+            _say(task, "the round's process was still running: stopped", pid=proc.pid,
+                 killed=_stop(proc) or None)
         _kill_group(proc.pid)
     # The round's own; none known (main's backstop, a crash before it): every run this runner
     # issued and hasn't swept. Not the whole task's: that killed a wb verify run in the
@@ -1192,8 +1327,8 @@ def _end_agent(task: store.Task) -> None:
         st = task.status
         if st.get("asking") or st.get("phase") == "asking":
             task.set_status(asking=None, **({"phase": "running"} if st.get("phase") == "asking" else {}))
-    except OSError:  # a full disk must not hide the error that brought us here
-        pass
+    except OSError as e:  # a full disk must not hide the error that brought us here
+        _detail(task, "the status wasn't cleared after the agent", err=console.err(e))
 
 
 # Who a task's lines name (#103: who acts next): its driver (store.driver_of: Claude, OpenCode),
@@ -1255,6 +1390,7 @@ def _runner_nudge(task: store.Task, n: int, text: str) -> int:
                 "by": "workbench", "text": text})
     nudges = task.status.get("nudges", 0) + 1
     task.set_status(nudges=nudges)
+    _say(task, "the runner nudged the agent: the round ends for its note", round=n, nudges=nudges)
     return nudges
 
 
@@ -1308,6 +1444,7 @@ def add_outline(task: store.Task) -> None:
             path.write_text(path.read_text().rstrip("\n") + "\n\n" + section)
     except Exception as e:  # noqa: BLE001: the outline is a help, never the round's end
         print(f"workbench: no outline for round 1 ({e})", file=sys.stderr)
+        _say(task, "no outline for round 1", err=console.err(e))  # beside the print, as it is
         files = []
     task.set_status(outline=files)
 
@@ -1359,12 +1496,16 @@ def probe_symbols(exe: str, root: Path, rel: str) -> list[tuple[int, int, str, s
     """`probe symbols --allow-tests` of one file, as (first line, last line, signature, the class
     it is in), longest first, or None when probe fails, times out or prints what isn't its JSON.
     Read with errors="replace": a probe that isn't probelabs' may print anything (#518)."""
+    cmd, began = [exe, "symbols", "--allow-tests", "-o", "json", rel], time.monotonic()
     try:
-        r = subprocess.run([exe, "symbols", "--allow-tests", "-o", "json", rel], cwd=root,
+        r = subprocess.run(cmd, cwd=root,
                            capture_output=True, text=True, errors="replace", timeout=OUTLINE_TIMEOUT,
                            stdin=subprocess.DEVNULL)
+        console.detail(speaker(), console.argv(cmd), exit=r.returncode, ms=_ms(began))
         found = json.loads(r.stdout) if r.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        console.detail(speaker(), f"{console.argv(cmd)}: no outline of the file", err=console.err(e),
+                       ms=_ms(began))
         return None
     out: list[tuple[int, int, str, str]] = []
 
@@ -1432,7 +1573,8 @@ def typical_now(task: store.Task) -> dict:
         mins, n = router.expected(spec.get("model", ""), spec.get("size", "significant"),
                                   spec.get("weights_id"), router.record_role(spec.get("role")))
         late, source = progress.typical(spec)
-    except Exception:
+    except Exception as e:
+        _detail(task, "the round's typical length wasn't read: the pane shows none", err=console.err(e))
         return {}
     return {**({"typical": {"min": round(float(mins), 2), "n": n}} if mins is not None else {}),
             **({"late_min": round(float(late), 2)} if source != "default" else {})}
@@ -1451,7 +1593,8 @@ def cards_now(task: store.Task, m: models.Model) -> dict:
                 devs = hardware.gpus(windows=False)
                 if len([g for g in devs if g.get("discrete")] or devs) < 2:
                     cards = None
-    except Exception:
+    except Exception as e:
+        _detail(task, "the model's GPU cards weren't read: the pane names none", err=console.err(e))
         cards = None
     return {"cards": cards} if cards or task.status.get("cards") else {}
 
@@ -1803,6 +1946,8 @@ class _ProviderWait:
                          "provider": self.provider, "code": run.get("code"), "state": run["kind"],
                          "since": run["since"], "secs": secs,
                          "text": f"{what} for {_span(secs)}: the round's clocks were paused"})
+        _say(self.task, "the provider's wait ended: the round's clocks were paused", round=self.n,
+             provider=self.provider, state=run["kind"], status=run.get("code"), s=secs)
 
     def end(self, out: dict, now: float, settle=None) -> None:
         """After the round: OpenCode that exited on a rate limit, an outage or a quota error is
@@ -1819,6 +1964,9 @@ class _ProviderWait:
                 if not (settle and settle()):
                     self.task.event({"ts": store.now(), "round": self.n, "kind": "stopped", "text": why[1],
                                      **({"by": by} if (by := stopped_by(why[0])) else {})})
+                    # the guard's name, never its text, which quotes the provider
+                    _say(self.task, "the provider ended the round", round=self.n, guard=why[0],
+                         provider=self.provider, exit=out["exit"])
         self._ended(now)
         out["held"] = self.held
         if self.worst is not None:
@@ -1844,11 +1992,14 @@ def renudged(st: dict, n: int) -> bool:
 KEEP_WARM_S = 180
 
 
-def _keep_warm(model_id) -> None:
+def _keep_warm(model_id, task: str | None = None) -> None:
+    """``task``: its name, for the operator's log's line (one a renewal, every KEEP_WARM_S of a wait)."""
     try:
-        models.keep_warm(models.resolve(model_id))
-    except Exception:  # an unknown model or a config that can't be read: nothing to renew
-        pass
+        renewed = models.keep_warm(models.resolve(model_id))
+        console.detail(speaker(), "the model's keep-alive", task=task, model=model_id, renewed=bool(renewed))
+    except Exception as e:  # an unknown model or a config that can't be read: nothing to renew
+        console.detail(speaker(), "the model's keep-alive was not renewed", task=task, model=model_id,
+                       err=console.err(e))
 
 
 def opencode_env(task: store.Task, run: str = "") -> dict:
@@ -2011,15 +2162,22 @@ def mcp_unreached(task: store.Task, since: int) -> dict[str, str]:
     try:
         servers = json.loads((context.rules_dir(task) / "opencode.json").read_text())["mcp"]["servers"]
         ran = [n for n in names if (servers.get(n) or {}).get("command") != ["false"]]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        # read as "every server connected": said at verbose, the exception's type alone (a
+        # layer that won't parse quotes itself in the message, and the layer holds the token)
+        _detail(task, "the round's MCP servers weren't checked: its layer can't be read",
+                err=type(e).__name__)
         return {}
     path = opencode_log(task)
     home = os.path.realpath(context.opencode_home(task))
     if os.path.realpath(path) != os.path.join(home, os.path.relpath(path, context.opencode_home(task))):
+        _detail(task, "the round's MCP servers weren't checked: OpenCode's log is behind a link")
         return {}  # a link on the way, the agent's: not followed out of its home
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:
+    except OSError as e:
+        _detail(task, "the round's MCP servers weren't checked: OpenCode's log can't be read",
+                err=console.err(e))
         return {}
     with os.fdopen(fd, "rb") as fh:
         info = os.fstat(fh.fileno())
@@ -2068,12 +2226,16 @@ def settle(task: store.Task, n: int, out: dict, began: str | None, why: str | No
     green = green_tree(task, began)
     if not why or green is None:
         return False
-    if green_mark(task) == green:
+    if on_green := green_mark(task) == green:
         text = f"self-review: {why}, the tree its tests passed on: stopped as its finish"
     elif stopped:
         text = f"self-review: {why}, on a tree it changed: stopped, the tests run on it"
     else:
         return False
+    # for the operator's log, the guard that fired before it is cleared: never `why`, whose text
+    # may quote the agent's call
+    _say(task, "a self-review's stop was taken as its finish", round=n, guard=out.get("guard"),
+         tree="green" if on_green else "changed")
     out["settled"], out["stuck"], out["guard"] = why, None, None
     task.event({"ts": store.now(), "round": n, "kind": "settled", "text": text})
     return True
@@ -2088,7 +2250,9 @@ def keep_green(task: store.Task, n: int, green: str) -> None:
     try:
         tree, left, keep = gitops.review_snapshot(task.worktree, force=ignored_to_commit(task),
                                                   skip=run_caches(task))
-    except (gitops.GitError, OSError):
+    except (gitops.GitError, OSError) as e:
+        # no tree to go back to if the self-review stops mid-check: nothing said it (2026-12-06)
+        _say(task, "the green tree wasn't kept before the self-review", round=n, err=console.err(e))
         return
     trees = {k: v for k, v in (task.status.get("review_trees") or {}).items() if v.get("step") == steps}
     trees[str(n)] = {"step": steps, "tree": tree, "left": left, "keep": keep, "reviewed": False,
@@ -2130,7 +2294,10 @@ def set_aside(task: store.Task, n: int, began: str | None, how: str, passed: boo
         task.set_status(review_trees=trees)  # kept before anything is put back
         gitops.restore_tree(task.worktree, kept["tree"], kept.get("keep") or [], now=now,
                             now_keep=keep, force=force, skip=caches)
-    except (gitops.GitError, OSError):
+    except (gitops.GitError, OSError) as e:
+        # the unfinished tree stays where the green one was to be put back: said (2026-12-06)
+        _say(task, "a self-review's edits weren't set aside: the green tree wasn't put back",
+             round=n, err=console.err(e))
         return None
     if not committed:
         # the self-review is over, as after a wb rewind to its green round: the next wb feedback
@@ -2147,6 +2314,9 @@ def set_aside(task: store.Task, n: int, began: str | None, how: str, passed: boo
             f"self-review {how}; its edits set aside (the tests {said} on them), the tree its "
             f"tests passed on put back: wb rewind {task.name} {key} brings them back")
     task.event({"ts": store.now(), "round": n, "kind": "set_aside", "text": line})
+    _say(task, "a self-review's edits were set aside: the green tree is back", round=n, kept_as=key,
+         tree=now[:12], tests="not run" if passed is None else "pass" if passed else "fail",
+         committed=committed or None)
     return line
 
 
@@ -2173,13 +2343,39 @@ def stopped_aside(task: store.Task, how: str, committed: bool = False) -> str:
     return line
 
 
+# OpenCode's event types as the operator's log counts them at a round's end: its own vocabulary.
+# Any other `type` on its stdout (a plugin's JSON line) is counted as `other`, its word unsaid:
+# a child's output is never a line's text.
+EVENT_TYPES = frozenset({"step_start", "step_finish", "tool_use", "text", "error", "retry",
+                         "background_wait"})
+_ID = re.compile(r"[\w.:-]{1,128}")
+
+
+def _id(value) -> str | None:
+    """An id a child gave (OpenCode's session id) as a line may say it: itself when it has an
+    id's shape, else its length alone."""
+    if not isinstance(value, str) or not value:
+        return None
+    return value if _ID.fullmatch(value) else console.elide(value)
+
+
+def _error_fields(raw: dict) -> dict:
+    """An OpenCode `error` or `retry` line's type and HTTP status for the operator's log, never
+    its message, which is the provider's text (or the server's)."""
+    err = raw.get("error") if isinstance(raw.get("error"), dict) else {}
+    code = err.get("status")
+    return {"type": console.foreign(err.get("type"), 60) or None,
+            "status": code if isinstance(code, int) and not isinstance(code, bool) else None}
+
+
 def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
     """One `opencode run`. keep: Claude asked for this session to carry on (wb feedback
     --keep-context), so the round never hands over mid-way."""
     spec, st = task.spec, task.status
     prompt = task.round_dir(n).joinpath("prompt.md").read_text()
     # --agent: wb's own, never the user's default_agent (context.AGENT, #1290)
-    cmd = opencode_bin() + ["run", "--standalone", "--agent", context.AGENT, "-m", round_model(task),
+    agent_model = round_model(task)
+    cmd = opencode_bin() + ["run", "--standalone", "--agent", context.AGENT, "-m", agent_model,
                             "--auto", "--format", "json", "--title", f"wb: {task.name}"]
     began = gitops.mark(task.worktree)  # the tree as the round began
     marks = {began}  # and as the session began
@@ -2215,6 +2411,7 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
         task.set_status(opencode_home=True)
     # writes stay in the agent's lane (lane.py: Landlock, or Seatbelt on macOS, #1194), and
     # credentials out of its reach; local daemons' TCP too (#1197)
+    bare = cmd  # OpenCode's own words, for the operator's log: never the lane's lists of paths
     cmd = context.lane_wrap(task, lane_ports(task))(cmd)
     try:  # this round's OpenCode marks it again: kept from round 1, the report's note about a
         (ask_mcp.ask_dir(task) / ask_mcp.LISTED).unlink()  # lost ask tool could fire only there (#481)
@@ -2239,6 +2436,19 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
                             start_new_session=True)  # its own group, so a stop takes MCP too
     CURRENT["proc"] = proc
     task.set_status(agent_pid=proc.pid)  # its own session: wb stop ends it if the runner can't
+    # The agent's start in the operator's log (only status `agent_pid` said it). Its model and
+    # session from the words just built; at verbose its command line as console.argv cuts it (the
+    # prompt after `--` is its length, the title too), the lane as a count of its words, the
+    # environment as a count of its names: never a value of either.
+    _say(task, "agent started", round=n, pid=proc.pid, model=agent_model,
+         session="new" if new_session else "continued", lane=_lane_said(cmd is not bare))
+    if console.verbose():
+        wrap = cmd[:len(cmd) - len(bare)]  # the lane's own words: counted by kind, never listed
+        _detail(task, console.argv(bare), round=n, run=run, lane=_lane_said(cmd is not bare),
+                abi=_lane_abi(), lane_words=len(wrap), writes=wrap.count("--write"),
+                reads=wrap.count("--read") + wrap.count("--show"), hidden=wrap.count("--hide") or None,
+                unix=wrap.count("--unix"), deny_ports=wrap.count("--deny-port"), env=len(env),
+                files=len(shown) or None, prompt=console.size(bare[-1]))
     q: queue.Queue = queue.Queue()
     threading.Thread(target=_reader, args=(proc.stdout, q), daemon=True).start()
     threading.Thread(target=_steer_bell, args=(task, proc, q), daemon=True).start()
@@ -2306,6 +2516,11 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
     pending = 0
     opened: dict = {}  # the questions open this round (ask_mcp.relay)
     warmed = time.monotonic()  # the model's keep-alive, renewed while the round waits (#864)
+    # for the operator's log, said once at the round's end and never a line an event: how many
+    # of each of OpenCode's event types came, and the stdout lines that were no JSON object;
+    # `retrying`, a run of OpenCode's resends whose first is said at normal, the rest at verbose
+    types: dict[str, int] = {}
+    stray, retrying = 0, False
     while True:
         stop_if_lost()
         try:  # woken by the agent's output or a steer note; the timeout runs the clocks below
@@ -2320,6 +2535,11 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
         clock.step(mono, asking, provider.waiting(now))
         got = _event(line)
         kinds = {raw.get("type") for raw in got}
+        if line and not got:
+            stray += 1
+        for came in kinds:
+            came = came if came in EVENT_TYPES else "other"
+            types[came] = types.get(came, 0) + 1
         # A `retry` line is OpenCode giving up on a request and sending it again, not the model's
         # output: it reset the silence clock, so a model that never answered was never stopped
         # for it, and "no first output" could not be said (#491, the audit of 1.90). OpenCode
@@ -2335,6 +2555,7 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
         if not kinds <= NOT_THE_MODEL:  # its first token, or later ones (read_bound)
             out["answered"] = True
             provider.answered()
+            retrying = False
         # The line's event, when it is one (0 or 1 of them): a line that isn't (a stray print, a
         # number or list) or an event normalize drops skips only this body, never the clocks and
         # the steer check below. Those `continue`d past them, and a stream of unknown progress
@@ -2354,6 +2575,7 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
                 out["reached"] = True
                 if not task.status.get("session"):
                     task.set_status(session=raw["sessionID"])
+                    _detail(task, "the round's session", round=n, sid=_id(raw["sessionID"]))
             row = normalize(raw, n)
             if row is None:
                 continue
@@ -2423,6 +2645,8 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
                                             f"{min(100, 100 * before // window)}% of its window: "
                                             + ("its turn ended there" if turn_over else
                                                "it works on from its own summary")})
+                        _say(task, "OpenCode compacted the agent's session mid-round", round=n,
+                             pct=min(100, 100 * before // window), turn_over=turn_over or None)
                 if used:
                     last_step, pending = (sid, used, prompt), 0
                 if floor is None and window:
@@ -2450,6 +2674,9 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
             elif row["kind"] == "error":
                 out["errors"].append(f"opencode: {row['text']}")
                 provider.on_error(raw)
+                # its type and status, never its text (the provider's, or the server's)
+                _say(task, "OpenCode reported an error", round=n, **_error_fields(raw),
+                     compaction=compaction_failed(raw) or None)
                 if compaction_failed(raw):
                     # OpenCode's compaction failed ("Compaction produced no summary"): the session
                     # is over its window and can't go on, so a fresh one takes over, whether or
@@ -2468,6 +2695,10 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
                 out["retries"].append(row["text"])
                 provider.on_retry(raw, now)
                 task.set_status(last=f"OpenCode retries a request: {row['text']}"[:200])
+                # a run's first at normal, each one after it at verbose, until the model answers
+                (_detail if retrying else _say)(task, "OpenCode retries a request", round=n,
+                                                attempt=row.get("attempt"), **_error_fields(raw))
+                retrying = True
             task.event(row)
             # an ok edit's tree, one git diff an edit: the detector counts a tree it has seen
             # this round as no change, whatever reads or test runs sit between (#1584)
@@ -2520,6 +2751,9 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
             task.event({"ts": store.now(), "round": n, "kind": "left_bg",  # not a guard's stop
                         "text": "the agent's turn ended with " + ", ".join(out["left_bg"])
                                 + " still running in the background: stopped"})
+            # the jobs' count: their titles are the agent's words
+            _say(task, "the agent's turn ended with a job in the background: stopped as done",
+                 round=n, jobs=len(out["left_bg"]), quiet_s=_s(quiet))
             _stop(proc)
             break
         if done:  # nothing in the background it says: OpenCode stayed open, stopped (#1160)
@@ -2527,6 +2761,8 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
             task.event({"ts": store.now(), "round": n, "kind": "lingered",  # not a guard's stop
                         "text": f"the agent's turn ended {_span(quiet)} ago and OpenCode was "
                                 "still open: stopped"})
+            _say(task, "the agent's turn ended and OpenCode stayed open: stopped as done", round=n,
+                 quiet_s=_s(quiet))
             _stop(proc)
             break
         if not out["stuck"] and (why := provider.stop(now)):  # before silence: never "no output"
@@ -2587,6 +2823,13 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
             # (lessons.gather; #1020)
             task.event({"ts": store.now(), "round": n, "kind": "stopped", "text": out["stuck"],
                         **({"by": by} if (by := stopped_by(out["guard"])) else {})})
+            # the guard and the clocks it read, never its text (a repeat's quotes the agent's call)
+            _say(task, "a guard stopped the round", round=n, guard=out["guard"], by=by or None,
+                 quiet_s=_s(quiet), ran_s=_s(clock.ran(mono)), hush_s=_s(hush), wall_s=_s(wall),
+                 think_s=_s(think) or None, heard=heard, in_cmd=in_cmd or None,
+                 waiting_bg=waiting_bg or None, tools=sum(out["tools"].values()),
+                 errors=len(out["errors"]), failing_in_a_row=detector.errors or None,
+                 since_edit=detector.since_edit or None)
             _stop(proc)
             break
         if out["full"]:
@@ -2595,7 +2838,7 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
         # an API model has no keep-alive of ours to renew (#1015)
         if (waiting_bg or in_cmd or asking) and mono - warmed >= KEEP_WARM_S and not CURRENT.get("api"):
             warmed = mono  # off the loop: a server slow to answer holds no clock or steer up
-            threading.Thread(target=_keep_warm, args=(task.spec.get("model"),), daemon=True).start()
+            threading.Thread(target=_keep_warm, args=(task.spec.get("model"), task.name), daemon=True).start()
         every = float(spec.get("checkin") or 0) * 60
         since = max(started, float(task.status.get("checkin_at") or 0))
         active = step_prior + clock.ran(mono)
@@ -2618,6 +2861,8 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
                         **({"by": "workbench"} if ours else {}),
                         "text": "the runner interrupted the agent with a nudge" if ours
                         else f"{reviewer(task)} interrupted the agent"})
+            _say(task, "the agent was interrupted for a note", round=n, notes=len(notes),
+                 by="workbench" if ours else "the driver")
             out["interrupted"] = True
             _stop(proc)
             break
@@ -2630,13 +2875,17 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
         log.write(f"workbench: opencode closed its output but was still running {grace:.0f}s "
                   "later: stopped\n")
         log.flush()
-        _stop(proc)
+        _say(task, "OpenCode closed its output but was still running: stopped", round=n,
+             pid=proc.pid, grace_s=_s(grace), killed=_stop(proc) or None)
         out["exit"] = proc.wait()
         out["lingered"] = True  # our stop's exit, not a crash: the round is what its events say
     log.close()
     provider.end(out, time.time(), lambda: settle(task, n, out, began))
     if unreached := mcp_unreached(task, log_from):  # #1202's review
         out["mcp_unreached"] = unreached
+        # the servers' names (the user's own, task.json `mcp`); why is OpenCode's log's to say
+        _say(task, "MCP servers of the task never connected this round", round=n, n=len(unreached),
+             names=",".join(sorted(unreached))[:200])
     ask_mcp.close(task, opened)  # its server is gone: closed, so nothing takes them for open
     if task.status.get("asking") or task.status.get("phase") == "asking":  # it ended
         task.set_status(asking=None, phase="running")  # mid-question: nothing reads that answer now
@@ -2648,10 +2897,28 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
                         gpu_w_sum=round((st.get("gpu_w_sum") or 0) + power.w_sum, 1),
                         gpu_w_n=(st.get("gpu_w_n") or 0) + power.n,
                         gpu_w_peak=max(st.get("gpu_w_peak") or 0, power.peak))
+        _detail(task, "the round's GPU power", round=n, wh=round(power.wh, 2), samples=power.n,
+                peak_w=power.peak)
     out["secs"] = round(time.monotonic() - clock.t0, 1)
     out["waited"] = round(clock.ran(time.monotonic()), 1)
     # the agent's own working time, less Claude's answers and a frozen machine (#95)
     task.set_status(active_s=round(prior + clock.ran(time.monotonic()), 1))
+    # The agent's end in the operator's log: its exit code was said only as "opencode exited N"
+    # in a failed round's report. 126 and 127 are lane.py's own (the kernel refused the lane, or
+    # the command can't run): lane.py says why on its stderr, which is runner.log, and logs nothing
+    # itself (it runs as a file, before every round). Counts and sizes of what the round did;
+    # at verbose how many of each event type came, never an event's text.
+    refused = out["exit"] in (126, 127)
+    _say(task, "the agent could not run in its lane" if refused else "agent exited", round=n,
+         pid=proc.pid, exit=out["exit"], s=out["secs"], active_s=out["waited"],
+         guard=out["guard"], full=bool(out["full"]) or None, interrupted=out["interrupted"] or None,
+         tools=sum(out["tools"].values()), errors=len(out["errors"]), retries=len(out["retries"]),
+         in_tokens=out["tok_in"], out_tokens=out["tok_out"],
+         log=console.where(task.dir / "runner.log") if refused else None)
+    if console.verbose():
+        _detail(task, "the round's events", round=n, stray_lines=stray or None,
+                answered=out["answered"], reached=out["reached"], held=out.get("held") or None,
+                **{k: v for k, v in sorted(types.items())})
     return out
 
 
@@ -2847,8 +3114,10 @@ def run_in_lane(task: store.Task, cmd: str, limit: int,
     # in the agent's lane, environment and shell: the tests run the agent's code, and must pass
     # or fail as they did when the agent ran them
     sh = test_shell()
-    argv = context.lane_wrap(task, lane_ports(task))([sh, *shell_args(sh), cmd])
+    bare = [sh, *shell_args(sh), cmd]
+    argv = context.lane_wrap(task, lane_ports(task))(bare)
     run = _issue()  # its own mark: sweep ends what it left, and nothing else (#324)
+    began = time.monotonic()
     proc = subprocess.Popen(argv, cwd=cwd or task.workdir, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, env=agent_env(task, run),
                             start_new_session=True)  # its own group: a timeout ends all of it
@@ -2881,6 +3150,17 @@ def run_in_lane(task: store.Task, cmd: str, limit: int,
         out.join(1)
         proc.stdout.close()
     output = out.text()
+    # Every test, setup and check command passes here: its line in the operator's log, at verbose,
+    # says the shell, the lane and how it ended, never the command (the user's own text) nor what
+    # it printed. lane.py logs nothing itself (it runs as a file, in the lane): when it could
+    # not run the command (126: the kernel or macOS refused the lane; 126 or 127: the command
+    # can't run), which its own first line of output says, that is said here, at normal.
+    _detail(task, "ran a command in the lane", shell=Path(sh).name, run=run, pid=proc.pid, exit=code,
+            ms=_ms(began), limit_s=limit, bytes=out.total, lane=_lane_said(argv is not bare),
+            command=console.elide(cmd))
+    if code in (126, 127) and output.lstrip().startswith("workbench lane: "):
+        _say(task, "the lane could not run a command", exit=code,
+             why="the lane was refused" if lane.REFUSED in output[:400] else "the command can't run")
     return code, output + (f"\n{why}" if why else "")
 
 
@@ -3045,6 +3325,12 @@ def run_tests(task: store.Task, n: int):
         result["proxy"] = gone
     task.event({"ts": store.now(), "round": n, "kind": "tests", "ok": result["ok"],
                 "text": f"exit {code}"})
+    # the tests' end in the operator's log: counts of what the report will name, never a path
+    # the output named (a test's own text) nor the output's tail
+    _say(task, "tests ran", round=n, ok=result["ok"], exit=code, s=round(store.now() - began, 1),
+         limit_s=limit, hung=bool(result.get("hang")) or None,
+         lane_refused=len(result.get("lane") or ()) or None,
+         proxies_dropped=len(result.get("proxy") or ()) or None)
     return result
 
 
@@ -3067,9 +3353,11 @@ def setup_timed_out(spec: dict) -> str:
             '"setup_timeout" in the repo\'s commands.json "repos" entry, raises it')
 
 
-def _copy(src: Path, dest: Path) -> None:
+def _copy(src: Path, dest: Path, task=None, said: bool = True) -> None:
     """`src` to `dest` whole, links kept, as a reflink where the filesystem has them (btrfs, XFS:
-    node_modules in an instant), else a plain copy; anything already at `dest` replaced."""
+    node_modules in an instant), else a plain copy; anything already at `dest` replaced.
+    ``task`` and ``said``: for the operator's log at verbose, each cp a line (its two paths, how
+    it ended), unless the caller says its own (_copy_all's path by path, thousands of them)."""
     def clear():
         if dest.is_symlink() or dest.is_file():
             dest.unlink()
@@ -3077,16 +3365,22 @@ def _copy(src: Path, dest: Path) -> None:
             shutil.rmtree(dest)
     clear()
     dest.parent.mkdir(parents=True, exist_ok=True)
+    said = said and console.verbose()  # the level as it is now: its lines' words are built for it alone
     # GNU's, then macOS's (-c clones on APFS); their own error when neither runs. macOS's first
     # there: BSD cp refused GNU's flags, two cp a path (#1399, 2026-11-25); GNU's after it for a
     # Homebrew gnubin cp, whose -c is something else
     gnu, bsd = ["cp", "-a", "--reflink=auto"], ["cp", "-cRp"]
     for argv in ((bsd, gnu) if sys.platform == "darwin" else (gnu, bsd)):
+        began = time.monotonic()
         try:
-            if subprocess.run([*argv, str(src), str(dest)], capture_output=True).returncode == 0:
+            code = subprocess.run([*argv, str(src), str(dest)], capture_output=True).returncode
+            if said:
+                _detail(task, console.argv([*argv, str(src), str(dest)]), exit=code, ms=_ms(began))
+            if code == 0:
                 return
-        except OSError:
-            pass
+        except OSError as e:
+            if said:
+                _detail(task, console.argv([*argv, str(src), str(dest)]), err=console.err(e), ms=_ms(began))
         clear()
     if src.is_dir() and not src.is_symlink():
         shutil.copytree(src, dest, symlinks=True)
@@ -3118,7 +3412,16 @@ def prepared_record(task) -> dict:
 COPY_BATCH = 500
 
 
-def _copy_all(src: Path, dest: Path, paths: list[str]) -> None:
+def _cp_said(task, cmd: list[str], dest: Path, n: int, began: float, code=None, e=None) -> None:
+    """One cp of a batch of paths in the operator's log, at verbose: the command's own words, how
+    many paths it was given and how it ended, never the paths (500 a batch). When it failed its
+    paths are copied one by one (_copy_all), which this line says for them all."""
+    _detail(task, " ".join(cmd), to=console.where(dest), paths=n, exit=code, ms=_ms(began),
+            err=console.err(e) if e is not None else None,
+            then="copied path by path" if code != 0 else None)
+
+
+def _copy_all(src: Path, dest: Path, paths: list[str], task=None) -> None:
     """Each of ``paths`` from under ``src`` to the same place under ``dest``, as _copy does, in
     one GNU cp a batch (`--parents`): one cp per path forked tens of thousands of times for an
     in-tree C build's object files before the base check ran (#867). macOS's cp has no
@@ -3132,25 +3435,31 @@ def _copy_all(src: Path, dest: Path, paths: list[str]) -> None:
                 groups.setdefault(Path(p.rstrip("/")).parent, []).append(p.rstrip("/"))
             for parent, ps in groups.items():
                 if len(ps) > 1:
+                    began = time.monotonic()
                     try:
                         (dest / parent).mkdir(parents=True, exist_ok=True)
-                        if subprocess.run(["cp", "-cRp", "--", *ps, f"{dest / parent}/"],
-                                          cwd=src, capture_output=True).returncode == 0:
+                        code = subprocess.run(["cp", "-cRp", "--", *ps, f"{dest / parent}/"],
+                                              cwd=src, capture_output=True).returncode
+                        _cp_said(task, ["cp", "-cRp"], dest / parent, len(ps), began, code)
+                        if code == 0:
                             continue
-                    except OSError:
-                        pass
+                    except OSError as e:
+                        _cp_said(task, ["cp", "-cRp"], dest / parent, len(ps), began, e=e)
                 for p in ps:
-                    _copy(src / p, dest / p)  # what a failed group left is replaced
+                    _copy(src / p, dest / p, task, said=len(ps) == 1)  # what a failed group left is replaced
             continue
         if len(batch) > 1:
+            began = time.monotonic()
             try:
-                if subprocess.run(["cp", "-a", "--reflink=auto", "--parents", "-t", str(dest), "--", *batch],
-                                  cwd=src, capture_output=True).returncode == 0:
+                code = subprocess.run(["cp", "-a", "--reflink=auto", "--parents", "-t", str(dest), "--", *batch],
+                                      cwd=src, capture_output=True).returncode
+                _cp_said(task, ["cp", "-a", "--reflink=auto", "--parents"], dest, len(batch), began, code)
+                if code == 0:
                     continue
-            except OSError:
-                pass
+            except OSError as e:
+                _cp_said(task, ["cp", "-a", "--reflink=auto", "--parents"], dest, len(batch), began, e=e)
         for p in batch:
-            _copy(src / p, dest / p)  # what a failed batch left is replaced
+            _copy(src / p, dest / p, task, said=len(batch) == 1)  # what a failed batch left is replaced
 
 
 def _reflinks(at: Path) -> bool:
@@ -3175,7 +3484,14 @@ def _no_room_for(task: store.Task, wt: Path) -> str | None:
     and this line once offered that (the review of #860)."""
     need = int(prepared_record(task).get("bytes") or 0)
     free = store.free_bytes(wt)
-    if not need or free is None or free >= need + CHECKOUT_SPARE or _reflinks(wt.parent):
+    if not need or free is None or free >= need + CHECKOUT_SPARE:
+        return None
+    began = time.monotonic()
+    clones = _reflinks(wt.parent)
+    # the decision and its inputs, at verbose: a copy that is a clone takes no room
+    _detail(task, "asked whether a scratch copy of the setup's work fits: a cp of one file, as a clone",
+            need=need, free=free, clones=bool(clones), ms=_ms(began))
+    if clones:
         return None
     return (f"the setup's work in the worktree ({store.gb(need)}: its build output, installs and "
             f"copies) doesn't fit in a scratch copy: {store.gb(free)} free where the state directory "
@@ -3243,13 +3559,17 @@ def prepare(task: store.Task, prepared: Path | None = None) -> tuple[int | str, 
                         or not os.path.lexists(src)):
                     return "copy failed", f"prepared input {p} changed; use --setup for a fresh checkout"
                 todo.append(p)
-            _copy_all(prepared, wt, todo)
+            _copy_all(prepared, wt, todo, task)
+            # one line a scratch checkout, never one a path (an in-tree build's are thousands)
+            _detail(task, "copied the setup's work into a scratch checkout", paths=len(todo), of=len(made))
             return _foreign_builds(wt, made, others)
         for p in spec.get("copy") or ():
-            _copy(repo / p, wt / p)
+            _copy(repo / p, wt / p, task)
         if scratch and (code := _foreign_builds(wt, spec.get("copy") or (), others))[0] != 0:
             return code
     except OSError as e:
+        _detail(task, "preparing a worktree failed at a copy or a link", scratch=scratch,
+                err=console.err(e))
         return "copy failed", str(e)
     if not (cmd := spec.get("setup")):
         return 0, ""
@@ -3545,7 +3865,9 @@ def _ran_wrote(task: store.Task, since: float) -> None:
     Claude's, kept in status `ran_wrote` (gitops.ran_wrote, #1211)."""
     try:
         new = gitops.ran_wrote(task.worktree, since)
-    except (gitops.GitError, OSError):
+    except (gitops.GitError, OSError) as e:
+        # what the run wrote may be taken for written by hand later: said at verbose
+        _detail(task, "what the runner's own run wrote wasn't noted", err=console.err(e))
         return
     _note_ran(task, new)
 
@@ -3569,7 +3891,9 @@ def _hands_on(task: store.Task) -> None:
         return
     try:
         wrote, left = _by_hand(task)
-    except (gitops.GitError, OSError):
+    except (gitops.GitError, OSError) as e:
+        _detail(task, "what was written by hand since the last round wasn't read: as last noted",
+                err=console.err(e))
         wrote, left = task.status.get("hand_wrote") or [], task.status.get("hand_left") or []
     task.set_status(hand_wrote=wrote, hand_left=left, hands_off_at=None)
 
@@ -3686,7 +4010,8 @@ def _tests_wrote(task: store.Task, began: float) -> None:
     try:
         rest: list[str] = []
         made = gitops.hand_written(task.worktree, began, rest) + rest
-    except (gitops.GitError, OSError):
+    except (gitops.GitError, OSError) as e:
+        _detail(task, "what the tests wrote wasn't noted", err=console.err(e))
         return
     if made:
         task.set_status(test_wrote=sorted(set(task.status.get("test_wrote") or []) | set(made)))
@@ -3758,7 +4083,11 @@ def pending_checkouts() -> int:
 CHECKOUT_SPARE = 2 * 10**9
 
 
-def _checkout_failed(task: store.Task, what: str, fix: str) -> bool:
+def _checkout_failed(task: store.Task, what: str, fix: str, why: str = "", e=None) -> bool:
+    """``why`` and ``e``: the operator's log's words for it, a few of wb's own and the exception
+    (console.err); never ``what``, which holds git's answer and the repo's paths."""
+    _say(task, "the checkout failed, before any round", why=why or None,
+         err=console.err(e) if e is not None else None)
     task.set_status(phase="failed", last=what[:200])
     # a `cause` outside results.THE_STEP, as every stop with its remedy in the text: the mod's
     # wake then says to do as the notice says, never the failed wake's wb feedback (#1247)
@@ -3779,7 +4108,8 @@ def checkout(task: store.Task) -> bool:
     # over before it did): never removed and made again under Claude's edits (#655)
     if task.status.get("taken_over") and os.path.lexists(wt):
         return _checkout_failed(task, f"the worktree was handed to {reviewer(task)} before its checkout "
-                                "finished", f"wb discard {task.name} and start again")
+                                "finished", f"wb discard {task.name} and start again",
+                                why="taken over before its checkout finished")
     repo = Path(spec["repo"])
     task.set_status(last="checking out the base")
     # the disk may have filled since wb start measured it: a checkout cut short by a full disk
@@ -3788,7 +4118,8 @@ def checkout(task: store.Task) -> bool:
     if free is not None and size and free < size + CHECKOUT_SPARE:
         return _checkout_failed(
             task, f"{store.gb(free)} free where the state directory is, and its checkout needs "
-            f"{store.gb(size)} and 2 GB spare", f"Free some, then wb discard {task.name} and start again")
+            f"{store.gb(size)} and 2 GB spare", f"Free some, then wb discard {task.name} and start again",
+            why=f"no room: {store.gb(free)} free, {store.gb(size)} and 2 GB spare needed")
     began = time.monotonic()
     branch = gitops.branch_name(task.name)
     try:
@@ -3810,7 +4141,8 @@ def checkout(task: store.Task) -> bool:
         gitops.create_worktree(repo, task.name, wt, spec["base"])
     except (gitops.GitError, OSError) as e:
         return _checkout_failed(task, f"making the worktree failed ({e})",
-                                f"Fix it, then wb discard {task.name} and start again")
+                                f"Fix it, then wb discard {task.name} and start again",
+                                why="making the worktree failed", e=e)
     # Ignored in the checkout isn't ignored where the task starts: at a tag older than the ignore
     # rule, a copied local-input.dat was a new file in the worktree, and wb accept committed it
     # (#322, the audit of 1.4). The task's worktree has the base's own .gitignore files.
@@ -3821,9 +4153,12 @@ def checkout(task: store.Task) -> bool:
             task, f"--copy {loose[0]}: ignored in {repo}, but not at {spec.get('base_ref') or spec['base']}, "
             "where the task starts: a copy would show in the review diff and be committed",
             f"wb discard {task.name}, ignore it in a commit the base holds or start from a newer "
-            "--base, then start again")
+            "--base, then start again", why=f"{len(loose)} --copy path(s) not ignored at the base")
     gitops.fill_submodules(repo, spec["base"], wt)  # the ones it can't, wb start said
     task.set_status(checked_out=True, checkout_secs=round(time.monotonic() - began, 1))
+    # only status `checkout_secs` said a checkout was made; its base as git names it
+    _say(task, "checked out the worktree", s=round(time.monotonic() - began, 1), base=str(spec["base"])[:12],
+         branch=branch, again=bool(tip) or None)
     return True
 
 
@@ -3874,6 +4209,7 @@ def prep_turn(task: store.Task, kind: str = "setup"):
                           key=lambda x: x[:2])
 
     fh, said = None, None
+    asked = time.monotonic()
     try:
         while fh is None:
             queue = update()
@@ -3895,8 +4231,12 @@ def prep_turn(task: store.Task, kind: str = "setup"):
                     task.set_status(phase="queued", last=f"waiting for {ahead}'s {what} "
                                     "(one at a time on this machine)")
                     said = ahead
+                    # when who is ahead changes, never each second's look
+                    _detail(task, f"waiting for its turn to run its {what}", ahead=ahead,
+                            queued=len(waiting))
                 time.sleep(1)
         update(holding=True)
+        _detail(task, f"its turn to run its {what}", waited_ms=_ms(asked), waited_behind=said)
         yield
     finally:
         if fh:
@@ -3926,13 +4266,20 @@ def _prepare_now(task: store.Task) -> bool:
     task.dir.joinpath("setup.txt").write_text(
         f"$ {spec.get('setup') or ''}\nexit: {code}\nseconds: {secs}\nshell: {test_shell()}\n\n{output}")
     left = _setup_left(task, before) if before is not None else {}
+    # the setup's end in the operator's log (status `setup_secs` and setup.txt alone said it): how
+    # it ended, never the command nor its output; a path it left counts, unnamed
+    _say(task, "the worktree was set up" if code == 0 and not left else "the worktree's setup failed",
+         exit=code, s=secs, command=bool(spec.get("setup")), copies=len(spec.get("copy") or ()) or None,
+         left_changes=len(left) or None, log=console.where(task.dir / "setup.txt"))
     if code == 0 and left:
         return _setup_unclean(task, left)
     if code == 0:
         try:
             made = _ignored_paths(task.worktree)  # what the scratch checkouts copy (#249)
-        except gitops.GitError:
-            made = None
+        except gitops.GitError as e:
+            made = None  # each scratch checkout runs the setup again: said at verbose
+            _detail(task, "the setup's ignored paths weren't listed: scratch checkouts set up anew",
+                    err=console.err(e))
         marks = {p: prepared_mark(task.worktree / p) for p in made} if made else None  # #732
         # what each scratch checkout's copy of them takes, checked against the free space (#860)
         size = sum(store.dir_size(task.worktree / p, budget=10)[0] for p in made) if made else 0
@@ -4385,7 +4732,7 @@ def own_module(task: store.Task, module: str, python: str = "python3") -> bool:
     # in before round 1 with a false "no round can fix that", and its auto-fix was skipped; and
     # counted whenever the spec named it, "with pytest tests" on a machine without pytest ran
     # round 1 and both auto-fix rounds on correct code again, #1181's incident (#1209, 2026-11-24)
-    return spec_makes(spec, top) and not user_imports(top, python)
+    return spec_makes(spec, top) and not user_imports(top, python, task)
 
 
 def step_spec(task: store.Task) -> str | None:
@@ -4490,7 +4837,7 @@ def spec_makes(spec: str, name: str) -> bool:
                for s in re.split(r"(?<=[.!?])\s+|\n", spec))
 
 
-def user_imports(top: str, python: str = "python3") -> bool:
+def user_imports(top: str, python: str = "python3", task=None) -> bool:
     """Whether the user's own environment imports top-level module ``top``: ``python`` (the
     no-module line's interpreter, by name) on the runner's PATH, the user's, with the checkout's
     venv that python_env keeps from the agent, and the user's PYTHONPATH. False when that can't
@@ -4504,11 +4851,18 @@ def user_imports(top: str, python: str = "python3") -> bool:
     # from /, without -c's '' (the cwd) on sys.path: never a module of where the probe runs
     probe = ("import sys, importlib.util as u; sys.path[:] = [p for p in sys.path if p]; "
              "sys.exit(u.find_spec(sys.argv[1]) is None)")
+    began = time.monotonic()
     try:
-        return subprocess.run([exe, "-c", probe, top], cwd="/", env=env, timeout=10,
-                              stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        code = subprocess.run([exe, "-c", probe, top], cwd="/", env=env, timeout=10,
+                              stdin=subprocess.DEVNULL, capture_output=True).returncode
+    except (OSError, subprocess.SubprocessError) as e:
+        _detail(task, "the user's python couldn't be asked whether it imports a module: read as no",
+                python=os.path.basename(exe), err=console.err(e), ms=_ms(began))
         return False
+    # the module's name is a word of the tests' output: its length alone
+    _detail(task, "asked the user's python whether it imports a module the tests lack",
+            python=os.path.basename(exe), module=console.elide(top), exit=code, ms=_ms(began))
+    return code == 0
 
 
 def missing_name(line: str) -> str | None:
@@ -4845,7 +5199,9 @@ def review_diff(task: store.Task, rnd: int | None = None) -> str:
                     f"\n{full}" + prop)
         return (f"{gone}\n\nthe diff is over {REVIEW_DIFF_MAX} characters, too big to include: "
                 f"its stat:\n{gitops.diff(task.worktree, base, stat=True, stat_count=gitops.CHANGED_SHOWN, force=force, skip=skip)}" + prop)
-    except (gitops.GitError, OSError):
+    except (gitops.GitError, OSError) as e:
+        # the review's notice goes out with no diff, and nothing said why (2026-12-06)
+        _say(task, "the review's notice carries no diff: it couldn't be made", round=rnd, err=console.err(e))
         return ""
 
 
@@ -4865,7 +5221,11 @@ def _base_check(task: store.Task) -> None:
     """Before round 1, once: the base check, its result in status `base_check` and the first
     report, and a check-in at once when it says the command can't do its job."""
     task.set_status(last="checking the acceptance command on the base")
+    began = time.monotonic()
     r = base_check(task)
+    if isinstance(r, dict):  # its result in the operator's log: the exit, never the output's tail
+        _say(task, "checked the acceptance command on the base", ok=r.get("ok"), exit=r.get("exit"),
+             s=round(time.monotonic() - began, 1), limit_s=r.get("limit"))
     # an API task waits on no GPU: drive's "starting" stood until here (#1112, 2026-11-23)
     task.set_status(base_check=r, last="waiting for the GPU" if _gpu_side(task) else "starting")
     # every round's tests will too: a cut-short run, or a command the agent's environment lacks
@@ -5108,6 +5468,8 @@ def context_state(task: store.Task) -> dict:
         live = task.status.get("live_used") or {}
         task.event({"ts": store.now(), "round": task.status.get("round", 1), "kind": "export",
                     "text": "opencode session export failed: judged by the round's last step"})
+        _say(task, "the session's export failed: its fullness is judged by the round's last step",
+             sid=_id(sid), used=live.get("used") if live.get("session") == sid else None)
         return {"used": live.get("used") if live.get("session") == sid else None,
                 "window": task.status.get("window"), "compactions": 0}
     msgs = got.get("messages", [])
@@ -5168,6 +5530,9 @@ def fresh_reason(task: store.Task, st: dict | None = None) -> str | None:
             return COMPACTION_FAILED
         return COMPACTED if st.get("full_compacted") else f"the last session was {st.get('full_pct')}% full"
     c = context_state(task)
+    # the decision's inputs, at verbose: what the session holds against its window
+    _detail(task, "judged whether the next round starts a fresh session", used=c.get("used"),
+            window=c.get("window"), compactions=c.get("compactions"), sid=_id(st.get("session")))
     if c.get("compactions"):
         return COMPACTED
     if full_session(task, st, c) and not no_room(task, st, c["window"]):
@@ -5352,6 +5717,9 @@ def _start_fresh(task: store.Task, n: int, why: str) -> None:
                 "overflow": why != ASKED_FRESH and not why.startswith(FALLBACK_SAID),  # #1196
                 "compacted": why in (COMPACTED, COMPACTION_FAILED),  # results.step (#969)
                 "text": f"{FRESH_SAID}{why}"})
+    # wb's own reason (a constant, a percentage of the window, the fallback's id), cut
+    _say(task, "a fresh session takes the round", round=n, why=str(why)[:160],
+         sessions=len(st.get("sessions") or []) + bool(st.get("session")))
 
 
 FRESH_SAID = "a fresh session for the agent: "
@@ -5510,8 +5878,10 @@ def measure_speed(task: store.Task, since: float) -> None:
             had = task.status.get("speeds") or {}
             task.set_status(speeds={k: ((had.get(k) or []) + v)[-TASK_SPEED_KEEP:]
                                     for k, v in got.items()})
-    except Exception:  # a measurement, never a reason to stop the task
-        pass
+        _detail(task, "measured the model's speed", messages=len(msgs),
+                samples=sum(len(v) for v in got.values() if isinstance(v, list)))
+    except Exception as e:  # a measurement, never a reason to stop the task
+        _detail(task, "the model's speed wasn't measured this round", err=console.err(e))
 
 
 TASK_SPEED_KEEP = 200  # a task's own speed samples kept, per measure
@@ -5553,8 +5923,11 @@ def read_bound(task: store.Task, n: int, rnd: dict, m: models.Model | None = Non
         chars = sum(f.stat().st_size for f in files if f.is_file())
         tok_s = max(1, int((chars / 4 + OPENCODE_PROMPT_TOKENS) / waited))
         router.record_read_bound(task.spec["model"], tok_s)
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError) as e:
+        _detail(task, "the model's read bound wasn't recorded", round=n, err=type(e).__name__)
         return None
+    # the decision and its inputs: the model's budgets stretch from this
+    _detail(task, "recorded the model's read bound", round=n, tok_s=tok_s, chars=chars, waited_s=_s(waited))
     return tok_s
 
 
@@ -5580,6 +5953,9 @@ def _round_end(task: store.Task, n: int, rnd: dict, began: float) -> None:
         task.set_status(guards=guards)
     task.event({"ts": store.now(), "round": n, "kind": "round_end", "secs": round(time.time() - began, 1),
                 "how": how, **({"guard": rnd["guard"]} if how == "stuck" and rnd.get("guard") else {})})
+    # each round's outcome in the operator's log, where every round passes
+    _say(task, "round ended", round=n, how=how, s=round(time.time() - began, 1),
+         guard=rnd.get("guard") if how == "stuck" else None, exit=rnd.get("exit"))
 
 
 def _repo_gone(task: store.Task) -> None:
@@ -5588,6 +5964,8 @@ def _repo_gone(task: store.Task) -> None:
     never named wb relocate, which accept's own check does (#776)."""
     text = (f"{task.spec['repo']} moved or was deleted: wb relocate {task.name} --repo <its new "
             "path>, then wb resume")
+    _say(task, "the task's repository moved or was deleted: failed",
+         repo=console.where(task.spec.get("repo")))
     # `infra`: the repo moved under it, not the step's doing (cli.stopped_outside, #1260)
     task.set_status(phase="failed", last=text[:200], infra="repo")
     # its cause, so the mod's wake names the notice's relocate, not wb feedback: a runner that
@@ -5613,6 +5991,8 @@ def _left_catalog(task: store.Task) -> None:
     (robustness minor 5). Never run: a discard records nothing of the model, as _load_failed."""
     from .results import ran  # results imports this module
     text = left_catalog(task)
+    _say(task, "the task's model can't run: it left OpenCode's catalog, or the catalog can't be read",
+         model=task.spec.get("model"))
     task.set_status(phase="failed", last=text[:200], infra="model",
                     **({} if ran(task) else {"failed_before": "load"}))
     # its cause, so the mod's wake names the notice's takeover or discard: it ended "wb feedback
@@ -5625,11 +6005,15 @@ def _load_failed(task: store.Task, e: Exception, api: bool = False) -> None:
     """The task failed before its model could run. ``api``: an API model's keyhole couldn't
     start (keyhole_failure), which loads nothing."""
     if isinstance(e, store.Damaged):  # no model to name: task.json lost its contents (#475)
+        _say(task, "the task's files are damaged: failed", err=console.err(e))
         task.set_status(phase="failed", last=str(e))
         return task.notify("failed", str(e))
     from .results import ran  # results imports this module
     never = not ran(task)
     n = task.status.get("round", 1)
+    # why, as foreign text: a server's or OpenCode's words are in it (console.err)
+    _say(task, "the model can't run: its keyhole didn't start" if api else "the model didn't load",
+         round=n, model=task.spec.get("model"), ran_before=not never, err=console.err(e))
     task.set_status(phase="failed", last=f"model: {e}", infra="model",
                     **({"failed_before": "load"} if never else {}))
     # the agent never ran: resuming loses nothing, and a discard records nothing of the model.
@@ -5664,9 +6048,30 @@ def start_keyhole(task: store.Task, m: models.Model) -> keyhole.Keyhole:
     status reads), and the task's meter's hooks (#1019): each response's usage booked, and the
     day cap's room asked before each request goes out."""
     mt = meter.for_task(task, m)
-    return keyhole.start(task, m,
+    return keyhole.start(task, m, log=keyhole_log(task),
                          on_health=lambda state, why, until: models.note_api(m.provider, state, why, until),
                          **(mt.hooks() if mt is not None else {}))
+
+
+def keyhole_log(task: store.Task):
+    """keyhole.start's ``log``: each of the keyhole's own lines (its start, a refused model, a
+    failed handler) printed as the keyhole's default prints it, the runner's stdout, so runner.log
+    reads byte for byte as before, and said in the operator's log too (console.py, 2026-12-06),
+    as keyhole.said gives it: no `keyhole: ` and no name a refused request asked for."""
+    home = store.home()
+    told: set[str] = set()  # the lines said at normal: a few (said's texts name nothing asked for)
+
+    def log(line: str) -> None:
+        print(line, flush=True)
+        if store.home() == home:  # as Keyhole.say: never into another state directory's log
+            # The first of a line at normal, the same line again at verbose: each one is the
+            # agent's to repeat (a model's name made up anew for every request, a request no
+            # handler can read), and runner.log, the task's own, takes them all as it did.
+            text = keyhole.said(line)
+            if first := text not in told and len(told) < 512:
+                told.add(text)
+            (console.say if first else console.detail)("keyhole", text, task=getattr(task, "name", None))
+    return log
 
 
 def keyhole_failure(e: Exception, provider: str = "") -> str:
@@ -5757,8 +6162,11 @@ def write_catalog(task: store.Task) -> Path | None:
     doc = models.catalog_doc(kh.model) if kh else None
     if doc is None:
         path.unlink(missing_ok=True)
+        _detail(task, "no catalog of the task's own: OpenCode's bundled one serves", keyhole=bool(kh))
         return None
     store.write_json(path, doc)
+    # the file and how many providers it lists, never the document
+    _detail(task, "wrote the task's catalog", path=console.where(path), providers=len(doc))
     return path
 
 
@@ -5777,7 +6185,9 @@ def _down(m: models.Model) -> bool:
         return False
     try:
         return models.may_come_up(models.status(m))
-    except Exception:  # the config can't be read: not a server that is down
+    except Exception as e:  # the config can't be read: not a server that is down
+        console.detail(speaker(), "the model's server wasn't asked: read as not down", model=m.id,
+                       err=console.err(e))
         return False
 
 
@@ -5790,7 +6200,9 @@ def _stopped(m: models.Model) -> bool:
         return False
     try:
         st = models.status(m)
-    except Exception:  # the config can't be read: nothing to start
+    except Exception as e:  # the config can't be read: nothing to start
+        console.detail(speaker(), "the model's server wasn't asked: read as not stopped", model=m.id,
+                       err=console.err(e))
         return False
     return bool(st["available"]) and not st["resident"]
 
@@ -5806,6 +6218,7 @@ def _wait_up(task: store.Task, m: models.Model) -> models.Model:
     while (st := models.status(m)) and models.may_come_up(st):
         left = deadline - time.monotonic()
         if left <= 0:
+            _say(task, "the model's server stayed down: gave up", model=m.id, waited_s=DOWN_WAIT)
             raise RuntimeError(f"{m.id} can't run: {st['why']}, for {DOWN_WAIT // 60} min"
                                + (f": {fix}" if (fix := models.remedy(m, st)) else ""))
         msg = (f"waiting for {m.id}: {st['why']} (up to {left / 60:.0f} min more; wb stop gives "
@@ -5815,10 +6228,16 @@ def _wait_up(task: store.Task, m: models.Model) -> models.Model:
             task.event({"ts": store.now(), "round": task.status.get("round", 1), "kind": "load",
                         "text": msg})
             said = True
+            # once a wait, not each look: the server's own reason is its words (console.foreign)
+            _say(task, "the model's server is down: waiting for it", model=m.id, left_s=_s(left),
+                 why=console.foreign(st.get("why"), 120) or None)
         time.sleep(min(pause, left))
         pause = min(pause * 2, DOWN_PAUSES[1])
         with contextlib.suppress(KeyError, RuntimeError, OSError, ValueError):
             m = models.resolve(m.id)  # gone from the config: the one it had
+    if said:
+        _say(task, "the model's server is back", model=m.id,
+             waited_s=_s(DOWN_WAIT - (deadline - time.monotonic())))
     return m
 
 
@@ -5829,9 +6248,11 @@ def _load(task: store.Task, lease, m: models.Model) -> float:
     restarted without its setting trimmed every prompt silently (#248, the audit of 1.2)."""
     try:
         secs = lease.load()
-    except (KeyError, RuntimeError, OSError):
+    except (KeyError, RuntimeError, OSError) as e:
         if not _down(m):
             raise
+        _detail(task, "the load failed with the model's server down: stepped aside to wait for it",
+                model=m.id, err=console.err(e))
         lease.step_aside()  # a server that is down holds no GPU from other tasks (#257)
         _wait_up(task, m)
         _rejoin(task, lease)
@@ -5849,6 +6270,10 @@ def _loaded(task: store.Task, secs: float) -> None:
     st, secs = task.status, round(secs, 1)
     task.set_status(load_secs=round((st.get("load_secs") or 0) + secs, 1),
                     **({"loads": [*(st.get("loads") or []), secs]} if secs > 0 else {}))
+    # a load that happened is the operator's (a first one was in status `load_secs` alone);
+    # a model found resident, or an API model's slot, is a line at verbose
+    (_say if secs > 0 else _detail)(task, "the model is loaded" if secs > 0 else "the model was ready",
+                                    model=task.spec.get("model"), s=secs)
 
 
 @contextlib.contextmanager
@@ -5953,7 +6378,9 @@ def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, le
         return None
     try:
         doc = routes.read()
-    except routes.RoutesError:
+    except routes.RoutesError as e:
+        _say(task, "no move to the role's fallback: the roles can't be read", round=n, role=role,
+             err=console.err(e))
         return None
     if not routes.fallback_of(doc, role):
         return None
@@ -5979,16 +6406,22 @@ def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, le
         try:
             mark = (models.credit_turn(primary.provider, task.name) if before
                     else models.api_health(primary.provider))
-        except Exception:  # an unreadable file: the move, as before the wait
+        except Exception as e:  # an unreadable file: the move, as before the wait
+            _detail(task, "the provider's mark can't be read after the wait at the run's budget: the move",
+                    provider=primary.provider, err=console.err(e))
             mark = True
         if mark is None:
             task.event({"ts": store.now(), "round": n, "kind": "fallback", "moved": False,
                         "text": f"{primary.provider}'s mark cleared while it waited at its run's budget: "
                                 f"the round goes on on {primary.id}"})
+            _say(task, "no move to the role's fallback: its provider's mark cleared while it waited",
+                 round=n, provider=primary.provider, model=primary.id)
             return False
         try:
             doc = routes.read()
-        except routes.RoutesError:
+        except routes.RoutesError as e:
+            _say(task, "no move to the role's fallback: the roles can't be read", round=n, role=role,
+                 err=console.err(e))
             return None
         if not routes.fallback_of(doc, role):
             return None
@@ -6001,6 +6434,9 @@ def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, le
         if before and said and (said[-1].get("round"), said[-1].get("text")) == (n, text):
             return  # _credit_move looks before the slot and again in it: said once
         task.event({"ts": store.now(), "round": n, "kind": "fallback", "moved": False, "text": text})
+        # why as foreign text: a keyhole's failure quotes OpenCode's own first line
+        _say(task, "no move to the role's fallback", round=n, role=role, model=primary.id,
+             before_round=before or None, why=console.foreign(why, 200))
     if not isinstance(got, tuple):
         if got:
             stays(got)
@@ -6056,6 +6492,10 @@ def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, le
     task.set_status(fallback_moved=moved, api_stop=None, ratelimit_until=None, ratelimit=None,
                     remote_gpu=True if CURRENT["remote"] else None,
                     last=f"{routes.FALLBACK_LINE}: {fm.id}")
+    # the decision and its inputs: the guard that stopped the round, never its text
+    _say(task, "moved to the role's fallback: it never moves back", round=n, role=role, to=fm.id,
+         side=fm.kind, guard=rnd.get("guard"), before_round=before or None, fresh_session=fresh,
+         keyhole=kh is not None, **{"from": spec["model"]})
     if fresh:
         _start_fresh(task, n, f"{FALLBACK_SAID}, {fm.id}, as {spec['model']}'s provider stopped")
     return fm
@@ -6074,7 +6514,9 @@ def _credit_move(task: store.Task, m: models.Model, lease=None):
     pid = m.provider or models.api_provider(m)
     try:
         row = models.api_health(pid)
-    except Exception:  # an unreadable file: NoLease.load and the keyhole answer instead
+    except Exception as e:  # an unreadable file: NoLease.load and the keyhole answer instead
+        _detail(task, "the provider's health can't be read: no look for a move to the fallback",
+                provider=pid, err=console.err(e))
         return None
     if not row or row.get("state") != "no_credit" or row.get("asked_by") == task.name:
         return None
@@ -6099,7 +6541,7 @@ def _budget_wait(task: store.Task, m: models.Model, lease=None) -> bool:
     if not name or m is None or m.kind != "api":
         return False
     from . import runs
-    waited, said = False, None
+    waited, said, began = False, None, time.monotonic()
     with Watcher(runs.run_dir(name)) as w:  # its status.json's writes: a resume, a pause, a stop
         # held on while the run is stopped or failed too, an amend made meanwhile included: it was
         # let go the moment wb run stop wrote stopped, before its wb stop came (the review of #1798)
@@ -6119,8 +6561,14 @@ def _budget_wait(task: store.Task, m: models.Model, lease=None) -> bool:
                 if said is None:
                     task.event({"ts": store.now(), "round": task.status.get("round") or 1, "kind": "load",
                                 "text": msg})
+                # when what it waits on changes, never each look
+                (_say if said is None else _detail)(
+                    task, "waiting at its run's budget: queued until wb run resume", run=name,
+                    run_phase=phase, at_budget=budget, model=m.id)
                 said = msg
             w.wait(models.API_WAIT[1])
+    if waited:
+        _say(task, "its run lets it go on", run=name, waited_s=_s(time.monotonic() - began))
     if waited and lease is not None:
         lease.__enter__()
     return waited
@@ -6141,12 +6589,17 @@ def _provider_revive(task: store.Task, n: int, rnd: dict, lease) -> bool:
     now = time.time()
     try:
         until = (models.api_health(p) or {}).get("until")
-    except Exception:  # an unreadable file: the plain wait
+    except Exception as e:  # an unreadable file: the plain wait
         until = None
+        _detail(task, "the provider's cooldown can't be read: the plain wait", provider=p,
+                err=console.err(e))
     until = until if isinstance(until, (int, float)) and until > now else now + models.RATE_LIMIT_SECS
     end = min(until, now + RATE_WAIT_S)
     task.set_status(last=f"{rnd['stuck']}: the round runs again at "
                          f"{time.strftime('%H:%M:%S', time.localtime(end))} (wb stop gives up)")
+    # the one revive a round: the decision, the guard that stopped it and how long it waits
+    _say(task, "the provider stopped the round: it runs again after the cooldown", round=n, provider=p,
+         guard=rnd.get("guard"), wait_s=_s(end - now))
     while (left := end - time.time()) > 0:
         if pending_steer(task):
             return False
@@ -6163,6 +6616,11 @@ def _run_again(task: store.Task, n: int, rnd: dict) -> None:
     since (a note _early_notes folded in). A run that printed no event (none shows OpenCode had
     the session) sends prompt.md again, as before."""
     sid = task.status.get("session")
+    # the round runs again: said here, where every rerun passes (a provider's or a server's
+    # stop, a recheck, a told stop it waits behind), with how its session goes on
+    how = ("its prompt again" if not sid or not rnd.get("reached") else
+           "a new session" if rnd.get("new_session") and not rnd.get("answered") else "its session carries on")
+    _say(task, "the round runs again", round=n, guard=rnd.get("guard"), exit=rnd.get("exit"), how=how)
     if not sid or not rnd.get("reached"):
         return
     if rnd.get("new_session") and not rnd.get("answered"):
@@ -6195,7 +6653,8 @@ def _told_stop(task: store.Task, rnd: dict):
         yield ""
         return
     p = provider_of(task)
-    with store.locked(store.home() / "locks" / f"provider-stop-{models._slot_name(p)}.lock"):
+    # _locked: the runner's lines for the operator's log wait until the lock is let go
+    with _locked(store.home() / "locks" / f"provider-stop-{models._slot_name(p)}.lock"):
         told = models.held_told(p, task.name, family)
         yield told if told and _load_waits(task, p, rnd["guard"]) else ""
 
@@ -6212,7 +6671,9 @@ def _load_waits(task: store.Task, p: str, guard: str) -> bool:
             row = models.api_health(p)
             return bool(row) and row.get("state") == "no_credit" and row.get("asked_by") != task.name
         return models.held_mark(p) is not None
-    except Exception:  # an unreadable file: no wait to count on, so the stop tells
+    except Exception as e:  # an unreadable file: no wait to count on, so the stop tells
+        _detail(task, "the provider's mark can't be read: the stop tells", provider=p, guard=guard,
+                err=console.err(e))
         return False
 
 
@@ -6221,7 +6682,9 @@ def _rejoin(task: store.Task, lease) -> None:
     queued, in its first-come place, when the GPU is someone else's meanwhile."""
     if lease.aside:
         task.set_status(phase="queued", last="waiting for the GPU")
+        began = time.monotonic()
         lease.rejoin()
+        _detail(task, "back on the GPU after stepping aside", waited_ms=_ms(began))
 
 
 def _gpu_side(task: store.Task) -> bool:
@@ -6236,6 +6699,15 @@ def _spend_round(task: store.Task, n: int):
     if (spend := meter.for_task(task)) is not None:
         spend.begin(n)
     return spend
+
+
+def _keyhole_said(task: store.Task, text: str, **fields) -> None:
+    """A line of the keyhole's that the runner says for it: its stop for the user's spending
+    and its reopening are the runner's calls (Keyhole.close with a reason, reopen), and one of
+    them is made under a lock other tasks wait on (_agents_gpu's), where the runner's lines are
+    held back (_locked) and the keyhole's own would not be. The guard's name, never the reason's
+    text, which may end in the provider's words."""
+    _line(console.say, "keyhole", task, text, fields)
 
 
 def _spend_guard(task: store.Task, out: dict) -> None:
@@ -6254,6 +6726,7 @@ def _spend_guard(task: store.Task, out: dict) -> None:
         return
     if (kh := CURRENT.get("keyhole")) is not None:
         kh.close(why)
+        _keyhole_said(task, "stopped: every model request is refused from now on", guard=guard)
     out["stuck"], out["guard"] = why, guard
 
 
@@ -6270,8 +6743,10 @@ def _spend_end(task: store.Task) -> None:
                 sessions[sid] = export(sid, task=task) if sid == st.get("session") \
                     else finished_export(task, sid)
         spend.end_round(sessions)
-    except Exception:  # a measurement: never a reason to stop the task
-        pass
+        _detail(task, "reconciled the round's spend with OpenCode's figure", sessions=len(sessions))
+    except Exception as e:  # a measurement: never a reason to stop the task
+        # the ledger keeps what the keyhole booked, uncorrected: nothing said it (2026-12-06)
+        _say(task, "the round's spend wasn't reconciled with OpenCode's figure", err=console.err(e))
 
 
 def _spend_lead(task: store.Task, rnd: dict) -> str:
@@ -6360,7 +6835,7 @@ def _agents_gpu(task: store.Task, n: int, what: str, lease=None) -> bool:
     if meter.for_task(task) is None:
         return False
     while routes.agents_gpu():
-        with store.locked(store.home() / "locks" / AGENTS_LOCK):
+        with _locked(store.home() / "locks" / AGENTS_LOCK):  # the log's lines once it is let go
             if not (told := _agents_told(task) if lease is not None else ""):
                 name = task.name
                 _stop_before(task, n, what, routes.AGENTS_GPU, (
@@ -6408,8 +6883,11 @@ def _agents_wait(task: store.Task, lease, told: str) -> None:
         task.set_status(phase="queued", infra=SPEND,
                         last=f"waiting: {routes.AGENTS_GPU}; {told}'s stop has told the "
                              "user: it goes on once Agents is Both or API (wb stop gives up)")
+        _say(task, "Agents is on GPU: waiting as queued behind a stop that told the user", behind=told)
+        began = time.monotonic()
         while routes.agents_gpu() and _agents_told(task, told):
             w.wait(models.API_WAIT[1])
+    _say(task, "its wait behind the Agents stop ended", behind=told, waited_s=_s(time.monotonic() - began))
     lease.__enter__()
     task.set_status(infra=None)
 
@@ -6419,6 +6897,7 @@ def _stop_before(task: store.Task, n: int, what: str, why: str, lead: str, guard
     status and notice `guard` ``guard``."""
     if (kh := CURRENT.get("keyhole")) is not None:
         kh.close(why)
+        _keyhole_said(task, "stopped: every model request is refused from now on", guard=guard)
     # infra and `by` as the in-round stop has them (stopped_by, #1020): the user's budget, never
     # the step's, nor a lesson about the agent
     # the cap it stopped at (`cap_told`): only a higher one is a new question for the tasks
@@ -6427,6 +6906,9 @@ def _stop_before(task: store.Task, n: int, what: str, why: str, lead: str, guard
                     cap_told=meter.cap() if guard == SPEND else None)
     task.event({"ts": store.now(), "round": n, "kind": "stopped", "text": f"{why}: {what} didn't run",
                 "by": SPEND})
+    # the user's spending stopped it before a round ran: the guard and what didn't run (wb's own
+    # few words: "round 3", "auto-fix", "the handover")
+    _say(task, "stopped before a round for the user's spending", round=n, guard=guard, before=what)
     text = f"{lead}\n{what} didn't run: {why}."
     # auto-fix and self-review have moved status `round` on to n + 1, which never ran: round n's
     # report goes with the notice, and says where it is (wb report alone said "no report yet")
@@ -6544,7 +7026,7 @@ def _cap_wait(task: store.Task, lease) -> bool:
     caller looks again), the keyhole serving again: the round's spend stop closed it."""
     if meter.for_task(task) is None:
         return False
-    waited, said = False, None
+    waited, said, began = False, None, time.monotonic()
     with Watcher(routes.path().parent) as w:
         while True:
             why = meter.stop_reason(task, ahead=True, tokens=first_tokens(task))
@@ -6563,13 +7045,18 @@ def _cap_wait(task: store.Task, lease) -> bool:
                 # the wake's wb discard of a task waiting here was scored as the model's
                 # rejected work (#1588, the bar loop, 2026-11-27)
                 task.set_status(phase="queued", last=msg, infra=SPEND)
+                # when what it waits behind changes, never each look
+                (_say if said is None else _detail)(
+                    task, "at the day's spend cap: waiting as queued", behind=told or "the task let past it")
                 said = msg
             w.wait(min(max(_midnight(after=True) - time.time(), 0.1), models.API_WAIT[1]))
     if waited:
+        _say(task, "its wait at the day's spend cap ended", waited_s=_s(time.monotonic() - began))
         lease.__enter__()
         task.set_status(infra=None)  # its wait's, not a stop's (#1588): drive clears it only at start
         if (kh := CURRENT.get("keyhole")) is not None:
             kh.reopen()
+            _keyhole_said(task, "serving model requests again")
     return waited
 
 
@@ -6611,6 +7098,8 @@ def _local_only_stop(task: store.Task) -> bool:
     task.set_status(phase="stuck", last=why[:200], infra=LOCAL_ONLY)
     task.event({"ts": store.now(), "round": n, "kind": "stopped",
                 "text": f"{why}: round {n} didn't run", "by": LOCAL_ONLY})
+    _say(task, "stopped before a round: its repo is local-only now, and it runs on an API model",
+         round=n, model=task.spec.get("model"))
     text = f"task {task.name}: round {n} didn't run, so nothing more went to its provider: {why}"
     for r in (n, n - 1):  # an auto-fix or self-review has moved `round` on to one never run
         if r > 0 and (summary := task.round_dir(r) / "summary.md").is_file():
@@ -6658,8 +7147,10 @@ def hold(task: store.Task) -> None:
             if said != at:  # once per time: status.json is in the watched directory
                 said = at
                 task.set_status(phase="queued", last=f"waiting until {clock(at)} (--after)")
+                _say(task, "held until its time (--after)", until=clock(at), wait_s=_s(at - time.time()))
             w.wait(max(0.05, min(at - time.time(), AFTER_POLL)))
     task.set_status(last=was)
+    _say(task, "its time came: it goes on")
 
 
 def drive(task: store.Task) -> None:
@@ -6685,6 +7176,9 @@ def drive(task: store.Task) -> None:
             return _left_catalog(task)
         return _load_failed(task, e)
     api = m.kind == "api"
+    # what this runner drives, as wb start decided it: ids and names
+    _say(task, "driving", model=m.id, side=m.kind, provider=m.provider if api else None,
+         role=task.spec.get("role"), size=task.spec.get("size"))
     CURRENT["model"] = m  # its server's port stays open in the lane (lane_ports)
     settle_via(task, api)
     # an API task waits for no GPU (#1015): its first line says so
@@ -6702,7 +7196,7 @@ def drive(task: store.Task) -> None:
     if api and needs_keyhole(m):
         try:
             CURRENT["keyhole"] = start_keyhole(task, m)
-        except keyhole.KeyholeError as e:
+        except keyhole.KeyholeError as e:  # _load_failed says it in the operator's log
             return _load_failed(task, RuntimeError(keyhole_failure(e, m.provider)), api=True)
         write_catalog(task)
     try:
@@ -6745,6 +7239,21 @@ def _drive(task: store.Task, m: models.Model, say) -> None:
         m = _leased(task, m, say)
 
 
+def _knobs_said(task: store.Task, lease, window) -> None:
+    """The knobs and limits the task's rounds run by, at verbose: numbers and names, read as the
+    rounds read them. Apart from the load's own try: a knob that can't be read here is a line's
+    loss, never the load's failure."""
+    try:
+        fields = {"fresh_at": tuning.value(task, "fresh_at"),
+                  "self_review": bool(tuning.value(task, "self_review")),
+                  "round_s": _s(limit(task, "round")), "silence_s": _s(limit(task, "silence")),
+                  "think_s": _s(limit(task, "think")), "auto_fix": task.spec.get("auto_fix"),
+                  "pool": getattr(lease, "pool", None)}
+    except Exception as e:
+        fields = {"err": console.err(e)}
+    _detail(task, "the task's knobs and limits", window=window, **fields)
+
+
 def _leased(task: store.Task, m: models.Model, say):
     """The task's rounds on ``m`` under its lease, to the task's end; the role's fallback (a
     models.Model, its keyhole serving and task.json moved to it: _fallback_move) when its provider
@@ -6754,10 +7263,13 @@ def _leased(task: store.Task, m: models.Model, say):
         return moved or None
     # beside the running tasks' models when all fit the GPU, else alone once they finish; an API
     # model takes one of its provider's slots instead, and nothing of the GPU (#1015)
+    asked = time.monotonic()
     with models.lease_for(m, task.name, say) as lease:
         # this runner reached the lease: from now on gpu.json says whether it holds the GPU, so
         # wb start no longer counts it as a holder while it steps aside for its tests (#805)
         task.set_status(leased=os.getpid(), **cards_now(task, m))  # the pane's `GPU 1` (#1048)
+        _detail(task, "reached its lease", model=m.id, pool=getattr(lease, "pool", None),
+                kind=type(lease).__name__, waited_ms=_ms(asked))
         if (moved := _credit_move(task, m, lease)) is not None:  # marked while it waited for a slot
             return moved or None
         try:
@@ -6768,6 +7280,8 @@ def _leased(task: store.Task, m: models.Model, say):
                         fixed_knobs(task, m))  # --self-review / --no-self-review, API's, else learned
         except (KeyError, RuntimeError, OSError) as e:
             return _load_failed(task, e)
+        if console.verbose():
+            _knobs_said(task, lease, window)
         n = task.status.get("round", 1)
         while True:
             if _agents_gpu(task, n, f"round {n}", lease):  # a queued task's slot came after the switch (#1213)
@@ -6801,7 +7315,7 @@ def _leased(task: store.Task, m: models.Model, say):
                 try:
                     _rejoin(task, lease)
                     if (again := _load(task, lease, m)) > 0:
-                        _loaded(task, again)
+                        _loaded(task, again)  # its line in the operator's log is _loaded's
                         task.event({"ts": store.now(), "round": task.status["round"], "kind": "load",
                                     "text": f"model reloaded ({again:.0f}s)"})
                 except (KeyError, RuntimeError, OSError) as e:
@@ -6819,10 +7333,18 @@ def _leased(task: store.Task, m: models.Model, say):
                 task.event({"ts": store.now(), "round": n, "kind": "limits",
                             "text": "the model was measured slow here: " + ", ".join(
                                 f"{k} {v // 60} min" for k, v in raised.items())})
+                _say(task, "the model was measured slow here: the round's limits are longer", round=n,
+                     **{f"{k}_s": _s(v) for k, v in raised.items()})
             task.set_status(phase="running", round=n, round_started_at=store.now(),
                             last="agent started",  # not "starting…": the pane shows its progress
                             **typical_now(task))
             task.event({"ts": store.now(), "round": n, "kind": "round", "text": "started"})
+            # each round's start in the operator's log: what it is for, and whether its session
+            # carries on (its end is _round_end's line)
+            carried = task.status
+            _say(task, "round started", round=n, model=m.id, session="fresh" if why else
+                 "kept" if keep else "continued" if carried.get("session") else "new",
+                 purpose=carried.get("round_for"))
             began = time.time()
             if task.spec.get("report"):
                 clear_result(task)
@@ -6876,6 +7398,8 @@ def _leased(task: store.Task, m: models.Model, say):
                     task.event({"ts": store.now(), "round": n, "kind": "load",
                                 "text": f"{provider_of(task)} still isn't answering: the task waits "
                                         "as queued again"})
+                    _say(task, "its provider still isn't answering: it waits as queued again", round=n,
+                         provider=provider_of(task), guard=rnd.get("guard"))
                 _run_again(task, n, rnd)
                 if not _go_on(task, n, "the round again", lease):
                     return
@@ -6908,6 +7432,8 @@ def _leased(task: store.Task, m: models.Model, say):
                 task.event({"ts": store.now(), "round": n, "kind": "load",
                             "text": f"{provider_of(task)} is still out of credit: the task waits "
                                     "as queued again"})
+                _say(task, "its provider is still out of credit: it waits as queued again", round=n,
+                     provider=provider_of(task))
                 _run_again(task, n, rnd)
                 if not _go_on(task, n, "the round again", lease):
                     return
@@ -6927,6 +7453,9 @@ def _leased(task: store.Task, m: models.Model, say):
                                     + " with the model's server down: "
                                     + ("the round runs again once it is back" if down else
                                        "wb starts it again and the round runs again")})
+                _say(task, "the model's server went away under the round: it runs again once",
+                     round=n, model=m.id, exit=rnd.get("exit"), crashed=crashed, silent=hushed,
+                     server="down" if down else "stopped")
                 lease.step_aside()  # #257: nothing of ours is on the GPU while it is down
                 if down:
                     try:
@@ -6953,6 +7482,8 @@ def _leased(task: store.Task, m: models.Model, say):
                     task.event({"ts": store.now(), "round": n, "kind": "load",
                                 "text": "the day cap stopped the round, as another task's stop told "
                                         "the user: the round runs again"})
+                    _say(task, "the day's spend cap stopped the round, as another task's stop told "
+                         "the user: it waited and runs again", round=n)
                     _run_again(task, n, rnd)
                     if not _go_on(task, n, "the round again", lease):
                         return
@@ -6977,6 +7508,11 @@ def _leased(task: store.Task, m: models.Model, say):
                         # tasks queued behind it (models.held_told, #1277)
                         # and a spend stop's cap, which the tasks waiting behind it go on past only
                         # once raised (_cap_told, #1304)
+                        # the round's failure in the operator's log: whose it was and the
+                        # guard, never `last` (it may end in the provider's words, or a guard's)
+                        _say(task, f"the round ended the task as {phase}", round=n, guard=rnd.get("guard"),
+                             exit=rnd.get("exit"), cause="server" if server else ours
+                             or ("guard" if rnd["stuck"] else "agent"))
                         task.set_status(phase=phase, last=last,
                                         **({"infra": "model"} if server else {"infra": ours} if ours else {}),
                                         **({"guard": rnd["guard"]} if ours == "provider" else {}),
@@ -6993,6 +7529,9 @@ def _leased(task: store.Task, m: models.Model, say):
                     task.event({"ts": store.now(), "round": n, "kind": "load",
                                 "text": f"{provider_of(task)} stopped the round, as {told}'s stop told "
                                         "the user: the task waits as queued"})
+                    _say(task, "its provider stopped the round, as another task's stop told the user: "
+                         "it waits as queued", round=n, provider=provider_of(task), behind=told,
+                         guard=rnd.get("guard"))
                     _run_again(task, n, rnd)
                 if not _go_on(task, n, "the round again", lease):
                     return
@@ -7011,6 +7550,7 @@ def _leased(task: store.Task, m: models.Model, say):
             if unload := bool(task.spec.get("unload_for_tests")):
                 task.set_status(phase="queued", last="waiting for the GPU: the tests use it alone")
             lease.step_aside(unload=unload)
+            _detail(task, "stepped aside from its lease for the tests", round=n, unload=unload or None)
             # one task's tests at a time on this machine, after the GPU wait (#1378); their
             # --test-timeout starts in run_tests, past the wait
             with _tests_gpu(task, lease), \
@@ -7033,6 +7573,9 @@ def _leased(task: store.Task, m: models.Model, say):
             step = task.status.get("step_note")
             if skip := not_the_code(task, tests) or (STEP_SKIP if step and tests and not tests["ok"] else ""):
                 text = f"auto-fix skipped: {skip}\n" + text  # first: what Claude must do about it
+                # the decision, without its reason: `skip` names what the tests' output named
+                _detail(task, "auto-fix skipped: the failure isn't the code's to fix", round=n,
+                        after_a_step_note=bool(step) or None)
             if pending_steer(task):  # a note that came in while the report was written
                 _steer_round(task, n, False)
                 if not _go_on(task, n, f"{reviewer(task)}'s note", lease):
@@ -7047,6 +7590,8 @@ def _leased(task: store.Task, m: models.Model, say):
                 task.set_status(round=n + 1, auto_fixes=used + 1, tests=tests, round_for="fix")
                 task.event({"ts": store.now(), "round": n, "kind": "autofix",
                             "text": "tests failed; sent the output back to the agent"})
+                _say(task, "the tests failed: an auto-fix round is next", round=n, auto_fix=used + 1,
+                     of=task.spec.get("auto_fix"))
                 if not _go_on(task, n, "auto-fix", lease):
                     return
                 continue
@@ -7066,9 +7611,17 @@ def _leased(task: store.Task, m: models.Model, say):
                 keep_green(task, n, green)  # and its files, to put back (#1572)
                 task.event({"ts": store.now(), "round": n, "kind": "self_review",
                             "text": "tests pass; the agent reviews its own change first"})
+                _say(task, "the tests pass: a self-review round is next", round=n)
                 if not _go_on(task, n, "self-review", lease):
                     return
                 continue
+            # the run's outcome in the operator's log: what the review is of, never its text.
+            # VERBOSE: the phase's own line follows at once (store's `task phase … to=review`,
+            # then its notice and this runner's exit), and the tests' outcome is `tests ran`'s, so
+            # at normal this was the same happening said a second time (the 2026-12-07 merge)
+            _detail(task, "the task is ready for review", round=n,
+                 tests="none" if not tests else "pass" if tests["ok"] else "fail",
+                 auto_fix_skipped=bool(skip) or None, set_aside=bool(rnd.get("set_aside")) or None)
             task.set_status(phase="review", tests=tests,
                             hands_off_at=store.now(),  # Claude's to edit from now (#1179)
                             # a tool or path the agent's environment lacks, whose fix is Claude's
@@ -7216,6 +7769,9 @@ def generate(task: store.Task) -> None:
     task.set_status(phase="running", round_started_at=store.now(),
                     last=f"{kind} engine {engine}: making {left} candidate(s)"
                     + (f", {len(have)} kept" if have else ""))
+    # a generator's run in the operator's log: its engine by name and its counts, never the brief
+    _say(task, "generating", kind=kind, engine=engine, role=role, making=left, kept=len(have) or None)
+    began = time.monotonic()
     try:
         brief = (task.dir / BRIEF).read_text(encoding="utf-8").strip()
         if kind not in ("image", "audio", "video"):
@@ -7226,6 +7782,9 @@ def generate(task: store.Task) -> None:
         why = " ".join(str(e).strip("'\"").split()).rstrip(":")  # an engine's empty log said "…audio:\n"
         task.set_status(phase="failed", last=f"{kind} engine {engine}: {why}"[:200], infra="model")
         got = len(kept_candidates(task))  # what this run made before it failed too (#1801)
+        # an engine's error quotes its log's last lines: as foreign text (console.err)
+        _say(task, "the generator's engine failed", kind=kind, engine=engine, made=got, of=n,
+             s=round(time.monotonic() - began, 1), err=console.err(e))
         task.notify("failed", f"task {task.name}: the {role} role's {kind} engine {engine} failed: {why}. "
                     + (f"{got} of {n} candidate(s) are made and kept. " if got else "")
                     + f"Once it can run, wb resume {task.name} {resume_words(task)}; wb discard "
@@ -7241,6 +7800,8 @@ def generate(task: store.Task) -> None:
             f"fits: wb discard {task.name}")
     task.round_dir(1).mkdir(parents=True, exist_ok=True)
     task.round_dir(1).joinpath("summary.md").write_text(text + "\n", encoding="utf-8")  # wb report's
+    _say(task, "the generator made its candidates", kind=kind, engine=engine, candidates=len(made),
+         s=round(time.monotonic() - began, 1))
     task.set_status(phase="review", hands_off_at=store.now(), candidates=[p.name for p in made],
                     last=f"{len(made)} candidate(s) made: {next_by(task, 'picks')}")
     task.notify("review", text, round=1)
@@ -7317,6 +7878,7 @@ def report_end(task: store.Task, n: int, rnd: dict) -> bool:
         text = (report_text(task, n, rnd, None, [f"{REPORT_CHANGED} ({brief}): a report reads and "
                                                  "reports, so its result is void"], ""))
         write_report(task, n, rnd, text)
+        _say(task, "a report task changed files: its result is void", round=n, files=len(files.splitlines()))
         task.set_status(phase="failed", last=REPORT_CHANGED)
         task.notify("failed", text, round=n, cause="agent")
         return False
@@ -7329,7 +7891,11 @@ def report_end(task: store.Task, n: int, rnd: dict) -> bool:
         task.set_status(round=n + 1, schema_fixes=1, round_for="schema_fix")
         task.event({"ts": store.now(), "round": n, "kind": "schema_fix",
                     "text": f"the result didn't hold ({errs[0][:120]}): asked once for the whole object"})
+        # how many errors, never their words (they quote the agent's object)
+        _say(task, "a report's result didn't hold its schema: asked once again", round=n, errors=len(errs))
         return True
+    _say(task, "a report's result was checked", round=n, valid=not errs, errors=len(errs) or None,
+         source=src or None)
     if errs:
         task.set_status(phase="failed", last=f"no valid result: {errs[0]}"[:200])
         task.notify("failed", text, round=n, cause="agent")
@@ -7441,6 +8007,8 @@ def _reading_full(task: store.Task, n: int, used: int, window: int,
     # As a check-in it woke Claude mid-round with nothing to do, every round of a step, and then
     # once even on a trivial task (2026-11-17)
     task.event({"ts": store.now(), "round": n, "kind": "reading_full", "text": text, "read": read})
+    _say(task, "the agent's session filled up reading: it carries on in it", round=n, used=used,
+         window=window, read=read)
 
 
 # Mid-round handovers in one review round before it is stopped as stuck. A session that changes
@@ -7462,6 +8030,10 @@ def _full_round(task: store.Task, n: int, rnd: dict, handed: int = 1) -> None:
             + (", then OpenCode compacted it" if rnd.get("compacted") else "")  # #774
             + ": a fresh one takes over")
     task.event({"ts": store.now(), "round": n, "kind": "full", "text": text})
+    # the handover mid-round: how full, never OpenCode's words for a failed compaction
+    _say(task, "the agent's session is full: a fresh one takes over mid-round", round=n, pct=pct,
+         used=rnd.get("full"), window=window, compacted=bool(rnd.get("compacted")) or None,
+         compaction_failed=bool(failed) or None, handover=handed, of=HANDOVER_MAX)
     last = "\n\n".join(t.strip() for t in rnd["texts"][-2:] if t.strip())[-1200:]
     task.round_dir(n + 1).mkdir(parents=True, exist_ok=True)
     asks = round_asks(task, n)
@@ -7513,6 +8085,7 @@ def _early_notes(task: store.Task, n: int) -> None:
         return
     add_to_round(task, n, steer_prompt(notes, False))
     task.set_status(steer_taken=task.status.get("steer_taken", 0) + len(notes), **step_noted(notes))
+    _say(task, "notes that came before the round go with its prompt", round=n, notes=len(notes))
 
 
 def _steer_round(task: store.Task, n: int, interrupted: bool) -> None:
@@ -7526,6 +8099,10 @@ def _steer_round(task: store.Task, n: int, interrupted: bool) -> None:
     task.set_status(round=n + 1, steer_taken=task.status.get("steer_taken", 0) + len(notes),
                     round_for="steer", self_review_tree=carried_tree(task),  # #1207, as a handover
                     **step_noted(notes))  # #1300
+    # how many notes and whose, never their words
+    _say(task, "a round for the notes is next", round=n + 1, notes=len(notes),
+         interrupted=interrupted or None,
+         nudges=sum(1 for r in notes if r.get("by") == "workbench") or None)
 
 
 # What a task's children load from the clone afresh each round, beside this runner's code loaded
@@ -7536,7 +8113,10 @@ def _steer_round(task: store.Task, n: int, interrupted: bool) -> None:
 # So the runner prints them at its start and, before each round, hands the task to a runner of
 # the new code when they changed (_updated, _successor): until #1322 (2026-11-24) it stopped the
 # task as stuck and woke Claude for a wb resume that was always the answer.
-CHILD_CODE = ("bin/wb-ask-mcp", "workbench/__init__.py", "workbench/ask_mcp.py",
+# console.py too (2026-12-06): store imports it inside the function that logs, so the ask server,
+# which imports store, may load the clone's console.py afresh as it loads store's (watch.py asks
+# sys.modules for it and never imports it; ask_mcp's agent side never does).
+CHILD_CODE = ("bin/wb-ask-mcp", "workbench/__init__.py", "workbench/ask_mcp.py", "workbench/console.py",
               "workbench/gitguard.py", "workbench/lane.py", "workbench/schema.py", "workbench/store.py",
               "workbench/watch.py")
 # What a runner before #1322 left in status `last`: still read by cli._interrupted and
@@ -7561,11 +8141,15 @@ def _updated(task: store.Task) -> bool:
     with no notice: the round it was about to run is the new runner's, its checks (the spend
     cap, local_only, Agents on GPU) run again before it."""
     if not (was := CURRENT.get("code")) or code_print() == was:
+        _detail(task, "the children's code is as this runner started with", code=str(was or "")[:12] or None)
         return False
     CURRENT["successor"] = True
     task.set_status(phase="queued", last="workbench was updated: a runner on the new code carries on")
     task.event({"ts": store.now(), "round": task.status.get("round"), "kind": "load",
                 "text": "workbench was updated: a runner on the new code carries on"})
+    # the two prints of the children's code, cut as a commit's id is
+    _say(task, "workbench was updated under the task: a runner on the new code carries on",
+         code_was=str(was)[:12], code_now=code_print()[:12])
     return True
 
 
@@ -7576,6 +8160,8 @@ def _successor(task: store.Task) -> None:
     sys.stdout.flush()
     sys.stderr.flush()
     os.chdir(PKG_ROOT)
+    # the exec itself was said nowhere: the same pid starts again below, as a new runner
+    _say(task, "handing the task to a runner on the new code (the same pid)")
     os.execv(sys.executable, [sys.executable, "-X", "utf8", "-m", "workbench.runner", task.name])
 
 
@@ -7674,13 +8260,30 @@ BEAT_SECS = 60
 
 
 def _beat(path: Path) -> None:
+    home = store.home()  # the state directory the beat's lines belong to
+
+    def say(text: str, **fields) -> None:
+        # only into that directory's log: a runner driven in a test's process beats on after the
+        # test's WB_HOME is gone, and its line would land in whatever home the process has next
+        if store.home() == home:
+            console.say(speaker(), text, lock=path.name, **fields)
+
     def touch():
-        while True:
+        failed = False  # said when it changes, never each beat: a state directory gone for
+        while True:     # an hour would be a line a minute
             time.sleep(BEAT_SECS)
             try:
                 os.utime(path)
-            except OSError:
-                pass  # a full or gone state directory: the beat is best effort
+                if failed:
+                    failed = False
+                    say("its lock file beats again")
+            except OSError as e:
+                # a full or gone state directory: the beat is best effort, but another machine
+                # sharing the state takes a runner that doesn't beat for dead (#872): said
+                if not failed:
+                    failed = True
+                    say("its lock file's beat failed: another machine may take it for dead",
+                        err=console.err(e))
     threading.Thread(target=touch, daemon=True, name="beat").start()
 
 
@@ -7733,24 +8336,56 @@ def awake_for_review(task: store.Task):
         waiter = subprocess.Popen([sys.executable, "-c", AWAIT_CLAUDE, str(pid), str(REVIEW_AWAKE_SECS)],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
+    except OSError as e:
+        _say(task, "the machine isn't kept awake for the review: its waiter didn't start",
+             err=console.err(e))
         return None
     cli.keep_awake(waiter.pid, f"task {task.name} waits on review")
+    _detail(task, "keeping the machine awake for the review", waiter=waiter.pid, driver=pid,
+            s=REVIEW_AWAKE_SECS)
     return waiter
 
 
+def _no_keys(text: str) -> str:
+    """``text`` with every credential in it replaced (console.scrub: by value and by shape), and
+    as it is when that can't be done: for the crash's traceback, which is written all the same."""
+    try:
+        return console.scrub(text)
+    except Exception:
+        return text
+
+
+def _ended_as(task: store.Task) -> str | None:
+    """The task's phase for the runner's last line, or None when even that can't be read: the
+    line is written all the same."""
+    try:
+        return task.status.get("phase")
+    except Exception:
+        return None
+
+
 def main():
+    global _RUNNER
+    _RUNNER = True  # from its first line on: this process's lines are a runner's (speaker)
     store.absolute_env()
     gitops.drop_repo_env()  # the caller's repository variables, for the agent too (#798)
     task = store.Task(sys.argv[1])
     lock = _one_runner(task)  # noqa: F841 (held until the process exits)
     if lock is None:
         print(f"another runner drives {task.name}; this one exits", flush=True)
+        _say(task, "another runner drives the task: this one exits")  # beside the print, as it is
         return
     _beat(lock_file(task.name, "runner"))
     signal.signal(signal.SIGTERM, _on_term)
     CURRENT["code"] = code_print()  # what the children load; compared before each round (#603)
     load_up_front()
+    # The runner's life in the operator's log (console.py, 2026-12-06): its start, how it ended
+    # (a stop, a signal, a crash) and its exit, which only status `pid` and runner.log said. The
+    # crash's line carries the exception as console.err gives it (its type and a scrubbed first
+    # line): never the traceback, which stays runner.log's, as it was.
+    began = time.monotonic()
+    succeed = False  # set in the cleanup below: here for the exit's line, should the cleanup raise
+    _say(task, "started", code=CURRENT["code"][:12], python=".".join(map(str, sys.version_info[:3])))
     try:
         drive(task)
     except Stopped:
@@ -7758,22 +8393,31 @@ def main():
         if st.get("stopping") or st.get("phase") not in store.ACTIVE:
             task.event({"ts": store.now(), "round": st.get("round"), "kind": "stopped",
                         "by": "reviewer", "text": "stopped by the reviewer"})
+            _say(task, "stopped by wb", round=st.get("round"))
         else:
             task.event({"ts": store.now(), "round": st.get("round"), "kind": "stopped",
                         "by": "signal", "text": SIGNAL_STOP})
+            _say(task, "stopped by a signal (a shutdown, a logout or a kill), not by wb: left stuck",
+                 round=st.get("round"))
             at = SIGNALLED[0] if SIGNALLED else time.time()
             _end_agent(task)  # before its tree is read: the agent may still be writing
             stopped_aside(task, "a signal")  # a self-review's edits aside, as wb stop's (#1610)
             task.set_status(phase="stuck", last=SIGNAL_STOP, signalled=at, infra=SIGNAL_INFRA)
             _signal_notice(task, at)
     except Exception as e:
-        err = traceback.format_exc()
+        # with any credential it quotes replaced (_no_keys): the traceback goes to runner.log,
+        # its last line to status `last` and its end to the notice, and an exception's message
+        # is whatever its library put there (http.client quotes the header it refused, the key
+        # in it). Nothing else of it changes: no key, the same bytes as before (2026-12-06)
+        err = _no_keys(traceback.format_exc())
         full = store.disk_full(e)
+        _say(task, "the disk is full: the runner stops" if full else "crashed", err=console.err(e),
+             log=console.where(task.dir / "runner.log"))
         try:
             with (task.dir / "runner.log").open("a") as log:
                 log.write(err)
-        except OSError:
-            pass
+        except OSError as lost:
+            _say(task, "the crash's traceback wasn't written to runner.log", err=console.err(lost))
         try:
             task.set_status(phase="failed", last=f"the disk is full ({e.strerror}): free some, "
                             f"then wb resume {task.name}" if full else err.strip().splitlines()[-1][:200],
@@ -7785,26 +8429,37 @@ def main():
         except OSError as again:
             # no room even for this: wb's reap fails the task, naming the disk, once it can
             # write (#342, the audit of 1.4)
+            _say(task, "the failure couldn't be written to the task's status or notices",
+                 err=console.err(again))
             if not store.disk_full(again):
                 raise
     finally:
         try:
-            _end_agent(task)  # a backstop: drive's own cleanup may not have been reached
+            try:
+                _end_agent(task)  # a backstop: drive's own cleanup may not have been reached
+            finally:
+                # a wb stop that came in meanwhile wins over the hand-over (_updated)
+                succeed = CURRENT.get("successor") and not task.status.get("stopping")
+                try:
+                    if not succeed:
+                        task.set_status(pid=None, stopping=None)
+                        hands_off(task)  # the agent is stopped: what is written next is Claude's (#1179)
+                except OSError as e:
+                    if not store.disk_full(e):
+                        raise
+                    _say(task, "the disk is full: the runner's pid stays in the task's status",
+                         err=console.err(e))
+                try:
+                    if not succeed:
+                        awake_for_review(task)
+                except Exception as e:  # never the runner's exit
+                    _detail(task, "the machine isn't kept awake for the review", err=console.err(e))
         finally:
-            # a wb stop that came in meanwhile wins over the hand-over (_updated)
-            succeed = CURRENT.get("successor") and not task.status.get("stopping")
-            try:
-                if not succeed:
-                    task.set_status(pid=None, stopping=None)
-                    hands_off(task)  # the agent is stopped: what is written next is Claude's (#1179)
-            except OSError as e:
-                if not store.disk_full(e):
-                    raise
-            try:
-                if not succeed:
-                    awake_for_review(task)
-            except Exception:  # never the runner's exit
-                pass
+            # whatever the cleanup met: the runner's exit and the phase it leaves the task in.
+            # None for a hand-over to a runner on new code: the same pid goes on, and _successor
+            # says so
+            if not succeed:
+                _say(task, "exited", phase=_ended_as(task), s=round(time.monotonic() - began, 1))
     if succeed:
         _successor(task)
 

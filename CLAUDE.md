@@ -63,6 +63,8 @@ or comment without the user's yes for it.
 No dependencies, no packaging: it runs from the clone (or OpenCode's Git install of it), on Linux, WSL2 and macOS (Landlock on Linux,
 Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
 - `store.py`: task files, atomic JSON, locked JSONL, `Task`. Every other part talks through them.
+- `console.py`: the operator's log (`wb logs`, the web app's Console): a line never prints, raises or holds a
+  secret or a text (ARCHITECTURE.md, *The console log*).
 - `cli.py`: `wb` and `PROTOCOL` (the agent's rules; `WRITING_PROTOCOL`, the writing role's, same fold). `runner.py`: the detached per-task driver,
   and OpenCode's environment (`opencode_env`: the task's home, the shell shim).
   `events.py`: OpenCode's events, the stuck detector. `ask_mcp.py`: `ask_reviewer`, both sides.
@@ -161,7 +163,8 @@ Each step in full: ARCHITECTURE.md, *A task, start to finish*. What a change mus
    row is what the router, slices, tuning and skill records learn from.
 
 ## Troubleshooting
-- `wb doctor` (the install), `wb models` (a model that can't run), `wb route` (an API role's).
+- `wb doctor` (the install), `wb models` (a model that can't run), `wb route` (an API role's), `wb logs`
+  (every wb process's; `level verbose` says more).
 - A task: `wb log <t> -v`, `wb watch <t> -v`, `tasks/<t>/runner.log` (OpenCode's stderr, lane refusals).
 - No `ask_reviewer`: `PWD=<worktree> OPENCODE_CONFIG=<state>/rules/<task>/opencode.json opencode
   mcp list --print-logs`.
@@ -178,8 +181,7 @@ keeps API models off a repo; only the user lifts it. Inside `$WB_HOME` the agent
 writes only `tasks/<task>/worktree/`, `ask/` and `opencode/` (its OpenCode's own home; the rest of
 its lane: *What the agent knows*); `rules/<task>/` (with the shell shim, `shell/<name>`, and an
 API task's `catalog.json`, its `OPENCODE_MODELS_PATH`), `api/` (the provider slots) and
-`locks/` (`store.task_lock`) stay outside it (an agent once held the runner's lock: the 0.90 review). `wb patch` keeps `patches.json` (the
-clone install and its upstream, which the mod reads; the pull requests it sent), `send-ok.json` (the mod's yes to one send),
+`locks/` (`store.task_lock`) stay outside it. `wb patch` keeps `patches.json`, `send-ok.json` (the mod's yes to one send),
 `rescued/`, `upstream/` and `patches/` there; `route-ok.json` is the dialog's yes to one role change
 (`wb route`), or an API `--model` start. `~/.config/workbench/routes.json` (`$WB_ROUTES`) holds the roles: missing
 is all GPU, unreadable is an error (never read as all GPU). API spend: `spend-api.jsonl`
@@ -207,8 +209,7 @@ sends and `wb route` changes the API side only on the mod's dialog's yes: `send-
 `route-ok.json`; `wb start --model` on an API model the same, `cli.start_gate`; an agent's call too:
 `store.under_model`); `AI_AGENT` or `AGENT=1` with none of those: another driver's (`other`, gated, no dialog;
 scrubbed with Claude's from the web's and schedule's children). A driver's `OPENCODE_SESSION_ID`, `OPENCODE`, `AGENT`, `AI_AGENT`, `OPENCODE_TERMINAL`,
-`WB_DRIVER`, `OPENCODE_CLIENT` and `OPENCODE_PRINT_LOGS` never reach an agent (`runner.DRIVER_ENV`); Desktop's
-`OPENCODE_EXPERIMENTAL_ICON_DISCOVERY`/`_FILEWATCHER` do (2.4.1 reads neither). Tests only: `WB_OPENCODE_BIN`,
+`WB_DRIVER`, `OPENCODE_CLIENT` and `OPENCODE_PRINT_LOGS` never reach an agent (`runner.DRIVER_ENV`). Tests only: `WB_OPENCODE_BIN`,
 `WB_FAKE_MODELS`, `WB_FAKE_GPU_GB`, `WB_FAKE_CATALOG` (the fake's OpenCode catalog), `WB_FAKE_API`
 (an API model's state in the fake: `nokey`, `auth`, `quota`, `ratelimit`, `down`), `WB_TEST_SHARD`,
 `WB_TEST_HANG_SECS`.

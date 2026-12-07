@@ -6,11 +6,14 @@ import time
 from collections import Counter, defaultdict
 from statistics import median
 
-from . import store
+from . import console, store
 
 DEFAULTS = {"live": True, "every": 2}
 EVERY = (1, 2, 5)  # seconds between the live view's samples (wb top)
 SWITCHES = ("live",)
+
+
+_SAID: set = set()  # what the feed has said of a config it can't read, once a process
 
 
 def path():
@@ -50,6 +53,9 @@ def set_setting(key: str, value: str) -> dict:
         data = store.read_json(path(), {})
         data = data if isinstance(data, dict) else {}
         store.write_json(path(), {**data, **change, "ts": store.now()})
+    was = data.get(key)  # in the word it was typed with: `value=off was=True` read as two forms
+    console.say("results", "stats setting", key=key, value=value,
+                was=("on" if was else "off") if isinstance(was, bool) else was)
     return settings()
 
 
@@ -114,7 +120,11 @@ def _model_lines(rows: list[dict], now: float) -> dict | None:
     from . import models
     try:
         found = models.discover()
-    except Exception:  # the feed never fails over a config it can't read
+    except Exception as e:  # the feed never fails over a config it can't read
+        if (key := type(e).__name__) not in _SAID:  # the page asks every few seconds
+            _SAID.add(key)
+            console.detail("results", "the stats feed could not list the models: none marked as found",
+                           err=console.err(e))
         found = {}
     over = models._overrides()  # a retired variant still folds under its source
     # an id a model had before (models.json `renamed_from`; an Ollama digest it now runs under

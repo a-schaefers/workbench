@@ -35,16 +35,72 @@ def _read(path: Path) -> str:
         return ""
 
 
+_tick = time.monotonic  # as it was at import: the tests patch this module's clock for the code's sake
+
+
 def _run(*argv: str) -> str:
     # Not strict UTF-8: Windows PowerShell 5.1 writes a pipe in the console's OEM code page, and a
     # localized adapter name or error ('Adaptador de pantalla básico') raised UnicodeDecodeError
     # past main in wb doctor, scout, top and GPU admission, again on every call (#664)
+    t0 = _tick()
     try:
         r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=10)
+        _ran(argv, t0, exit=r.returncode, said=getattr(r, "stderr", None))  # a test's stand-in may have none
         return r.stdout.strip() if r.returncode == 0 else ""
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _ran(argv, t0, err=e)
         return ""
+
+
+# The children whose answer is the GPU itself: one that fails reads as "no GPU" to admission, the
+# budget and wb top. The others' non-zero exits are answers (no such unit, no such container, no
+# such process, a tool this machine lacks).
+GPU_READERS = frozenset({"nvidia-smi", "nvidia-smi.exe", "powershell.exe", "system_profiler"})
+# A field gpus() asks for in a query of its own, because a driver that lacks it fails the whole
+# query: that failure is the driver's answer, on such a machine at every reading.
+OPTIONAL_FIELD = "compute_cap"
+
+
+def _ran(argv, t0: float, exit=None, err=None, said=None) -> None:
+    """The operator's log's line for one of _run's children (console.py, the design of
+    2026-12-06): every helper this module runs passes here (nvidia-smi, PowerShell, sysctl, lspci,
+    ps, launchctl, systemctl, docker). Its command line as console.argv shows one, exit and time:
+    never its output (ps prints other processes' command lines and environments, docker inspect a
+    container's). At verbose, and when the exit changes: a wait asks nvidia-smi every second
+    (models.released), and a tool this machine lacks fails the same way at every look.
+
+    A normal line, once a command and outcome each 10 minutes: one that ran past its 10 s, and a
+    GPU reader (GPU_READERS) that is there and failed or could not start, with its first stderr
+    line (``said``) as foreign text. Every answer it would have given reads as no GPU, no setting:
+    an nvidia-smi that exits 9 after a driver update (`Failed to initialize NVML`) left the log
+    empty while admission, the budget and wb top all said "no GPU" (the review of 2026-12-06). A
+    reader this machine does not have (FileNotFoundError: any machine without an NVIDIA card) is
+    no failure, nor is the query for a field an older driver lacks (OPTIONAL_FIELD). Never its
+    stdout, which nvidia-smi fails on too: the exit status tells its failures apart.
+
+    console is imported here, never at the top: models imports this module, and completion.live
+    models."""
+    try:
+        from . import console
+        timed_out = isinstance(err, subprocess.TimeoutExpired)
+        why = console.err(err) if err is not None else None
+        key = ("hardware", tuple(map(str, argv)))
+        reader = bool(argv) and os.path.basename(str(argv[0])).lower() in GPU_READERS \
+            and not any(OPTIONAL_FIELD in str(a) for a in argv[1:])
+        if timed_out:
+            if store.news(key, why, 600) is not None:
+                console.say("gpu", "hardware probe timed out", cmd=console.argv(argv), err=why)
+        elif reader and (exit not in (0, None) or (err is not None and not isinstance(err, FileNotFoundError))):
+            why = why if err is not None else console.foreign(said, 160) or None
+            if store.news(key, (exit, why), 600) is not None:
+                console.say("gpu", "hardware probe failed", cmd=console.argv(argv), exit=exit, err=why,
+                            ms=int((_tick() - t0) * 1000))
+        elif console.verbose() and (n := store.news(key, (exit, why))) is not None:
+            console.detail("gpu", console.argv(argv), exit=exit, err=why,
+                           ms=int((_tick() - t0) * 1000), same=n or None)
+    except store.LINE_ERRORS:  # a line lost, never a reading; never `except Exception` (wb optimize's stop passes here)
+        pass
 
 
 # Where WSL puts the Windows driver's nvidia-smi: on PATH in a login shell, not always under a

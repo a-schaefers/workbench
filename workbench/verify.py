@@ -21,7 +21,11 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-from . import context, gitops, lane, runner, store
+from . import console, context, gitops, lane, runner, store
+
+# The operator's log's stopwatch (console.py, 2026-12-06), bound at import as console's own clocks
+# are: a test that patches time.monotonic or time.time finds none of its answers taken by a log line.
+_CLOCK = time.monotonic
 
 LIMIT = 300  # seconds for each run; past it, that run is inconclusive
 
@@ -180,8 +184,10 @@ def checkout_settings(repo: Path, clone: Path) -> None:
             dest = Path(clone) / gitops.git(clone, "rev-parse", "--git-path", "info/attributes").strip()
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(attrs, dest)
-    except (gitops.GitError, OSError):
-        pass
+    except (gitops.GitError, OSError) as e:
+        # the scratch checkout then lacks the repo's info/attributes: said, as nothing else says it
+        console.detail("verify", "the repo's info/attributes was not copied to the scratch checkout",
+                       why=type(e).__name__)
 
 
 FILTER_SAMPLE = 50  # filtered files compared with the task's worktree, at most
@@ -292,7 +298,9 @@ def gpu(task: store.Task, say=_say):
         yield
         return
     from . import media  # media imports models and hardware; only these checks need it
+    t0 = _CLOCK()
     with media.gpu(task.name, say, wait=True):
+        console.detail("verify", "the GPU is the checks' alone", task=task.name, waited_ms=int((_CLOCK() - t0) * 1000))
         yield
 
 
@@ -314,14 +322,19 @@ def _run(task: store.Task, checkout, cmd, limit: int, keep=None,
         gitops.share_lfs(repo, work)  # its LFS files as data (#382)
         if sparse := gitops.sparse_of(repo):  # as the task's worktree is (#263)
             gitops.apply_sparse(work, sparse)
+        t0 = _CLOCK()
         try:
             checkout(work)
         except gitops.GitError as e:
             if why := _filter_failed(repo, e):
+                console.detail("verify", "the scratch checkout failed in a filter of the repo's own", task=task.name)
                 return "filtered", f"[{why}]"
             raise
         if why := filter_gap(task.worktree, work):  # not the task's bytes: no evidence (#932)
+            console.detail("verify", "the scratch checkout isn't the task's bytes (a filter)", task=task.name)
             return "filtered", f"[{why}]"
+        console.detail("verify", "scratch checkout made", task=task.name, dir=console.where(work),
+                       ms=int((_CLOCK() - t0) * 1000))
         # its submodules as the task's worktree has them (#350)
         gitops.fill_submodules(repo, gitops.git(work, "rev-parse", "HEAD").strip(), work)
         at = _At(task.name, work)
@@ -329,17 +342,35 @@ def _run(task: store.Task, checkout, cmd, limit: int, keep=None,
         code, said = runner.prepare(at, None if setup else task.worktree)
         if code != 0:
             why = runner.setup_timed_out(task.spec) if code == "timeout" else code
+            # its exit alone: what the setup printed is the project's own output
+            console.detail("verify", "setting up the scratch checkout failed", task=task.name,
+                           exit=code if isinstance(code, int) else console.foreign(code, 40))
             return "setup failed", f"[setting up the scratch checkout failed: {why}]\n{said}"
         began = time.time()
+        t0 = _CLOCK()
         out = runner.run_in_lane(at, cmd(work) if callable(cmd) else cmd, limit)
+        # its exit and its time: never its output, which the task's own tests (the agent's) wrote
+        console.detail("verify", "the command ran in the scratch checkout", task=task.name, exit=_code(out),
+                       ms=int((_CLOCK() - t0) * 1000))
         if ran is not None:
             try:
                 ran.extend(gitops.ran_wrote(work, began))
-            except (gitops.GitError, OSError):
-                pass  # what the base check found, not where it wrote, is its job
+            except (gitops.GitError, OSError) as e:
+                # what the base check found, not where it wrote, is its job
+                console.detail("verify", "where the run wrote can't be told", task=task.name, why=type(e).__name__)
         if keep:
             keep(work)
         return out
+
+
+def _code(out) -> str:
+    """A run's exit for the operator's log: its number, or wb's own word for how it ended
+    (runner.run_in_lane's: a timeout, an output limit). Never raises."""
+    try:
+        code = out[0]
+    except Exception:
+        return "?"
+    return str(code) if isinstance(code, int) else console.foreign(code, 40)
 
 
 def on_base(task: store.Task, cmd: str, limit: int, say=_say,
@@ -483,6 +514,12 @@ def run(task: store.Task, cmd: str, files: list[str] | None = None, limit: int =
     if code := [f for f in files if not looks_like_test(f)]:
         result["code_copied"] = code[:50]
     store.write_json(out / "result.json", result)
+    # the check in the operator's log: its verdict (wb's own word), each side's exit and what made
+    # it inconclusive, as flags. Never the command, the outputs or an assertion's line: they are the
+    # task's tests' words, the agent's
+    console.say("verify", "regression check", task=task.name, n=n, verdict=said, base=_code((b_code,)),
+                candidate=_code((c_code,)), files=len(files), filtered="yes" if "filtered" in result else None,
+                lane_refused="yes" if refused else None, left_out=len(left) or None)
     return result
 
 
@@ -561,7 +598,17 @@ def shot(task: store.Task, cmd: str, files: list[str] | None = None, viewport: s
     with gpu(task):
         _capture(task, cmd, viewport, limit, setup, out, meta, (("base", base), ("candidate", candidate)))
     store.write_json(out / "shots.json", meta)
+    # each side's exit and whether it gave a picture: never the capture command or its output
+    console.say("verify", "screenshots", task=task.name, n=n, viewport=viewport,
+                base=_shot_said(meta.get("base")), candidate=_shot_said(meta.get("candidate")))
     return {**meta, "dir": str(out)}
+
+
+def _shot_said(side) -> str:
+    """One side's capture for the operator's log: `ok`, or how it failed."""
+    if not isinstance(side, dict):
+        return "?"
+    return "ok" if side.get("ok") else f"failed(exit={_code((side.get('exit'),))})"
 
 
 def _capture(task: store.Task, cmd: str, viewport: str, limit: int, setup: bool, out: Path,

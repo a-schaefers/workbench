@@ -379,6 +379,20 @@ def fits(m: models.Model, budget: int | None) -> bool | None:
     return n <= models.SHARE_AT * budget if n and budget else None
 
 
+def _detail(text: str, /, **fields) -> None:
+    """A verbose line of the router's in the operator's log (console.py, the design of 2026-12-06):
+    a decision with what it weighed as ids, names, counts and sizes. Never a Model (its repr holds
+    the user's start and stop commands) nor a Score whole. console is imported here, not at the
+    top, as in models: completion.live must not load the log."""
+    from . import console
+    console.detail("router", text, **fields)
+
+
+def _verbose() -> bool:
+    from . import console
+    return console.verbose()
+
+
 def rank(size: str, stack=(), down: set | None = None, catalog: dict | None = None,
          role: str | None = None, drivers: bool = True) -> list[Score]:
     """Every discovered model's case for a task of this size (in a repo of this stack), best
@@ -434,7 +448,10 @@ def api_choice(role: str) -> str:
         pass
     try:
         keys = models.connected() or {}
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError) as e:
+        if _verbose():
+            from . import console
+            _detail("the providers' keys not read: no API choice named", err=console.err(e))
         keys = {}
     if not any(models.key_runs(pid, k["key"]) for pid, k in keys.items()):  # an env key too (#1189)
         return ""
@@ -458,6 +475,14 @@ def choose(size: str, stack=(), task_name: str | None = None, down: set | None =
         new[0].explored = True
         ranked = [new[0]] + [s for s in ranked if s is not new[0]]
     top = ranked[0] if ranked and ranked[0].state["available"] else None
+    if _verbose():  # the pick and what it was weighed against: ids, counts and sizes, each candidate's record
+        _detail("chose" if top else "no GPU model can take it", size=size, role=role, task=task_name,
+                stack="/".join(map(str, stack)) or None, model=top.model.id if top else None,
+                explored=top.explored or None if top else None, cheaper=top.cheaper or None if top else None,
+                fits=top.fits if top else None, waits_on=len(top.waits_on) or None if top else None,
+                candidates=len(ranked), can_run=sum(1 for s in ranked if s.state["available"]),
+                records=", ".join(f"{s.model.id} {round(s.wins, 1):g}/{s.tries} q{s.quality:.2f} "
+                                  f"{s.weights / 1e9:.0f}GB" for s in ranked[:6]) or None)
     if top is None:
         if ranked:
             return None, "no GPU model can run: " + "; ".join(
@@ -607,6 +632,7 @@ def record_speed(model_id: str, messages: list[dict], api: bool | None = None) -
         row["write"] = (row.get("write", []) + write)[-SPEED_KEEP:]
         row["read"] = (row.get("read", []) + read)[-SPEED_KEEP:]
         store.write_json(path, data)
+    _detail("speed recorded", model=model_id, write_samples=len(write), read_samples=len(read))
     return got
 
 
@@ -622,6 +648,7 @@ def record_read_bound(model_id: str, tok_s: int) -> None:
         row = data.setdefault(model_id, {})
         row["read"] = (row.get("read", []) + [tok_s])[-SPEED_KEEP:]
         store.write_json(path, data)
+    _detail("read speed's bound recorded", model=model_id, tok_s=tok_s)
 
 
 def speed_samples(messages: list[dict]) -> dict:
@@ -678,7 +705,16 @@ def speed(model_id: str, weights: str | None = None) -> dict:
 
 def budgets(m: models.Model, weights: str | None = None) -> dict:
     """{"think", "silence", "round"} in seconds for a task on this model; ``weights``: its
-    identity, when known (speed). An API model's: budgets_api."""
+    identity, when known (speed). An API model's: budgets_api. At verbose the limits go to the
+    operator's log, when they change for a model (the pane asks for them as it draws)."""
+    out = _budgets(m, weights)
+    if _verbose() and store.news(("budgets", getattr(m, "id", None)), tuple(sorted(out.items())), 3600) is not None:
+        _detail("limits", model=getattr(m, "id", None), think=f"{out.get('think')}s",
+                silence=f"{out.get('silence')}s", round=f"{out.get('round')}s")
+    return out
+
+
+def _budgets(m: models.Model, weights: str | None = None) -> dict:
     if getattr(m, "kind", "gpu") == "api":
         return budgets_api(m)
     sp = speed(m.id, weights)
@@ -755,6 +791,7 @@ def _record_api_speed(model_id: str, write: list, ttft: list) -> None:
         row["write"] = (row.get("write", []) + write)[-SPEED_KEEP:]
         row["ttft"] = (row.get("ttft", []) + ttft)[-SPEED_KEEP:]
         store.write_json(path, data)
+    _detail("speed recorded", model=model_id, write_samples=len(write), ttft_samples=len(ttft), api=True)
 
 
 def api_speed(model_id: str) -> dict:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from . import store, tuning
+from . import console, store, tuning
 
 KINDS = ("hint", "smaller")
 MIN_TRIES = 2  # below this many tries of each, the evidence decides nothing
@@ -87,7 +87,11 @@ def due(task: store.Task, active_s: float, typical_min: float | None) -> bool:
     """At 1x, 2x, 4x… the typical length, counted in active work, once each."""
     if not typical_min or typical_min <= 0:
         return False
-    return passed(active_s, typical_min) > int(task.status.get("progress_checks") or 0)
+    at, done = passed(active_s, typical_min), int(task.status.get("progress_checks") or 0)
+    if at > done:  # the operator's log, at verbose: the check that comes due and what it compared
+        console.detail("runner", "a progress check is due", task=getattr(task, "name", None),
+                       active_s=round(active_s), typical_min=round(typical_min, 1), passed=at, checked=done)
+    return at > done
 
 
 def helped(model: str) -> dict[str, list[int]]:
@@ -154,4 +158,7 @@ def record(task: store.Task, kind: str) -> bool:
         return False
     task.set_status(progress_open=None, interventions=(st.get("interventions") or []) + [
         {"kind": kind, "ts": store.now(), "round": st.get("round"), "step": st.get("steps", 1)}])
+    # said by the wb command that steered (wb steer: the caller), whose own line has this pid
+    console.say("wb", "a steer answered the task's open progress check",
+                task=getattr(task, "name", None), kind=kind, round=st.get("round"))
     return True

@@ -25,7 +25,7 @@ import os
 import time
 from pathlib import Path
 
-from . import models, routes, store
+from . import console, models, routes, store
 
 SAID = "said.json"   # in $WB_HOME/drivers/: {note key: when it was said}
 SAID_KEEP = 400      # the newest kept: a key per model (and repo), so a few at most a month
@@ -100,8 +100,25 @@ def write_beat(doc) -> Path:
             **({"store": st} if isinstance(st, str) and os.path.isabs(st) else {}),
             "ts": ts, "sessions": rows}
     path = store.beat_path(pid)
+    if console.verbose():
+        _say_beat(path, pid, rows, len(sessions) - len(rows))
     store.write_json(path, beat)
     return path
+
+
+def _say_beat(path: Path, pid: int, rows: dict, dropped: int) -> None:
+    """A heartbeat in the operator's log (console.py, 2026-12-06), VERBOSE and only when it says
+    something new: this server's first beat, or its sessions or their models differing from the
+    beat before it (read here, before the write replaces it). Never one a beat: a server sends
+    one every 30 s. Session ids, model ids and counts; never a session's title or directory."""
+    was = store.read_json(path, None)
+    before = was.get("sessions") if isinstance(was, dict) and isinstance(was.get("sessions"), dict) else None
+    now = {sid: ref(row) for sid, row in rows.items()}
+    if before is not None and {sid: ref(r) for sid, r in before.items() if isinstance(r, dict)} == now:
+        return
+    console.detail("driver", "first heartbeat" if before is None else "heartbeat changed", pid=pid,
+                   sessions=len(now), models=",".join(sorted({m for m in now.values() if m})) or None,
+                   dropped=dropped or None)
 
 
 def session_row(session: str) -> dict:
@@ -201,7 +218,8 @@ def agents_models(doc: dict | None = None) -> dict[str, list[str]]:
     from . import router  # router imports models; only here
     try:
         doc = doc or routes.read()
-    except routes.RoutesError:
+    except routes.RoutesError as e:
+        _say_unread("the agents' models", e)
         return {}
     out: dict[str, list[str]] = {}
     for r in routes.roles_of(doc):
@@ -252,8 +270,9 @@ def notes(mid: str, m, kind: str, where: str | None) -> list[dict]:
     if where and kind != "gpu":
         try:
             kept = privacy.local_only_place(where)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as e:
             kept = None
+            console.detail("driver", "the local-only marks can't be read: no note of them", err=console.err(e))
         if kept:
             who = models.provider_name(m) if m is not None else mid.split("/", 1)[0]
             out.append({"key": f"local:{mid}:{kept}", "text": (
@@ -283,6 +302,13 @@ def _said_path() -> Path:
     return store.home() / store.DRIVERS / SAID
 
 
+def _say_unread(what: str, e) -> None:
+    """routes.json unreadable where the driver's lines go on without it (no pin, no agents'
+    models: wb route says the file's own error), VERBOSE in the operator's log."""
+    if console.verbose():
+        console.detail("driver", f"routes.json can't be read: {what} left out", err=console.err(e))
+
+
 def once(found: list[dict]) -> list[dict]:
     """The notes not said before, now recorded as said (drivers/said.json): each once, ever, per
     key. Two calls at once may both say one: a note twice, never a note lost."""
@@ -296,6 +322,9 @@ def once(found: list[dict]) -> list[dict]:
         said.update({n["key"]: now for n in new})
         keep = sorted(said.items(), key=lambda kv: kv[1] if _num(kv[1]) else 0)[-SAID_KEEP:]
         store.write_json(_said_path(), dict(keep))
+        if console.verbose():  # which notes, by kind (own, local, fit, small, pin): a key holds a path
+            console.detail("driver", "notes said once", n=len(new),
+                           kinds=",".join(sorted({str(n["key"]).split(":", 1)[0] for n in new})))
     return new
 
 
@@ -308,8 +337,9 @@ def info(session: str, where: str | None = None, row: dict | None = None) -> dic
     m, kind = _model(mid)
     try:
         pin = routes.read().get("driver") or routes.DRIVER_SESSION
-    except routes.RoutesError:
+    except routes.RoutesError as e:
         pin = routes.DRIVER_SESSION
+        _say_unread("the driver's pin", e)
     label = ref(row) or "not known yet (the plugin records it at the session's next request)"
     out = {"tool": "opencode", "session": session,
            **{k: row[k] for k in ("model", "variant", "used") if k in row},
@@ -348,8 +378,9 @@ def doctor_lines() -> list[str]:
     out = []
     try:
         pin = routes.read().get("driver") or ""
-    except routes.RoutesError:  # wb doctor names routes.json itself
+    except routes.RoutesError as e:  # wb doctor names routes.json itself
         pin = ""
+        _say_unread("the driver's pin", e)
     if why := pin_why(pin):  # #1530: /workbench leaves it off
         out.append(f"the driver pin {pin} can't run: {why}; /workbench leaves each session's model as "
                    "it is (wb route driver session takes it off)")

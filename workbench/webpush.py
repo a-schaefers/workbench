@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import store
+from . import console, store
 
 # P-256 (FIPS 186-4 D.1.2.3)
 P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
@@ -42,6 +42,32 @@ SEND_TIMEOUT = 10
 MAX_SUBS = 20             # a phone, a tablet, a laptop or two: more is someone else's loop
 CERT = -1                 # a send's status: this machine couldn't check the service's certificate
 MAC_CAS = "/etc/ssl/cert.pem"  # macOS's own bundle, for a python.org Python with an empty store
+
+# The operator's log (console.py, the design of 2026-12-06), src `push`. Normal: a send that
+# failed (once per host and status, until it changes), a subscription added, removed or dropped as
+# gone, the key made, a CA bundle that wouldn't load. Verbose: each send (host, status, ms), the
+# TLS context. Of an endpoint only its HOST is ever said: the URL is a capability naming one
+# device. Never the key, the `Authorization: vapid` header, a user agent, or what a service said.
+SRC = "push"
+_tick = time.monotonic    # the log's own clock, bound at import (a test's patched time.monotonic is not its)
+_SEEN: dict = {}          # each endpoint's last failed status (in memory alone): a push retried every 30 s is one line
+
+
+def _host(endpoint) -> str:
+    """An endpoint's host, all a line says of it; "?" for one that has none."""
+    try:
+        return urlsplit(endpoint).hostname or "?"
+    except (ValueError, TypeError, AttributeError):
+        return "?"
+
+
+def _news(key, how) -> bool:
+    if _SEEN.get(key) == how:
+        return False
+    if len(_SEEN) > 256:
+        _SEEN.clear()
+    _SEEN[key] = how
+    return True
 
 
 def _add(p, q):
@@ -142,7 +168,13 @@ def private_key(token_path: Path) -> int:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
     if (d := _key_in(path)) is None:
+        if _news(("key", str(path)), "unusable"):  # every page's state asks: one line, not one a request
+            console.say(SRC, "no usable key: notifications are off until the file is deleted", path=console.where(path))
         raise RuntimeError(f"{path} holds no usable key: delete it and the chat makes a new one")
+    # this call made it (or lost the race to another process's, just now): its path, never the
+    # key, said outside the lock
+    _news(("key", str(path)), "made")
+    console.say(SRC, "key made", path=console.where(path))
     return d
 
 
@@ -183,18 +215,26 @@ def tls() -> ssl.SSLContext:
     if not _ctx:
         ctx = ssl.create_default_context()
         ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+        mac = more = None
         if not has_cas(ctx) and os.path.isfile(MAC_CAS):
             try:
                 ctx.load_verify_locations(MAC_CAS)
-            except (OSError, ssl.SSLError):
-                pass
+                mac = "loaded"
+            except (OSError, ssl.SSLError) as e:  # passed, as before: every push then fails its certificate
+                mac = "failed"
+                console.say(SRC, "a CA bundle wouldn't load", path=console.where(MAC_CAS), err=console.err(e))
         extra = os.environ.get("NODE_EXTRA_CA_CERTS")
         if extra and os.path.isfile(extra):
             try:
                 ctx.load_verify_locations(extra)
-            except (OSError, ssl.SSLError):
-                pass
+                more = "loaded"
+            except (OSError, ssl.SSLError) as e:
+                more = "failed"
+                console.say(SRC, "a CA bundle wouldn't load", path=console.where(extra), err=console.err(e))
         _ctx.append(ctx)
+        if console.verbose():  # once a process: the context is kept
+            console.detail(SRC, "TLS context made", cas="yes" if has_cas(ctx) else "none", mac_bundle=mac,
+                           node_extra=more)
     return _ctx[0]
 
 
@@ -219,16 +259,51 @@ def send(d: int, endpoint: str, urgency: str = "high") -> tuple[int, str]:
     req = urllib.request.Request(endpoint, data=b"", method="POST", headers={
         "TTL": str(TTL), "Urgency": urgency, "Authorization": vapid(d, endpoint),
         "Content-Length": "0"})
+    began = _tick()
     try:
         with urllib.request.urlopen(req, timeout=SEND_TIMEOUT, context=tls()) as r:
-            return r.status, ""
+            return _sent(endpoint, began, r.status, "")
     except urllib.error.HTTPError as e:
-        return e.code, f"HTTP {e.code} {e.reason}".strip()
+        return _sent(endpoint, began, e.code, f"HTTP {e.code} {e.reason}".strip())
     except (urllib.error.URLError, OSError) as e:
         why = e.reason if isinstance(e, urllib.error.URLError) else e
         if isinstance(why, ssl.SSLCertVerificationError):
-            return CERT, f"certificate not verified: {why.verify_message or why}"
-        return 0, str(why) or type(why).__name__
+            return _sent(endpoint, began, CERT, f"certificate not verified: {why.verify_message or why}", why)
+        return _sent(endpoint, began, 0, str(why) or type(why).__name__, why)
+
+
+def _sent(endpoint, began: float, status, why: str, e=None) -> tuple[int, str]:
+    """send's answer (status, why), and its line in the log: the endpoint's host, the status (0:
+    not reached, CERT: -1) and ms, with the exception's type and first line for one that never
+    reached the service. Each send at verbose; a failed one at normal when that subscription's
+    status is another than its last (the chat retries a failing push every 30 s). Never the
+    endpoint's path, the VAPID header, or the reason a service gave for its status."""
+    try:
+        host, ms = _host(endpoint), round((_tick() - began) * 1000)
+        ok = isinstance(status, int) and 200 <= status < 300
+        if not ok and _news(("send", endpoint), status):
+            console.say(SRC, "send failed", host=host, status=status, ms=ms, err=_err(e, endpoint))
+        else:
+            if ok:
+                _SEEN.pop(("send", endpoint), None)
+            console.detail(SRC, "sent" if ok else "send failed again", host=host, status=status, ms=ms)
+    except Exception:  # noqa: BLE001 a line never fails a push
+        pass
+    return status, why
+
+
+def _err(e, endpoint) -> str | None:
+    """What kept a push from its service, fit for a line (console.err: the exception's type, its
+    errno, its first line scrubbed as foreign text); its type alone should its words quote the
+    request's URL beyond the host (none of urllib's, ssl's or the socket's does today): the path is
+    the capability. None for a status the service gave (``e`` None, or urllib's reason as a string)."""
+    if not isinstance(e, BaseException):
+        return None
+    try:
+        tail = urlsplit(endpoint).path.strip("/")
+    except (ValueError, TypeError, AttributeError):
+        tail = ""
+    return type(e).__name__ if tail and tail in str(e) else console.err(e)
 
 
 # ---- subscriptions: chat/push.json {"subs": [{endpoint, ts, ua}]} ----
@@ -243,15 +318,31 @@ def subscriptions() -> list[dict]:
 
 def subscribe(endpoint: str, ua: str = "") -> None:
     with store.locked(_subs_path().with_suffix(".lock")):
-        subs = [s for s in subscriptions() if s.get("endpoint") != endpoint]
+        had = subscriptions()
+        subs = [s for s in had if s.get("endpoint") != endpoint]
+        new = len(subs) == len(had)
         subs.append({"endpoint": endpoint, "ts": store.now(), "ua": ua[:200]})
-        store.write_json(_subs_path(), {"subs": subs[-MAX_SUBS:]})
+        over, subs = subs[:-MAX_SUBS], subs[-MAX_SUBS:]
+        store.write_json(_subs_path(), {"subs": subs})
+    # Outside the lock: the device's push service and how many are kept, never its URL or browser.
+    # `added` only for one that was not there: the page tells its subscription again on every load
+    # (app.ts syncPush), and each was a normal line saying a change that was none (the review of
+    # 2026-12-06: a phone that opens the page 50 times a day wrote 50 to 100 of them)
+    if new:
+        console.say(SRC, "subscription added", host=_host(endpoint), subs=len(subs))
+    else:
+        console.detail(SRC, "subscription kept: its page told it again", host=_host(endpoint), subs=len(subs))
+    for s in over:  # past MAX_SUBS the oldest goes, which nothing said
+        console.say(SRC, "subscription removed: more than the most kept", host=_host(s.get("endpoint")), subs=len(subs))
 
 
 def unsubscribe(endpoint: str) -> None:
     with store.locked(_subs_path().with_suffix(".lock")):
-        store.write_json(_subs_path(),
-                         {"subs": [s for s in subscriptions() if s.get("endpoint") != endpoint]})
+        had = subscriptions()
+        left = [s for s in had if s.get("endpoint") != endpoint]
+        store.write_json(_subs_path(), {"subs": left})
+    if len(left) != len(had):  # one that was there: the page's own, or one its service calls gone (push_all)
+        console.say(SRC, "subscription removed", host=_host(endpoint), subs=len(left))
 
 
 def push_all(d: int, endpoints: list[str] | None = None) -> dict:
@@ -263,5 +354,8 @@ def push_all(d: int, endpoints: list[str] | None = None) -> dict:
             continue
         out[s["endpoint"]] = got = send(d, s["endpoint"])
         if got[0] in (404, 410):
+            # dropped without a word until 2026-12-06: send said the status, unsubscribe says the removal
+            console.detail(SRC, "its push service calls the subscription gone: dropped", host=_host(s["endpoint"]),
+                           status=got[0])
             unsubscribe(s["endpoint"])
     return out

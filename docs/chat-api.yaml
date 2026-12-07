@@ -567,6 +567,10 @@ paths:
       tags: [user]
       x-user-only: true
       summary: Change one setting, through its wb command, run as the user.
+      description: >-
+        A delegate's token changes a setting as the user does, but for the Console's stop, start
+        and update (`console-stop`, `console-start`, `console-update`), the owner's alone: 403
+        forbidden, and nothing runs.
       requestBody:
         required: true
         content:
@@ -752,6 +756,83 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Busy"
+  /api/v1/console:
+    get:
+      operationId: console
+      tags: [user]
+      x-user-only: true
+      summary: The web app's status and lines of Workbench's log, for Settings' Console.
+      description: >-
+        The one log every wb process on this machine writes (`wb logs` reads the same file). With no
+        `after`, its last `n` lines; with one, the lines written since, `n` at most (an answer that
+        holds `n` lines may not be all of them: ask again from its `next`). A cursor the log no
+        longer has answers from the oldest line it still has, with `reset: true`. A line never
+        holds a token, a key, a query string, a message or a prompt. A delegate's token reads it
+        as the user does; an agent's is 403 agent_forbidden.
+      parameters:
+        - name: after
+          in: query
+          description: an earlier answer's `next`; none, for the last lines
+          schema:
+            type: string
+            pattern: "^([0-9a-f]{1,8}\\.)?[0-9]{1,18}$"
+        - name: n
+          in: query
+          description: how many lines at most
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+      responses:
+        "200":
+          description: the status, the lines, and the cursor to go on from
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Console"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/console/stream:
+    get:
+      operationId: consoleStream
+      tags: [user]
+      x-user-only: true
+      summary: Workbench's log as it is written, and the web app's status when it changes, as server-sent events.
+      description: >-
+        `event: lines` with a ConsoleLines object: first what follows `after` (with none, the last
+        200 lines), always one event even with no line in it, then each burst as it is written, 200
+        lines an event at most; `event: status` with a ConsoleStatus object, at the start and each
+        time it changes (at most once a second while lines come); a blank line after each event
+        and a `: ping` comment after 15 s of silence. Open it again with the newest `next` as
+        `after` and nothing is lost or repeated. At most 4 are open. Send the bearer header: use
+        fetch, not EventSource.
+      parameters:
+        - name: after
+          in: query
+          description: an earlier answer's or event's `next`; none, to start with the last 200 lines
+          schema:
+            type: string
+            pattern: "^([0-9a-f]{1,8}\\.)?[0-9]{1,18}$"
+      responses:
+        "200":
+          description: the event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1734,7 +1815,8 @@ components:
         the chat doesn't answer to (unknown_host), a web page that isn't the chat's own, by its Origin
         or Sec-Fetch-Site, which a script never sends (foreign_origin), a conversation not the agent's
         (not_yours), a project outside the token's repositories (out_of_scope), a new project where the
-        token may make none (not_allowed_here), or refused otherwise (forbidden)
+        token may make none (not_allowed_here), or refused otherwise (forbidden: a delegate's
+        token on a Console action that is the owner's)
       content:
         application/json:
           schema:
@@ -1828,7 +1910,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Busy:
-      description: "too many waits or streams open, or a listener not answering (busy): try again in a moment"
+      description: "too many waits, streams, live views or consoles open, or a listener not answering (busy): try again in a moment"
       content:
         application/json:
           schema:
@@ -1862,6 +1944,111 @@ components:
           description: true when trying again can't help
         clash:
           $ref: "#/components/schemas/StudioClash"
+    ConsoleStatus:
+      type: object
+      description: >-
+        The web app's server, as Settings' Console shows it. Built in the server itself; whether
+        it starts with the machine is looked up at most every 10 seconds.
+      required: [state, version, newer_on_disk, pid, port, since, kept_by, boot, behind, tasks, level, log]
+      properties:
+        state:
+          type: string
+          enum: [running, stopped]
+          description: >-
+            the switch (`wb server on`, `wb server off`); stopped, the web app relays nothing to
+            the driver, and this page still answers so it can be started again
+        version:
+          type: string
+          description: the Workbench this server runs
+        newer_on_disk:
+          type: boolean
+          description: Workbench's files have changed since it started; it restarts onto them by itself
+        pid:
+          type: integer
+        port:
+          type: [integer, "null"]
+        since:
+          type: [number, "null"]
+          description: when this code started, in epoch seconds (a restart onto new code is a new start)
+        kept_by:
+          type: string
+          enum: [systemd, launchd, wb, hand]
+          description: >-
+            what keeps it up, the wb-chat unit, the workbench.chat agent, a server wb started
+            itself, or `wb server serve` typed in a terminal
+        boot:
+          type: [boolean, "null"]
+          description: whether it starts with the machine; null where no service manager is
+        behind:
+          type: [integer, "null"]
+          description: the commits the last `wb update --check` found waiting; null before any check
+        tasks:
+          type: integer
+          description: the tasks running now, which an update waits for
+        level:
+          type: string
+          enum: [normal, verbose]
+        log:
+          type: object
+          required: [path, bytes]
+          properties:
+            path:
+              type: string
+              description: the log file, the home as ~
+            bytes:
+              type: integer
+    ConsoleLine:
+      type: object
+      required: [ts, level, src, pid, text]
+      properties:
+        ts:
+          type: string
+          description: ISO 8601 local time, with milliseconds and offset
+        level:
+          type: string
+          enum: [normal, verbose]
+        src:
+          type: string
+          description: the part that wrote it (server, wb, runner, ...)
+        pid:
+          type: integer
+        text:
+          type: string
+    ConsoleLines:
+      type: object
+      required: [lines, next, reset]
+      properties:
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleLine"
+        next:
+          type: string
+          description: the cursor to pass as `after`
+        reset:
+          type: boolean
+          description: >-
+            the cursor given was one the log no longer has, so these lines start from the oldest
+            it still has; drop the lines shown
+    Console:
+      type: object
+      required: [status, lines, next, reset, level, now]
+      properties:
+        status:
+          $ref: "#/components/schemas/ConsoleStatus"
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleLine"
+        next:
+          type: string
+        reset:
+          type: boolean
+        level:
+          type: string
+          enum: [normal, verbose]
+        now:
+          type: number
     Health:
       type: object
       required: [api, listening]

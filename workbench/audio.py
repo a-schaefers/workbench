@@ -39,7 +39,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import media, store
+from . import console, media, store
 
 KINDS = ("speech", "sfx", "music")
 PLACEHOLDERS = ("text", "out", "seed", "seconds", "voice", "lyrics")
@@ -154,14 +154,18 @@ def _takes(e: dict, slot: str) -> bool:
 
 # --- making a candidate -------------------------------------------------------------------------
 
-def _command(e: dict, values: dict, refs: list[Path], log: Path) -> None:
+def _command(e: dict, values: dict, refs: list[Path], log: Path, name: str = "") -> None:
     argv = media.fill(e["command"], {k: values[k] for k in PLACEHOLDERS})
     for r in refs:
         argv += [e["ref_arg"], str(r)]
     from . import services
     try:
         with open(log, "a") as f:  # a service's key from the login shell too (services.env_for, 2026-12-04)
-            r = media.run_group(argv, float(e.get("timeout", 1800)), stdin=subprocess.DEVNULL, stdout=f,
+            # the operator's log gets the engine's name and its template, never this argv: the text
+            # and the lyrics are in it
+            r = media.run_group(argv, float(e.get("timeout", 1800)), said=media.engine_said(name, e),
+                                quiet=True,  # the batch's end says a failure
+                                stdin=subprocess.DEVNULL, stdout=f,
                                 stderr=subprocess.STDOUT, env=services.env_for(e))
     finally:  # a timeout or a kill too: the key an adapter echoed never stays in engine.log (the review, 2026-12-04)
         text = services.scrub(e, log)  # a service's key never in the log or the error (2026-12-04)
@@ -194,72 +198,80 @@ def generate(text: str, out_dir: Path, kind: str | None = None, n: int = 3,
     was made and what the checks found (and a .png spectrogram when ffmpeg is here); returns
     their paths. A GPU engine (the default) takes the GPU as `wb image` does; ``gpu: false`` runs
     without it."""
-    name, e = engine(name, kind)
-    kind = kind_of(e)
-    if why := ready(e):
-        raise RuntimeError(f"audio engine {name}: {why}")
-    refs = [Path(r).resolve() for r in refs]
-    if refs and not (e.get("command") and e.get("ref_arg")):
-        raise RuntimeError(f"audio engine {name} takes no reference clips (no ref_arg)")
-    for r in refs:
-        if not r.is_file():
-            raise RuntimeError(f"no reference clip {r}")
-    if voice and e.get("command") and not _takes(e, "voice"):
-        raise RuntimeError(f"audio engine {name} takes no voice (no {{voice}} in its command)")
-    if voice and e.get("voices") and voice not in e["voices"]:
-        raise RuntimeError(f"audio engine {name} has no voice {voice!r} (voices: {', '.join(e['voices'])})")
-    if lyrics and not _takes(e, "lyrics"):
-        raise RuntimeError(f"audio engine {name} takes no lyrics (no {{lyrics}} in its command)")
-    if seconds is not None and not _takes(e, "seconds"):
-        raise RuntimeError(f"audio engine {name} takes no length (no {{seconds}} in its command)")
-    if seconds is None and _takes(e, "seconds"):
-        seconds = e.get("seconds") or DEFAULT_SECONDS.get(kind, 10)
-    voice = voice or (e["voices"][0] if e.get("voices") else "")
-    ear = listener() if check and kind == "speech" else None
-    if ear and (why := ready(ear[1])):
-        say(f"listener {ear[0]}: {why}; no transcripts")
-        ear = None
-    # absolute on every Python: 3.11's mkdtemp kept a relative dir relative, so an engine that
-    # changed directory wrote its {out} elsewhere and the run failed (3.12+ passed) (#751)
-    out_dir = Path(out_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    seed = int(time.time()) % 1_000_000 if seed is None else seed
-    made = []
-    hold = media.turns("wb audio", say, wait, e, *([ear[1]] if ear else []))  # as wb image (#750)
-    with hold:
-        try:
-            for i in range(n):
-                s = seed + i
-                stem = f"{media.slug(text, kind)}-{s}"
-                # made in a directory of its own, then published under a name nothing has (#267)
-                with tempfile.TemporaryDirectory(prefix=store.scratch(".wb-audio-"), dir=out_dir) as tmp:
-                    fresh = Path(tmp) / f"{stem}.wav"
-                    values = {"text": text, "out": fresh, "seed": s, "seconds": seconds or "",
-                              "voice": voice, "lyrics": lyrics}
-                    t0 = time.time()
-                    if e.get("command"):
-                        _command(e, values, refs, out_dir / "engine.log")
-                    else:
-                        _server(e, values)
-                    secs = round(time.time() - t0, 1)
-                    if fresh.is_symlink() or not fresh.is_file() or not fresh.stat().st_size:
-                        raise RuntimeError(f"audio engine {name} wrote no audio")
-                    found = inspect(fresh, kind, text if kind == "speech" else "", seconds,
-                                    ear, draw=check, log=out_dir / "engine.log")
-                    if found.pop("not_audio", False):  # an error page published as a clip (#592)
-                        raise RuntimeError(f"audio engine {name} wrote no audio ({media.starts(fresh)})")
-                    store.write_json(fresh.with_suffix(".json"), {
-                        "text": text, "kind": kind, "seed": s, "seconds": seconds, "voice": voice,
-                        "lyrics": lyrics, "refs": [str(r) for r in refs], "engine": name,
-                        "secs": secs, "ts": store.now(), **found})
-                    out = media.free(out_dir, stem, ".wav", (".png",))
-                    media.publish(fresh, out, (".png",))
-                say(f"{out}  ({secs} s)\n  {summary(found, seconds)}"
-                    + (f"\n  spectrogram: {out.with_suffix('.png')}" if out.with_suffix(".png").is_file() else ""))
-                made.append(out)
-        finally:  # inside the lease: the next task loads beside nothing
-            _unload([e, *([ear[1]] if ear else [])], say)
-    return made
+    with media.batch("audio", n) as log:  # its start, each clip and its end in the operator's log
+        name, e = engine(name, kind)
+        kind = kind_of(e)
+        log.engine(name, e)
+        if why := ready(e):
+            raise RuntimeError(f"audio engine {name}: {why}")
+        refs = [Path(r).resolve() for r in refs]
+        if refs and not (e.get("command") and e.get("ref_arg")):
+            raise RuntimeError(f"audio engine {name} takes no reference clips (no ref_arg)")
+        for r in refs:
+            if not r.is_file():
+                raise RuntimeError(f"no reference clip {r}")
+        if voice and e.get("command") and not _takes(e, "voice"):
+            raise RuntimeError(f"audio engine {name} takes no voice (no {{voice}} in its command)")
+        if voice and e.get("voices") and voice not in e["voices"]:
+            raise RuntimeError(f"audio engine {name} has no voice {voice!r} (voices: {', '.join(e['voices'])})")
+        if lyrics and not _takes(e, "lyrics"):
+            raise RuntimeError(f"audio engine {name} takes no lyrics (no {{lyrics}} in its command)")
+        if seconds is not None and not _takes(e, "seconds"):
+            raise RuntimeError(f"audio engine {name} takes no length (no {{seconds}} in its command)")
+        if seconds is None and _takes(e, "seconds"):
+            seconds = e.get("seconds") or DEFAULT_SECONDS.get(kind, 10)
+        voice = voice or (e["voices"][0] if e.get("voices") else "")
+        ear = listener() if check and kind == "speech" else None
+        if ear and (why := ready(ear[1])):
+            say(f"listener {ear[0]}: {why}; no transcripts")
+            console.say("media", "listener not usable: no transcripts", engine=str(ear[0])[:80], why=console.foreign(why))
+            ear = None
+        # absolute on every Python: 3.11's mkdtemp kept a relative dir relative, so an engine that
+        # changed directory wrote its {out} elsewhere and the run failed (3.12+ passed) (#751)
+        out_dir = Path(out_dir).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        seed = int(time.time()) % 1_000_000 if seed is None else seed
+        made = []
+        hold = media.turns("wb audio", say, wait, e, *([ear[1]] if ear else []))  # as wb image (#750)
+        with hold:
+            try:
+                for i in range(n):
+                    s = seed + i
+                    stem = f"{media.slug(text, kind)}-{s}"
+                    # made in a directory of its own, then published under a name nothing has (#267)
+                    with tempfile.TemporaryDirectory(prefix=store.scratch(".wb-audio-"), dir=out_dir) as tmp:
+                        fresh = Path(tmp) / f"{stem}.wav"
+                        values = {"text": text, "out": fresh, "seed": s, "seconds": seconds or "",
+                                  "voice": voice, "lyrics": lyrics}
+                        t0 = time.time()
+                        if e.get("command"):
+                            _command(e, values, refs, out_dir / "engine.log", name)
+                        else:
+                            _server(e, values)
+                        secs = round(time.time() - t0, 1)
+                        if fresh.is_symlink() or not fresh.is_file() or not fresh.stat().st_size:
+                            raise RuntimeError(f"audio engine {name} wrote no audio")
+                        found = inspect(fresh, kind, text if kind == "speech" else "", seconds,
+                                        ear, draw=check, log=out_dir / "engine.log")
+                        if found.pop("not_audio", False):  # an error page published as a clip (#592)
+                            # the file's first bytes are the engine's output: on stderr, never in the log
+                            raise media.refusal(f"audio engine {name} wrote no audio ({media.starts(fresh)})",
+                                                "the engine's file is no audio")
+                        store.write_json(fresh.with_suffix(".json"), {
+                            "text": text, "kind": kind, "seed": s, "seconds": seconds, "voice": voice,
+                            "lyrics": lyrics, "refs": [str(r) for r in refs], "engine": name,
+                            "secs": secs, "ts": store.now(), **found})
+                        out = media.free(out_dir, stem, ".wav", (".png",))
+                        media.publish(fresh, out, (".png",))
+                    say(f"{out}  ({secs} s)\n  {summary(found, seconds)}"
+                        + (f"\n  spectrogram: {out.with_suffix('.png')}" if out.with_suffix(".png").is_file() else ""))
+                    # what it was measured as and whether the listener heard it: numbers, never the words
+                    log.one(secs, out_dir, seed=s, kind=kind, duration=found.get("duration"), wer=found.get("wer"),
+                            listened="failed" if "listen_error" in found else None)
+                    made.append(out)
+            finally:  # inside the lease: the next task loads beside nothing
+                _unload([e, *([ear[1]] if ear else [])], say)
+        return made
 
 
 # --- the checks ---------------------------------------------------------------------------------
@@ -380,14 +392,22 @@ def levels(samples: list[float], rate: int) -> dict:
 
 
 def _ffmpeg(*args: str, timeout: int = 300) -> subprocess.CompletedProcess | None:
+    """ffmpeg with ``args``, or None without one. Every ffmpeg of the audio checks passes here: its
+    line in the operator's log (2026-12-06) is VERBOSE with its exit status and milliseconds, and
+    NORMAL when it timed out or could not run, which the checks then read as "no ffmpeg". Never its
+    arguments (a clip's path is named after the text) nor its output."""
     exe = shutil.which("ffmpeg")
     if not exe:
         return None
+    t0 = media._CLOCK()
     try:
-        return subprocess.run([exe, "-hide_banner", "-nostdin", *args], capture_output=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)  # #743
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run([exe, "-hide_banner", "-nostdin", *args], capture_output=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)  # #743
+    except (OSError, subprocess.TimeoutExpired) as e:
+        console.say("media", "ffmpeg did not run: read as no ffmpeg", why=console.err(e), ms=media._ms(t0))
         return None
+    console.detail("media", "child: ffmpeg", exit=r.returncode, ms=media._ms(t0))
+    return r
 
 
 # EBU R128's integrated loudness gates 400 ms blocks: a shorter clip has none, and ffmpeg prints
@@ -594,14 +614,24 @@ def transcribe(ear: tuple[str, dict], clip: Path, log: Path, ctype: str = "audio
         argv = media.fill(e["command"], {"in": clip})
         # decoded leniently: a listener that split a CJK character at a segment's end, or a
         # Windows program's code page through WSL, raised UnicodeDecodeError and lost the take (#743)
-        r = media.run_group(argv, float(e.get("timeout", 600)), stdin=subprocess.DEVNULL,
+        # the log's line: the listener's name and its template ({in} unfilled: a clip's path is
+        # named after the text)
+        r = media.run_group(argv, float(e.get("timeout", 600)), said=media.engine_said(name, e, "listener"),
+                            stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
                             errors="replace")
+        # its stderr without any key's value (services.keyless): a listener that calls a service
+        # echoed its request, the key in it, into engine.log and into the error below, which the
+        # web chat's server prints (the readers of console.py's design, 2026-12-06)
+        from . import services
+        heard_err = services.keyless(r.stderr)
         with open(log, "a", encoding="utf-8") as f:
-            f.write(r.stderr)
+            f.write(heard_err)
         if r.returncode:
-            raise RuntimeError(f"listener {name} exited {r.returncode}: "
-                               + " ".join(r.stderr.strip().splitlines()[-2:]))
+            console.say("media", "listener failed", engine=str(name)[:80], exit=r.returncode)
+            raise media.refusal(f"listener {name} exited {r.returncode}: "
+                                + " ".join(heard_err.strip().splitlines()[-2:]),
+                                f"the listener exited {r.returncode}")
         out = r.stdout.strip()
     else:
         body, form = _multipart({"model": e.get("model")}, clip, ctype)
@@ -654,10 +684,14 @@ def hear(clip: Path, ctype: str = "", say=print) -> str:
     now. LookupError: no listener; RuntimeError (or OSError, TimeoutExpired): the listener failed."""
     ear = listener()  # not dictation(): a listener whose program went missing says so (502), not "off"
     if not ear:
+        console.say("media", "dictation refused: no listener", file=console.where(config_path()))
         raise LookupError(f"no listener: describe one in {config_path()}")
     name, e = ear
     if why := ready(e):
-        raise (Down if e.get("url") and why.startswith("nothing answers") else RuntimeError)(
+        down = bool(e.get("url") and why.startswith("nothing answers"))
+        console.say("media", "dictation: the listener is down" if down else "dictation refused: the listener can't run",
+                    engine=str(name)[:80], why=console.foreign(why))
+        raise (Down if down else RuntimeError)(
             f"listener {name}: {why}")
     with tempfile.TemporaryDirectory(prefix=".wb-dictate-") as tmp:
         plain = Path(tmp) / "plain.wav"
@@ -669,14 +703,21 @@ def hear(clip: Path, ctype: str = "", say=print) -> str:
         try:
             hold.enter_context(media.turns("wb chat dictation", say, False, e))
         except RuntimeError as err:
+            console.say("media", "dictation gave way: the GPU is another's", engine=str(name)[:80], why=media.why(err))
             raise Busy(str(err)) from None
         with hold, media.unloading([e], say, "audio", config_path().parent):  # unloaded inside the turn
+            t0 = media._CLOCK()
             try:
-                return transcribe(ear, use, Path(tmp) / "listen.log", kind)
+                heard = transcribe(ear, use, Path(tmp) / "listen.log", kind)
+                # its size, never the words: they are what the user said
+                console.detail("media", "dictation heard", engine=str(name)[:80], ms=media._ms(t0),
+                               heard=console.size(heard), converted="yes" if use is plain else "no")
+                return heard
             except urllib.error.URLError as err:  # not an HTTPError: media.post made those its words
                 if e.get("command"):
                     raise
-                raise Down(f"listener {name}: nothing answers at {e['url']} ({err.reason})") from None
+                console.say("media", "dictation: the listener is down", engine=str(name)[:80], host=media.host(e["url"]))
+                raise Down(f"listener {name}: nothing answers at {media.shown(e['url'])} ({err.reason})") from None
 
 
 def inspect(path: Path, kind: str, script: str = "", seconds: float | None = None,
@@ -721,6 +762,10 @@ def inspect(path: Path, kind: str, script: str = "", seconds: float | None = Non
                     found["cer"] = True  # `wer` counts characters
             except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as err:
                 found["listen_error"] = str(err)  # on the line, not raised (ValueError: #743)
+                # what the listener or its server did is said where it happened (run_group's line,
+                # media.post's, transcribe's): this is the take's, which went unchecked
+                console.detail("media", "a take went unchecked: the listener failed", engine=str(ear[0])[:80],
+                               why=media.why(err))
     return found
 
 

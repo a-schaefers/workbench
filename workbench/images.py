@@ -47,7 +47,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import media, models, store
+from . import console, media, models, store
 
 PLACEHOLDERS = ("prompt", "out", "width", "height", "seed")
 _settle = media.settle
@@ -139,11 +139,13 @@ def _argv(e: dict, values: dict, refs: list[Path]) -> list[str]:
     return argv
 
 
-def _command(e: dict, values: dict, refs: list[Path], log: Path) -> None:
+def _command(e: dict, values: dict, refs: list[Path], log: Path, name: str = "") -> None:
     from . import services
     try:
         with open(log, "a") as f:  # a service's key from the login shell too (services.env_for, 2026-12-04)
+            # the operator's log gets the engine's name and its template, never this argv: the prompt is in it
             r = media.run_group(_argv(e, values, refs), float(e.get("timeout", 1800)),
+                                said=media.engine_said(name, e), quiet=True,  # the batch's end says a failure
                                 stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, env=services.env_for(e))
     finally:  # a timeout or a kill too: the key an adapter echoed never stays in engine.log (the review, 2026-12-04)
         text = services.scrub(e, log)  # a service's key never in the log or the error (2026-12-04)
@@ -313,15 +315,30 @@ def _fill(node, values: dict):
     return re.sub(r"\{(" + "|".join(COMFY_FIELDS) + r")\}", lambda m: str(values[m.group(1)]), node)
 
 
-def _get(e: dict, url: str, timeout: float) -> bytes:
+def _get(e: dict, url: str, timeout: float, quiet: bool = False, shows: str | None = None) -> bytes:
+    """GET from a url engine. Its line in the operator's log is media.called's: VERBOSE when it
+    answered (none with ``quiet``: a poll says what it saw once, not each pass), NORMAL when it
+    failed. An error names the URL without its userinfo and its query (media.shown), or as
+    ``shows`` says it (a query wb itself made)."""
     req = urllib.request.Request(url, headers=media.auth(e, config_path().parent))
+    t0 = media._CLOCK()
     try:
         with models._open(req, timeout=timeout) as r:
-            return r.read()
+            raw = r.read()
+        if not quiet:
+            media.called("GET", url, t0, getattr(r, "status", None),
+                         len(raw) if isinstance(raw, (bytes, bytearray)) else None)
+        return raw
     except urllib.error.HTTPError as err:
-        raise RuntimeError(f"{url} answered HTTP {err.code}") from None
+        media.called("GET", url, t0, err.code, err=err)
+        raise media.refusal(f"{shows or media.shown(url)} answered HTTP {err.code}",
+                            f"HTTP {err.code} from {media.host(url)}") from None
     except http.client.HTTPException as err:  # cut off mid-body (#925)
-        raise media.cut_off(url, err) from None
+        media.called("GET", url, t0, err=err)
+        raise media.cut_off(url, err, shows) from None
+    except OSError as err:  # nothing answers, a timeout: said in the log, then as before
+        media.called("GET", url, t0, err=err)
+        raise
 
 
 def _comfyui(e: dict, values: dict) -> None:
@@ -338,32 +355,46 @@ def _comfyui(e: dict, values: dict) -> None:
     except (ValueError, KeyError, TypeError):
         pid = None
     if not isinstance(pid, str) or not pid:
-        raise RuntimeError(f"{root}/prompt sent no prompt_id: {media._gist(raw) or '(an empty reply)'}") from None
+        raise media.refusal(f"{media.shown(root)}/prompt sent no prompt_id: {media._gist(raw) or '(an empty reply)'}",
+                            f"{media.host(root)}/prompt sent no prompt_id") from None
     deadline = time.time() + timeout
+    t0, polls, unread = media._CLOCK(), 0, False
     try:
         while True:
+            polls += 1
             try:
-                item = json.loads(_get(e, f"{root}/history/{urllib.parse.quote(pid)}", 30)).get(pid)
+                # quiet: the wait says what it saw once it ends, never a line a pass
+                item = json.loads(_get(e, f"{root}/history/{urllib.parse.quote(pid)}", 30, quiet=True)).get(pid)
             except (ValueError, AttributeError):
                 item = None
+                if not unread:  # read as "not done" and asked again until the timeout: said once
+                    unread = True
+                    console.detail("media", "comfyui: a history reply that doesn't parse, read as not done",
+                                   host=media.host(root))
             if isinstance(item, dict):
                 break
             if time.time() > deadline:
-                raise RuntimeError(f"ComfyUI at {root} hadn't finished the workflow after {timeout:.0f} s")
+                raise RuntimeError(f"ComfyUI at {media.shown(root)} hadn't finished the workflow after {timeout:.0f} s")
             time.sleep(COMFY_POLL)
-    except BaseException:
+    except BaseException as stopped:
         for path, body in (("/queue", {"delete": [pid]}), ("/interrupt", {"prompt_id": pid})):
             try:
                 media.post(e, root + path, json.dumps(body).encode(), "application/json", 5, base)
-            except Exception:  # best effort: the server may be gone
+            except Exception:  # best effort: the server may be gone (media.post says each that failed)
                 pass
+        # after the two posts, nothing before them: it went on drawing on the GPU until they landed
+        console.say("media", "comfyui: stopped before it finished; asked to drop it from its queue and interrupt it",
+                    host=media.host(root), polls=polls, ms=media._ms(t0), by=type(stopped).__name__)
         raise
+    console.detail("media", "comfyui: the workflow ended", host=media.host(root), polls=polls, ms=media._ms(t0))
     status = item.get("status") if isinstance(item.get("status"), dict) else {}
     if status.get("status_str") == "error":
         said = next((m[1].get("exception_message") for m in status.get("messages") or []
                      if isinstance(m, list) and len(m) > 1 and m[0] == "execution_error"
                      and isinstance(m[1], dict)), None)
-        raise RuntimeError(f"ComfyUI failed the workflow: {' '.join(str(said or 'no reason given').split())[:300]}")
+        # the server's own message can quote the workflow's text, the prompt in it: never the log's
+        raise media.refusal(f"ComfyUI failed the workflow: {' '.join(str(said or 'no reason given').split())[:300]}",
+                            "ComfyUI failed the workflow")
     outputs = item.get("outputs") if isinstance(item.get("outputs"), dict) else {}
     made = [im for node in outputs.values() if isinstance(node, dict)
             for im in (node.get("images") if isinstance(node.get("images"), list) else [])
@@ -373,7 +404,9 @@ def _comfyui(e: dict, values: dict) -> None:
     im = next((x for x in made if x.get("type") == "output"), made[0])
     query = urllib.parse.urlencode({"filename": im["filename"], "subfolder": str(im.get("subfolder") or ""),
                                     "type": str(im.get("type") or "output")})
-    Path(values["out"]).write_bytes(_get(e, f"{root}/view?{query}", timeout))
+    # an error shows the query wb itself made (the output's name), never the entry's own
+    Path(values["out"]).write_bytes(_get(e, f"{root}/view?{query}", timeout,
+                                         shows=f"{media.shown(root)}/view?{query}"))
 
 
 def _a1111(e: dict, values: dict) -> None:
@@ -389,7 +422,8 @@ def _a1111(e: dict, values: dict) -> None:
         b64 = json.loads(raw)["images"][0]
         Path(values["out"]).write_bytes(base64.b64decode(b64.split(",", 1)[-1]))
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-        raise RuntimeError(f"{e['url']} sent no image: {media._gist(raw) or '(an empty reply)'}") from None
+        raise media.refusal(f"{media.shown(e['url'])} sent no image: {media._gist(raw) or '(an empty reply)'}",
+                            f"{media.host(e['url'])} sent no image") from None
 
 
 def _server(e: dict, values: dict) -> None:
@@ -407,26 +441,33 @@ def _server(e: dict, values: dict) -> None:
         item = json.loads(raw)["data"][0]
         b64, url = item.get("b64_json"), item.get("url")
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-        raise RuntimeError(f"{e['url']} sent no image: {media._gist(raw) or '(an empty reply)'}") from None
+        raise media.refusal(f"{media.shown(e['url'])} sent no image: {media._gist(raw) or '(an empty reply)'}",
+                            f"{media.host(e['url'])} sent no image") from None
     if isinstance(b64, str) and b64:
         try:
             Path(values["out"]).write_bytes(base64.b64decode(b64))
         except ValueError:
-            raise RuntimeError(f"{e['url']} sent a b64_json that isn't base64") from None
+            raise RuntimeError(f"{media.shown(e['url'])} sent a b64_json that isn't base64") from None
     elif isinstance(url, str) and url.startswith(("http://", "https://")):
         # it ignored response_format: fetched, the key sent only to the engine's own server
         own = url.startswith(re.sub(r"/v1/.*$", "", e["url"]) + "/")
         req = urllib.request.Request(url, headers=media.auth(e, config_path().parent) if own else {})
+        t0 = media._CLOCK()
         try:
+            # a URL the server gave (a signed one, its path a capability): the log says its host alone
             with models._open(req, timeout=timeout) as r:
                 Path(values["out"]).write_bytes(r.read())
+            media.called("GET", url, t0, getattr(r, "status", None), path=False)
         except urllib.error.HTTPError as err:
-            raise RuntimeError(f"{e['url']} ignored response_format b64_json and its image url "
-                               f"answered HTTP {err.code}") from None
+            media.called("GET", url, t0, err.code, err=err, path=False)
+            raise media.refusal(f"{media.shown(e['url'])} ignored response_format b64_json and its image url "
+                                f"answered HTTP {err.code}", f"the image url answered HTTP {err.code}") from None
         except http.client.HTTPException as err:  # cut off mid-body (#925)
+            media.called("GET", url, t0, err=err, path=False)
             raise media.cut_off(url, err) from None
     else:
-        raise RuntimeError(f"{e['url']} sent no image: {media._gist(raw)}")
+        raise media.refusal(f"{media.shown(e['url'])} sent no image: {media._gist(raw)}",
+                            f"{media.host(e['url'])} sent no image")
 
 
 # The image servers' default ports, for `wb scout`: (port, the api that speaks to it, what probes
@@ -471,6 +512,9 @@ def servers_here() -> list[dict]:
         with ThreadPoolExecutor(len(PORTS)) as pool:  # a firewall that drops: one wait, not three
             got = list(pool.map(lambda p: _probe(f"http://{win}:{p[0]}", *p), PORTS))
         found += [{**x, "windows": win} for x in got if x]
+    console.detail("media", "image servers on their default ports", found=len(found),
+                   at=",".join(f"{media.host(x['root'])}({x['api'] or 'another api'})" for x in found) or None,
+                   windows="yes" if any("windows" in x for x in found) else None)
     return found
 
 
@@ -481,57 +525,61 @@ def generate(prompt: str, out_dir: Path, n: int = 4, size: tuple[int, int] = (10
     While anything holds the GPU it refuses at once (RuntimeError), unless ``wait``: queued
     behind a running task, it used to block silently past the Bash tool's limit, and Claude
     couldn't answer that task's question meanwhile (the 2026-11-16 audit)."""
-    name, e = engine(name)
-    if why := ready(e):
-        raise RuntimeError(f"image engine {name}: {why}")
-    refs = [Path(r).resolve() for r in refs]
-    if refs and not (e.get("command") and e.get("ref_arg")):
-        raise RuntimeError(f"image engine {name} takes no reference images (no ref_arg)")
-    for r in refs:
-        if not r.is_file():
-            raise RuntimeError(f"no reference image {r}")
-    # absolute on every Python: 3.11's mkdtemp kept a relative dir relative, so an engine that
-    # changed directory wrote its {out} elsewhere and the run failed (3.12+ passed) (#751)
-    out_dir = Path(out_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    seed = int(time.time()) % 1_000_000 if seed is None else seed
-    made = []
-    # the GPU to itself, queued with the tasks; an engine off this GPU runs beside them (#587),
-    # unless it is on a remote box the tasks use: then a turn there (#750)
-    hold = media.turns("wb image", say, wait, e)
-    # the unload inside the lease, failed or not: the next task loads beside nothing (#749)
-    with hold, media.unloading([e], say, "image", config_path().parent):
-        for i in range(n):
-            s = seed + i
-            # into a path of its own, then published under a name nothing has: two prompts with
-            # the same first six words and seed wrote one PNG, the second over the first, and an
-            # engine that wrote nothing passed on the old PNG, its sidecar rewritten (#267)
-            with tempfile.TemporaryDirectory(prefix=store.scratch(".wb-image-"), dir=out_dir) as tmp:
-                fresh = Path(tmp) / f"{media.slug(prompt, 'image')}-{s}.png"
-                values = {"prompt": prompt, "out": fresh, "width": size[0], "height": size[1], "seed": s}
-                t0 = time.time()
-                if e.get("command"):
-                    _command(e, values, refs, out_dir / "engine.log")
-                else:
-                    {"a1111": _a1111, "comfyui": _comfyui}.get(api(e), _server)(e, values)
-                secs = round(time.time() - t0, 1)
-                if fresh.is_symlink() or not fresh.is_file() or not fresh.stat().st_size:
-                    raise RuntimeError(f"image engine {name} wrote no image")
-                try:
-                    got = kind(fresh)
-                except ValueError as why:  # nothing published, no sidecar (#946)
-                    raise RuntimeError(f"image engine {name} wrote an incomplete image ({why})") from None
-                if not got:
-                    raise RuntimeError(f"image engine {name} wrote no image ({media.starts(fresh)})")
-                fmt, width, height = got
-                if SUFFIX[fmt] != fresh.suffix:  # published under its real suffix (#744)
-                    fresh = fresh.rename(fresh.with_suffix(SUFFIX[fmt]))
-                store.write_json(fresh.with_suffix(".json"), {
-                    "prompt": prompt, "seed": s, "width": width, "height": height,  # measured (#946)
-                    "engine": name, "refs": [str(r) for r in refs], "secs": secs, "ts": store.now(),
-                    "format": fmt})
-                out = media.free(out_dir, f"{media.slug(prompt, 'image')}-{s}", fresh.suffix)
-                media.publish(fresh, out)
-            say(f"{out}  ({secs} s)")
-            made.append(out)
-    return made
+    with media.batch("image", n) as log:  # its start, each image and its end in the operator's log
+        name, e = engine(name)
+        log.engine(name, e)
+        if why := ready(e):
+            raise RuntimeError(f"image engine {name}: {why}")
+        refs = [Path(r).resolve() for r in refs]
+        if refs and not (e.get("command") and e.get("ref_arg")):
+            raise RuntimeError(f"image engine {name} takes no reference images (no ref_arg)")
+        for r in refs:
+            if not r.is_file():
+                raise RuntimeError(f"no reference image {r}")
+        # absolute on every Python: 3.11's mkdtemp kept a relative dir relative, so an engine that
+        # changed directory wrote its {out} elsewhere and the run failed (3.12+ passed) (#751)
+        out_dir = Path(out_dir).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        seed = int(time.time()) % 1_000_000 if seed is None else seed
+        made = []
+        # the GPU to itself, queued with the tasks; an engine off this GPU runs beside them (#587),
+        # unless it is on a remote box the tasks use: then a turn there (#750)
+        hold = media.turns("wb image", say, wait, e)
+        # the unload inside the lease, failed or not: the next task loads beside nothing (#749)
+        with hold, media.unloading([e], say, "image", config_path().parent):
+            for i in range(n):
+                s = seed + i
+                # into a path of its own, then published under a name nothing has: two prompts with
+                # the same first six words and seed wrote one PNG, the second over the first, and an
+                # engine that wrote nothing passed on the old PNG, its sidecar rewritten (#267)
+                with tempfile.TemporaryDirectory(prefix=store.scratch(".wb-image-"), dir=out_dir) as tmp:
+                    fresh = Path(tmp) / f"{media.slug(prompt, 'image')}-{s}.png"
+                    values = {"prompt": prompt, "out": fresh, "width": size[0], "height": size[1], "seed": s}
+                    t0 = time.time()
+                    if e.get("command"):
+                        _command(e, values, refs, out_dir / "engine.log", name)
+                    else:
+                        {"a1111": _a1111, "comfyui": _comfyui}.get(api(e), _server)(e, values)
+                    secs = round(time.time() - t0, 1)
+                    if fresh.is_symlink() or not fresh.is_file() or not fresh.stat().st_size:
+                        raise RuntimeError(f"image engine {name} wrote no image")
+                    try:
+                        got = kind(fresh)
+                    except ValueError as why:  # nothing published, no sidecar (#946)
+                        raise RuntimeError(f"image engine {name} wrote an incomplete image ({why})") from None
+                    if not got:  # the file's first bytes are the engine's output: on stderr, never in the log
+                        raise media.refusal(f"image engine {name} wrote no image ({media.starts(fresh)})",
+                                            "the engine's file is no image")
+                    fmt, width, height = got
+                    if SUFFIX[fmt] != fresh.suffix:  # published under its real suffix (#744)
+                        fresh = fresh.rename(fresh.with_suffix(SUFFIX[fmt]))
+                    store.write_json(fresh.with_suffix(".json"), {
+                        "prompt": prompt, "seed": s, "width": width, "height": height,  # measured (#946)
+                        "engine": name, "refs": [str(r) for r in refs], "secs": secs, "ts": store.now(),
+                        "format": fmt})
+                    out = media.free(out_dir, f"{media.slug(prompt, 'image')}-{s}", fresh.suffix)
+                    media.publish(fresh, out)
+                say(f"{out}  ({secs} s)")
+                log.one(secs, out_dir, seed=s, format=fmt, size=f"{width}x{height}")
+                made.append(out)
+        return made

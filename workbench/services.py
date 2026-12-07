@@ -36,9 +36,10 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
-from . import store
+from . import console, store
 
 KINDS = ("image", "audio", "video")
 AUDIO_KINDS = ("speech", "sfx", "music")
@@ -60,6 +61,15 @@ BRIEF = {"image": "prompt", "audio": "text", "video": "prompt"}
 SLOTS = ("model", "kind", "prompt", "text", "out", "width", "height", "seed", "seconds", "voice", "lyrics")
 
 _spawned = False  # refresh_later's one detached refresh a process
+# The operator's log (console.py, 2026-12-06): its stopwatch, bound at import as console's own
+# clocks are (a test that patches time.monotonic finds none of its answers taken by a log line),
+# and what this process has said already of what every listing reads again: services.json's
+# unusable entries, a VERBOSE line when they change. In this process's memory, so it can keep
+# only a VERBOSE line down: a wb command is a new process, and what a read finds is never a
+# NORMAL line (_noted).
+_CLOCK = time.monotonic
+_said_bad: dict = {}
+_said_login: list = [""]  # how the last ask of the login shell ended ("": it answered), for env_for's line
 
 # A key the environment lacks, asked of the user's login shell (2026-12-04, the owner: the web app
 # runs under systemd or launchd, which never read ~/.bashrc, so Studio said the key wasn't set and a
@@ -132,6 +142,13 @@ def load() -> tuple[dict[str, dict], dict[str, str]]:
     """services.json's usable entries, and each skipped one's reason ({"services.json": why} for a
     file that doesn't parse). Never raises: a broken services.json never stops the user's own
     engines (wb services says why)."""
+    good, bad = _read()
+    return good, _noted(bad)
+
+
+def _read() -> tuple[dict[str, dict], dict[str, str]]:
+    """load, without a line in the operator's log: refresh and report say what is skipped
+    themselves (_noted, loud)."""
     path = config_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -150,6 +167,32 @@ def load() -> tuple[dict[str, dict], dict[str, str]]:
         else:
             good[name] = e
     return good, bad
+
+
+def _noted(bad: dict[str, str], loud: bool = False) -> dict[str, str]:
+    """``bad`` (services.json's skipped entries) in the operator's log; only `wb services` ever
+    showed why a service's models were missing. From a read (load: every picker, listing and
+    Settings read, and `wb models --json`, which Settings and the hosts' panes run as a child at
+    each poll) it is VERBOSE, and in one process only when it changes. NORMAL (``loud``) where
+    someone acts on the services: a refresh (`wb services refresh`, the background one) and `wb
+    services` itself, once a call. Never NORMAL from a read: "when it changes" was this process's
+    memory, a wb command is a new process, and one misnamed entry was a normal line at every poll
+    for as long as it stayed (the review of the 2026-12-06 design). An entry's name is the user's
+    own text: said only when it reads as a service's name (NAME_RE), else counted."""
+    try:
+        path = config_path()
+        now = tuple(sorted(bad.items()))
+        if loud or _said_bad.get(str(path), ()) != now:
+            _said_bad[str(path)] = now  # said: a read after it in this process adds no verbose line
+            for name, why in now:
+                (console.say if loud else console.detail)(
+                    "services", "a service's entry is skipped" if name != path.name
+                    else "the services file can't be used", file=console.where(path),
+                    name=name if name != path.name and NAME_RE.match(name) else None,
+                    why=console.foreign(why))
+    except Exception:  # the log's alone: a listing never fails for it
+        pass
+    return bad
 
 
 def _stamp(e: dict) -> str:
@@ -195,28 +238,40 @@ def kind_of(m: dict) -> str:
 
 
 def scrub(e: dict, log: Path) -> str:
-    """A generation's log, read after its run: for a service's model (media.is_service) every key's
-    value replaced in the file and the text returned. The adapter runs with the key in its
-    environment, and its stderr went into engine.log and, on a failure, its last lines into wb's
-    error, a generator task's status and its notice (the review, 2026-12-04)."""
+    """A generation's log, read after its run: every key's value replaced in the file and the text
+    returned. The adapter runs with the key in its environment, and its stderr went into engine.log
+    and, on a failure, its last lines into wb's error, a generator task's status and its notice
+    (the review, 2026-12-04). A service's model's by its own variable too (_redact); a user's own
+    engine's by the environment's keys (keyless): its adapter runs with them as well, and only a
+    service's log was scrubbed (the readers of console.py's design, 2026-12-06)."""
     from . import media
     text = log.read_text(errors="replace")  # one bad byte: #743
-    if media.is_service(e):
-        clean = _redact(text, {"key": e.get("service_key") or ""})
-        if clean != text:
-            log.write_text(clean)
-        text = clean
-    return text
+    clean = _redact(text, {"key": e.get("service_key") or ""}) if media.is_service(e) else keyless(text)
+    if clean != text:
+        log.write_text(clean)
+        console.say("services", "a key's value was taken out of an engine's log",
+                    service=e.get("service") if media.is_service(e) else None, file=console.where(log))
+    return clean
 
 
-def _redact(text: str, e: dict) -> str:
+def keyless(text: str) -> str:
+    """``text`` without any key's value, for what a child that is no service's adapter said (a
+    user's own engine's log, a listener's stderr): _redact's rule by value, no service named, and
+    never a value that is no key: a plain word (under 8 characters, all letters or all digits) or a
+    path (WB_CHAT_TOKEN names a file), which by value would take that word out of every line of an
+    engine's own log."""
+    return _redact(text, {}, wordy=False)
+
+
+def _redact(text: str, e: dict, wordy: bool = True) -> str:
     """``text`` without any key's value: the service's own variable's, every *_API_KEY, *_TOKEN or
     *_SECRET of this environment (an adapter that echoes its request on an error), and every key the
-    login shell gave (key_value)."""
+    login shell gave (key_value). ``wordy`` false: but for a plain word or a path (keyless)."""
     names = {e.get("key") or ""} | {k for k in os.environ if re.search(r"_(API_KEY|TOKEN|SECRET)$", k)}
     values = {os.environ.get(k) for k in names if k} | {v for v, _ in _login.values()}
     for v in sorted((v for v in values if v and len(v) >= 4), key=len, reverse=True):
-        text = text.replace(v, "[key]")
+        if wordy or not (os.path.isabs(v) or len(v) < 8 and (v.isalpha() or v.isdigit())):
+            text = text.replace(v, "[key]")
     return text
 
 
@@ -230,25 +285,52 @@ def _login_read() -> dict[str, str]:
     from . import media
     shell = os.environ.get("SHELL") or "/bin/sh"
     if not os.path.isabs(shell) or not sys.executable:
+        _login_said("no shell to run", shell)
         return {}
     code = f"{shlex.quote(sys.executable)} -I -c {shlex.quote(LOGIN_DUMP)}"
+    t0 = _CLOCK()
     try:
-        out = media.run_group([shell, "-lic", code], LOGIN_TIMEOUT, stdin=subprocess.DEVNULL,
+        # the log's line names the shell alone: its stdout is the user's whole environment
+        # quiet: a startup file that stalls is cut every time, its frame often whole by then
+        out = media.run_group([shell, "-lic", code], LOGIN_TIMEOUT, src="services", quiet=True,
+                              said=f"login shell {os.path.basename(shell)[:40]}", stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     except subprocess.TimeoutExpired as err:
         out = err.output
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as err:
+        _login_said("it could not run", shell, why=console.err(err))
         return {}
     text = (out or b"").decode(errors="replace")
     head = text.rfind(LOGIN_BEGIN)
     tail = text.find(LOGIN_END, head + len(LOGIN_BEGIN)) if head >= 0 else -1
     if tail < 0:
+        _login_said("it printed no environment", shell, ms=int((_CLOCK() - t0) * 1000))
         return {}
     try:
         env = json.loads(text[head + len(LOGIN_BEGIN):tail])
     except ValueError:
+        _login_said("its environment doesn't parse", shell)
         return {}
-    return {k: v for k, v in env.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(env, dict) else {}
+    got = {k: v for k, v in env.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(env, dict) else {}
+    # how many variables, never one of them: neither a name nor a value
+    _said_login[0] = ""  # it answered: env_for's line names no failure
+    console.detail("services", "the login shell's environment read", shell=console.where(shell), vars=len(got),
+                   ms=int((_CLOCK() - t0) * 1000))
+    return got
+
+
+def _login_said(how: str, shell: str, **fields) -> None:
+    """The login shell could not be asked for a key (``how``): VERBOSE here, where it is asked,
+    and remembered for the NORMAL line at the point of use (env_for's `an adapter runs without its
+    key … login_shell=<how>`). The user saw only "needs NAME: export it…" for a key that was
+    exported, with no word of why. Never NORMAL at the ask: every listing whose key is not in the
+    environment asks (engines -> refresh_later -> _stale -> key_set), each wb command is a new
+    process, and "when it changes" in this process's memory was a normal line a command (the
+    review of the 2026-12-06 design); a second process's view may also differ from the first's
+    (the web app's server has systemd's $SHELL), so a stamp kept in a file would flap."""
+    _said_login[0] = how
+    console.detail("services", f"the login shell can't be asked for a key: {how}; one exported there reads as not set",
+                   shell=console.where(shell), **fields)
 
 
 def _from_login(name: str) -> str | None:
@@ -281,6 +363,7 @@ def key_value(name: str) -> str | None:
     if not name:
         return None
     if v := os.environ.get(name, "").strip():
+        _known(v)  # whatever its variable is called: the log scrubs it by value from here on
         return v
     if _login_off() or store.caller_kind() == "agent":
         return None
@@ -288,8 +371,22 @@ def key_value(name: str) -> str | None:
     if hit and (hit[0] is not None or store.now() - hit[1] < LOGIN_MISS_S):
         return hit[0]
     v = _from_login(name)
+    _known(v)  # before the first line that could carry it
     _login[name] = (v, store.now())
+    # the variable's NAME, which services.json itself holds; never its value. VERBOSE: every
+    # picker and listing asks (a service set up without its key would say so at each command);
+    # where it costs something, an adapter about to run without it, is env_for's NORMAL line
+    console.detail("services", "a key read from the login shell" if v else
+                   "a key is set nowhere: neither this environment nor the login shell has it", var=name)
     return v
+
+
+def _known(value) -> None:
+    """console.secret for a key's value (media.known's rule, which this module can't import at its
+    top): never a plain word (under 8 characters, all letters or all digits), which by value would
+    take that word out of every line of the operator's log."""
+    if isinstance(value, str) and not (len(value) < 8 and (value.isalpha() or value.isdigit())):
+        console.secret(value)
 
 
 def env_for(e: dict) -> dict[str, str] | None:
@@ -303,6 +400,11 @@ def env_for(e: dict) -> dict[str, str] | None:
     if not name or os.environ.get(name, "").strip():
         return None
     v = key_value(name)
+    if v:
+        console.detail("services", "the adapter's environment: its key from the login shell", var=name)
+    else:  # it will fail at the service, and its own words are all the user sees: the name, never a value
+        console.say("services", "an adapter runs without its key: neither this environment nor the login shell has it",
+                    var=name, login_shell=_said_login[0] or None)
     return {**os.environ, name: v} if v else None
 
 
@@ -312,7 +414,10 @@ def _fetch(name: str, e: dict) -> list[dict]:
     from . import media
     timeout = min(MODELS_TIMEOUT, float(e.get("timeout") or MODELS_TIMEOUT))
     try:
-        r = media.run_group(_split(e["models"]), timeout, stdin=subprocess.DEVNULL,
+        # the log's line: the service's name and its models command as services.json writes it
+        r = media.run_group(_split(e["models"]), timeout, src="services", quiet=True,  # refresh says a failure
+                            said=media.engine_said(name, {"command": e["models"]}, "models of"),
+                            stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env_for(e))
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"the models command took over {timeout:.0f} s") from None
@@ -320,30 +425,42 @@ def _fetch(name: str, e: dict) -> list[dict]:
         raise RuntimeError(f"the models command can't run ({err.strerror or err})") from None
     said = (r.stderr or b"").decode(errors="replace").strip().splitlines()
     if r.returncode:
-        raise RuntimeError(f"the models command exited {r.returncode}" + (f": {said[-1]}" if said else ""))
+        # the adapter's own last line is for the cache's `error` (redacted there): never the log's
+        raise media.refusal(f"the models command exited {r.returncode}" + (f": {said[-1]}" if said else ""),
+                            f"the models command exited {r.returncode}")
     try:
         return parse_models(r.stdout or b"")
     except ValueError as err:
-        raise RuntimeError(f"the models command printed no JSON list ({str(err)[:80]})") from None
+        raise media.refusal(f"the models command printed no JSON list ({str(err)[:80]})",
+                            "the models command printed no JSON list") from None
 
 
 def refresh(names: list[str] | None = None) -> dict[str, dict]:
     """Run the models command of each of ``names`` (every usable service when None) and keep what
     it lists in the cache; a failure keeps the last good list and records its line. {name: the
     cache row}. KeyError for a name services.json has no usable entry of."""
-    have, bad = load()
+    have, bad = _read()
+    _noted(bad, loud=True)  # someone acts on the services: what is skipped is a NORMAL line here
     for n in names or ():
         if n not in have:
             raise KeyError(f"no service {n!r} in {config_path()}: {bad[n]}" if n in bad else
                            f"no service {n!r} in {config_path()}" + (f" (have: {', '.join(have)})" if have else ""))
     todo = {n: have[n] for n in (names or have)}
     got: dict[str, dict] = {}
+    from . import media
     for n, e in todo.items():
+        t0 = _CLOCK()
         try:
             got[n] = {"models": _fetch(n, e)}
+            # the list refreshed: the service's name and its models by kind, counted
+            console.say("services", "models listed", service=n, **counts(got[n]["models"]),
+                        s=f"{_CLOCK() - t0:.1f}")
         except RuntimeError as err:
             line = " ".join(_redact(str(err), e).split())
             got[n] = {"error": line[:ERROR_MAX] + ("…" if len(line) > ERROR_MAX else "")}
+            # the last good list is kept (below); why, without the adapter's own words
+            console.say("services", "models not listed: the last list is kept", service=n, why=media.why(err),
+                        s=f"{_CLOCK() - t0:.1f}")
     with store.locked(_lock_path()):
         doc = read_cache()
         now = store.now()
@@ -388,29 +505,48 @@ def refresh_later() -> bool:
     if _spawned or models._fake():
         return False
     have, _ = load()
-    stale = _stale(have, read_cache()["services"])
+    rows = read_cache()["services"]
+    stale = _stale(have, rows)
     if not stale:
         return False
     _spawned = True
     root = str(Path(__file__).resolve().parent.parent)
     code = f"import sys; sys.path.insert(0, {root!r}); from workbench import services; services.refresh_stale()"
     try:
-        subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
+        proc = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as err:
+        console.say("services", "the background refresh could not start: the stale lists stay",
+                    services=",".join(stale), why=console.err(err))
         return False
+    # its outcome is the child's own lines (refresh's, refresh_stale's): its streams are /dev/null
+    console.say("services", "background refresh started", services=",".join(stale), pid=getattr(proc, "pid", None),
+                due=",".join(f"{n}:{_due_word(have[n], rows.get(n))}" for n in stale) if console.verbose() else None)
     return True
+
+
+def _due_word(e: dict, row: dict | None) -> str:
+    """Why `due` says a list wants a refresh, as a word for the operator's log."""
+    if not row:
+        return "never-listed"
+    if row.get("stamp") != _stamp(e):
+        return "command-changed"
+    return "retry" if row.get("error") else "old"
 
 
 def refresh_stale() -> None:
     """refresh_later's child: the stale lists, one refresh at a time (another under way: nothing)."""
     try:
         with store.locked(store.home() / "locks" / "services-refresh.lock", blocking=False):
-            have, _ = load()
+            have, _ = _read()  # what is skipped is refresh's own line, when there is one to make
             if stale := _stale(have, read_cache()["services"]):
                 refresh(stale)
     except BlockingIOError:
-        pass
+        console.detail("services", "background refresh: another is under way, nothing done")
+    except Exception as err:
+        # this child's stdout and stderr are /dev/null: a crash here was never seen by anyone
+        console.say("services", "background refresh crashed", why=console.err(err))
+        raise
 
 
 def bind(command: str, model: str, kind: str, audio_kind: str = "") -> str:
@@ -550,7 +686,8 @@ def lines(kind: str, marked: set[str] = frozenset()) -> list[str]:
 def report() -> list[str]:
     """`wb services`: each service, its key (set here or in the login shell, or not; never the value), its models by kind, the
     list's age and last error, and the entries skipped with why."""
-    have, bad = load()
+    have, bad = _read()
+    _noted(bad, loud=True)  # as its own `skipped` lines below: asked for, never a poll's
     rows = read_cache()["services"]
     out = [f"services ({config_path()}):"]
     if not have:

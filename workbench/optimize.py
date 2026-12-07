@@ -35,8 +35,11 @@ import sys
 import time
 from pathlib import Path
 
-from . import hardware, models, store
+from . import console, hardware, models, store
 
+# The operator's log's stopwatch (console.py, 2026-12-06), bound at import as console's own clocks
+# are: a test that patches time.monotonic finds none of its answers taken by a log line.
+_CLOCK = time.monotonic
 HOLDER = "wb optimize"   # its name in gpu.json, which tells real work it may stop it
 STEP = 4096              # windows tried are multiples of this
 LOAD_GUESS = 20          # seconds a load takes when nothing has measured one (a 27B: 10 s from cache)
@@ -141,7 +144,7 @@ def changed(old) -> str:
     if here != was_here:
         return "the GPU changed"
     moved = sorted(r for r in there.keys() & was_there.keys() if there[r] != was_there[r])
-    return f"the models at {', '.join(moved)} changed" if moved else ""
+    return f"the models at {', '.join(map(_shown, moved))} changed" if moved else ""
 
 
 def remembered(old) -> list:
@@ -185,9 +188,12 @@ def _waiting(st: dict, now: float | None = None) -> set[str]:
             if isinstance(r, dict) and (r.get("retry_after") or 0) > now}
 
 
-def _skip(model_id: str, outcome: str, why: str) -> None:
-    """Record that ``model_id`` wasn't measured, and when to try it again (RETRY_SECS)."""
+def _skip(model_id: str, outcome: str, why: str, said: str | None = None) -> None:
+    """Record that ``model_id`` wasn't measured, and when to try it again (RETRY_SECS). ``said``:
+    what the operator's log says in ``why``'s place when ``why`` quotes a server's reply."""
     print(f"{model_id}: not measured, {why}", flush=True)
+    console.say("optimize", "not measured", model=model_id, outcome=outcome, why=said or why,
+                retry_h=RETRY_SECS[outcome] // 3600)
     st = state()
     row = {"outcome": outcome, "why": why, "ts": store.now(),
            "retry_after": store.now() + RETRY_SECS[outcome]}
@@ -263,8 +269,11 @@ def fit(m: models.Model, trained: int | None, check=lambda: None) -> dict:
 
     def whole(w: int) -> bool:
         check()
+        t0 = _CLOCK()
         r = probe(m, w)
         tried.append(r)
+        console.detail("optimize", "probe", model=m.id, window=w, size=r.get("size"), vram=r.get("vram"),
+                       served=r.get("served"), ms=int((_CLOCK() - t0) * 1000))
         # a server that serves less than was asked (Ollama clamped to 16K at every load) hasn't
         # shown that ``w`` fits: placement alone recorded a 64K fit it never served (#338, the
         # audit of 1.4)
@@ -441,6 +450,8 @@ def apply(m: models.Model) -> str:
     _record(key, {**row, "window": fits, "spill": 0, "tried": [], "ts": store.now(),
                   "digest": digest(v) if v else None})
     _record(m.id, {**row, "applied": key})  # advice() stays quiet about the source
+    console.say("optimize", "applied: a variant at the measured window, registered", model=m.id, variant=key,
+                window=fits)
     return (f"registered {provider}/{name}: {m.id}'s settings at a {fits // 1024}K window, all on "
             f"the GPU here, with its models.json settings. It shares {m.id}'s record, and the router "
             f"now picks it before {m.id}, which stays for --model; wb model retire {m.id} when "
@@ -470,8 +481,14 @@ def start(bench: bool = False, if_due: bool = False) -> list[str]:
         return [] if if_due else [f"wb optimize is already running (pid {st['pid']}): wb optimize report"]
     ms = candidates()
     why = due(ms) if if_due else ""
-    if if_due and (not why or models.holders() or _driver_on_gpu()):
-        return []
+    if if_due:
+        # one test as before (not due, else a task on the GPU, else a driver), its answer kept:
+        # --if-due returned [] alike for all three, with no word of which
+        held = ("not due" if not why else "a task holds the GPU" if models.holders()
+                else "a driver is on the GPU" if _driver_on_gpu() else "")
+        if held:
+            console.detail("optimize", "not started", why=held, due=why or None, models=len(ms))
+            return []
     if not ms:
         raise RuntimeError("no Ollama model here to measure (wb models)")
     if models.holders():
@@ -490,6 +507,8 @@ def start(bench: bool = False, if_due: bool = False) -> list[str]:
                           awake="wb optimize", env=env, stdout=log, stderr=log)  # awake: #516
     store.write_json(path(), {**st, "pid": proc.pid, "start": models._started(proc.pid),
                               "began": store.now(), "done": None, "stopped": None})
+    console.say("optimize", "started", pid=proc.pid, models=len(ms), why=why or "asked",
+                bench="yes" if bench else None, log=console.where(path().with_suffix(".log")))
     mins = max(1, round(estimate(ms) / 60))
     if why:
         return [f"measuring the GPU for {len(ms)} local model(s) ({why}): about {mins} min; a task "
@@ -513,6 +532,7 @@ def stop() -> int | None:
     pid = st.get("pid")
     if running(st):
         os.kill(pid, signal.SIGTERM)
+        console.say("optimize", "stop sent", pid=pid, by=store.caller_kind())
         return pid
     return None
 
@@ -545,10 +565,23 @@ def _on_term(*_):
     raise Stopped("stopped (wb optimize stop, or a task wanted the GPU)")
 
 
+def _shown(root: str) -> str:
+    """A server's root as optimize.log, optimize.json's `skipped` and the report show it: without a
+    userinfo or a query (media.shown; a remote Ollama's URL can hold a password)."""
+    from . import media  # media imports models, as this does: not at the top
+    return media.shown(root)
+
+
 def main() -> None:
     signal.signal(signal.SIGTERM, _on_term)
     store.absolute_env()
     why, began, n = None, time.monotonic(), 0
+    # the run's life in the operator's log (console.py, 2026-12-06): until then optimize.log had no
+    # start or end line and no time. A SIGTERM is Stopped, raised at any bytecode: its line is
+    # written where it is caught, below, never in the handler
+    t0, crash, measured = _CLOCK(), None, 0
+    console.say("optimize", "run began", all="yes" if "--all" in sys.argv else "no",
+                bench="yes" if "--bench" in sys.argv else None)
     try:
         st = state()
         every = "--all" in sys.argv or st.get("stopped") or st.get("hardware") is None or \
@@ -569,47 +602,69 @@ def main() -> None:
                             turn.enter_context(models.GpuLease(None, HOLDER, say=print, wait=False,
                                                                on=m))
                         except RuntimeError:
-                            _skip(m.id, "busy", f"a task is using {m.root}")
+                            _skip(m.id, "busy", f"a task is using {_shown(m.root)}")
                             continue
                     if others := busy(m):
-                        _skip(m.id, "busy", f"{m.root} has {', '.join(others)} loaded")
+                        _skip(m.id, "busy", f"{_shown(m.root)} has {', '.join(others)} loaded")
                         continue
                     if (not m.remote or models.same_gpu(m)) and not freed:
                         # this machine's GPU emptied only for a local probe: a run due for a
                         # remote model alone unloaded the user's local models for nothing (#583)
                         models.free_gpu()
                         freed = True
+                        console.detail("optimize", "this machine's GPU emptied for the probes", model=m.id)
                     try:
                         trained = models.ollama_show(m.root, m.name).get("context_length")
-                    except Exception:
+                    except Exception as e:
                         trained = None
+                        console.detail("optimize", "the trained window can't be read: searched without it",
+                                       model=m.id, why=console.err(e))
                     print(f"{m.id}: measuring", flush=True)
+                    console.say("optimize", "measuring", model=m.id, trained=trained)
                     # one model's failure is that model's: an HTTP 500 at its load (too big for
                     # the card) or a dropped connection stopped the run, and the next run
                     # measured everything again (#583); a stop (Stopped) still ends the run
                     try:
                         row = fit(m, trained)
-                    except RuntimeError as e:
-                        _skip(m.id, "failed", f"its load failed: {e}")
+                    except RuntimeError as e:  # its words are the server's reply: the log says its kind
+                        _skip(m.id, "failed", f"its load failed: {e}", said=f"its load failed ({type(e).__name__})")
                         continue
                     except OSError as e:
-                        _skip(m.id, "unreachable", f"its server didn't answer: {getattr(e, 'reason', e)}")
+                        _skip(m.id, "unreachable", f"its server didn't answer: {getattr(e, 'reason', e)}",
+                              said=f"its server didn't answer ({console.err(e)})")
                         continue
                     n += len(row["tried"])
                     _record(m.id, {**row, "digest": digest(m)})  # what the fit holds for (stale)
+                    measured += 1
+                    console.say("optimize", "measured", model=m.id, window=row.get("window"), fits=row.get("fits"),
+                                spill_pct=row.get("spill"), clamped=row.get("clamped"),
+                                cpu="yes" if row.get("cpu") else None, loads=len(row["tried"]))
     except (Stopped, RuntimeError) as e:
         why = str(e)
+    except BaseException as e:  # for its line below alone: it goes on as it did
+        crash = e
+        raise
     finally:
         st = state()
         took = (time.monotonic() - began) / n if n else st.get("secs_per_load")
         store.write_json(path(), {**st, "pid": None, "done": store.now(), "stopped": why,
                                   "hardware": remembered(st.get("hardware")), "secs_per_load": took})
+        # after the record, as the run ends: done, stopped (why: wb's own sentence, or a lease's
+        # refusal), or crashed, which optimize.json still shows as neither (stopped: null) and
+        # only optimize.log's traceback told
+        if crash is not None:  # a bug's exception, or one that is no Exception (Ctrl-C by hand)
+            console.say("optimize", "run crashed" if isinstance(crash, Exception) else "run ended early",
+                        why=console.err(crash), models=measured, loads=n, s=f"{_CLOCK() - t0:.0f}")
+        else:
+            console.say("optimize", "run stopped" if why else "run done", why=console.foreign(why) if why else None,
+                        models=measured, loads=n, s=f"{_CLOCK() - t0:.0f}")
     if "--bench" in sys.argv and not why:
         from . import bench
         try:
             print("\n".join(bench.start([m.id for m in candidates()], [], [], "optimize", 1)[1]))
         except RuntimeError as e:
             print(f"no bench run: {e}")
+            console.say("optimize", "no bench run after it", why=console.foreign(str(e)))
 
 
 if __name__ == "__main__":

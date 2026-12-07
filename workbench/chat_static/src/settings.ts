@@ -8,12 +8,15 @@
 // lists the newest, and a change made anywhere (Claude's `wb settings set`, another device) reaches
 // an open page through the chat's state (`settings`, chat/settings-rev.json): the rows are read
 // again with no reload, a draft kept, and a change this page didn't make is toasted on any view.
+// The Console (2026-12-06) is the first section and the one card this page draws by hand: the server's
+// status, its controls and the operator's log (console.py), read from /api/console and its stream.
 (() => {
   'use strict'
   // a card per role first, named as routes.LABELS names it (#1553: Couplings), its Runs on on top and
   // the rest of the role under More; then the rows for every role, and the power groups
   // titles in English, as the server's rows name them; each said through t() where it is drawn
-  const GROUPS = [['significant', i18nKey('Complex coding')], ['trivial', i18nKey('Trivial coding')], ['writing', i18nKey('English writing')],
+  // (the Console's group is known here so it is no card of Experimental's: its section draws it)
+  const GROUPS = [['console', i18nKey('Console')], ['significant', i18nKey('Complex coding')], ['trivial', i18nKey('Trivial coding')], ['writing', i18nKey('English writing')],
     ['addrole', i18nKey('Add a role')], ['setup', i18nKey('Every subagent')],
     ['shared', i18nKey('Orchestrator and subagents')], ['gpu', i18nKey('GPU')], ['api', i18nKey('API')],
     ['asking', i18nKey('Asking first')], ['media', i18nKey('Media engines')], ['workflows', i18nKey('Deep workflows')],
@@ -30,7 +33,11 @@
   // Roles holds the role cards alone, Add a role a button after them that opens its form, and what every
   // subagent gets a section of its own (the owner, 2026-12-04: "it almost appears like 'Add a role' is
   // itself a role, or 'What subagents get' is itself a role. This is the most confusing part")
+  // The Console is first (the owner, 2026-12-06: "like almost any serious dashboard app for a backend
+  // server"): the server's switch, its restart and update, and the log, before anything it runs
   const SECTIONS: [string, string, string[], string][] = [
+    ['console', i18nKey('Console'), ['console'],
+      i18nKey('The server behind this page: stop, start, restart and update it, and read the log every part of Workbench writes.')],
     ['roles', i18nKey('Roles'), ['significant', 'trivial', 'writing'],
       i18nKey('Who does which work: each role\'s model, on the GPU or an API, and roles of your own.')],
     ['subagents', i18nKey('Every subagent'), ['setup'],
@@ -237,6 +244,9 @@
     const { key, value, then } = queue[0]
     let said = '', lost = false, went = false
     const before = rows ? rows.find(r => r.key === key) : undefined
+    // a press of the Console's bar: its answer goes into the pane too, under its "> restart" (consoleCard)
+    const pressed = !!before && before.group === CONSOLE && before.kind === 'action'
+    let line = '', detail = ''
     try {
       // given up after the page's POST_MS, into the lost path below: with no deadline a POST that
       // hung kept its value lit as applied and every later click queued behind it (#1391)
@@ -244,9 +254,10 @@
       const body = await r.json().catch(() => ({}))
       if (Array.isArray(body.rows)) rows = body.rows
       if (Array.isArray(body.changes)) changes = body.changes
-      if (r.ok && body.ok && typeof body.detail === 'string') details.set(key, body.detail)
+      if (r.ok && body.ok && typeof body.detail === 'string') { if (pressed) detail = body.detail; else details.set(key, body.detail) }
       went = r.ok && !!body.ok
       if (went) {
+        line = String(body.said || '')
         refused.delete(key)
         drafts.delete(key)               // a form's fields as sent: empty again
         if (key === ADD_ROLE) addOpen = false  // the role made: its card is the news, the form closed again
@@ -254,10 +265,22 @@
       } else {
         // the server's own words (`page`, settings.page_line), else its error by the row's label, no `wb:`
         const raw = String(body.error || body.said || `the server said ${r.status}`)
-        said = body.page ? t(body.page) : t("{label} wasn't changed: {why}", { label: before ? t(before.label) : key, why: sentence(t(raw.replace(/^wb: /, ''))) })
+        line = raw.replace(/^wb: /, '')
+        // a press of the Console's changes nothing it could leave unchanged: its button's name, then why not
+        // (pressRefused: ahead of `page`, which the server sends with every refusal, so `page` first left
+        // these words unsaid against a real server: the review of 2026-12-07)
+        said = pressed ? pressRefused(before!.label, typeof body.page === 'string' ? body.page : '', line)
+          : body.page ? t(body.page)
+          : t("{label} wasn't changed: {why}", { label: before ? t(before.label) : key, why: sentence(t(raw.replace(/^wb: /, ''))) })
         refused.set(key, { line: said, said: raw })
       }
-    } catch { said = t("The computer didn't answer. Settings reads what it holds now."); lost = true }
+    } catch {
+      said = t("The computer didn't answer. Settings reads what it holds now."); lost = true
+      // no refusal: the page stops waiting after its POST_MS, and a press that waits on the network (Check
+      // for updates) can outlast that and still end well, its end a line of the log
+      line = t('No answer came back. The log says whether it ran.')
+    }
+    if (pressed) conAnswer(went, line, detail, lost)
     wrote = reads + 1
     lastWrite = Date.now()
     queue.shift()
@@ -903,6 +926,348 @@
     box.append(card)
     return box
   }
+  // ---- the Console (the owner, 2026-12-06: Settings gets a first section, "like almost any serious
+  // dashboard app for a backend server": stop, start, restart, update, a text console and its log). One
+  // card the width of the view, never in the two columns: a status line, the group's action rows as one
+  // bar of buttons in a fixed order, its choices (starts at boot, the log's level) drawn as any row's,
+  // and the log, console.py's one file that every wb process writes. The status and the log come from
+  // GET /api/console and then its stream, read only while Settings shows; the buttons and choices go
+  // through send and pump as every row's do.
+  // draw() makes the whole tree anew on each read, click and answer, so what must outlive a draw is made
+  // once (conMount) and put into each new tree: the log (its lines, where the reader is, what they
+  // selected), its Follow toggle and the status line. A line is a text node and nothing else: the log
+  // holds what every part of wb said, on a page that holds the user's key, and none of it goes through
+  // t() (a line is no string of the page's: the matcher would run on, and cache, each one)
+  type ConsoleLine = import('../../../mod/types/wire.js').ConsoleLine
+  type ConsoleStatus = import('../../../mod/types/wire.js').ConsoleStatus
+  type ConsoleRead = import('../../../mod/types/wire.js').ConsoleRead
+  const CONSOLE = 'console'
+  const CON_KEEP = 2000                 // lines the pane keeps, the oldest dropped: the file has the rest (`wb logs`)
+  const CON_PAGE = 500                  // lines asked for at once (GET /api/console takes 1 to 500)
+  const CON_PAGES = 8                   // reads in a row after a long break, before the stream takes over
+  const CON_END_PX = 24                 // within this of the end the reader is at it, as the task sheet's Log has it
+  const CON_USER_MS = 3000              // a scroll this soon after the reader's wheel, touch or key is theirs
+  const CON_HAND_MS = 400               // and this soon after, their hand is on the pane: a new line doesn't move it
+  const CON_RETRY_MS = [1000, 2000, 4000, 8000, 15000, 30000, 60000]  // a feed that failed, again
+  const CON_LIVED_MS = 5000             // a stream up this long was a line that worked: the next break starts over
+  const CON_SILENT_MS = 45000           // three of the server's pings (chat.PING_EVERY) unheard: a dead line, dialled again
+  const CON_START = 'console-start', CON_STOP = 'console-stop'
+  // the bar's order: Start or Stop, Restart, Update, Check for updates; a button this page doesn't know after them
+  const CON_ORDER = ['console-start:start', 'console-stop:stop', 'web-restart:restart', 'console-update:update', 'console-update:check']
+  const CON_ROWS = ['console-start', 'console-stop', 'web-restart', 'console-update']
+  // an action row whose `text` is news (how far behind the code is), drawn under the bar; another's says what
+  // its button does, which the button's title has
+  const CON_SAYS = new Set(['console-update'])
+  // what the rows say too: a status that moved one of these (a stop at the terminal, an update) reads them again
+  // (`version`: console-update's text names it, "Workbench 2.6.5-1. Up to date as of …")
+  const CON_ROWS_FROM: (keyof ConsoleStatus)[] = ['state', 'boot', 'level', 'behind', 'newer_on_disk', 'version']
+  const KEPT: Record<string, string> = { systemd: t('kept running by systemd'), launchd: t('kept running by launchd'),
+    wb: t('started by wb'), hand: t('started by hand') }
+  let con!: { stat: HTMLElement; box: HTMLElement; log: HTMLPreElement; follow: HTMLButtonElement; foot: HTMLElement }
+  let conStatus: ConsoleStatus | null = null
+  let conCursor: string | null = null   // where the log was read to: the last answer's `next`
+  let conDown = ''                      // why the status can't be read: '' while it can, 'net' no answer, 'http' a refusal
+  let conGap = ''                       // what the pane has said of a break not yet over: 'net' no answer, 'http' a refusal
+  let conAsked = false                  // a first read was answered or failed: the pane's empty line says which
+  let conFollow = true                  // the pane stays at its newest line
+  let conTop = 0                        // where the reader left it, when not following
+  let conLaid = false                   // the pane is on screen and placed: its scroll is the reader's
+  let conUser = 0                       // when the reader last wheeled, touched or keyed in the pane (ms)
+  let conCtrl: AbortController | null = null, conTimer = 0, conFails = 0
+  const conAtEnd = () => con.log.scrollHeight - con.log.scrollTop - con.log.clientHeight < CON_END_PX
+  const conSave = () => { if (conLaid && con.log.isConnected && con.log.clientHeight) conTop = con.log.scrollTop }
+  // the pane where it was: at its newest line while following, else where the reader left it (a node
+  // taken out of the page and put back, as each draw does, starts again at its top)
+  // ``grown``: placed for new lines. While the reader's hand is on the pane those don't pull it to the end:
+  // at verbose a line comes many times a second, and a slow drag up never got 24 px away from the end
+  // between two (the scroll that follows is theirs, and stops Follow)
+  function conPlace(grown = false) {
+    conLaid = con.log.isConnected && con.log.clientHeight > 0
+    if (!conLaid || (grown && conFollow && Date.now() - conUser < CON_HAND_MS)) return
+    const to = conFollow ? con.log.scrollHeight : conTop
+    if (Math.abs(con.log.scrollTop - to) > 1) con.log.scrollTop = to  // only when it moved: a set stops a scroll under way
+  }
+  function conSetFollow(on: boolean) { conFollow = on; con.follow.setAttribute('aria-pressed', String(on)) }
+  function conMount() {
+    const stat = el('div', 'con-status')
+    const box = el('div', 'con-box'), head = el('div', 'con-head'), title = el('span', 'con-title', t('Log'))
+    title.id = 'settings-console-log'
+    const follow = el('button', 'plain con-follow', t('Follow'))
+    follow.type = 'button'
+    follow.title = t('Keep the newest line in view')
+    const log = el('pre', 'con-log')
+    log.setAttribute('role', 'log')
+    log.setAttribute('aria-labelledby', title.id)
+    log.tabIndex = 0                    // a box that scrolls is reached and scrolled by keyboard
+    log.dataset.empty = t('Reading the log…')
+    const foot = el('div', 'con-foot')
+    foot.hidden = true
+    head.append(title, follow)
+    box.append(head, log, foot)
+    con = { stat, box, log, follow, foot }
+    conSetFollow(true)
+    // The toggle says what the pane does: the reader scrolling up to read stops it, scrolling back to the
+    // end (or the button) starts it again. Only a scroll of theirs counts: placing the pane after a draw
+    // scrolls it too, and that put Follow back on under a reader who had turned it off at the end
+    for (const ev of ['wheel', 'touchmove', 'pointerdown', 'keydown']) log.addEventListener(ev, () => { conUser = Date.now() }, { passive: true })
+    log.addEventListener('scroll', () => {
+      if (!conLaid || !log.clientHeight) return
+      conTop = log.scrollTop
+      if (Date.now() - conUser < CON_USER_MS && conAtEnd() !== conFollow) conSetFollow(!conFollow)
+    }, { passive: true })
+    follow.addEventListener('click', () => { conSave(); conSetFollow(!conFollow); conPlace() })
+    conDrawStatus()
+  }
+  // a line of the log: `<clock> <src> <text>`, the clock the file's own (the machine's time), its title the
+  // line's head as the file has it; a verbose line dimmed
+  function conLine(l: ConsoleLine | string) {
+    const line: Partial<ConsoleLine> = typeof l === 'string' ? { text: l } : l || {}
+    const s = el('span', line.level === 'verbose' ? 'con-line con-v' : 'con-line')
+    const ts = String(line.ts || ''), clock = /T(\d\d:\d\d:\d\d)/.exec(ts)
+    if (ts) {
+      const c = el('span', 'con-ts', clock ? clock[1] : ts)
+      c.title = line.src ? `${ts} ${line.src}[${line.pid ?? '?'}]` : ts
+      s.append(c, ' ')
+    }
+    s.append(`${line.src ? `${line.src} ` : ''}${line.text ?? ''}\n`)
+    return s
+  }
+  // lines into the pane, the oldest past CON_KEEP dropped; a reader up the log stays on the line they were reading
+  function conAppend(nodes: Node[], reset = false) {
+    conSave()
+    if (reset) con.log.replaceChildren()
+    con.log.append(...nodes)
+    const over = con.log.childElementCount - CON_KEEP
+    if (over > 0) {
+      const was = con.log.scrollHeight, cut = document.createRange()
+      cut.setStartBefore(con.log.firstChild!)
+      cut.setEndBefore(con.log.children[over]!)
+      cut.deleteContents()
+      if (!conFollow) conTop = Math.max(0, conTop - (was - con.log.scrollHeight))
+    }
+    conPlace(!reset)
+  }
+  // a line of the page's own in the pane, so it reads as a console: a press ("> restart"), its answer,
+  // a break in the feed. One line each, the moment in its title
+  function conLocal(text: unknown, cls = '') {
+    const s = el('span', `con-line con-local${cls ? ` ${cls}` : ''}`, `${String(text).replace(/\s*[\r\n]+\s*/g, ' ')}\n`)
+    s.title = new Date().toLocaleString(i18nLocales())
+    conAppend([s])
+  }
+  // ``lost``: no answer at all (pump's lost path), which is no refusal: said in the colour of a break
+  function conAnswer(ok: boolean, line: string, detail: string, lost = false) {
+    conLocal(line || (ok ? t('done') : t('refused')), ok ? 'con-said' : lost ? 'con-said con-away' : 'con-said con-bad')
+    for (const l of detail.split('\n').filter(x => x.trim()).slice(0, 40)) conLocal(l, 'con-said')
+  }
+  // A refused press in the Console's words, "<button's row>: <why>.", for the toast and the line kept under
+  // the bar. The server words every refusal for the page (`page`, settings.page_line: "<label> wasn't
+  // changed: <why>.", wb's words cut at its first command), the Console's rows as any row: the why is
+  // taken from that, since a press changes nothing it could leave unchanged; a `page` that is another
+  // sentence is said as it is, and with none (a 400: no such row, not one of its choices) the error is the why
+  function pressRefused(label: string, page: string, line: string) {
+    const lead = `${label} wasn't changed`
+    if (page && !page.startsWith(lead)) return t(page)
+    const why = page.slice(lead.length).replace(/^:\s*/, '').replace(/\.$/, '')
+    return `${t(label)}: ${sentence(why ? t(why) : page ? t('refused') : t(line))}`
+  }
+  // the status line: a dot, Running or Stopped, then what is known, each key drawn only when it came
+  function conDrawStatus() {
+    const s = conStatus || {}
+    const state = conDown ? 'away' : s.state === 'running' || s.state === 'stopped' ? s.state : 'unknown'
+    const word = conDown === 'net' ? t('Not reachable') : state === 'running' ? t('Running') : state === 'stopped' ? t('Stopped')
+      : conAsked ? t('Not known') : t('Reading…')
+    const dot = el('span', 'dot')
+    dot.setAttribute('aria-hidden', 'true')
+    const kids: (Node | string)[] = [dot, el('b', 'con-state', word)]
+    // a space between two, for a screen reader and a copy: in the line's flex box it draws nothing
+    const fact = (text: string, cls = 'con-fact', title = '') => { const f = el('span', cls, text); if (title) f.title = title; kids.push(' ', f) }
+    if (!conDown) {
+      if (s.version) fact(t('version {version}', { version: s.version }))
+      if (s.port != null) fact(t('port {port}', { port: s.port }))
+      if (s.pid != null) fact(t('pid {pid}', { pid: s.pid }))
+      // seconds, as every time the server sends is; one in ms or as a date's string is read too
+      const ms = typeof s.since === 'number' ? (s.since > 1e11 ? s.since : s.since * 1000) : typeof s.since === 'string' ? Date.parse(s.since) : NaN
+      if (Number.isFinite(ms) && ms > 0) {
+        const d = new Date(ms), today = d.toDateString() === new Date().toDateString()
+        fact(t('up since {when}', { when: today ? d.toLocaleTimeString(i18nLocales(), { hour: 'numeric', minute: '2-digit' })
+          : d.toLocaleString(i18nLocales(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) }), 'con-fact', d.toLocaleString(i18nLocales()))
+      }
+      if (s.kept_by && KEPT[s.kept_by]) fact(KEPT[s.kept_by]!)
+      if (s.boot === true) fact(t('starts at boot'))
+      else if (s.boot === false) fact(t('not started at boot'))
+      if (typeof s.tasks === 'number' && s.tasks > 0) fact(tn('{count} task|{count} tasks', s.tasks))
+      if (s.newer_on_disk) fact(t('newer code on disk'), 'con-fact con-flag', t('Restart runs the code installed now'))
+      if (typeof s.behind === 'number' && s.behind > 0) fact(tn('{count} commit behind|{count} commits behind', s.behind), 'con-fact con-flag')
+    }
+    con.stat.dataset.state = state
+    con.stat.replaceChildren(...kids)
+    const path = !conDown && s.log && typeof s.log.path === 'string' ? s.log.path : ''
+    con.foot.hidden = !path
+    con.foot.replaceChildren(...(path ? [para('small', t('The whole log is `{path}`; in a terminal, `wb logs`.', { path }))] : []))
+  }
+  function conTakeStatus(s: unknown) {
+    if (!s || typeof s !== 'object') return
+    const was = conStatus, now = s as ConsoleStatus
+    conStatus = now
+    conDrawStatus()
+    if (was && showing && CON_ROWS_FROM.some(k => was[k] !== now[k])) load()
+  }
+  function conTakeLines(d: Partial<ConsoleRead> | null) {
+    if (!d || typeof d !== 'object') return 0
+    const lines = Array.isArray(d.lines) ? d.lines : []
+    if (typeof d.next === 'string' || typeof d.next === 'number') conCursor = String(d.next)
+    // `reset`: the cursor was no use (the file two rotations on), and these start at its oldest line
+    if (d.reset || lines.length) conAppend(lines.map(conLine), !!d.reset)
+    return lines.length
+  }
+  async function conRefusal(r: Response) {
+    try { const j = await r.json(); if (j && j.error) return t(String(j.error)) } catch {}
+    return t('the server said {status}', { status: r.status })
+  }
+  // The feed: the tail once (the last lines, or after a break those since the cursor, with the status),
+  // then the stream from there. Read with fetch, as Stats reads /api/top, since the key goes in a header.
+  // A break (the server restarting under its own Restart, a phone asleep) is said in the pane in one
+  // line, then dialled again, slower each time; back, it asks from its cursor, so nothing is shown twice
+  // and nothing missed
+  function conOpen(now = false) {
+    if (!showing || conCtrl) return
+    if (conTimer) { if (!now) return; clearTimeout(conTimer); conTimer = 0 }
+    conFeed()
+  }
+  function conClose() {
+    const c = conCtrl
+    conCtrl = null
+    if (c) c.abort()
+    clearTimeout(conTimer); conTimer = 0; conFails = 0
+    conSave()
+    conLaid = false
+  }
+  async function conFeed() {
+    const ctrl = new AbortController()
+    conCtrl = ctrl
+    let net = true, read = false, opened = 0, why = '', watch = 0
+    const pet = () => { clearTimeout(watch); watch = setTimeout(() => ctrl.abort(), CON_SILENT_MS) }
+    try {
+      for (let i = 0; i < CON_PAGES; i++) {
+        pet()
+        const q = conCursor === null ? `?n=${CON_PAGE}` : `?after=${encodeURIComponent(conCursor)}&n=${CON_PAGE}`
+        const r = await WB.api(`/api/console${q}`, { signal: ctrl.signal })
+        if (!r.ok) { net = false; throw new Error(await conRefusal(r)) }
+        const body: ConsoleRead | null = await r.json().catch(() => null)
+        if (conCtrl !== ctrl) return
+        if (!body || typeof body !== 'object') { net = false; throw new Error(t('its answer was not read')) }
+        read = true
+        if (conDown || !conAsked) { conDown = ''; conAsked = true; con.log.dataset.empty = t('Nothing logged yet.'); conDrawStatus() }
+        conTakeStatus(body.status)
+        if (conTakeLines(body) < CON_PAGE) break
+      }
+      pet()
+      const r = await WB.api(`/api/console/stream${conCursor === null ? '' : `?after=${encodeURIComponent(conCursor)}`}`, { signal: ctrl.signal })
+      if (!r.ok || !r.body) { net = false; throw new Error(await conRefusal(r)) }
+      opened = Date.now()
+      // said once the stream is open, never at the read alone: a stream refused while the reads go through
+      // (too many live views open) would have said it at every dial
+      if (conGap) { conGap = ''; conLocal(t('Connected again.')) }
+      const reader = r.body.getReader(), dec = new TextDecoder()
+      // aborting the fetch alone can leave WebKit's socket open, and the server's slot with it
+      ctrl.signal.addEventListener('abort', () => { reader.cancel().catch(() => {}) }, { once: true })
+      let buf = ''
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        pet()                           // a ping counts: the line is alive
+        buf += dec.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+        let cut
+        while ((cut = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, cut); buf = buf.slice(cut + 2)
+          let event = 'message', data = ''
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) event = line.slice(6).trim()
+            else if (line.startsWith('data:')) data += (data ? '\n' : '') + line.slice(5).replace(/^ /, '')
+          }
+          if (conCtrl !== ctrl || !data) continue
+          let d: Json
+          try { d = JSON.parse(data) } catch { continue }
+          if (event === 'lines') conTakeLines(d)
+          else if (event === 'status') conTakeStatus(d && d.state === undefined && d.status ? d.status : d)
+        }
+      }
+      why = t('the stream ended')
+    } catch (e) {
+      why = net ? t("the computer can't be reached") : String((e && (e as Error).message) || e || '').split('\n')[0]!.slice(0, 200)
+    } finally { clearTimeout(watch) }
+    if (conCtrl !== ctrl) return        // left (hide): that call's over
+    conCtrl = null
+    const lived = !!opened && Date.now() - opened >= CON_LIVED_MS
+    conFails = lived ? 0 : conFails + 1
+    if (!read) {                        // the status can't be read: the line says so, never the last one as now
+      conDown = net ? 'net' : 'http'
+      conAsked = true
+      conDrawStatus()
+    }
+    // once a break, however many dials it takes; and once more when a break that began with no answer (a
+    // restart ends the stream) goes on as a refusal (the reads answered again, the stream's four slots taken
+    // by views that dialled first): "isn't answering" stayed the pane's last word beside a status of Running
+    if (!conGap || (conGap === 'net' && !net)) {
+      conGap = net ? 'net' : 'http'
+      conLocal(net ? t("The computer isn't answering. Waiting for it to come back…") : t("The console can't be read: {why}. Trying again…", { why }), 'con-away')
+    }
+    conTimer = setTimeout(() => { conTimer = 0; conOpen() }, CON_RETRY_MS[Math.min(conFails, CON_RETRY_MS.length) - 1] ?? CON_RETRY_MS[0])
+  }
+  // The card. Which of Start and Stop is the server's to say (it sends the one that applies); sent both,
+  // the status picks. A press is written into the pane before it goes, its answer after (pump)
+  function consoleCard(mine: SettingRow[], title: string) {
+    const card = el('div', 'card set-console')
+    card.dataset.group = CONSOLE
+    card.append(con.stat)
+    const acts = mine.filter(r => r.kind === 'action')
+    const state = conDown ? undefined : conStatus?.state
+    const not = acts.some(r => r.key === CON_START) && acts.some(r => r.key === CON_STOP)
+      ? state === 'running' ? CON_START : state === 'stopped' ? CON_STOP : '' : ''
+    const rank = (key: string, value: string) => {
+      const at = CON_ORDER.indexOf(`${key}:${value}`), row = CON_ROWS.indexOf(key)
+      return at >= 0 ? at : row >= 0 ? CON_ORDER.findIndex(x => x.startsWith(`${key}:`)) + 0.5 : CON_ORDER.length
+    }
+    const btns = acts.filter(r => r.key !== not).flatMap(r => (Array.isArray(r.choices) ? r.choices : []).map(c => ({ r, c, at: rank(r.key, c.value) })))
+    btns.sort((a, b) => a.at - b.at)    // stable: a row's own order within a rank
+    if (btns.length) {
+      const box = el('div', 'set-row con-acts'), line = el('div', 'set-actions')
+      box.dataset.key = 'console-actions'  // one row for the focus a redraw gives back (draw's `held`)
+      box.dataset.kind = 'action'
+      line.setAttribute('role', 'group')
+      line.setAttribute('aria-label', t('Server controls'))
+      for (const { r, c } of btns) {
+        const b = el('button', 'plain', t(c.label)), wait = pending(r.key)
+        b.type = 'button'
+        b.dataset.row = r.key
+        b.dataset.value = c.value
+        if (c.says || r.text) b.title = t((c.says || r.text)!)
+        b.disabled = !!wait
+        if (wait && wait.value === c.value) b.setAttribute('aria-busy', 'true')
+        b.addEventListener('click', () => { conLocal(`> ${c.value}`, 'con-cmd'); send(r.key, c.value) })
+        line.append(b)
+      }
+      box.append(line)
+      for (const r of acts) if (r.text && CON_SAYS.has(r.key)) box.append(para('small set-says', t(r.text)))
+      for (const r of acts) {
+        const no = refused.get(r.key)    // kept until its next press goes through (#1563)
+        if (!no) continue
+        box.append(para('small set-refused', no.line))
+        const a = askLink({ ...r, ask: true }, title, `${r.label}: ${no.said}`)
+        if (a) box.append(a)
+      }
+      card.append(box)
+    }
+    const rest = mine.filter(r => r.kind !== 'action')
+    if (rest.length) {
+      const opts = el('div', 'con-opts')
+      for (const r of rest) opts.append(drawRow(r, title))
+      card.append(opts)
+    }
+    card.append(con.box)
+    return card
+  }
+
   // The section bar (sections.ts, shared with Stats, Studio and Connect since 2026-12-04): index.html's
   // #settings-bar, beside #settings-rows, so its sticky box is the whole view's, the device cards'
   // under Web app too; made at mount
@@ -923,6 +1288,14 @@
     const held = row ? { key: row.dataset.key, tag: a.tagName, value: a.dataset.value, field: a.dataset.field, at: caret(a) }
       : !a || a === document.body ? refocus : null
     const onAdd = !!a && a.classList.contains('set-add-role')  // Roles' button, in no row: found again by its class
+    // the Console's log goes into the new tree as it is, and a node taken out of the page loses where it
+    // was scrolled, the focus in it and what was selected in it (a line being copied): each put back below
+    const inCon = a && con.box.contains(a) ? a as HTMLElement : null
+    const sel = getSelection()
+    const picked = sel && sel.rangeCount && !sel.isCollapsed && sel.anchorNode && sel.focusNode && con.log.contains(sel.anchorNode) && con.log.contains(sel.focusNode)
+      ? { a: sel.anchorNode, ao: sel.anchorOffset, f: sel.focusNode, fo: sel.focusOffset } : null
+    conSave()
+    conLaid = false
     refocus = null
     const out = el('div', 'set-page')
     if (!rows) {
@@ -954,6 +1327,12 @@
       }
       const listed: WbSection[] = []
       for (const [id, name, base, desc] of SECTIONS) {
+        if (id === CONSOLE) {            // its one card, drawn with no row too: the status and the log are its own
+          const s = { id, title: t(name), blurb: t(desc) }
+          out.append(bar!.section(s, consoleCard(all.filter(r => r && r.group === CONSOLE && !r.hidden), name)))
+          listed.push(s)
+          continue
+        }
         const groups = [...base.slice(0, id === 'roles' ? BUILT_IN : base.length), ...extra.filter(g => home(g) === id),
           ...(id === 'roles' ? base.slice(BUILT_IN) : [])]
         const drawn = groups.filter(g => all.some(r => r && r.group === g && !r.hidden))
@@ -972,6 +1351,9 @@
     if (!rows) bar?.list([])
     drawing = true
     try { root.replaceChildren(out) } finally { drawing = false }
+    conPlace()
+    if (inCon && inCon.isConnected) inCon.focus({ preventScroll: true })
+    if (picked && sel && picked.a.isConnected && picked.f.isConnected) try { sel.setBaseAndExtent(picked.a, picked.ao, picked.f, picked.fo) } catch {}
     bar?.mark()
     if (onAdd) focusAdd()
     if (typing && typing.key) {
@@ -989,21 +1371,25 @@
       else if (!focusGroup) focusGroup = want.group
     }
     if (focusGroup) {                    // opened too, when it is folded (the runs strip's tap)
-      const card = root.querySelector<HTMLElement>(`.set-card[data-group="${CSS.escape(focusGroup)}"]`)
+      const card = root.querySelector<HTMLElement>(`.set-card[data-group="${CSS.escape(focusGroup)}"], .set-console[data-group="${CSS.escape(focusGroup)}"]`)
       if (card) {
         if (card instanceof HTMLDetailsElement && !card.open) { card.open = true; setOpen(focusGroup, true) }
         focusGroup = ''; bar?.scrollTo(card)
       }
     }
     if (focusRow) {
-      const at = root.querySelector<HTMLElement>(`.set-row[data-key="${CSS.escape(focusRow)}"]`)
-      if (at) {
+      // a row of the Console's bar is a button of the bar's one row (consoleCard), found by its key there:
+      // looked for as a .set-row alone it was never found, and stayed asked for at every draw
+      const press = root.querySelector<HTMLElement>(`.con-acts button[data-row="${CSS.escape(focusRow)}"]`)
+      const at = press || root.querySelector<HTMLElement>(`.set-row[data-key="${CSS.escape(focusRow)}"]`)
+      if (press) { focusRow = ''; press.scrollIntoView({ block: 'center' }); press.focus({ preventScroll: true }) }
+      else if (at) {
         const more = at.closest('details.set-more') as HTMLDetailsElement | null
         if (more && !more.open) more.open = true
         focusRow = ''; at.scrollIntoView({ block: 'center' })
         const f = at.querySelector<HTMLElement>('select, input, button')
         if (f) f.focus({ preventScroll: true })
-      }
+      } else if (rows && rows.find(r => r.key === focusRow)?.group === CONSOLE) focusRow = ''  // its button isn't drawn now (Start while running)
     }
     if (held) {
       const box = root.querySelector(`.set-row[data-key="${CSS.escape(held.key!)}"]`)
@@ -1053,8 +1439,11 @@
     mount(r: HTMLElement) {
       root = r
       bar = wbSections('settings', t('Settings sections'), document.getElementById('settings-bar'))
+      conMount()
     },
-    show() { showing = true; readOpen(); load() },
-    hide() { showing = false },
+    // the Console's feed runs only while Settings shows (and so the page is visible): leaving aborts it,
+    // and the server's stream slot is free again
+    show() { showing = true; readOpen(); conPlace(); load(); conOpen(true) },
+    hide() { showing = false; conClose() },
   })
 })()

@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import ask_mcp, cards, gitops, meter, models, privacy, routes, scan, spend, store
+from . import ask_mcp, cards, console, gitops, meter, models, privacy, routes, scan, spend, store
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 SHIPPED = PKG_ROOT / "agent" / "flows"
@@ -117,6 +117,85 @@ NOTICE_PHASE = {"run_checkpoint": "checkpoint", "run_done": "review", "run_pause
 WEB_STOP = "stopped from the web app"  # wb run stop from the web app's Settings (settings.ACTOR web)
 ARCHIVE = ".archive"   # runs/.archive/<run>: closed runs wb gc moved there (names stay taken)
 
+# --- the operator's log (console.py; the design of 2026-12-06) -----------------------------------
+# What a run says there, each at the one place all of its kind pass: its driver's life (drive), a
+# phase it comes to (Run.set_status), a journal row (Run.log: an item started, how it ended, a
+# refix, a notice) and a wb child (_wb). Never into runs/<run>/: the driver's Watcher wakes on any
+# write in that directory, so a line a pass there loops for ever (_write_status's incident), and
+# journal.jsonl is state, replayed (state, _settled): no row and no kind is added for the log.
+# Never per pass either: a pass that changed nothing says nothing.
+_CLOCK = time.monotonic  # bound now: a test that patches time.monotonic with a list of answers loses none to a line
+# A journal row's kind in the log's words (any other: `journal <kind>`)
+_ROW_SAID = {"item": "item started", "output": "item ended", "null": "item ended", "not_run": "item not run",
+             "retry": "item held at the day cap", "refix": "refix", "refix_cancelled": "refix cancelled",
+             "refix_held": "refix held at the day cap", "escalate": "item escalates", "escalated": "item escalated",
+             "fed": "stage fed", "amend": "amended", "stopped": "item stopped", "resuming": "item resuming",
+             "resumed": "item resumed", "held": "item held", "reaped": "reaped: its driver died",
+             "decide_off": "decision model off", "decide_busy": "decision model busy"}
+# and the fields of it a line may carry: wb's own ids, names, counts and numbers. Never `why`: it
+# can be a task's `last` line, a kept field's value or a child's stderr (_take, _start, _resume_held)
+_ROW_FIELDS = ("stage", "key", "n", "task", "src", "state", "count", "round", "notice", "item", "skip", "after",
+               "role", "by", "ok", "code", "day", "cap", "model", "p", "budget_usd", "budget_min", "overnight")
+_SAID_ONCE: dict = {}  # what this process said of a file a listing passes over (_news)
+
+
+def _say_row(run: str, row: dict) -> None:
+    """Journal row ``row`` of run ``run`` in the operator's log: NORMAL, but for the two that only
+    mark what another line says (a `resuming` before its `resumed` or `held`, a notice's mark in
+    the journal): VERBOSE. `start` is cmd_start's own line."""
+    kind = row.get("kind")
+    kind = kind if isinstance(kind, str) else "?"
+    if kind == "start":
+        return
+    fields = {k: ",".join(map(str, v)) if isinstance(v, (list, tuple)) else v
+              for k in _ROW_FIELDS if (v := row.get(k)) is not None}
+    said = _ROW_SAID.get(kind) or f"journal {kind}"
+    if kind == "null":
+        fields["state"] = "null"
+    quiet = kind == "resuming" or (kind == "notice" and "at" not in row)
+    if kind == "notice":
+        said = "notice mark" if quiet else f"notice {fields.pop('notice', '?')}"
+    (console.detail if quiet else console.say)("run", said, run=run, **fields)
+
+
+def _why_word(why) -> str | None:
+    """A status `why` as the log may say it: wb's own word for the causes an operator acts on,
+    never the text (a checkpoint's quotes a task's `last` line, a pause's a child's stderr)."""
+    why = why if isinstance(why, str) else ""
+    if why.startswith(BUDGET_SAID):
+        return "budget"
+    if why.startswith("the run's GPU budget"):  # _budget_stop's other line
+        return "gpu-budget"
+    if meter.RESETS in why:
+        return "day-cap"
+    return "web" if why == WEB_STOP else None
+
+
+def _news(what: str, said: str) -> bool:
+    """Whether ``said`` is news of ``what`` in this process: a listing read again and again (the
+    web app's Settings, a host's poll) says a file it passes over once, and again when that changes."""
+    if _SAID_ONCE.get(what) == said:
+        return False
+    if len(_SAID_ONCE) >= 512:
+        _SAID_ONCE.clear()
+    _SAID_ONCE[what] = said
+    return True
+
+
+def _say_unread(what, e) -> None:
+    """A flow file a listing passed over (unreadable, not JSON, not an object), VERBOSE: the
+    listing itself goes on without it, or shows it as `(unreadable)`."""
+    if console.verbose() and _news(str(what), said := console.err(e)):
+        console.detail("run", "flow file passed over", file=console.where(what), err=said)
+
+
+def _phase_now(run) -> str | None:
+    """The run's phase for a line of the log; None when it can't be read (never raises)."""
+    try:
+        return run.status.get("phase")
+    except Exception:  # noqa: BLE001 — a log line's field, never the driver's failure
+        return None
+
 
 # --- the keywords (#1278): Workbench's own words, never Claude's `ultracode` --------------------
 # The hosts detect them in what the user wrote, both through one module, mod/hooks/keywords.ts (the
@@ -168,8 +247,9 @@ def flow_names(repo: Path | None = None) -> list[tuple[str, str, str]]:
             seen.add(p.stem)
             try:
                 desc = str(json.loads(p.read_text()).get("description") or "")
-            except (OSError, ValueError, AttributeError):
+            except (OSError, ValueError, AttributeError) as e:
                 desc = "(unreadable)"
+                _say_unread(p, e)
             out.append((p.stem, where, desc))
     return out
 
@@ -312,7 +392,8 @@ def shipped_most() -> dict:
     for p in SHIPPED.glob("*.json"):
         try:
             doc = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
+        except (OSError, ValueError, UnicodeDecodeError) as e:
+            _say_unread(p, e)
             continue
         for s in stages(doc if isinstance(doc, dict) else {}):
             most["attempts"] = max(most["attempts"], int(s.get("attempts") or 1))
@@ -725,7 +806,8 @@ def _commands_on_disk() -> list[tuple[str, str]]:
     for name, _, _ in flow_names():
         try:
             c = json.loads(flow_path(name).read_text(encoding="utf-8")).get("command")
-        except (OSError, ValueError, AttributeError, UnicodeDecodeError):
+        except (OSError, ValueError, AttributeError, UnicodeDecodeError) as e:
+            _say_unread(f"{name}.json", e)
             continue
         if isinstance(c, str):
             out.append((name, c))
@@ -1072,18 +1154,34 @@ class Run:
     def set_status(self, **fields) -> dict:
         with store.locked(store.task_lock(self.name, "runstatus")):
             st = self.status
+            was = st.get("phase")
             st.update(fields, updated_at=store.now())
             store.write_json(self.dir / "status.json", st)
-            return st
+        self._say_phase(was, fields)
+        return st
 
     def set_status_if(self, check, **fields) -> dict | None:
         with store.locked(store.task_lock(self.name, "runstatus")):
             st = self.status
             if not check(st):
                 return None
+            was = st.get("phase")
             st.update(fields, updated_at=store.now())
             store.write_json(self.dir / "status.json", st)
-            return st
+        self._say_phase(was, fields)
+        return st
+
+    def _say_phase(self, was, fields: dict) -> None:
+        """The run's phase, when a status write changed it, in the operator's log (NORMAL): every
+        one passes here, whoever wrote it (the driver, wb run stop, resume or close, a runner at
+        the run's budget). Said once the status lock is free, so a slow disk under the log holds
+        up no one waiting on it; its `cause` (an item's checkpoint) and wb's own word for the why
+        (_why_word), never the why. The first phase of a new run is cmd_start's line."""
+        new = fields.get("phase")
+        if new is None or was is None or new == was:
+            return
+        console.say("run", f"phase {new}", run=self.name, was=was, cause=fields.get("cause"),
+                    because=_why_word(fields.get("why")))
 
     def amend(self, **fields) -> dict:
         """run.json's budgets and switches, changed under the run's status lock."""
@@ -1098,6 +1196,7 @@ class Run:
 
     def log(self, **row) -> None:
         store.append_jsonl(self.dir / "journal.jsonl", {"ts": store.now(), **row})
+        _say_row(self.name, row)  # the operator's log, beside the journal: never a row of its own
 
     def task_name(self, stage: str, n: int) -> str:
         return f"{self.name}-{stage}-{n}"
@@ -1496,18 +1595,38 @@ def _wb(argv: list[str], run: Run, timeout: float = 115) -> subprocess.Completed
     cwd = run.spec.get("cwd") or run.spec.get("repo")
     env = context.detached_env()
     env.pop("WB_TASK", None)
+    began = _CLOCK()
     try:
-        return subprocess.run([sys.executable, "-X", "utf8", "-P", "-m", "workbench.cli", *argv],
-                              cwd=cwd if cwd and os.path.isdir(cwd) else str(PKG_ROOT), env=env,
-                              capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([sys.executable, "-X", "utf8", "-P", "-m", "workbench.cli", *argv],
+                           cwd=cwd if cwd and os.path.isdir(cwd) else str(PKG_ROOT), env=env,
+                           capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
-        return subprocess.CompletedProcess(e.cmd, 124, e.stdout or "", f"wb {argv[0]} timed out")
+        r = subprocess.CompletedProcess(e.cmd, 124, e.stdout or "", f"wb {argv[0]} timed out")
+    _say_wb(argv, r.returncode, began, run.name, timeout)
+    return r
+
+
+def _say_wb(argv: list[str], code: int, began: float, run: str, timeout: float) -> None:
+    """A wb child of a run in the operator's log, at the one place every one passes (_wb): VERBOSE
+    with its words (console.argv: a refix's --text, a discard's --reason, a stage's --test and
+    --setup as sizes), its exit status and milliseconds; NORMAL when it failed, was refused or
+    timed out (124: killed, so it left no record of its own; its stderr went with it). The exits
+    of the item's accept, discard and stop were dropped unsaid before (2026-12-06). Never what
+    it printed: the child's own record in the log says why, its arguments' text hidden as only
+    cli knows them."""
+    if not code and not console.verbose():
+        return
+    (console.say if code else console.detail)(
+        "run", console.argv(["wb", *argv]), run=run, exit=code, ms=round((_CLOCK() - began) * 1000),
+        timeout=f"{timeout:g}s" if code == 124 else None)
 
 
 def _last_line(r: subprocess.CompletedProcess) -> str:
     lines = [ln for ln in (r.stderr or "").splitlines() if ln.strip()] or \
         [ln for ln in (r.stdout or "").splitlines() if ln.strip()]
-    return (lines[-1] if lines else f"exit {r.returncode}").removeprefix("wb: ")[:300]
+    # scrubbed (console.scrub, 2026-12-06): the line goes on into the journal's `why`, the run's
+    # status, its notice and a schedule's row, and a child's stderr can quote a key
+    return console.scrub((lines[-1] if lines else f"exit {r.returncode}").removeprefix("wb: ")[:4096])[:300]
 
 
 def escalation(key: str) -> int:
@@ -2096,7 +2215,9 @@ def _half_started(t: store.Task) -> None:
     except OSError:
         return
     if age >= cli.REAP_GRACE and not (t.dir / cli.STARTING).exists():
-        t.set_status_if(lambda st: not st.get("phase"), phase="failed", last=HALF_STARTED, pid=None)
+        if t.set_status_if(lambda st: not st.get("phase"), phase="failed", last=HALF_STARTED, pid=None):
+            console.say("run", "half-started item failed: its wb start was cut off before its first status",
+                        task=t.name)
 
 
 def _take(run: Run, stage: dict, it: Item) -> None:
@@ -2263,8 +2384,10 @@ def _decide_pass(run: Run, s: dict, st: dict) -> bool:
                 decide.record("flow", decide.key_of(run.name, s["id"], it.key), {"noul": p},
                               {"pick": "drop" if p >= t else "keep", "run": run.name, "stage": s["id"],
                                "threshold": t, "dropped": drop})
-            except (OSError, decide.DecideError):
-                pass  # the ledger is a measurement: never the run's failure
+            except (OSError, decide.DecideError) as e:
+                # the ledger is a measurement: never the run's failure
+                console.detail("run", "decision not recorded", run=run.name, stage=s["id"], key=it.key,
+                               err=console.err(e))
             if drop:
                 run.log(kind="not_run", stage=s["id"], key=it.key, why=f"decide: {p:.2f}", p=round(p, 4))
                 continue
@@ -2288,8 +2411,9 @@ def _decide_outcome(run: Run, stage: dict, it: Item, state: str) -> None:
     from . import decide
     try:
         decide.outcome("flow", decide.key_of(run.name, src["id"], it.src), "confirmed" if state == "done" else "refuted")
-    except OSError:
-        pass
+    except OSError as e:
+        console.detail("run", "decision's outcome not recorded", run=run.name, stage=src["id"], key=it.src,
+                       err=console.err(e))
 
 
 def _src_items(run: Run, stage: dict) -> list:
@@ -2323,7 +2447,9 @@ def _ack_items(run: Run) -> None:
                 and isinstance(r.get("ts"), (int, float)):
             t = store.Task(r["task"])
             if t.exists and cli._acked(t) < r["ts"]:
-                cli.claim_ack(t, r["ts"])
+                if cli.claim_ack(t, r["ts"]) and console.verbose():
+                    console.detail("run", "item's notice taken for the run", run=run.name, task=t.name,
+                                   kind=r.get("kind"))
 
 
 STOPPED_BY_CLAUDE = "stopped by the reviewer"  # cli.cmd_stop's `last`: wb run stop's items
@@ -2698,7 +2824,9 @@ def tick(run: Run) -> bool:
                 # nobody is told of an item's ask in a run (its notices are the driver's): a finder
                 # asking for a path outside its lane held the GPU its 20-minute ask_timeout while
                 # the other finder queued (the real GPU audit of #1278, 2026-11-26); as the bench does
-                ask_mcp.answer_once(t, qid, RUN_REFUSED)
+                if ask_mcp.answer_once(t, qid, RUN_REFUSED):
+                    console.say("run", "item's question refused: no one answers in a run", run=run.name,
+                                task=it.task, id=qid)
             if t.status.get("phase") not in cli.LIVE and _held(run, s, it):
                 held.add(it.task)
             elif not is_code(s) and it.state == "running" and t.status.get("phase") not in cli.LIVE:
@@ -2795,7 +2923,11 @@ def _write_status(run: Run, st: dict) -> None:
     fields = {"stages": {s["id"]: _counts(st.get(s["id"])) for s in stages(flow) if not s.get("final")},
               "spent_usd": used["usd"], "gpu_min": used["gpu_min"], "budget_usd": run.spec.get("budget_usd"),
               "budget_min": run.spec.get("budget_min")}
-    run.set_status_if(lambda cur: any(cur.get(k) != v for k, v in fields.items()), **fields)
+    wrote = run.set_status_if(lambda cur: any(cur.get(k) != v for k, v in fields.items()), **fields)
+    if wrote is not None and console.verbose():  # only a pass that changed them: never a line a pass
+        console.detail("run", "counts", run=run.name, usd=fields["spent_usd"], gpu_min=fields["gpu_min"],
+                       stages=" ".join(f"{sid}:" + ",".join(f"{k}={n}" for k, n in c.items() if n)
+                                       for sid, c in fields["stages"].items()))
 
 
 def _finish(run: Run) -> bool:
@@ -2847,10 +2979,16 @@ def drive(name: str) -> None:
     """The detached driver: one per run (its `drive` lock), until the run leaves OPEN."""
     run = Run(name)
     from .watch import Watcher
+    # The driver's life in the operator's log (2026-12-06: driver.log is empty while all is well,
+    # and a driver that ended left no word anywhere): started, and how it exited, with the phase
+    # it left the run in (an open one: nothing drives it now). Said here, never in _on_term: a
+    # signal handler writes nothing. A SIGTERM's SystemExit is the one end no `except` below sees.
+    how = "signal"
     try:
         with store.locked(store.task_lock(name, "drive"), blocking=False):
             # its own pid, not spawn's: cli.detach's keep-awake wrapper (systemd-inhibit) is that one
-            run.set_status(pid=os.getpid(), start=models._started(os.getpid()), machine=store.machine())
+            st = run.set_status(pid=os.getpid(), start=models._started(os.getpid()), machine=store.machine())
+            console.say("run", "driver started", run=name, phase=st.get("phase"), machine=st.get("machine"))
             signal.signal(signal.SIGTERM, _on_term)
             store.tasks_dir().mkdir(parents=True, exist_ok=True)  # watched: an item's status moves there
             if run.status.get("phase") == "running":
@@ -2858,18 +2996,27 @@ def drive(name: str) -> None:
             with Watcher(run.dir, store.tasks_dir()) as w:
                 while tick(run):
                     w.wait(TICK_S)
+        how = "done"
     except BlockingIOError:
+        how = ""  # never the run's driver: no exit to say
         print(f"run {name}: another driver holds it", file=sys.stderr)
+        console.say("run", "driver refused: another driver holds the run", run=name)
         return
     except Exception as e:  # a bug: the run fails, said, never a silent stop
+        how = "crashed"
         import traceback
         traceback.print_exc()
+        console.say("run", "driver crashed", run=name, err=console.err(e))
         if run.set_status_if(lambda x: x.get("phase") in OPEN, phase="failed", why=f"the driver crashed: {e}"[:300],
                              pid=None):
             run.notify("run_failed", f"the driver crashed ({e}); its log: {run.dir / 'driver.log'}. Done work "
                                      f"is kept: wb run resume {name} starts a new driver")
     finally:
-        run.set_status_if(lambda x: x.get("pid") == os.getpid(), pid=None)
+        try:
+            run.set_status_if(lambda x: x.get("pid") == os.getpid(), pid=None)
+        finally:
+            if how:
+                console.say("run", "driver exited", run=name, how=how, phase=_phase_now(run))
 
 
 def driver_alive(run: Run) -> bool:
@@ -2890,6 +3037,7 @@ def spawn(run: Run) -> int:
         proc = cli.detach([sys.executable, "-X", "utf8", "-m", "workbench.runs", "drive", run.name],
                           awake=f"wb run {run.name}", cwd=PKG_ROOT, env=env, stdout=log, stderr=log)
     run.set_status(spawned=proc.pid)  # the driver writes its own pid (reap's grace covers the gap)
+    console.say("run", "driver spawned", run=run.name, pid=proc.pid)
     return proc.pid
 
 
@@ -3256,6 +3404,7 @@ def install_bundle(root: Path, force: bool = False) -> list[str]:
             else:
                 store.replace_bytes(d, b)
         raise RuntimeError("it doesn't hold here, nothing taken: " + "; ".join(errs))
+    console.say("run", "bundle installed", files=len(moves), replaced=len(there), src=console.where(root))
     return [f"{p.relative_to(root)} -> {d}" for p, d in moves]
 
 
@@ -3281,7 +3430,9 @@ def _import_bundle(a) -> None:
     try:
         root, meta, found = skills.fetch(a.file)
     except (RuntimeError, subprocess.TimeoutExpired) as e:
-        _die(str(e))
+        # never str() of a timed-out child (2026-12-06): it is git clone's whole argv, the URL's
+        # userinfo, a token, with it, on stderr
+        _die(console.err(e) if isinstance(e, subprocess.TimeoutExpired) else str(e))
     if not (root / BUNDLE).is_file():
         if found:  # a Claude Code or Agent Plugins bundle: its skills, each through the library
             print(f"{meta['source']} is no flow bundle (no {BUNDLE}); its skills, each taken on its own:")
@@ -3369,8 +3520,11 @@ def snapshot(live: bool = True) -> list[dict]:
 # --- wb run ----------------------------------------------------------------------------------------
 
 def _die(msg: str, code: int = 1):
-    print(f"wb: {msg}", file=sys.stderr)
-    sys.exit(code)
+    # cli.die's: `wb: <msg>` on stderr and the exit status, as this printed them itself until
+    # 2026-12-06, and the message kept for the command's record in the operator's log (console.py):
+    # a refused `wb run …` was recorded with its exit status and no word of why
+    from . import cli
+    cli.die(msg, code)
 
 
 def need(name: str) -> Run:
@@ -3551,6 +3705,9 @@ def cmd_start(a) -> None:
     Run(a.name).set_status(phase="running", why="", stages={}, spent_usd=0.0, budget_usd=usd_)
     run = Run(a.name)
     run.log(kind="start", flow=flow["name"], flow_sha=spec["flow_sha"])
+    console.say("run", "started", run=a.name, flow=flow["name"], source=source, sha=str(sha)[:12],
+                repo=console.where(repo), base=str(base)[:12], budget_usd=usd_, budget_min=mins,
+                overnight=bool(a.overnight) or None)
     pid = spawn(run)
     side = routes.RUN_SIDE_SAID.get(routes.run_side())
     print(f"run {a.name}: flow {flow['name']} ({source}) · {roles}" + (f" · {side} (wb deepmode side)" if side else "")
@@ -3806,10 +3963,11 @@ def _stop_driver(run: Run) -> None:
     if driver_alive(run) and isinstance(pid, int) and pid > 0 and not store.elsewhere(st):
         try:
             os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
+        except OSError as e:
+            console.detail("run", "driver's SIGTERM not sent", run=run.name, pid=pid, err=console.err(e))
         from .watch import wait_exit
-        wait_exit(pid, 10)
+        if not wait_exit(pid, 10):  # it outlives the stop: its items' stop goes on without it
+            console.say("run", "driver still alive 10 s after its SIGTERM", run=run.name, pid=pid)
 
 
 def cmd_stop(a) -> None:
@@ -3952,8 +4110,9 @@ def flow_rows(repo: Path | None = None) -> list[dict]:
         path = d / f"{name}.json"
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
+        except (OSError, ValueError, UnicodeDecodeError) as e:
             doc = {}
+            _say_unread(path, e)
         doc = doc if isinstance(doc, dict) else {}
         cmd = doc.get("command") if where != "repo" else None
         if cmd is not None and (command_errors(doc) or validate(doc)):
@@ -4024,6 +4183,9 @@ def archive(days: float) -> int:
             if not dest.exists():
                 os.replace(run.dir, dest)
                 n += 1
+                console.say("run", "archived", run=name)
+            else:
+                console.detail("run", "not archived: the archive has a run of its name", run=name)
     return n
 
 

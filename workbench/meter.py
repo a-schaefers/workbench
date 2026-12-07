@@ -47,7 +47,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import keyhole, models, routes, store
+from . import console, keyhole, models, routes, store
 
 # a plan's quota, not dollars (and m.cloud: Ollama cloud). GitHub Copilot's subscription counts
 # premium requests: its catalog lists the models' API prices all the same (OpenCode 2.3.2's bundled
@@ -150,6 +150,12 @@ def cap() -> float | None:
         v = doc.get("day_usd")
         _CAP.update(at=at, cap=float(v) if _num(v) and v >= 0 else None, error=err,
                     off=v is None and doc.get("no_cap") is True)
+        # here only when routes.json's stamp moved (the guard asks per tick): what it holds now
+        if err:
+            console.say("meter", "routes.json can't be read: no day cap, so API tasks spend nothing",
+                        path=console.where(path), why=console.foreign(err))
+        else:
+            console.detail("meter", "day cap read", cap=_CAP["cap"], off=int(bool(_CAP["off"])))
     return _CAP["cap"]
 
 
@@ -351,8 +357,9 @@ def today() -> dict:
         except OSError:
             return {"usd": 0.0, "unpriced_tok": 0, "plan_tok": {}, "basis": CATALOG, "bases": []}
         c = _TODAY
-        if (c.get("path"), c.get("ino"), c.get("day")) != (str(path), st.st_ino, d) \
-                or st.st_size < c.get("offset", 0):
+        recount = (c.get("path"), c.get("ino"), c.get("day")) != (str(path), st.st_ino, d) \
+            or st.st_size < c.get("offset", 0)
+        if recount:
             c.clear()
             c.update(path=str(path), ino=st.st_ino, day=d, offset=0, usd=0.0, unpriced=0, plan={},
                      bases=set())
@@ -370,8 +377,11 @@ def today() -> dict:
                         c["plan"][r["plan"]] = c["plan"].get(r["plan"], 0) + tok
                     else:
                         c["unpriced"] += tok
-        return {"usd": round(c["usd"], 6), "unpriced_tok": c["unpriced"], "plan_tok": dict(c["plan"]),
-                "basis": basis(c["bases"]), "bases": sorted(c["bases"])}
+        out = {"usd": round(c["usd"], 6), "unpriced_tok": c["unpriced"], "plan_tok": dict(c["plan"]),
+               "basis": basis(c["bases"]), "bases": sorted(c["bases"])}
+    if recount:  # outside the lock: a new day, a new or rewritten ledger, this process's first read
+        console.detail("meter", "ledger counted from its start", day=d, usd=out["usd"], bytes=st.st_size)
+    return out
 
 
 def _task_rows(name: str) -> list[dict]:
@@ -426,7 +436,9 @@ def _tokens(n: int) -> str:
 def _plan_name(m) -> str:
     try:
         return models.provider_name(m)
-    except Exception:
+    except Exception as e:
+        console.detail("meter", "a plan's name could not be read: its provider's id stands in",
+                       provider=m.provider, err=console.err(e))
         return m.provider
 
 
@@ -483,9 +495,11 @@ def take_default_cap() -> str:
             if held[0].get("day_usd") is not None or held[0].get("no_cap") is True:
                 return ""
             held[0]["day_usd"] = routes.DAY_USD_SUGGEST
-    except routes.RoutesError:
+    except routes.RoutesError as e:
+        console.say("meter", "the default day cap could not be set", why=console.foreign(str(e)))
         return ""
     _CAP.clear()  # read again: the cache would keep "no cap" until routes.json's mtime moved
+    console.say("meter", "day cap set by wb: a paid API start had none", usd=routes.DAY_USD_SUGGEST)
     return f"day cap ${routes.DAY_USD_SUGGEST}/day (change it in Settings or ask me: wb route cap <usd>)"
 
 
@@ -528,17 +542,32 @@ def refusal(m, role: str | None = None, advice: bool = True, tokens: int = FIRST
     if getattr(m, "kind", "gpu") != "api" or is_plan(m) or is_free(m):
         return None
     who = f"{role} role" if role else m.id
+
+    def refused(why: str, **more) -> None:
+        # VERBOSE, a verdict with its inputs: this is a question, asked by wb doctor, the dialog's
+        # dry run, the busy-GPU opt-in and the fallback's probe too, where nothing is refused. At
+        # normal it wrote "start refused" for a start that then ran (the 2026-12-06 review). The
+        # refusal is the line of whoever acts on it: wb start's own record (exit 3), a run's
+        # held item, a schedule's skipped fire.
+        _say_changed(("refusal", m.id, role), why, "a start would be refused", console.detail,
+                     model=m.id, role=role, why=why, task=getattr(task, "name", None), **more)
     if price(m) is None:
+        refused("the catalog has no price for it")
         return f"{m.id}: {NO_PRICE}"
     if cap() is None:
+        if not uncapped():
+            refused("routes.json can't be read" if _CAP.get("error") else "no day cap is set")
         return None if uncapped() else f"{who}: {no_cap()}"
     if (c := cap()) is not None and (t := today()["usd"]) >= c:
+        refused("the day cap is reached", today=round(t, 4), cap=c)
         return (f"{who}: API spend today is {money(t, today()['basis'])} of the {usd(c)} day cap ({RESETS})"
                 + (_ask(role, "a higher cap", task, asked) if advice else ""))
     if (w := request_floor(m, tokens)) and t + w > c:
+        refused("one request could pass the day cap", today=round(t, 4), cap=c, worst=round(w, 4))
         return (f"{who}: API spend today is {money(t, today()['basis'])} of the {usd(c)} day cap, and one "
                 f"request on it can cost up to {usd(w)} ({RESETS})"
                 + (_ask(role, f"a cap of at least {usd(_enough(t, w))}", task, asked) if advice else ""))
+    _SAID.pop(("refusal", m.id, role), None)  # room again: the next refusal is news
     return None
 
 
@@ -555,6 +584,29 @@ def tail(m) -> str:
     return f" · today {money(t['usd'], t['basis'])}" + (f" of {usd(c)}" if c is not None else ", no day cap")
 
 
+# The operator's log (console.py, the 2026-12-06 design), src `meter`: numbers, ids and names,
+# never a request's body. refusal and stop_reason are asked again and again (a run's driver while
+# an item is held, the runner's guard at every tick), so each says its verdict when it changes:
+# stop_reason at NORMAL (the guard acts on it: the task's next request does not go out), refusal
+# at VERBOSE (it only answers; its caller acts, or doesn't).
+_SAID: dict = {}  # (which check, its subject) -> the verdict the log last said
+
+
+def _say_changed(key: tuple, verdict: str, text: str, write=None, **fields) -> None:
+    """``text`` with ``fields`` (NORMAL, or ``write``: console.detail for VERBOSE), unless the log
+    last said this ``verdict`` for ``key`` in this process. A verbose verdict nobody was shown
+    (the level is normal) is not remembered, so it is said once the level is raised. Never raises."""
+    try:
+        if _SAID.get(key) == verdict or write is console.detail and not console.verbose():
+            return
+        if len(_SAID) > 256:
+            _SAID.clear()
+        _SAID[key] = verdict
+        (write or console.say)("meter", text, **fields)
+    except Exception:
+        pass
+
+
 # The runner's meter, one per task in this process
 
 _METERS: dict = {}  # str(task.dir) -> Meter, or None for a task that isn't an API one
@@ -569,7 +621,9 @@ def for_task(task, m=None):
     if m is None and task.spec.get("via", "gpu") != "gpu":  # no `via`: a GPU task, as ever (#1016)
         try:
             m = models.lookup(task.spec.get("model") or "", cached=True)  # hosted.json as it is
-        except Exception:
+        except Exception as e:  # once a process for the task: _METERS keeps the answer
+            console.say("meter", "an API task's model could not be looked up: no meter for it here",
+                        task=task.name, model=task.spec.get("model"), err=console.err(e))
             m = None
     _METERS[key] = Meter(task, m) if m is not None and getattr(m, "kind", "gpu") == "api" else None
     return _METERS[key]
@@ -594,7 +648,7 @@ def book_left(task) -> float:
         notes = sorted(p for p in d.iterdir() if p.suffix == ".json" and not p.name.startswith("."))
     except OSError:
         return 0.0
-    booked, any_ = 0.0, False
+    booked, any_, n = 0.0, False, 0
     for p in notes:
         if _never_ran(_note(p)):  # removed, never claimed: a keyhole that wakes books it itself
             with contextlib.suppress(OSError):
@@ -607,7 +661,9 @@ def book_left(task) -> float:
             with contextlib.suppress(OSError):
                 p.unlink(missing_ok=True)
             continue
-        except OSError:  # no room to claim it: left for the next caller
+        except OSError as e:  # no room to claim it: left for the next caller
+            console.say("meter", "a dead runner's request in flight was not booked: its note can't be claimed",
+                        task=task.name, err=console.err(e))
             break
         rec = _note(p)  # read again once ours: what it says now is what is booked
         if rec is None and not p.exists():  # its keyhole booked it and unnoted it since the listing
@@ -623,14 +679,17 @@ def book_left(task) -> float:
             try:
                 booked += _book_note(task, rec)
             except OSError:  # a full disk: left for the next caller, never lost or a failed reap
-                with contextlib.suppress(OSError):
+                with contextlib.suppress(OSError):  # (the ledger's write said so: _book)
                     claim.unlink(missing_ok=True)
                 break
             any_ = True
+            n += 1
         with contextlib.suppress(OSError):
             p.unlink(missing_ok=True)
     if any_:
         _METERS.pop(str(task.dir), None)  # this process's meter read the ledger before these rows
+        console.say("meter", "a dead runner's requests in flight booked as cut", task=task.name,
+                    requests=n, usd=round(booked, 6))
     return round(booked, 10)
 
 
@@ -638,7 +697,10 @@ def _note(p) -> dict | None:
     """One of keyhole.FLYING_DIR's notes, or None (gone, unreadable)."""
     try:
         rec = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:  # its keyhole booked it and took it away
+        return None
+    except (OSError, ValueError) as e:  # the type alone: a parse error quotes the note
+        console.detail("meter", "a request's note can't be read", note=p.name, err=type(e).__name__)
         return None
     return rec if isinstance(rec, dict) else None
 
@@ -687,17 +749,27 @@ def stop_reason(task, ahead: bool = False, tokens: int = FIRST_TOKENS) -> str | 
     mt = for_task(task)
     if mt is None or mt.plan or mt.free:
         return None
+
+    def stopped(why: str, **more) -> None:  # the guard asks at every tick: said when it changes
+        _say_changed(("stop", task.name), why, "the task's next request must not go out", task=task.name,
+                     why=why, model=mt.m.id, **more)
     stop = task.status.get("api_stop")
     if isinstance(stop, dict) and stop.get("guard") == "spend" and stop.get("text"):
-        return str(stop["text"])
+        return str(stop["text"])  # room's own refusal, which said so when it set it
     if not mt.prices:  # however it started (refusal is wb start's): no cap can be kept for it
+        stopped("the catalog has no price for its model")
         return f"{mt.m.id}: {NO_PRICE}"
     if (c := cap()) is None:
+        if not uncapped():
+            stopped("routes.json can't be read" if _CAP.get("error") else "no day cap is set")
         return None if uncapped() else no_cap()
     if (t := today()["usd"]) >= c:
+        stopped("the day cap is reached", today=round(t, 4), cap=c)
         return f"{STOP}: {money(t, today()['basis'])} of {usd(c)} today"
     if ahead and (w := request_floor(mt.m, tokens)) and t + w > c:
+        stopped("its next request could pass the day cap", today=round(t, 4), cap=c, worst=round(w, 4))
         return f"{NEAR}: {money(t, today()['basis'])} of {usd(c)} today, and it could cost up to {usd(w)}"
+    _SAID.pop(("stop", task.name), None)  # room again: the next stop is news
     return None
 
 
@@ -772,6 +844,9 @@ class Meter:
         self.keyhole = False   # the keyhole metered a response: steps then only reconcile
         self.n = 0
         self.round_oc = self.round_kh = self.round_fix = 0.0
+        console.detail("meter", "a task's meter made", task=task.name, model=m.id, provider=m.provider,
+                       plan=int(self.plan), free=int(self.free), priced=int(bool(self.prices)),
+                       prices=YOURS if self.yours else None, booked=self.total, rows=len(rows))
 
     def hooks(self) -> dict:
         """What keyhole.start takes from the meter: `on_usage`, `room` and `worst`."""
@@ -807,7 +882,19 @@ class Meter:
             row["prices"] = YOURS
         if tok is not None:
             row["tok"] = tok
-        store.append_jsonl(ledger_path(), row)
+        try:
+            store.append_jsonl(ledger_path(), row)
+        except OSError as e:  # the day cap counts this file: a row lost is money unseen
+            console.say("meter", "the ledger could not be written: a row is lost", task=self.task.name,
+                        kind=kind, usd=row["usd"], err=console.err(e))
+            raise
+        # numbers alone, before the lock (the keyhole's thread and the runner's both book)
+        t = tok or {}
+        console.detail("meter", "booked", task=self.task.name, round=row["round"], kind=kind,
+                       usd=row["usd"], metered=row.get("metered"), source=source, own=own,
+                       cut=1 if cut else None, plan=row.get("plan"), in_tokens=t.get("in"),
+                       out_tokens=t.get("out"), cache_read=t.get("cache_read"),
+                       cache_write=t.get("cache_write"), reasoning=t.get("reasoning"))
         with self.lock:
             if _num(row["usd"]):
                 self.total += row["usd"]
@@ -889,10 +976,15 @@ class Meter:
         costs = [(e.get("info") or {}).get("cost") if isinstance(e, dict) else None
                  for e in sessions.values()]
         if not all(_num(c) and c >= 0 for c in costs):
+            console.detail("meter", "round's end not reconciled: a session exported no cost",
+                           task=self.task.name, round=self.n, sessions=len(costs),
+                           exported=sum(1 for c in costs if _num(c) and c >= 0))
             return
         said = sum(costs)
         with self.lock:
             extra = said - self.at_catalog
+        console.detail("meter", "round's end reconciled", task=self.task.name, round=self.n,
+                       sessions=len(costs), opencode=round(said, 6), extra=round(max(extra, 0.0), 6))
         if said == 0 or extra <= EPS:
             return
         self._book("reconcile", extra, "opencode")
@@ -924,22 +1016,33 @@ class Meter:
         c = cap()
         if self.plan or self.free:
             return None
+
+        def refused(why: str, **more) -> None:  # once: with the stop it sets (api_stop), which
+            console.say("meter", "request refused", task=self.task.name, model=self.m.id,  # ends the round
+                        round=self.n or None, why=why, **more)
         if not self.prices:
             if not self.task.status.get("api_stop"):
                 self.task.set_status(api_stop={"guard": "spend", "text": f"{self.m.id}: {NO_PRICE}"})
+                refused("the catalog has no price for its model")
             return -1.0
         if c is None and uncapped():  # the user's choice: metered, never held (#1624)
             return None
         if c is None:
             if not self.task.status.get("api_stop"):
                 self.task.set_status(api_stop={"guard": "spend", "text": no_cap()})
+                refused("routes.json can't be read" if _CAP.get("error") else "no day cap is set")
             return -1.0
         worst = self._dearest(body, size)
         t = today()["usd"]
         left = c - t - worst
+        # each request's room, in numbers: never its body, of which only the size is read
+        console.detail("meter", "room", task=self.task.name, round=self.n or None, cap=c, today=round(t, 6),
+                       worst=round(worst, 6), left=round(left, 6), body_bytes=size)
         if left < 0 and not self.task.status.get("api_stop"):
             # NEAR while today is under the cap (#1150); `worst` for stop_text's "at least" cap
             self.task.set_status(api_stop={"guard": "spend", "worst": round(worst, 10), "text": (
                 f"{STOP if t >= c else NEAR}: {money(t, today()['basis'])} of {usd(c)} today, and its next "
                 f"request could cost up to {usd(worst)}")})
+            refused("the day cap is reached" if t >= c else "it could pass the day cap",
+                    cap=c, today=round(t, 6), worst=round(worst, 6))
         return left

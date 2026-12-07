@@ -29,6 +29,7 @@ import secrets
 import select
 import shlex
 import shutil
+import signal
 import socket
 import socketserver
 import stat
@@ -42,7 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import live, savings, store, story, webpush
+from . import console, live, savings, store, story, webpush
 from .watch import Watcher
 
 PORT = 8090  # the default (#1616, 2026-11-27: 1337 looked unprofessional, and 8080 is llama.cpp's,
@@ -94,6 +95,129 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
          ".webmanifest": "application/manifest+json", ".png": "image/png"}
 _send_lock = threading.Lock()
+
+# ---- the operator's log (console.py; the design of 2026-12-06) ----
+# The owner asked for a Console in Settings, "like almost any serious dashboard app for a backend
+# server". Until then the server's whole record was four lines on stdout and eight on stderr, in
+# three places by how it was started (chat/serve.log for wb's own, the journal under systemd,
+# nowhere under launchd), and no request, refusal, restart or stop reached any of them. Now it
+# says its life in the one log itself, in every way it runs. The prints stay, byte for byte
+# (serve.log's last line is ensure's `why`, a test reads the dictation line): each has a line
+# beside it. A line names a route, a status, a caller's kind, a token's NAME, an id, a count:
+# never a query string, a header, a body, a message or a token's value.
+SRC = "server"           # the log's word for this part, in the server and in the wb that starts or stops it
+CONSOLE_STREAMS = 4      # GET /api/console/stream streams open at once (each holds a thread)
+CONSOLE_N = 200          # GET /api/console's lines when it names no n, and a stream's event's at most
+CONSOLE_MAX = 500        # the most one GET /api/console may ask for
+CONSOLE_STATUS_S = 5     # a followed log's status is built again this often with no line written
+CONSOLE_STATUS_MIN_S = 1  # and at most this often while lines come
+UNIT_CACHE_S = 10        # the status asks systemd or launchd whether the unit is enabled at most this often
+REFUSED_EVERY = 60       # seconds: one refusal (its code, caller and route) is a line at most this often
+FAILING_EVERY = 600      # seconds: a loop of the server's that fails at each pass is a line at most this often
+QUIET_KEYS = 512         # the keys a Quiet remembers: past it the ones longest unseen go, never all at once
+TRACEBACK_LINES = 60     # an uncaught handler error's traceback, at verbose: its last lines, at most
+CONSOLE_CURSOR = re.compile(r"(?:[0-9a-f]{1,8}\.)?[0-9]{1,18}")  # console.tail's `next`, or a plain offset
+ENSURE_LAST = "ensure.json"  # beside the log: ensure's last outcome, so one that stands is said once
+# The Console's actions that only the owner presses (the design's section 4): a delegate's token
+# speaks as the user, and one that leaked could stop the web app, start it or update wb.
+OWNER_KEYS = ("console-stop", "console-start", "console-update")
+OWNER_KEY_SAID = ("{key} is the owner's alone: a token that speaks as the user ({via}) can't stop, start or update "
+                  "the web app (the user presses it in Settings, or runs wb server off, wb server on or wb update "
+                  "in their own terminal)")
+_BORN: dict = {}  # this server's start (born): {since, stamp, port}; empty in a wb that serves nothing
+# Whether this process is `wb server serve` (serve sets it). What a server's own threads find by
+# themselves, at no request's bidding (the Hub without inotify, a mic that can't be offered), is
+# a line only then: a hub a test left running would say it into the next test's log.
+_serving = False
+_said_once: set[str] = set()  # reasons said once a process (dictate_ready's)
+_UNIT: dict = {}  # starts_at_boot's answer and when it was asked: {at, boot}
+_HANDLING = threading.local()  # .handler: the request this thread answers, for _Server.handle_error
+# The log's own stopwatch (a line's ms and seconds, Quiet's minute), bound here as console.py binds
+# its clocks: a test that patches time.monotonic with a list of answers must not find a log line
+# taking one of them.
+_clock = time.monotonic
+# What a log line may repeat of a caller's own words (the review of 2026-12-06: a refusal's line
+# carried the path, the Host and the Origin as the client wrote them, to a log the orchestrator
+# reads). A word is said only when it has the shape of what wb itself would have put there: a
+# name or an id (WORD_SAID: a thread, a token's name, a mode, `agent:<name>`), a host name's
+# characters (HOST_SAID). Anything else is `?`.
+WORD_SAID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]{0,159}")
+HOST_SAID = re.compile(r"[a-z0-9.:-]{1,100}")
+LEVEL_SAID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # an effort level or a mode, as its host lists it
+SITES_SAID = ("cross-site", "same-site", "same-origin", "none")  # Sec-Fetch-Site's own words
+
+
+def _said(value, shape=WORD_SAID) -> str | None:
+    """``value`` as a log line's field when it is a caller's own word: itself in ``shape``, else
+    `?`; None stays None (the field is left out)."""
+    if value is None:
+        return None
+    return value if isinstance(value, str) and shape.fullmatch(value) else "?"
+
+
+def _origin_said(origin: str) -> str:
+    """An Origin header as a line may say it: `scheme://host[:port]` in a host name's characters
+    (`null`, a sandboxed page's, as it is), else `?`: never a path, a space or a word of the
+    client's choosing."""
+    origin = origin.strip().lower()
+    if origin == "null":
+        return origin
+    try:
+        u = urlsplit(origin)
+    except ValueError:
+        return "?"
+    # a v6 address's brackets aside, a host name's characters and nothing else
+    if re.fullmatch(r"[a-z][a-z0-9+.-]{0,15}", u.scheme) \
+            and HOST_SAID.fullmatch(u.netloc.replace("[", "", 1).replace("]", "", 1)):
+        return f"{u.scheme}://{u.netloc}"
+    return "?"
+
+
+def ran_by() -> str:
+    """Who runs this wb, as the log says it (cli._ran_by's words): store.caller_kind(), or `web`
+    (`web:<name>` for a delegate's token) for the web app's own child."""
+    kind = store.caller_kind()
+    if kind == "terminal" and store.web_child():
+        return f"web:{via}" if (via := store.web_via()) else "web"
+    return kind
+
+
+class Quiet:
+    """A line at most once in ``every`` seconds per key, the next one saying how many were left
+    out: a page whose token was replaced asks again every few seconds, and a client in a loop
+    would fill the log with one refusal (a hot loop is never a line at normal)."""
+
+    def __init__(self, every: float):
+        self.every, self.seen, self.lock = every, {}, threading.Lock()
+
+    def due(self, key) -> int | None:
+        """None while ``key`` was said within ``every``; else how many were left out since."""
+        now = _clock()
+        with self.lock:
+            at, left = self.seen.pop(key, (None, 0))  # set again below: the table is in order of last use
+            if at is not None and now - at < self.every:
+                self.seen[key] = (at, left + 1)
+                return None
+            self.seen[key] = (now, 0)
+            # past QUIET_KEYS the keys longest unseen go, one for one. Never the table whole: that
+            # forgot every key's minute at once, so a caller with enough keys had no limit at all
+            # (the review of 2026-12-06: 600 paths were 600 lines in 0.3 s)
+            while len(self.seen) > QUIET_KEYS:
+                del self.seen[next(iter(self.seen))]
+            return left
+
+
+_FAILING = Quiet(FAILING_EVERY)
+
+
+def _failing(text: str, e: BaseException) -> None:
+    """A loop of the server's own failed this pass (the file watcher, the push tick): ``text`` in
+    the operator's log with why, at most once in FAILING_EVERY for each loop and kind of error,
+    the next line saying how many passes failed unsaid. One that fails at every pass wrote a line
+    a second, and in seven hours the log held nothing else (the review of 2026-12-06); the print
+    beside it (serve.log, the journal) repeats as it always did."""
+    if (more := _FAILING.due((text, type(e).__name__))) is not None:
+        console.say(SRC, text, why=console.err(e), more=more or None)
 
 
 def chat_dir() -> Path:
@@ -207,7 +331,10 @@ AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user
               "/api/transcribe/": "transcribe the user's voice clips",  # #1203
               "/api/task": "read tasks",  # a task's diff and report are the user's work (#1201)
               "/api/thread": "mute a conversation",  # #1703
-              "/api/thread/new": "start a conversation"}  # #1713
+              "/api/thread/new": "start a conversation",  # #1713
+              # the operator's log and the server's status (2026-12-06): the user's, never a teammate's
+              "/api/console": "read the web app's console",
+              "/api/console/stream": "follow the web app's console"}
 
 
 # What only the user answers (#1707, 2026-12-03): a prompt, a form, a consent, a Settings change.
@@ -471,8 +598,8 @@ def note_used(name: str) -> None:
             if name in agents:
                 agents[name]["used"] = store.now()
                 _agents_write(agents)
-    except OSError:  # a last-use stamp is never worth a refusal
-        pass
+    except OSError as e:  # a last-use stamp is never worth a refusal
+        console.detail(SRC, "a token's last use wasn't stamped", name=name, why=console.err(e))
 
 
 def agent_revoke(name: str) -> bool:
@@ -1018,6 +1145,8 @@ def withdraw(msg_id: str, by: str = "user") -> str:
         store.append_jsonl(chat_dir() / "receipts.jsonl", {"id": msg_id, "ts": store.now(), "by": by,
                                                            "how": "withdrawn", **({"thread": to} if to else {})})
         _open_update(lambda w: w["messages"].pop(msg_id, None))
+    # in the operator's log once the lock is free: which message and who, never what it said
+    console.say(SRC, "message withdrawn", id=_said(msg_id), thread=_said(to or None), by=_said(str(by)))
     return "withdrawn"
 
 
@@ -1704,6 +1833,7 @@ def _push_key_or_none() -> str | None:
         if str(err) not in _no_key:  # said once in serve.log, not at every request
             _no_key.add(str(err))
             print(f"wb chat: no push key ({err}): notifications are off", file=sys.stderr, flush=True)
+            console.say(SRC, "no push key: notifications are off", why=console.err(err))
         return None
 
 
@@ -2257,6 +2387,10 @@ class Pusher:
             self.said.add(why)
             print(f"web chat: a push to {urlsplit(endpoint).hostname} failed: {why}",
                   file=sys.stderr, flush=True)
+            # the host alone: the rest of an endpoint is the device's own address. `why` is the
+            # push service's word, or an exception's: text from outside
+            console.say(SRC, "a push failed", host=urlsplit(endpoint).hostname, status=status or None,
+                        why=console.foreign(why))
 
     def run(self) -> None:
         seen = -1
@@ -2267,7 +2401,10 @@ class Pusher:
             try:
                 self.tick()
             except Exception as e:  # a push service down must not end the pushing
-                print(f"web chat: a push failed ({e!r})", file=sys.stderr, flush=True)
+                # console.err, never repr: an exception from urllib quotes the URL it asked, here a
+                # device's push endpoint (the secrets map, 2026-12-06)
+                print(f"web chat: a push failed ({console.err(e)})", file=sys.stderr, flush=True)
+                _failing("the push tick failed", e)  # the loop passes every PUSH_DELAY / 2: never a line each
 
 
 def build() -> str:
@@ -2752,6 +2889,8 @@ def set_on(on: bool) -> None:
     store.write_json(chat_dir() / "switch.json", {"on": bool(on), "v": SWITCH_V, **kept})
     if not on:  # nobody listens now: the page would say a live session does
         (chat_dir() / "listener.json").unlink(missing_ok=True)
+    if (not isinstance(doc, dict) or bool(doc.get("on", True))) != bool(on):  # a change, never a repeat
+        console.say(SRC, f"switch {'on' if on else 'off'}", by=ran_by())
 
 
 MARK = "X-Workbench-Chat"  # on every response: how wb server on knows its own server
@@ -2842,6 +2981,7 @@ def start(port: int) -> int:
         proc = cli.detach([sys.executable, "-X", "utf8", str(root / "bin" / "wb"), "chat", "serve",
                            "--port", str(port)], cwd=root, stdout=log, stderr=log, env=env)
     store.write_json(chat_dir() / "serve.pid", {"pid": proc.pid, "port": port, "start": _started(proc.pid)})
+    console.say(SRC, "wb started its own server", pid=proc.pid, port=port, by=ran_by())
     return proc.pid
 
 
@@ -2867,17 +3007,39 @@ def service_name() -> str:
     return f"launchd's {LAUNCHD_LABEL}" if _macos() else "systemd's wb-chat"
 
 
-def _unit_keeps_it() -> bool:
+def _unit_said(argv: list[str], began: float, r=None, e=None, fails: bool = False) -> None:
+    """A systemctl or launchctl command in the log, at verbose: its words, its exit status and
+    milliseconds. One that could not run or timed out, or (``fails``: a start or a restart, whose
+    non-zero exit is a failure and no answer) failed, is a normal line: each was dropped, and a
+    unit that would not start said so nowhere (the 2026-12-06 map)."""
+    ms = int((_clock() - began) * 1000)
+    if e is not None:
+        console.say(SRC, f"{console.argv(argv)}: didn't run", why=console.err(e), ms=ms)
+    elif fails and getattr(r, "returncode", 0) != 0:
+        console.say(SRC, f"{console.argv(argv)}: failed", exit=getattr(r, "returncode", None), ms=ms,
+                    why=console.foreign(getattr(r, "stderr", None)))
+    else:
+        console.detail(SRC, console.argv(argv), exit=getattr(r, "returncode", None), ms=ms)
+
+
+def _unit_keeps_it(quiet: bool = False) -> bool:
     """Whether wb-chat.service is enabled (Linux) or the workbench.chat agent is loaded (macOS),
-    so systemd or launchd brings the chat back itself."""
+    so systemd or launchd brings the chat back itself. ``quiet``: the status's look, every
+    UNIT_CACHE_S while a Console is open, which is no line (starts_at_boot says a change)."""
     argv = (["launchctl", "print", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"] if _macos()
             else ["systemctl", "--user", "is-enabled", "--quiet", "wb-chat"])
     if not shutil.which(argv[0]):
         return False
+    began = _clock()
     try:
-        return subprocess.run(argv, capture_output=True, timeout=5).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run(argv, capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        if not quiet:
+            _unit_said(argv, began, e=e)
         return False
+    if not quiet:
+        _unit_said(argv, began, r)
+    return r.returncode == 0
 
 
 def port_holder(port: int) -> tuple[int, str] | None:
@@ -2938,15 +3100,22 @@ def blocked_why(port: int) -> str:
     named when it is this account's. "another account's chat (or another program, ...)" sent the
     owner looking elsewhere for a test's `wb server serve` of their own, with another state directory
     (2026-11-28)."""
+    return _blocked(port)[0]
+
+
+def _blocked(port: int) -> tuple[str, str]:
+    """(blocked_why's sentence, the same for the log): the log's has the holder's pid and what it
+    is, never its command line, which is another program's and may hold a key in a flag."""
     end = "stop it, or wb server on <free port> moves the web app there"
     held = port_holder(port)
     if held is None:
-        return (f"another account's program (or a chat on a replaced token) answers on port {port}: {end}")
+        return (f"another account's program (or a chat on a replaced token) answers on port {port}: {end}",
+                "another account's program, or a chat on a replaced token")
     pid, argv = held[0], " ".join(held[1].split())
     # `wb server serve` the units wb writes from 2026-12-04, `wb chat serve` older ones and wb's own
     what = ("a workbench web app with another state directory or token"
             if "chat serve" in argv or "server serve" in argv else "another program")
-    return f"{what} holds port {port} (pid {pid}: {argv[:120]}): {end}"
+    return f"{what} holds port {port} (pid {pid}: {argv[:120]}): {end}", f"{what} (pid {pid})"
 
 
 def _start_unit(restart: bool = False) -> None:
@@ -2955,10 +3124,13 @@ def _start_unit(restart: bool = False) -> None:
     ``restart``: stop it first, so it serves a port the user just chose (move)."""
     argv = (["launchctl", "kickstart", *(["-k"] if restart else []), f"gui/{os.getuid()}/{LAUNCHD_LABEL}"]
             if _macos() else ["systemctl", "--user", "restart" if restart else "start", "wb-chat"])
+    began = _clock()
     try:
-        subprocess.run(argv, capture_output=True, timeout=15)
-    except (OSError, subprocess.TimeoutExpired):
-        pass  # wait_up says whether it came up
+        r = subprocess.run(argv, capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _unit_said(argv, began, e=e)  # wait_up says whether it came up; the log, why it did not
+        return
+    _unit_said(argv, began, r, fails=True)
 
 
 def _log_tail() -> str:
@@ -2979,30 +3151,50 @@ def ensure(port: int) -> dict:
     detached server once (#1343): "started" with why naming the unit, or "failed".
     `wb server url` runs it, which the mod does at session start and every minute: a reboot, a
     crash, WSL without systemd, an install where setup never ran. One at a time (chat/ensure.lock):
-    two sessions' at once started two servers, the second failing on the port."""
+    two sessions' at once started two servers, the second failing on the port.
+    Its outcome goes in the operator's log (_ensure_said): it ran in a wb whose caller read a link
+    and nothing else, so a server that would not start said why to nobody."""
+    seen: dict = {}
+    out = _ensure(port, seen)
+    _ensure_said(port, out, seen)
+    return out
+
+
+def _ensure(port: int, seen: dict) -> dict:
+    """ensure's work. ``seen`` takes what it decided on, for the log: `on`, `answers` (who_answers),
+    `pid` (the server serve.pid names, while it is still starting), `how` (what it started: the
+    unit, or wb's own server), `log` (the why as a line may say it, where the answer's own quotes
+    another program's command line)."""
     from . import models  # as in stop_started
     out = {"url": ""}
     try:
         settings()  # chat.json it can't follow: said here, as the server would exit 78 on it
         out["url"] = url(port)
-        if not is_on():
+        seen["on"] = is_on()
+        if not seen["on"]:
             return {**out, "state": "off"}
         with store.locked(chat_dir() / "ensure.lock"):
-            who = who_answers(port)
+            who = seen["answers"] = who_answers(port)
             if who == "workbench":
                 return {**out, "state": "up"}
             if who == "other":
-                return {**out, "state": "blocked", "why": blocked_why(port)}
+                why, seen["log"] = _blocked(port)
+                return {**out, "state": "blocked", "why": why}
             rec = store.read_json(chat_dir() / "serve.pid", None) or {}
             pid = rec.get("pid") if isinstance(rec, dict) else None
             unit = False
             if not (pid and rec.get("port") == port and _alive(pid, rec.get("start"))
                     and models.runs(int(pid), "chat", "serve")):  # else still starting: wait for it
                 if unit := port == chosen_port() and _unit_keeps_it():  # the unit serves the user's alone
+                    seen["how"] = "unit"
                     _start_unit()
                     pid = None
                 else:
+                    seen["how"] = "own"
                     pid = start(port)
+            else:
+                seen["how"] = "waited"
+            seen["pid"] = pid
             if wait_up(port, int(pid) if pid else None):
                 return {**out, "state": "started"}
             if not unit:
@@ -3012,11 +3204,39 @@ def ensure(port: int) -> dict:
             # again, every minute (#1343). wb's own server once; the unit's next try finds the
             # port taken, and the app is up either way
             unit_why = f"{service_name()} didn't answer within {START_WAIT} s ({service_hint('status')})"
+            seen["how"] = "unit, then own"
             if wait_up(port, start(port)):
                 return {**out, "state": "started", "why": f"{unit_why}: wb started its own server"}
             return {**out, "state": "failed", "why": f"{unit_why}, nor did wb's own server: {_log_tail()}"}
     except (RuntimeError, OSError) as e:  # chat.json it can't follow, a state dir it can't write
         return {**out, "state": "failed", "why": str(e)}
+
+
+def _ensure_said(port: int, out: dict, seen: dict) -> None:
+    """ensure's outcome in the operator's log. At verbose every call, with what it decided on. At
+    normal what an operator must see, once: it started a server, or failed to (each a try of its
+    own); something else holds the port (`blocked`), said when that begins or changes and never
+    again each minute the hosts ask (a poll is a line only when what it sees changes); and up or
+    off again after either. The last outcome is kept beside the log (ENSURE_LAST) for that. Never
+    the link (the token is in it) nor the port holder's command line. Never raises."""
+    try:
+        state = str(out.get("state"))
+        # serve.log's last line, an exception's message: text from outside
+        why = seen.get("log") or (console.foreign(out.get("why"), 300) if out.get("why") else None)
+        console.detail(SRC, f"ensure: {state}", port=port, on=seen.get("on"), answers=seen.get("answers"),
+                       how=seen.get("how"), pid=seen.get("pid"), why=why, by=ran_by())
+        d = console.path().parent
+        last = store.read_json(d / ENSURE_LAST, None) if d.is_dir() else None
+        last = last if isinstance(last, dict) else {}
+        now = {"state": state, "port": port, "why": why}
+        moved = {k: last.get(k) for k in now} != now
+        if state in ("started", "failed") or moved and (state == "blocked" or last.get("state") in ("blocked", "failed")):
+            console.say(SRC, f"ensure: {state}", port=port, how=seen.get("how"), why=why,
+                        was=last.get("state") if moved else None, by=ran_by())
+        if moved and console.path().parent.is_dir():
+            store.write_json(console.path().parent / ENSURE_LAST, now)
+    except Exception:  # noqa: BLE001 - a log line never changes what ensure answers
+        pass
 
 
 def move(port: int) -> None:
@@ -3036,10 +3256,14 @@ def unit_active() -> bool:
             else ["systemctl", "--user", "is-active", "--quiet", "wb-chat"])
     if not shutil.which(argv[0]):
         return False
+    began = _clock()
     try:
-        return subprocess.run(argv, capture_output=True, timeout=5).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run(argv, capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _unit_said(argv, began, e=e)
         return False
+    _unit_said(argv, began, r)
+    return r.returncode == 0
 
 
 RESTARTED = "restarted the web app on {bind}:{port}"
@@ -3060,7 +3284,18 @@ def restart() -> tuple[bool, str]:
     """Restart the web app and wait START_WAIT for it to answer: the server wb started (serve.pid)
     stopped and started again as ensure starts one, else the unit that runs it, else, the switch
     on but nothing serving (a crash, a stopped unit, a fresh state), started (ensure). (ok, the
-    line to say). Off with nothing serving: nothing is started."""
+    line to say). Off with nothing serving: nothing is started.
+    Its outcome goes in the operator's log: Settings' Restart runs it detached, its output to
+    /dev/null, so one that failed was said nowhere (the 2026-12-06 map)."""
+    console.detail(SRC, "restart asked", by=ran_by())
+    ok, said = _restart()
+    # `said` may quote ensure's why (serve.log's last line, another program's command line)
+    console.say(SRC, "restarted" if ok else "restart failed", by=ran_by(), said=console.foreign(said, 300))
+    return ok, said
+
+
+def _restart() -> tuple[bool, str]:
+    """restart's work: (ok, the line to say)."""
     # wb's own server first, even beside an enabled unit: the one ensure falls back to when the
     # unit never answers (#1343) holds the port, and restarting the unit, failing again, read that
     # untouched server's answer as the restart's (the review of 2026-12-04)
@@ -3122,11 +3357,14 @@ def stop_started() -> bool:
     else:
         (chat_dir() / "serve.pid").unlink(missing_ok=True)
     if not pid or not _alive(pid, st.get("start")) or not models.runs(int(pid), "chat", "serve"):
+        console.detail(SRC, "no server of wb's own to stop", pid=pid, by=ran_by())
         return False
     try:
         os.kill(int(pid), 15)
-    except OSError:
+    except OSError as e:  # read as "nothing to stop" by every caller: the log says it was not
+        console.say(SRC, "couldn't stop the server wb started", pid=pid, why=console.err(e), by=ran_by())
         return False
+    console.say(SRC, "stopped the server wb started", pid=pid, by=ran_by())
     return True
 
 
@@ -3237,6 +3475,9 @@ def hold(session: str, pid: int, busy: bool = False, cwd: str | None = None,
                    if waiting else {})}
         if was != body:
             store.write_json(chat_dir() / "listener.json", body)
+            if not (isinstance(was, dict) and was.get("pid") == pid and was.get("session") == session):
+                # the claim taken or moved, never each turn's busy and idle (the plugin's every poll)
+                console.say(SRC, "listener claimed", tool="opencode", session=session, pid=pid)
         return True, body
 
 
@@ -3248,6 +3489,7 @@ def drop(pid: int) -> bool:
         if not (isinstance(cur, dict) and cur.get("tool") == "opencode" and cur.get("pid") == pid):
             return False
         store.write_json(chat_dir() / "listener.json", {})
+        console.say(SRC, "listener dropped", tool="opencode", session=cur.get("session"), pid=pid)
         return True
 
 
@@ -3881,15 +4123,18 @@ def muted_threads() -> set[str]:
     return {t for t, m in on.items() if m}
 
 
-def mute(tid: str, muted: bool) -> bool:
+def mute(tid: str, muted: bool, by: str | None = None) -> bool:
     """The page's Mute (POST /api/thread): no push for thread ``tid``'s news while ``muted``, nor
     its unread in the page's title. Through store.append_jsonl, no lock of its own. False for a
-    thread the roster doesn't know."""
+    thread the roster doesn't know. ``by``: who asked, for the operator's log (a change is a line,
+    a repeat is not)."""
     if not (isinstance(tid, str) and store.THREAD_RE.fullmatch(tid)) or not isinstance(muted, bool) \
             or tid not in {r["thread"] for r in store.thread_rows()}:
         return False
     if (tid in muted_threads()) != muted:
         store.append_jsonl(chat_dir() / MUTES, {"thread": tid, "muted": muted, "ts": store.now()})
+        console.say(SRC, f"conversation {'muted' if muted else 'unmuted'}", thread=_said(tid),
+                    by=_said(by) if by else None)
     return True
 
 
@@ -4321,7 +4566,12 @@ def new_chat(body, via: str | None = None) -> tuple[int, dict]:
     try:
         start_headless(t["thread"])
     except (OSError, ValueError) as e:  # the message is sent and held: its next one starts the turn
-        print(f"headless {t['thread']}: {e}", file=sys.stderr)
+        print(f"headless {t['thread']}: {e}", file=sys.stderr, flush=True)
+        console.say(SRC, "a headless turn didn't start", thread=t["thread"], why=console.err(e))
+    # a turn at the user's spend, started from the page or by a delegate: which conversation, on
+    # which driver, in which project and for whom; never its first message nor its title
+    console.say(SRC, "conversation started", thread=_said(t["thread"]), driver=driver, repo=console.where(repo),
+                by=_said(f"via:{via}") if via else "user")
     return 200, {"message": msg, **route_view(msg)}
 
 
@@ -4623,7 +4873,20 @@ def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict
     conversation wb runs headless (dispatched) is ended here (headless.kill, INTERRUPTED its
     reply); any other is asked of its host through INTERRUPT_FILE, waiting up to ``wait`` seconds
     (INTERRUPT_WAIT) for its answer (`answered` False: none came, a host from before interrupts or
-    one busy); the request leaves the file either way."""
+    one busy); the request leaves the file either way.
+    Its outcome is a line in the operator's log, whoever asked and through whichever door: an
+    agent's token may stop the orchestrator's turn (AGENT_MAY), and over the API that said nothing
+    anywhere (the review of 2026-12-06)."""
+    got = _stop_turn(target, by, wait)
+    tid = target.get("thread")
+    console.say(SRC, "turn interrupted" if got["stopped"] else "interrupt asked: no turn was stopped",
+                thread=_said(tid), session=None if tid else _said(target.get("session")),
+                answered=got["answered"], by=_said(str(by)))
+    return got
+
+
+def _stop_turn(target: dict, by: str = "user", wait: float | None = None) -> dict:
+    """interrupt's work."""
     tid, session = target.get("thread"), target.get("session")
     t = thread_record(tid) if tid else None
     from . import headless
@@ -5234,6 +5497,11 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
         # of Claude's (a `wb driver` in its Bash stamped its pid, and the mod's owed count read it)
         row = send(text, "claude", auto=True, note="driver", to=["user"], claude_pid=None, driver=None, thread=tid)
         mark_seen([row["id"]], "driver")
+    # that it changed and who changed it. Never the model's name: on Claude Code it is free text,
+    # and an agent's token may set it (AGENT_MAY). An effort is one of the levels its host lists
+    console.say(SRC, "driver set", thread=_said(tid), model=None if model is None else "set" if model else "cleared",
+                effort=None if effort is None else _said(effort, LEVEL_SAID) if effort else "cleared",
+                by=_said(str(by)))
     return view
 
 
@@ -5616,8 +5884,12 @@ def compact(target: dict, instructions: str | None = None, by: str = "user") -> 
         raise _no_answer("compacting")
     if got["verdict"] == "refused":
         raise RouteRefused(409, f"its host refused: {got.get('why') or 'no reason given'}", "refused")
-    return {"thread": target.get("thread"), "compacted": got["verdict"] != "nothing",
-            "applies": "next_turn" if got["verdict"] == "next_turn" else "now"}
+    out = {"thread": target.get("thread"), "compacted": got["verdict"] != "nothing",
+           "applies": "next_turn" if got["verdict"] == "next_turn" else "now"}
+    # its instructions by their size alone: they are the caller's text
+    console.say(SRC, "compact asked", thread=_said(out["thread"]), compacted=out["compacted"], applies=out["applies"],
+                instructions=console.size(instructions) if instructions else None, by=_said(str(by)))
+    return out
 
 
 def mode_set(target: dict, mode, agent: bool = False, by: str = "user") -> dict:
@@ -5652,6 +5924,8 @@ def mode_set(target: dict, mode, agent: bool = False, by: str = "user") -> dict:
         row = send(MODE_SAID.format(mode=mode, by=driver_said_by(str(by))), "claude", auto=True, note="mode",
                    to=["user"], claude_pid=None, driver=None, **({"thread": tid} if tid else {}))
         mark_seen([row["id"]], "mode")
+    # one of the modes its host lists (checked above), and who switched it: an agent's token may
+    console.say(SRC, "mode set", thread=_said(target.get("thread")), mode=_said(mode, LEVEL_SAID), by=_said(str(by)))
     return {"thread": target.get("thread"), "mode": mode, "applies": "next_turn"}
 
 
@@ -5828,6 +6102,33 @@ def _answers(pid) -> bool:
     return True
 
 
+def _claim(st) -> tuple | None:
+    """listener.json's claim as the log names it: (tool, session, pid), None for none. The tool
+    as the claim says it (OpenCode's `tool`, a `driver`), else `claude` for the mod's (it carries
+    `parent`); a session id or a pid of another shape is left out, never repeated."""
+    if not isinstance(st, dict) or not (st.get("session") or st.get("pid")):
+        return None
+    d = st.get("driver")
+    tool = st.get("tool") or (d.get("tool") if isinstance(d, dict) else d)
+    tool = tool if tool in DRIVER_TOOLS else "claude" if isinstance(st.get("parent"), int) else None
+    session, pid = st.get("session"), st.get("pid")
+    return (tool, session if isinstance(session, str) and store.SESSION_RE.fullmatch(session) else None,
+            pid if isinstance(pid, int) and not isinstance(pid, bool) else None)
+
+
+def _claim_news(was: tuple | None, now: tuple | None) -> tuple[str, dict] | None:
+    """The log's line for the listener's claim going from ``was`` to ``now`` (_claim's), as (text,
+    fields); None when it is the same claim, or OpenCode's: `hold` and `drop` say those in the wb
+    that ran them, and `wb server off`, which empties any claim, says the switch. So what is left
+    is Claude Code's, whose mod writes listener.json itself: taken, moved, given up."""
+    if now == was:
+        return None
+    tool, session, pid = now or was
+    if tool == "opencode":
+        return None
+    return "listener claimed" if now else "listener dropped", {"tool": tool, "session": session, "pid": pid}
+
+
 class Hub:
     """One watcher for every open stream: it wakes them the moment a chat file changes, a task's
     status or spec does (TASK_NEWS), a file a view shows does (live.sources: `revs` counts each
@@ -5853,6 +6154,11 @@ class Hub:
         self.tasks = store.home() / "tasks"
         self.tasks.mkdir(parents=True, exist_ok=True)
         self.closed = threading.Event()
+        # what the log last said of the listener (a real server's alone: _serving), kept here so a
+        # watcher started again says nothing twice: its claim (_claim), the pid whose process ended
+        self.claim: tuple | None | bool = False  # False: not looked at yet (a server's first look)
+        self.elsewhere = False  # the claim is another machine's (a shared state directory): its pid is no process here
+        self.ended = None
         threading.Thread(target=self._run, daemon=True).start()
 
     def close(self) -> None:
@@ -5873,10 +6179,35 @@ class Hub:
             except Exception as e:
                 if self.closed.is_set():
                     break
-                print(f"web chat: the file watcher failed ({e!r}); starting it again",
+                # console.err, never repr (an OSError's names a file, another's quotes what it read)
+                print(f"web chat: the file watcher failed ({console.err(e)}); starting it again",
                       file=sys.stderr, flush=True)
-                time.sleep(1)
+                _failing("the file watcher failed: starting it again", e)  # a pass a second: never a line each
+                self.closed.wait(1)  # and a hub closed meanwhile ends at once
             self.bump()
+
+    def _claim_said(self, st) -> None:
+        """Who listens, in the operator's log, when that changed since the last look: on Claude
+        Code the mod writes listener.json itself, so no wb said who listened, that the claim
+        moved, or that it was given up (the review of 2026-12-06). Once a change, never once a
+        wake; the claim a server finds at its start is said as that. A real server's alone
+        (_serving: a hub a test left running would say it into the next test's log)."""
+        if not _serving or (claim := _claim(st)) == self.claim:
+            return
+        first, was = self.claim is False, self.claim or None
+        self.claim = claim
+        self.elsewhere = isinstance(st, dict) and isinstance(st.get("machine"), str) and bool(st["machine"]) \
+            and st["machine"] != store.machine()
+        if said := _claim_news(was, claim):
+            console.say(SRC, "the listener at start" if first else said[0], **said[1])
+
+    def _ended(self, pid) -> None:
+        """The listening session's process ended (its claim stays in listener.json until the next
+        one's): what the page's "nobody listens" comes from, once for each process. Never of a
+        claim another machine wrote: its pid is no process of this one's."""
+        if _serving and not self.elsewhere and pid != self.ended:
+            self.ended = pid
+            console.say(SRC, "the listener's process ended", pid=pid if isinstance(pid, int) else None)
 
     def _news(self, changed: list) -> bool:
         """Whether a task's changes are news for the page: its status or spec (TASK_NEWS), or a
@@ -5910,6 +6241,11 @@ class Hub:
         want = [d for d in table if d != self.dir]
         cw = Watcher(*want)
         rw = Watcher(live.runs_dir(), recursive=True, skip=TASK_SKIP)
+        if _serving and (looked := sum(1 for x in (w, tw, cw, rw) if not x.native or x.polled)):
+            # said once a start, where it is news: on Linux inotify is expected, and without it (its
+            # instances or watches ran out) the page hears of a change up to a second late
+            (console.say if sys.platform.startswith("linux") else console.detail)(
+                SRC, "the file watcher looks for changes itself (no inotify, or out of watches)", watchers=looked)
         missing = [d for d in want if not d.is_dir()]
         pid, pidfd = None, None
         last, said_gone = time.monotonic(), None
@@ -5926,12 +6262,15 @@ class Hub:
                 if fresh and self._seen(fresh, table):
                     self.bump()
                 st = store.read_json(self.dir / "listener.json", None) or {}
+                self._claim_said(st)
                 if st.get("pid") != pid:
                     if pidfd is not None:
                         os.close(pidfd)
                     pid, pidfd = st.get("pid"), None
                     try:
                         pidfd = os.pidfd_open(int(pid)) if pid else None
+                    except ProcessLookupError:  # gone before this look: a claim a dead session left
+                        self._ended(pid)
                     except (OSError, ValueError, AttributeError):
                         pidfd = None
                 if not all(x.native and not x.polled for x in (w, tw, cw, rw)):
@@ -5944,6 +6283,7 @@ class Hub:
                     shown = self._seen(changed + cw.wait(0) + rw.wait(0), table)
                     if pid and pid != said_gone and not _answers(pid):
                         gone, said_gone = True, pid
+                        self._ended(pid)
                     if not changed and not news and not shown and not gone and time.monotonic() - last < IDLE_BUMP_S:
                         continue
                 else:
@@ -5959,6 +6299,7 @@ class Hub:
                     if gone:  # the listener is gone
                         os.close(pidfd)
                         pidfd = None
+                        self._ended(pid)
                     time.sleep(0.02)  # gather a burst of writes into one wake
                     chat_changed += w.read()
                     tasks += tw.read()
@@ -6459,7 +6800,11 @@ def dictate_ready() -> bool:
     from . import audio  # only here: the server needs none of it otherwise
     try:
         return audio.dictation() is not None
-    except Exception:  # noqa: BLE001 - a snapshot never fails for it
+    except Exception as e:  # noqa: BLE001 - a snapshot never fails for it
+        # the mic went from the page with no reason anywhere: once a reason, never once a snapshot
+        if _serving and (why := console.err(e)) not in _said_once:
+            _said_once.add(why)
+            console.say(SRC, "dictation can't be offered: the page shows no mic", why=why)
         return False
 
 
@@ -6493,6 +6838,18 @@ def _keep_transcript(uid: str, text: str) -> None:
 
 def _say(text: str) -> None:
     print(f"wb chat: dictation: {text}", file=sys.stderr, flush=True)  # serve.log
+
+
+def _listener_said(e: BaseException) -> str:
+    """A listener's failure as serve.log and the page may say it: its own words, less what was the
+    leak (the secrets map, 2026-12-06). A url listener's error names the URL it is configured
+    with (a key in its query, or user:password@) and quotes the server's answer; a command's that
+    timed out is, as str(), its whole command line. So a credential's shape goes (console.scrub,
+    the hard rule: this is text from outside), and a timeout says only how long. The operator's
+    log gets none of it, only the error's type: a listener's stderr can echo what it heard."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        return console.err(e)
+    return console.scrub(str(e), hard=True)
 
 
 def transcribe_upload(uid: str) -> str:
@@ -6646,6 +7003,8 @@ ROUTE_SAYS = {  # the Connect page's words for each route: plain, no issue numbe
     "GET /api/settings": "the Settings rows",
     "GET /api/stats": "the numbers behind Stats",
     "GET /api/top": "the live view of GPUs, tasks and models",
+    "GET /api/console": "the web app's status and the newest lines of Workbench's log",
+    "GET /api/console/stream": "the log's lines as they are written, and the status when it changes",
     "GET /api/connect": "this page's data: the ways in and the tokens",
     "GET /api/install": "a key for the installed app, which opens its own session",
     "PUT /api/upload/": "upload a file before sending the message that carries it",
@@ -6702,7 +7061,8 @@ def mcp_server():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
-    except (OSError, ImportError, SyntaxError, AttributeError):
+    except (OSError, ImportError, SyntaxError, AttributeError) as e:
+        console.say(SRC, "the MCP server's script can't be read: the Connect page lists no tools", why=console.err(e))
         return None
 
 
@@ -6856,6 +7216,7 @@ def tokens_post(body) -> tuple[int, dict]:
         name = body.get("revoke")
         if not (isinstance(name, str) and agent_revoke(name)):
             return 404, {"error": "no such token"}
+        console.say(SRC, "a token was revoked on the Connect page", name=name)  # its name, as ever
         return 200, {"ok": True, "revoked": name, "tokens": tokens_view()}
     tier, repos = body.get("authority", "agent"), body.get("repos")
     if tier not in TIERS:
@@ -6866,6 +7227,9 @@ def tokens_post(body) -> tuple[int, dict]:
         secret = agent_add(body.get("name"), as_user=tier == "user", repos=repos)
     except ValueError as e:
         return 400, {"error": str(e)}
+    # the name and the tier, never the token: it is shown this once, in the answer alone
+    console.say(SRC, "a token was made on the Connect page", name=body["name"], tier=tier,
+                projects=len(repos) if repos else None)
     return 200, {"ok": True, "name": body["name"], "authority": tier, "token": secret, "tokens": tokens_view()}
 
 
@@ -7147,7 +7511,8 @@ API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#11
 ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api/upload/", "/api/file/",
                   "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
                   "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new", "/api/install",
-                  "/api/driver", "/api/usage", "/api/activity", "/api/mode"),
+                  "/api/driver", "/api/usage", "/api/activity", "/api/mode",
+                  "/api/console", "/api/console/stream"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
                    "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask", "/api/a2a",
@@ -7196,10 +7561,13 @@ def admin_set(key, value, via: str | None = None) -> tuple[int, dict]:
     refused (`clash`: How you work moved on since the Save's base); a studio-group key's `rows` its group's alone (settings.studio_only). A
     change that went through is {ts, key, label, from, to, said, help?, by: "web"} in CHANGES, which
     the row's wb child logs (cli.main, settings.logged: one writer for every caller, #1355). ``via``:
-    a delegate's name (#1724), stamped `via` on that row (its child's WB_ACTOR is `web:<name>`)."""
+    a delegate's name (#1724), stamped `via` on that row (its child's WB_ACTOR is `web:<name>`);
+    403 for a delegate on one of OWNER_KEYS, the Console's stop, start and update (2026-12-06)."""
     from . import settings as admin
     if not isinstance(key, str):
         return 400, {"error": "no such setting"}
+    if via and key in OWNER_KEYS:  # before anything runs: stop, start and update are the owner's own
+        return 403, {"error": OWNER_KEY_SAID.format(key=key, via=via)}
     if isinstance(value, bool) or not isinstance(value, (str, int, float, type(None))):
         return 400, {"error": "not one of its choices"}
     try:
@@ -7219,6 +7587,197 @@ def admin_set(key, value, via: str | None = None) -> tuple[int, dict]:
     detail = {"detail": done["detail"]} if done.get("detail") else {}  # a run's Summary (#1278's S12)
     page = {"page": done["page"]} if done.get("page") else {}  # a note the page adds to its own words
     return 200, {"ok": True, "said": done["said"], "rows": rows, "changes": admin.changes(), **helps, **detail, **page}
+
+
+# ---- the Console (2026-12-06): the server's status and the operator's log, for Settings ----
+# GET /api/console and GET /api/console/stream, the user's tier alone (never in AGENT_MAY). The
+# status is built in this process from what it already knows and a few small files, never through
+# a wb child (GET /api/settings pays two on every read) nor a request to its own port; what only
+# systemd or launchd can say (whether the unit is enabled) is asked at most every UNIT_CACHE_S.
+def born(port: int) -> None:
+    """This server's start, kept for the status: when (`since`, this code's: a reload onto new
+    code is a new start, though the pid and its /proc start time stay), the code it loaded (its
+    stamp, so `newer_on_disk` is true from an update until the reload) and the port it bound."""
+    _BORN.clear()
+    try:
+        stamp = code_stamp()
+    except OSError:  # a file mid-replace: nothing to compare with until the next start
+        stamp = None
+    _BORN.update(since=round(store.now(), 3), stamp=stamp, port=port)
+
+
+def kept_by() -> str:
+    """What keeps this server up: `wb` (wb's own detached one: serve.pid names this process),
+    `systemd` (it runs in wb-chat.service's cgroup), `launchd` (macOS: launchd started it as the
+    workbench.chat agent, which names the job in XPC_SERVICE_NAME), else `hand` (`wb server
+    serve` typed, or another supervisor's). wb's own first: started from a wb the unit's server
+    ran, it carries that server's environment. Read from this process alone, never asked of a
+    service manager: `wb doctor` called a server run by hand "started by wb" for want of it."""
+    try:
+        rec = store.read_json(chat_dir() / "serve.pid", None)
+        if isinstance(rec, dict) and rec.get("pid") == os.getpid():
+            return "wb"
+        if _macos():
+            return "launchd" if os.environ.get("XPC_SERVICE_NAME") == LAUNCHD_LABEL else "hand"
+        from . import cli  # here: cli imports chat
+        return "systemd" if cli.in_service("wb-chat.service") else "hand"
+    except Exception:  # noqa: BLE001 - a status never fails for it
+        return "hand"
+
+
+def starts_at_boot() -> bool | None:
+    """Whether the web app starts with the machine: its unit enabled (Linux; macOS: the agent
+    loaded, and `wb server boot off` not said since, as launchd keeps a disabled agent loaded
+    until the logout). None where no service manager is. Asked of systemd or launchd at most
+    every UNIT_CACHE_S: the status is read on every look at the Console."""
+    now = time.monotonic()
+    if _UNIT and 0 <= now - _UNIT["at"] < UNIT_CACHE_S:
+        return _UNIT["boot"]
+    if not shutil.which("launchctl" if _macos() else "systemctl"):
+        boot = None
+    else:
+        boot = _unit_keeps_it(quiet=True)
+        if boot and _macos():
+            conf = store.read_json(config_path(), {})
+            boot = not (isinstance(conf, dict) and conf.get("boot") is False)
+    if _UNIT and _UNIT["boot"] != boot:  # a look every few seconds is a line only when it changed
+        console.detail(SRC, "starts at boot", now=boot, was=_UNIT["boot"])
+    _UNIT.update(at=now, boot=boot)
+    return boot
+
+
+def console_status(port: int | None = None) -> dict:
+    """The Console's status line: `{state, version, newer_on_disk, pid, port, since, kept_by,
+    boot, behind, tasks, level, log: {path, bytes}}`. `state` is the switch (`running`,
+    `stopped`): Stop turns it off and the page stays up, so Start can be pressed. `version` is
+    the code this process loaded and `newer_on_disk` whether the package's files have changed
+    since (an update, until watch_code reloads); `since` this code's start, epoch seconds (born);
+    `kept_by` kept_by(); `boot` starts_at_boot(); `behind` the commits `wb update --check` last
+    counted ($WB_HOME/update.json), None before any check; `tasks` the tasks running now (queued,
+    running, testing or asking, never a parked one), what an update waits for; `level` the log's;
+    `log` its file (the home as ~) and size. ``port``: the server's own, when it was not started
+    through serve (a test's)."""
+    from . import __version__
+    try:
+        newer = _BORN.get("stamp") is not None and code_stamp() != _BORN["stamp"]
+    except OSError:  # a file mid-replace: it has changed
+        newer = True
+    upd = store.read_json(store.home() / "update.json", None)
+    behind = upd.get("behind") if isinstance(upd, dict) else None
+    tasks = 0
+    try:
+        for t in store.all_tasks():
+            # ACTIVE alone: a parked task waits on its driver (store.PARKS), so it is in none of these
+            tasks += t.status.get("phase") in store.ACTIVE
+    except Exception:  # noqa: BLE001 - a task's files mid-write or gone: the count as far as it got
+        pass
+    log = console.path()
+    try:
+        size = os.stat(log).st_size
+    except OSError:
+        size = 0
+    return {"state": "running" if is_on() else "stopped", "version": __version__, "newer_on_disk": newer,
+            "pid": os.getpid(), "port": port if port is not None else _BORN.get("port"),
+            "since": _BORN.get("since"), "kept_by": kept_by(), "boot": starts_at_boot(),
+            "behind": behind if isinstance(behind, int) and not isinstance(behind, bool) and behind >= 0 else None,
+            "tasks": tasks, "level": console.level(), "log": {"path": console.where(log), "bytes": size}}
+
+
+class ConsoleFeed:
+    """GET /api/console/stream's one follower of the operator's log per server, shared by its
+    viewers: a Watcher on the log's directory while anyone listens (inotify; where there is none,
+    watch.py's own looking), never a sleep loop of its own. A change there counts in `seq`, and
+    each viewer then reads on from its own cursor (console.tail): the feed keeps no line. The
+    status is built again when lines came (a line often says what changed it), at most every
+    CONSOLE_STATUS_MIN_S, and every CONSOLE_STATUS_S without one; `status_seq` counts its changes.
+    Through `cond`, never the Hub: the log is no part of the chat's state, and a line written
+    must wake no chat stream (the Hub watches chat/, which is why the log is not there)."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.slots = threading.BoundedSemaphore(CONSOLE_STREAMS)
+        self.viewers = 0
+        self.driving = False   # a follower thread runs (at most one)
+        self.closed = False
+        self.seq = 0           # changes seen in the log's directory
+        self.status: dict | None = None  # the newest, once the follower has built one
+        self.status_seq = 0
+        self.port: int | None = None     # the server's, for the status
+
+    def join(self, port: int | None = None) -> None:
+        with self.cond:
+            self.viewers += 1
+            self.port = port
+            if not self.driving:
+                self.driving = True
+                self.status = None  # the last follower's, as old as its last viewer
+                threading.Thread(target=self._drive, daemon=True, name="wb-console").start()
+
+    def leave(self) -> None:
+        with self.cond:
+            self.viewers -= 1
+            self.cond.notify_all()
+
+    def close(self) -> None:
+        """Ends the follower and every stream (a test's server going away)."""
+        with self.cond:
+            self.closed = True
+            self.cond.notify_all()
+
+    def _wanted(self) -> bool:
+        """Under the lock: whether anyone listens; False ends the follower, at once (`driving`
+        off), so the viewer who comes next starts the next one."""
+        if not self.closed and self.viewers:
+            return True
+        self.driving = False
+        self.cond.notify_all()  # whoever waits for it to have ended (a server going away)
+        return False
+
+    def _drive(self) -> None:
+        said = False
+        while True:
+            try:
+                return self._follow()
+            except Exception as e:  # noqa: BLE001 - a follower that died would leave its viewers with pings alone
+                with self.cond:
+                    if not self._wanted():
+                        return
+                if not said:  # once a follower: one that fails every second is one line, not a log of them
+                    said = True
+                    console.say(SRC, "the console's follower failed: starting it again", why=console.err(e))
+                time.sleep(1)
+
+    def _follow(self) -> None:
+        d = console.path().parent
+        last, due, again = 0.0, 0.0, 0.0  # monotonic: the last status, the next, one more after a level change
+        with Watcher(d) as w:
+            while True:
+                with self.cond:
+                    if not self._wanted():
+                        return
+                    port = self.port
+                if time.monotonic() >= due:
+                    st = console_status(port)
+                    last = time.monotonic()
+                    due, again = min(x for x in (last + CONSOLE_STATUS_S, again) if x > last), 0.0
+                    with self.cond:
+                        if st != self.status:
+                            self.status, self.status_seq = st, self.status_seq + 1
+                            self.cond.notify_all()
+                changed = []
+                if not w.dirs and not w.polled and d.is_dir():  # no line before now: watched once it is made
+                    w.add(d)
+                    changed = [d]
+                # a second at most: that is how soon a follower nobody listens to any more ends
+                changed += w.wait(min(1.0, max(0.0, due - time.monotonic())))
+                if changed:
+                    with self.cond:
+                        self.seq += 1
+                        self.cond.notify_all()
+                    due = min(due, max(last + CONSOLE_STATUS_MIN_S, time.monotonic()))
+                    if any(Path(c).name == console.LEVEL for c in changed):
+                        # the level is read again at most every console.LEVEL_SECS: once more after it
+                        again = time.monotonic() + console.LEVEL_SECS + 0.2
 
 
 class TopFeed:
@@ -7301,20 +7860,23 @@ class TopFeed:
         """One child, until it ends (True: tried again later) or nobody wants it (False: the
         driver is over, the child killed)."""
         from . import settings as admin
+        began = _clock()
         try:
             proc = subprocess.Popen([sys.executable, "-X", "utf8", str(admin.WB), "top", "--json"],
                                     env=admin.child_env(), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as e:
+            console.say(SRC, "wb top --json: didn't start", why=console.err(e))
             self._publish("down", f"wb couldn't run: {e}")
             return True
         self.pid = proc.pid
         out, err = proc.stdout.fileno(), proc.stderr.fileno()
-        open_fds, buf, tail = [out, err], b"", b""
+        open_fds, buf, tail, unwanted = [out, err], b"", b"", False
         try:
             while out in open_fds:
                 with self.cond:
                     if not self._wanted():
+                        unwanted = True
                         return False
                 ready, _, _ = select.select(open_fds, [], [], 1.0)
                 for fd in ready:
@@ -7345,7 +7907,13 @@ class TopFeed:
             proc.wait()
             proc.stdout.close()
             proc.stderr.close()
+            if unwanted:  # stopped here, its last viewer gone: the child at its choke point
+                console.detail(SRC, "wb top --json", exit=proc.returncode, ms=int((_clock() - began) * 1000),
+                               ended="its last viewer left")
         said = next((ln.strip() for ln in reversed(tail.decode("utf-8", "replace").splitlines()) if ln.strip()), "")
+        # one that ended by itself is tried again (the backoff): said, as its viewers alone were told
+        console.say(SRC, "wb top --json: ended by itself", exit=proc.returncode,
+                    ms=int((_clock() - began) * 1000), why=console.foreign(said))
         self._publish("down", said[:300] or f"wb top ended (exit {proc.returncode})")
         return True
 
@@ -7367,9 +7935,96 @@ class Handler(BaseHTTPRequestHandler):
     new_session = ""  # a session cookie this answer sets (_authed: the page's first request with the token)
     capture: list | None = None  # an A2A call's inner route: its answers kept here, not written (_a2a)
     a2a_mid: str | None = None  # an A2A send's messageId, kept on its row (a2a_task's ROLE_USER message)
+    logfeed: ConsoleFeed  # GET /api/console/stream's follower of the log (2026-12-06)
+    quiet: Quiet | None = None  # the refusals said lately (_refusal): one line each REFUSED_EVERY
+    who: str | None = None  # who calls, as _authed said it: "user", "agent <name>", "user via <name>"
+    began = 0.0  # _clock: when this request's line was read (parse_request)
+    logged = True  # whether this request has its line in the log (_log_request): one each
 
     def log_message(self, *args):  # the journal needn't hold every poll
+        # and stays silent (the design of 2026-12-06): http.server's own line is the request line
+        # whole, its query with it (the installed app's key, an older one's token). The operator's
+        # log gets each request from _log_request, at verbose, by its route
         pass
+
+    def parse_request(self):
+        """http.server's, with this request's clock started and its caller forgotten: a
+        keep-alive connection's next request is another's line (_log_request)."""
+        self.began, self.who, self.logged = _clock(), None, False
+        _HANDLING.handler = self
+        return super().parse_request()
+
+    def _route(self) -> str:
+        """This request's route, as a log line may name it: the ROUTES entry it matched (never
+        the id after one that takes an id; any method's, so a method the route has none of still
+        names it), a page file the server has, else the one word `other`. Never the path as the
+        client wrote it: any process on this machine, and any page open in the user's browser,
+        can ask for a path of its choosing with no token, and that text went into a log the
+        orchestrator reads (the review of 2026-12-06). Never its query: the installed app's key
+        rides in one, and an older app's token."""
+        path = (getattr(self, "path", None) or "").split("?")[0].split("#")[0]
+        if path.startswith(API_V1):
+            path = "/api/" + path[len(API_V1):]
+        hit = next((r for m in (getattr(self, "command", None), *ROUTES) for r in ROUTES.get(m or "", ())
+                    if _covers(r, path)), None)
+        if hit:
+            return hit
+        if path in ("/", A2A_CARD):
+            return path
+        name = path[1:]
+        try:  # a file do_GET serves by this name: one of the server's own, never a name made up
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name) and Path(name).suffix in TYPES and (STATIC / name).is_file():
+                return path
+        except OSError:
+            pass
+        return "other"
+
+    def _method(self) -> str:
+        """The request's method for a log line: one of http's own, else `?` (it is the client's text)."""
+        m = getattr(self, "command", None)
+        return m if m in ("GET", "POST", "PUT", "HEAD", "OPTIONS", "DELETE", "PATCH") else "?"
+
+    def _log_request(self, code: int) -> None:
+        """This request in the operator's log, at verbose only: `<method> <route> status=<code>
+        ms=<since its line was read> who=<user | agent <name> | user via <name>>`. The one place
+        every answered request passes (_send, and the three that write their own headers:
+        send_error, a file's download, a stream's open). At normal it costs a lookup."""
+        if self.logged or not console.verbose():
+            return
+        self.logged = True
+        console.detail(SRC, f"{self._method()} {self._route()}", status=code,
+                       ms=int((_clock() - self.began) * 1000), who=self.who)
+
+    def _refusal(self, status: int, code: str) -> None:
+        """A refusal an operator must see, at normal: a token refused (401), a caller kept out
+        (403), one over its rate (429), no room left or a failure of the server's own (5xx). By
+        its code, the route and who asked, a token by its NAME; never the error's text, which
+        quotes the request, nor a word of the client's own but a host name's (_said, _origin_said).
+        Each at most once in REFUSED_EVERY (Quiet), then with how many were left out: for a named
+        caller once for each route, for one with no name once for the code, whatever it asked for.
+        A token being guessed was invisible, and a client in a loop must not be the log."""
+        if status not in (401, 403, 429) and status < 500:
+            return
+        code = code if re.fullmatch(r"[a-z0-9_]{1,40}", code) else "error"  # wb's own word, or none of it
+        route, more = self._route(), 0
+        # a caller with a name (a token's, the user) is limited for each route it is refused on; one
+        # with none (no token, a bad one, a web page elsewhere) by the code alone: whatever it
+        # asks for, it is one line a minute, and what that line names is what it asked first
+        key = (code, self.who, route) if self.who else (code,)
+        if self.quiet is not None and (more := self.quiet.due(key)) is None:
+            return
+        extra = {}
+        if code == "unknown_host":
+            # the name to add to chat.json, when it is a name: the header is the client's own text
+            extra["host"] = _said(self._host(), HOST_SAID)
+        elif code == "foreign_origin":
+            if origin := (self.headers.get("Origin") or "").strip():
+                extra["origin"] = _origin_said(origin)
+            else:  # the browser's own word for where the page is, one of four
+                site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+                extra["site"] = site if site in SITES_SAID else "?"
+        console.say(SRC, f"{'refused' if status < 500 or status == 503 else 'failed'}: {code}", status=status,
+                    method=self._method(), route=route, who=self.who, more=more or None, **extra)
 
     def _security_headers(self, cache: str = "no-store") -> None:
         self.send_header(MARK, identity(self.secret))
@@ -7378,6 +8033,7 @@ class Handler(BaseHTTPRequestHandler):
                                            f"SameSite=Strict; Max-Age={SESSION_DAYS * 86400}")
             self.send_header(SESSION_HEADER, session_proof(self.secret, self.new_session))  # #1764
             self.new_session = ""
+            console.detail(SRC, "a page's session was set")  # that one was, never its value
         self.send_header("Cache-Control", cache)
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -7398,12 +8054,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self._security_headers()
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        finally:  # a client that hung up mid-answer was answered all the same
+            self._log_request(code)
 
     def _json(self, code: int, obj) -> None:
         if code >= 400 and isinstance(obj, dict) and "error" in obj:  # every error: {error, code} (#1138)
             obj = {"error": obj["error"], "code": obj.get("code") or ERROR_CODES.get(code, "error"),
                    **{k: v for k, v in obj.items() if k not in ("error", "code")}}
+            self._refusal(code, str(obj["code"]))
         self._send(code, json.dumps(obj).encode(), "application/json")
 
     def send_error(self, code, message=None, explain=None):
@@ -7420,8 +8080,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self._security_headers()
         self.end_headers()
-        if self.command != "HEAD":  # a HEAD's answer has no body (as http.server's own)
-            self.wfile.write(body)
+        try:
+            if self.command != "HEAD":  # a HEAD's answer has no body (as http.server's own)
+                self.wfile.write(body)
+        finally:  # http.server's own refusal (a method it has none of, a request line too long)
+            self._log_request(code)
 
     def _versioned(self) -> None:
         """/api/v1/<x> is /api/<x>: rewritten before anything reads the path, so every check
@@ -7456,9 +8119,14 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if stamp is not None:
                     json.loads(config_path().read_text(encoding="utf-8"))  # half-written: keep
-                cls.hosts = plan()["hosts"]
-            except (OSError, ValueError, ConfigError):
-                pass
+                was, cls.hosts = cls.hosts, plan()["hosts"]
+                if was != cls.hosts:  # once a change of the file, never once a request
+                    console.say(SRC, "chat.json changed: the host names it answers to were read again",
+                                hosts="any" if cls.hosts is None else len(cls.hosts))
+            except (OSError, ValueError, ConfigError) as e:
+                # kept without a word, a name just added was 403 with nothing saying why (2026-12-06)
+                console.say(SRC, "chat.json can't be read: the last host names it could read are kept",
+                            file=console.where(config_path()), why=console.err(e))
         return cls.hosts
 
     def _allowed(self) -> bool:
@@ -7619,6 +8287,7 @@ class Handler(BaseHTTPRequestHandler):
                 # agents are this machine's own (owner, 2026-11-23): an agent token sent from
                 # another device, through a tunnel or proxy to localhost (#1616), is refused; the
                 # user's own token is unaffected
+                self.who = f"agent {name}"  # the refusal's line names whose token came from elsewhere
                 self._json(403, {"error": "agent tokens work only from this machine, at the address"
                                           " `wb server url` prints", "code": "not_local"})
                 return None
@@ -7684,7 +8353,8 @@ class Handler(BaseHTTPRequestHandler):
         # reads the user's thread; the page's own fetches are same-origin (#1724, 2026-12-03)
         if self._foreign():
             return False
-        if not self._authed():
+        self.who = self._authed()  # for the log: the caller's kind, a token by its name
+        if not self.who:
             return False
         if (self.agent or self.delegate) and owner_only(method, path):  # the tokens: the user's own (#1724)
             self._json(403, {"error": "only the user makes, lists or revokes tokens: the web app's Connect page, "
@@ -7860,6 +8530,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"feed": stats.feed(), **admin.reads()})
         if path == "/api/top":  # the Stats view's live part: wb top --json's ticks (TopFeed)
             return self._top()
+        if path == "/api/console":  # Settings' Console (2026-12-06): the status and the log's newest lines
+            return self._console()
+        if path == "/api/console/stream":  # and the log as it is written (ConsoleFeed)
+            return self._console_stream()
         if path == "/api/thread/new":  # what New chat offers (#1713): the projects, the drivers
             return self._json(200, new_chat_options())
         if path == "/api/connect":  # the Connect page (#1724): the ways in, from ROUTES and the MCP tools
@@ -7891,11 +8565,18 @@ class Handler(BaseHTTPRequestHandler):
                     hub.open[0].evicted = True
                 hub.version += 1
                 hub.cond.notify_all()
+            if self.quiet is None or (more := self.quiet.due(("evicted",))) is not None:
+                console.say(SRC, "streams full: the oldest gave way to a new one", limit=MAX_STREAMS,
+                            more=(more or None) if self.quiet is not None else None)
             if not self.streams.acquire(timeout=5):
                 return self._json(503, {"error": "too many open streams"})
         self.evicted = False
         with hub.cond:
             hub.open.append(self)
+            n_open = len(hub.open)
+        opened, why = _clock(), "its client hung up"
+        self.logged = True  # a stream's lines are its open and its close
+        console.detail(SRC, "stream opened", route="/api/stream", who=self.who, open=n_open)
         if hasattr(socket, "TCP_USER_TIMEOUT"):  # a peer gone silent fails the next write
             try:
                 self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, UNACKED_MS)
@@ -7934,6 +8615,7 @@ class Handler(BaseHTTPRequestHandler):
                 # another snapshot: woken by the close, a test's stream made one in the next test's
                 # WB_HOME, its push key cached there (nightly run 45577067512, 2026-11-25)
                 if self.evicted or self._revoked() or hub.closed.is_set():
+                    why = "evicted" if self.evicted else "the server's hub closed" if hub.closed.is_set() else "its token was revoked"
                     return
                 if woke:
                     snap = self._snap(seen)
@@ -7980,6 +8662,9 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
+            # said before its slot is free: whoever waits on that (a test's end) finds the line written
+            console.detail(SRC, "stream closed", route="/api/stream", who=self.who, why=why,
+                           s=round(_clock() - opened, 1))
             with hub.cond:
                 hub.open.remove(self)
             self.streams.release()
@@ -7992,6 +8677,8 @@ class Handler(BaseHTTPRequestHandler):
         if not feed.slots.acquire(blocking=False):
             return self._json(503, {"error": "too many live views open"})
         feed.join()
+        opened, self.logged = _clock(), True
+        console.detail(SRC, "stream opened", route="/api/top", who=self.who)
         try:
             if hasattr(socket, "TCP_USER_TIMEOUT"):  # a peer gone silent fails the next write
                 try:
@@ -8026,8 +8713,104 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
+            console.detail(SRC, "stream closed", route="/api/top", who=self.who, s=round(_clock() - opened, 1))
             feed.leave()
             feed.slots.release()
+
+    def _console(self) -> None:
+        """GET /api/console?after=<cursor>&n=<1 to CONSOLE_MAX>: `{status, lines, next, reset,
+        level, now}`. No `after`: the log's last `n` lines (CONSOLE_N by default). With one (an
+        earlier answer's `next`): the lines written since, `n` at most, so a caller that got `n`
+        asks again. A cursor the file no longer has answers from the oldest line it does have,
+        `reset: true`. `status` is console_status's, `level` the log's level."""
+        q = parse_qs(urlsplit(self.path).query)
+        after, n = (q.get("after") or [None])[0], (q.get("n") or [""])[0]
+        if (n and not 0 < query_n(n) <= CONSOLE_MAX) or (after is not None and not CONSOLE_CURSOR.fullmatch(after)):
+            return self._json(400, {"error": f"console is ?after=<cursor>&n=<1 to {CONSOLE_MAX}> (the cursor: an "
+                                             "earlier answer's `next`)"})
+        got = console.tail(after, int(n) if n else CONSOLE_N)
+        self._json(200, {"status": console_status(self.server.server_address[1]), **got,
+                         "level": console.level(), "now": store.now()})
+
+    def _console_stream(self) -> None:
+        """GET /api/console/stream?after=<cursor>: the log followed, as server-sent events.
+        `event: lines` `{lines, next, reset}` (console.tail's): first what follows the cursor
+        (without one, the last CONSOLE_N lines), then each burst as it is written, CONSOLE_N lines
+        an event at most. `event: status` with console_status's object, at the start and each
+        time it changes. A blank line after each event and `: ping` after PING_EVERY of silence,
+        as GET /api/top's; a client that hung up is noticed within WAIT_LOOK. Serving it writes
+        nothing to the log but its open and its close, at verbose: a line a line sent would be
+        a line to send."""
+        after = (parse_qs(urlsplit(self.path).query).get("after") or [None])[0]
+        if after is not None and not CONSOLE_CURSOR.fullmatch(after):
+            return self._json(400, {"error": "console/stream is ?after=<cursor> (the cursor: an earlier answer's "
+                                             "`next`)"})
+        feed = self.logfeed
+        if not feed.slots.acquire(blocking=False):
+            return self._json(503, {"error": "too many consoles open"})
+        feed.join(self.server.server_address[1])
+        opened, self.logged, why = _clock(), True, "its client hung up"
+        console.detail(SRC, "stream opened", route="/api/console/stream", who=self.who)
+        try:
+            if hasattr(socket, "TCP_USER_TIMEOUT"):  # a peer gone silent fails the next write
+                try:
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, UNACKED_MS)
+                except OSError:
+                    pass
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self._security_headers()
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.wfile.flush()
+            cursor, first = after, True
+            seen, told, more, sent = -1, -1, False, time.monotonic()
+            while True:
+                with feed.cond:
+                    if not more:  # a full event: the rest at once, never after a wait
+                        feed.cond.wait_for(lambda: feed.seq != seen or feed.status_seq != told or feed.closed,
+                                           timeout=WAIT_LOOK)
+                    read, status = more or first or feed.seq != seen, feed.status if feed.status_seq != told else None
+                    seen, told, closed = feed.seq, feed.status_seq, feed.closed
+                if closed:
+                    why = "the server's feed closed"
+                    return
+                event = ""
+                if read:
+                    got = console.tail(cursor, CONSOLE_N)
+                    more = len(got["lines"]) >= CONSOLE_N
+                    if got["lines"] or got["reset"] or first:  # the first always: its `next` is where to go on from
+                        event = f"event: lines\ndata: {json.dumps(got)}\n\n"
+                    cursor, first = got["next"], False
+                if status is not None:
+                    event += f"event: status\ndata: {json.dumps(status)}\n\n"
+                if event:
+                    if self._revoked():  # before anything more is sent: a delegate's token gone since
+                        why = "its token was revoked"
+                        return
+                    self.wfile.write(event.encode())
+                    self.wfile.flush()
+                    time.sleep(NUDGE_AFTER)  # the event's tail out of WebKit's buffer, as _stream's
+                    self.wfile.write(b"\n")
+                    self.wfile.flush()
+                    sent = time.monotonic()
+                elif self._gone():
+                    return
+                elif time.monotonic() - sent >= PING_EVERY:
+                    if self._revoked():
+                        why = "its token was revoked"
+                        return
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    sent = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            # said before it leaves: the feed's last viewer gone means nothing more is written
+            console.detail(SRC, "stream closed", route="/api/console/stream", who=self.who, why=why,
+                           s=round(_clock() - opened, 1))
+            feed.slots.release()
+            feed.leave()
 
     def _get_upload(self, path: str) -> None:
         """GET /api/upload/<id>: whether it is stored ({upload}, else 404), so a page asks before it
@@ -8057,7 +8840,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", f"Authorization, Cookie, {SESSION_HEADER}")  # the page's session too (#1707, #1764)
             self._security_headers(FILE_CACHE)
             self.end_headers()
-            shutil.copyfileobj(f, self.wfile, 1 << 16)
+            try:
+                shutil.copyfileobj(f, self.wfile, 1 << 16)
+            finally:
+                self._log_request(200)
 
     def do_PUT(self):
         """PUT /api/upload/<id>: the file's bytes as the body, its name (URI-encoded) in
@@ -8081,8 +8867,9 @@ class Handler(BaseHTTPRequestHandler):
                                     self.headers.get("Content-Type") or "", n, self.rfile, by=self.agent)
         except UploadError as e:
             return self._refuse(e.code, e.why)
-        except (TimeoutError, ConnectionError):  # the line dropped mid-body: nothing was kept
+        except (TimeoutError, ConnectionError) as e:  # the line dropped mid-body: nothing was kept
             self.close_connection = True
+            console.detail(SRC, "an upload was cut mid-body: nothing kept", who=self.who, why=type(e).__name__)
             return
         except OSError as e:  # the disk refused
             return self._refuse(507 if e.errno in (errno.ENOSPC, errno.EDQUOT) else 500,
@@ -8102,13 +8889,17 @@ class Handler(BaseHTTPRequestHandler):
         except audio.Busy as e:
             return self._json(409, {"error": "the GPU is busy with a task", "busy": True, "why": str(e)})
         except audio.Down as e:
-            _say(f"the listener is down: {e}")
-            return self._json(503, {"error": f"the listener isn't answering: {e}", "retry": True})
+            why = _listener_said(e)
+            _say(f"the listener is down: {why}")
+            console.say(SRC, "dictation: the listener is down", upload=uid[:64], error=type(e).__name__)
+            return self._json(503, {"error": f"the listener isn't answering: {why}", "retry": True})
         except LookupError as e:
             return self._json(404, {"error": f"dictation is off: {e}"})
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
-            _say(f"the listener failed: {e}")
-            return self._json(502, {"error": f"the listener failed: {e}"})
+            why = _listener_said(e)
+            _say(f"the listener failed: {why}")
+            console.say(SRC, "dictation: the listener failed", upload=uid[:64], error=type(e).__name__)
+            return self._json(502, {"error": f"the listener failed: {why}"})
 
     def _refuse(self, code: int, why: str, final: bool = False) -> None:
         try:
@@ -8182,7 +8973,7 @@ class Handler(BaseHTTPRequestHandler):
             tid, muted = body.get("thread"), body.get("muted")
             if set(body) != {"thread", "muted"} or not isinstance(muted, bool) or not isinstance(tid, str):
                 return self._json(400, {"error": "thread is {thread: <id>, muted: true|false}"})
-            if not mute(tid, muted):
+            if not mute(tid, muted, f"via:{self.delegate}" if self.delegate else "user"):
                 return self._json(404, {"error": f"no conversation {tid[:80]}"})
             return self._json(200, {"thread": tid, "muted": muted})
         if self.path == "/api/interrupt":  # stop the turn a conversation runs (wb chat interrupt, 2026-12-05)
@@ -8212,10 +9003,14 @@ class Handler(BaseHTTPRequestHandler):
                 # with the chat off nothing is away (away(), the mod's awayNow) and nothing is written:
                 # turned on within AWAY_FOR it made the user away at once, and the answer said away
                 # when nothing was (the batch's third review, 2026-12-05; active()'s rule)
+                was = bool(away_at())
                 if not body["away"]:
                     back()
                 elif is_on():
                     went_away("api")
+                if (now := bool(away_at())) != was:  # a change, never each word of a client that repeats itself
+                    console.say(SRC, f"away {'on' if now else 'off'}: a client's own word",
+                                by=f"via:{self.delegate}" if self.delegate else "user")
                 return self._json(200, {"away": body["away"] and is_on()})
             if body:
                 return self._json(400, {"error": "active is {} (a page in use) or {away: true|false}"})
@@ -8237,6 +9032,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "push is {endpoint: a push service's https URL, on: true|false}"})
             (webpush.subscribe(endpoint, self.headers.get("User-Agent") or "") if on
              else webpush.unsubscribe(endpoint))
+            # the push service's host alone: the rest of an endpoint is the device's own address
+            console.detail(SRC, f"a device's notifications {'on' if on else 'off'}", host=urlsplit(endpoint).hostname)
             return self._json(200, {"on": on})
         if self.path == "/api/settings":  # one of the web app's Settings, through its wb command
             return self._json(*admin_set(body.get("key"), body.get("value"), self.delegate))
@@ -8417,6 +9214,7 @@ class Handler(BaseHTTPRequestHandler):
                                                  "last 24 hours: use a new key for a new request"})
             data = json.dumps({"message": msg, "listener": listener_view(listener()), "state": self._snap(),
                                **self._routed(body, msg)}).encode()
+            console.detail(SRC, "a send was a retry: its first answer again, nothing sent", id=had["id"], who=self.who)
             return self._send(200, data, "application/json", {"Idempotent-Replayed": "true"})
         sent = self._send_message(body, text, cid)
         if sent:
@@ -8482,11 +9280,15 @@ class Handler(BaseHTTPRequestHandler):
                        thread=to["thread"], repo=to["repo"], held=held)
         except ValueError as e:
             return self._json(409, {"error": str(e)})
+        # where it went and how big it is, never what it says
+        console.detail(SRC, "message accepted", id=msg.get("id"), who=self.who, routed=to["routed"],
+                       thread=to["thread"], chars=len(text), files=len(files or ()))
         if held:
             try:
                 start_headless(to["thread"])
             except (OSError, ValueError) as e:  # the message is sent: the next send starts its turn
-                print(f"headless {to['thread']}: {e}", file=sys.stderr)
+                print(f"headless {to['thread']}: {e}", file=sys.stderr, flush=True)
+                console.say(SRC, "a headless turn didn't start", thread=to["thread"], why=console.err(e))
         self._json(200, {"message": msg, "listener": listener_view(listener()), "state": self._snap(),
                          **self._routed(body, msg)})
         return msg
@@ -8636,6 +9438,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.waits.acquire(blocking=False):
             return self._rpc(rid, error=A2AError("internal", "too many waits open: try again in a moment"))
         hub, caller = self.hub, self.agent or "user"
+        opened, self.logged = _clock(), True  # a stream's lines are its open and its close
+        console.detail(SRC, "stream opened", route="/api/a2a", who=self.who)
 
         def emit(result) -> None:
             self.wfile.write(f"data: {json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': result})}\n\n".encode())
@@ -8692,6 +9496,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
+            console.detail(SRC, "stream closed", route="/api/a2a", who=self.who, s=round(_clock() - opened, 1))
             self.waits.release()
 
 
@@ -8702,8 +9507,8 @@ def _kept_take(path: str) -> None:
     try:
         from . import decide
         decide.kept_image(path)
-    except Exception:  # noqa: BLE001 — a ledger write must never cost the user's message
-        pass
+    except Exception as e:  # noqa: BLE001 — a ledger write must never cost the user's message
+        console.detail(SRC, "a kept image wasn't recorded for the decision model", why=console.err(e))
 
 
 def config_stamp() -> tuple | None:
@@ -8730,6 +9535,34 @@ class _Server(ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
+    def handle_error(self, request, client_address):
+        """A request's handler raised: socketserver's own words on stderr (serve.log, the journal),
+        as before but for a credential's shape in the traceback (an exception quotes what it
+        choked on: the keyhole's note, 2026-11-23), and in the operator's log the exception's type
+        and the route at normal, the traceback at verbose alone, each line as text from outside.
+        A client that hung up mid-answer is no error: its line is verbose."""
+        import traceback
+        kind = sys.exc_info()[0]
+        text = traceback.format_exc()
+        try:
+            print("-" * 40, file=sys.stderr)
+            print("Exception occurred during processing of request from", client_address, file=sys.stderr)
+            sys.stderr.write(console.scrub(text))
+            print("-" * 40, file=sys.stderr, flush=True)
+        except (OSError, ValueError):  # stderr closed under a detached server: the log still gets it
+            pass
+        h = getattr(_HANDLING, "handler", None)
+        method, route, who = (h._method(), h._route(), h.who) if h is not None else ("?", "?", None)
+        name = kind.__name__ if kind else "?"
+        gone = kind is not None and issubclass(kind, (ConnectionError, TimeoutError))
+        (console.detail if gone else console.say)(
+            SRC, "a client hung up mid-answer" if gone else "a request failed", error=name, method=method,
+            route=route, who=who)
+        if not gone and console.verbose():
+            for line in text.splitlines()[-TRACEBACK_LINES:]:
+                if said := console.foreign(line, 300):
+                    console.detail(SRC, f"| {said}")
+
 
 def make_servers(port: int) -> tuple[list[ThreadingHTTPServer], dict]:
     """The server on 127.0.0.1 (plan's), in a list."""
@@ -8738,7 +9571,8 @@ def make_servers(port: int) -> tuple[list[ThreadingHTTPServer], dict]:
     handler = type("ChatHandler", (Handler,), {
         "hosts": p["hosts"], "hosts_seen": stamp, "secret": token(), "hub": Hub(),
         "streams": threading.BoundedSemaphore(MAX_STREAMS), "waits": threading.BoundedSemaphore(MAX_WAITS),
-        "sends": RateLimit(AGENT_SENDS_PER_MIN), "top": TopFeed()})
+        "sends": RateLimit(AGENT_SENDS_PER_MIN), "top": TopFeed(), "logfeed": ConsoleFeed(),
+        "quiet": Quiet(REFUSED_EVERY)})
     servers = []
     for addr in p["binds"]:
         try:
@@ -8754,8 +9588,33 @@ def make_servers(port: int) -> tuple[list[ThreadingHTTPServer], dict]:
     return servers, p
 
 
+def _stopping(signum, frame) -> None:
+    """SIGTERM (`wb server off`'s and a unit's stop) or SIGHUP: one line in the operator's log,
+    then the signal's own end, as before it had a handler (the same exit status for whoever
+    waits: systemd, a test, wb's restart). Until 2026-12-06 a server that was stopped said so
+    nowhere, and a stop read like a crash."""
+    try:
+        name = signal.Signals(signum).name
+    except ValueError:
+        name = str(signum)
+    console.say(SRC, "stopped", reason=name, up=f"{max(0, round(store.now() - _BORN.get('since', store.now())))}s")
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
 def serve(port: int, say=print) -> None:
-    servers, p = make_servers(port)
+    global _serving
+    from . import __version__
+    _serving = True  # before the Hub's thread starts (make_servers): its own lines are a server's alone
+    try:
+        servers, p = make_servers(port)
+    except ConfigError as e:  # exit 78 in cli: the unit stops for good, and its journal alone said why
+        console.say(SRC, "not started: chat.json can't be followed", file=console.where(config_path()),
+                    why=console.foreign(e, 300))
+        raise
+    except RuntimeError as e:  # the port taken, an address not here, a token file it can't use
+        console.say(SRC, "not started", port=port, why=console.foreign(e, 300))
+        raise
     # the port it runs on, for `wb server url` and the pane's link: they asked without one and got
     # the default, wrong for a server on the free port the CLI advises (#349, the audit of 1.4)
     store.write_json(chat_dir() / "port.json", {"port": servers[0].server_address[1] if servers
@@ -8763,23 +9622,52 @@ def serve(port: int, say=print) -> None:
                                                 "start": _started(os.getpid())})
     for srv in servers[1:]:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+    if threading.current_thread() is threading.main_thread():  # a signal's handler is the main thread's alone
+        for sig in (signal.SIGTERM, signal.SIGHUP):  # before the start is said: a stop at once is a line too
+            if signal.getsignal(sig) == signal.SIG_DFL:  # never over another's, nor one ignored (nohup)
+                signal.signal(sig, _stopping)
+    # in the log first, in every way it runs: under launchd the prints below go nowhere
+    born(servers[0].server_address[1] if servers else port)
+    console.say(SRC, "started", version=__version__, port=_BORN["port"], kept_by=kept_by(),
+                hosts="any" if p["hosts"] is None else len(p["hosts"]))
     say(f"web chat on {', '.join(f'{s.server_address[0]}:{port}' for s in servers)}")
     if p["hosts"] is None:
         say("answering to any host name (hosts: *): the token is the only lock")
+        console.say(SRC, "answering to any host name (hosts: *): the token is the only lock")
     def restart(why: str):  # the same command again, in this process: systemd and launchd see
         say(why)            # no exit, and a server wb server on started has no supervisor to rerun it
-        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+        # written before: nothing after an exec runs, and the new code's `started` follows it
+        console.say(SRC, "reloading onto new code", version=__version__)
+        try:
+            os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+        except OSError as e:  # an interpreter moved under it: this server goes on, on the old code
+            console.say(SRC, "the reload failed: still on the old code", why=console.err(e))
+            raise
     def move(new: Path):  # OpenCode installed a newer generation beside this one's (#1525)
         say(f"a newer workbench is installed at {new}: restarting from it")
-        os.chdir(new)
-        os.execv(sys.executable, serve_argv(new))
+        console.say(SRC, "reloading from a newer install", version=__version__, root=console.where(new))
+        try:
+            os.chdir(new)
+            os.execv(sys.executable, serve_argv(new))
+        except OSError as e:
+            console.say(SRC, "the reload failed: still on the old code", why=console.err(e))
+            raise
     threading.Thread(target=watch_code, args=(
         lambda: restart("the web chat's code changed: restarting with it"),),
         kwargs={"move": move}, daemon=True).start()
     threading.Thread(target=Pusher(servers[0].RequestHandlerClass.hub).run, daemon=True).start()
     from . import headless  # turns a restart cut are said and ended, at the start and each minute (#1748)
     threading.Thread(target=headless.recover_loop, daemon=True).start()
-    servers[0].serve_forever()
+    try:
+        servers[0].serve_forever()
+    except KeyboardInterrupt:  # Ctrl-C where it was typed
+        console.say(SRC, "stopped", reason="interrupted",
+                    up=f"{max(0, round(store.now() - _BORN.get('since', store.now())))}s")
+        raise
+    except BaseException as e:  # whatever else ends it: the reason, then as before
+        console.say(SRC, "stopped", reason=console.err(e))
+        raise
+    console.say(SRC, "stopped", reason="shut down")  # serve_forever came back: its shutdown() was called
 
 
 def _stamp(d: Path) -> tuple:
@@ -8865,6 +9753,8 @@ def set_port(port: int) -> None:
     doc = store.read_json(chat_dir() / "switch.json", None)
     doc = doc if isinstance(doc, dict) else {"on": True, "v": SWITCH_V}
     store.write_json(chat_dir() / "switch.json", {**doc, "port": int(port)})
+    if doc.get("port") != int(port):
+        console.say(SRC, "the user's port", port=int(port), was=doc.get("port"), by=ran_by())
 
 
 def port() -> int:

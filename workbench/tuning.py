@@ -320,6 +320,15 @@ def tune(task: store.Task, model: str, window, ceilings: dict | None = None,
         if e:
             explored.append(name)
     task.set_status(tuned=tuned, explored=explored, tuned_max=ceilings)
+    # the operator's log, at verbose (console.py, the design of 2026-12-06): the knobs fixed for
+    # the task, which were explored, which the caller set, and the ceilings. Imported here, as
+    # store imports it: nothing of this module needs the log at its import
+    from . import console
+    if console.verbose():
+        console.detail("router", "knobs fixed", task=task.name, model=model, window=window,
+                       knobs=" ".join(f"{k}:{v}" for k, v in tuned.items()), explored=",".join(explored) or None,
+                       set_by_caller=",".join(sorted(fixed)) or None,
+                       ceilings=" ".join(f"{k}:{v}" for k, v in ceilings.items()) or None)
 
 
 def _ceiling(name: str, model: str, window):

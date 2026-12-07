@@ -14,6 +14,7 @@ import fnmatch
 import os
 import select
 import struct
+import sys
 import time
 from pathlib import Path
 
@@ -24,6 +25,30 @@ IN_NONBLOCK, IN_CLOEXEC = os.O_NONBLOCK, os.O_CLOEXEC  # inotify's flags are the
 MASK = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
 _EVENT = struct.Struct("iIII")
 POLL_S = 0.25  # without inotify: how often a directory is looked at
+
+# What this module said in the operator's log, once a process each: a Watcher is made for every
+# wait, so "no inotify here" at each would be a line a wait.
+_TOLD: set[str] = set()
+
+
+def _detail(what: str, **fields) -> None:
+    """A VERBOSE line of the operator's log (console.py, 2026-12-06), once per process and
+    ``what``: watching fell back to looking (no inotify, the watch limit), lost events, a waiter
+    with no pidfd. Each was silent, and each only makes a wait slower, so none is a normal line.
+    console is never imported here: the ask server imports this module inside the agent's lane,
+    where the log is neither written nor read, and a process that logs has loaded it already
+    (cli, the runner, the server), so it is asked of sys.modules. Told only once it is written:
+    a level raised later still gets its one line. Never raises."""
+    if what in _TOLD:
+        return
+    console = sys.modules.get(f"{__package__}.console") if __package__ else None
+    try:
+        if console is None or not console.verbose():
+            return
+        _TOLD.add(what)
+        console.detail("watch", what, **fields)
+    except Exception:  # a line lost, never a wait
+        pass
 
 
 def _scan(d: Path) -> dict:
@@ -74,6 +99,9 @@ class Watcher:
         self.polled: dict[Path, dict] = {}  # directories inotify isn't watching: looked at instead
         lib = _lib()
         self.fd = lib.inotify_init1(IN_NONBLOCK | IN_CLOEXEC) if lib else -1
+        if self.fd < 0:
+            _detail("no inotify here: directories are looked at instead", every_s=POLL_S,
+                    errno=ctypes.get_errno() if lib else None)
         for d in dirs:
             self.add(Path(d))
 
@@ -102,6 +130,9 @@ class Watcher:
         elif self.native and ctypes.get_errno() in (errno.EACCES, errno.ENOENT, errno.ENOTDIR):
             return  # unreadable or gone: nothing to look at either (only the watch limit polls)
         elif d not in self.polled:
+            if self.native:  # inotify refused this one (its watch limit): looked at instead
+                _detail("inotify took no more watches: a directory is looked at instead",
+                        errno=ctypes.get_errno(), every_s=POLL_S)
             self.polled[d] = _scan(d)
         if self.recursive:
             # a directory that can't be read (mode 000, removed mid-scan) is left out: it killed
@@ -140,7 +171,9 @@ class Watcher:
                 buf = os.read(self.fd, 64 * 1024)
             except BlockingIOError:
                 return changed
-            except OSError:  # the descriptor went bad: say everything may have changed
+            except OSError as e:  # the descriptor went bad: say everything may have changed
+                _detail("inotify's descriptor went bad: every watched directory read as changed",
+                        errno=e.errno)
                 return changed + list(self.dirs.values())
             i = 0
             while i < len(buf):
@@ -148,6 +181,8 @@ class Watcher:
                 name = buf[i + _EVENT.size:i + _EVENT.size + size].rstrip(b"\0")
                 i += _EVENT.size + size
                 if mask & IN_Q_OVERFLOW:  # events were lost: every directory may have changed
+                    _detail("inotify's queue overflowed: every watched directory read as changed",
+                            watched=len(self.dirs))
                     # and, recursive, the directories made meanwhile are found by walking: a task
                     # made in the burst was never watched, seen only by the mod's 30 s safety
                     # poll (#472, the audit of 1.8)
@@ -227,7 +262,9 @@ def wait_exit(pid: int, timeout: float) -> bool:
         fd = os.pidfd_open(pid)
     except ProcessLookupError:
         return True
-    except (AttributeError, OSError):  # no pidfd: check a few times a second
+    except (AttributeError, OSError) as e:  # no pidfd: check a few times a second
+        _detail("no pidfd here: a process's end is looked for ten times a second",
+                err=type(e).__name__)
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:

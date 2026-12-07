@@ -19,9 +19,9 @@ import sys
 import time
 from dataclasses import dataclass
 
-from . import models, store, story
+from . import console, models, store, story
 from .watch import Watcher
-from .runner import INTERRUPT_HEADS, NOTE_HEADS, RERUN, api_task, opencode_bin
+from .runner import INTERRUPT_HEADS, NOTE_HEADS, RERUN, api_task, opencode_bin, speaker
 
 STYLE = {"claude": "1;38;5;208", "agent": "1;36", "think": "2;3", "tool": "33", "out": "2",
          "ok": "1;32", "bad": "1;31", "sys": "34", "add": "32", "del": "31", "head": "1"}
@@ -64,12 +64,57 @@ class Painter:
 _said: set[str] = set()
 
 
-def _complain(what: str, r: subprocess.CompletedProcess) -> None:
-    """A failing session command, said once per process on stderr (runner.log under the runner)."""
+def _loud() -> bool:
+    """Whether a failing session command is a NORMAL line here: only in a task's runner, which
+    lives for the task and says each reason once. A wb command that asks (wb watch, wb log, the
+    web app's reads) is a poll: the mod runs `wb watch <task> --json --last N` every 5 s for the
+    focused task, each a process with a `_said` of its own, so "once per process" was a normal
+    line every 5 s (about 720 an hour, real events rotated out of the 2 MiB log in hours) for a
+    session that can't be exported (the review of 2026-12-06). There it is a verbose line, as a
+    poll's failure is (cli.READS); the stderr print still reaches a person at a terminal."""
+    return speaker() == "runner"
+
+
+def _complain(what: str, r: subprocess.CompletedProcess, task: store.Task | None = None) -> None:
+    """A failing session command, said once per process on stderr (runner.log under the runner),
+    and once in the operator's log (console.py, 2026-12-06): at normal in a runner, at verbose
+    when a wb command asked (_loud). OpenCode's first line of stderr is
+    its own text: on stderr with any credential it quotes replaced (console.scrub: a key's shape,
+    a secret this process knows by value; until then it went into runner.log and the terminal as
+    it came), and in the log as foreign text (console.foreign), its exit code beside it."""
     why = next(iter((r.stderr or "").strip().splitlines()), f"exit {r.returncode}")
     if why not in _said:
         _said.add(why)
-        print(f"opencode session {what} failed: {why[:200]}", file=sys.stderr, flush=True)
+        # scrubbed before the cut: a secret cut in two has no shape
+        print(f"opencode session {what} failed: {console.scrub(why[:4096])[:200]}", file=sys.stderr,
+              flush=True)
+        (console.say if _loud() else console.detail)(
+            speaker(), f"opencode session {what} failed", task=getattr(task, "name", None),
+            exit=r.returncode, said=console.foreign(why, 160) or None)
+
+
+def _unran(what: str, e: Exception, task: store.Task | None, ms: int) -> None:
+    """A session command that couldn't run, timed out or printed what isn't its JSON: nothing
+    said it (the caller reads a busy store as an empty session). In a runner once per process
+    and kind at normal, as _complain's; each one at verbose, and a wb command's only there
+    (_loud). console.err: never str() of a TimeoutExpired, which is the whole command."""
+    key = f"{what}:{type(e).__name__}"
+    first = key not in _said
+    _said.add(key)
+    (console.say if first and _loud() else console.detail)(
+        speaker(), f"opencode session {what} gave no answer to read", task=getattr(task, "name", None),
+        err=console.err(e), ms=ms)
+
+
+def _ran(cmd: list[str], r: subprocess.CompletedProcess, task: store.Task | None, own: bool,
+         began: float) -> None:
+    """One session command in the operator's log at verbose: its words before the lane wraps
+    them (console.argv; the session id is an id), which store it read, how it ended and how
+    much it printed, never what."""
+    if console.verbose():
+        console.detail(speaker(), console.argv(cmd), task=getattr(task, "name", None),
+                       store="the task's" if own else "the user's", exit=r.returncode,
+                       ms=int((time.monotonic() - began) * 1000), bytes=len(r.stdout or ""))
 
 
 def _same(cmd: list[str]) -> list[str]:
@@ -101,18 +146,20 @@ def export(session: str, strict: bool = False, task: store.Task | None = None) -
     (#262)."""
     failed = None  # the first failure that isn't "not found here", else the last
     for env, wrap in stores(task):
+        cmd, began = opencode_bin() + ["session", "export", session, "--standalone"], time.monotonic()
         try:
-            r = subprocess.run(wrap(opencode_bin() + ["session", "export", session, "--standalone"]),
+            r = subprocess.run(wrap(cmd),
                                capture_output=True, text=True, timeout=30, cwd="/",
                                env=models.plugin_off(os.environ if env is None else env))
+            _ran(cmd, r, task, env is not None, began)
             if r.returncode == 0 and r.stdout.strip():
                 return store.loads(r.stdout)  # its strings written out again (#438)
             if failed is None or "not found" in (failed.stderr or "").lower():
                 failed = r
-        except (OSError, subprocess.TimeoutExpired, ValueError):  # a busy or broken store
-            pass
+        except (OSError, subprocess.TimeoutExpired, ValueError) as e:  # a busy or broken store
+            _unran("export", e, task, int((time.monotonic() - began) * 1000))
     if failed is not None:
-        _complain("export", failed)
+        _complain("export", failed, task)
     return None if strict else {}
 
 
@@ -131,8 +178,13 @@ def finished_export(task: store.Task, sid: str) -> dict:
     if got:
         try:
             store.write_json(path, got)
-        except OSError:  # a full disk: exported again next time
-            pass
+            # the file, never the session in it; a later read of it is no line (the pane reads
+            # it on every status write)
+            console.detail(speaker(), "kept a finished session's export", task=getattr(task, "name", None),
+                           path=console.where(path), messages=len(got.get("messages") or ()))
+        except OSError as e:  # a full disk: exported again next time
+            console.detail(speaker(), "a finished session's export wasn't kept: exported again next time",
+                           task=getattr(task, "name", None), err=console.err(e))
     return got
 
 
@@ -143,16 +195,19 @@ def find_session(task: store.Task) -> str | None:
     if sid or not task.worktree.exists():
         return sid
     for env, wrap in stores(task):
+        cmd, began = opencode_bin() + ["session", "list", "--standalone"], time.monotonic()
         try:
-            r = subprocess.run(wrap(opencode_bin() + ["session", "list", "--standalone"]),
+            r = subprocess.run(wrap(cmd),
                                capture_output=True, text=True, cwd=task.workdir,
                                env=models.plugin_off({**(os.environ if env is None else env),
                                                       "PWD": str(task.workdir)}),
                                timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as e:
+            _unran("list", e, task, int((time.monotonic() - began) * 1000))
             continue
+        _ran(cmd, r, task, env is not None, began)
         if r.returncode:
-            _complain("list", r)
+            _complain("list", r, task)
         for line in r.stdout.splitlines():
             parts = line.split("\t")
             if len(parts) > 1 and parts[1] == f"wb: {task.name}":

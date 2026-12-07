@@ -48,7 +48,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import store
+from . import console, store
 
 MODES = ("off", "record", "suggest")
 MODE_WORDS = {"off": "off (the default)", "record": "record only: asks and records, shows nothing",
@@ -288,6 +288,10 @@ def write(change: dict) -> dict:
     path().parent.mkdir(parents=True, exist_ok=True)
     with store.edit_config(path(), read, "decide") as doc:
         doc.update(change)
+    # the operator's log (console.py, 2026-12-06): which keys, and the three that are a choice;
+    # never the url, the command or the model's name as typed
+    console.say("decide", "config changed", changed=",".join(sorted(map(str, change))), mode=change.get("mode"),
+                via=change.get("via"), hosted=change.get("hosted"))
     return config()
 
 
@@ -337,8 +341,11 @@ def _busy_gpu(url: str, model: str) -> str:
     from . import models
     try:
         held = models.holders()
-    except Exception:
+    except Exception as e:
         held = {}
+        _say_holders(console.err(e))
+    else:
+        _say_holders("")
     if not held:
         return ""
     u = urlparse(url)
@@ -350,6 +357,25 @@ def _busy_gpu(url: str, model: str) -> str:
         return ""
     task = next((h.get("task") for h in held.values() if h.get("task")), None) or "a task"
     return f"{task} holds the GPU and {model} isn't loaded: not asked, so it never evicts the leased model"
+
+
+_HOLDERS = " holders"  # _SAID's key for gpu.json's holders: no endpoint's host has a space in it
+
+
+def _say_holders(said: str) -> None:
+    """gpu.json's holders unreadable (``said``: console.err of why; "" when they read), in the
+    operator's log at NORMAL: with none read the model is asked, and may load beside a leased one
+    (2026-12-06). Said when it is news in this process, as _say_reach: every ask of a decide stage
+    passes _busy_gpu (runs._decide_pass's item loop), each still answered, so a stage of 60 pending
+    items wrote the same line 60 times a pass (the review of 2026-12-06). Once more when the error
+    changes, and one line when they read again."""
+    if _SAID.get(_HOLDERS, "") == said:
+        return
+    _SAID[_HOLDERS] = said
+    if said:
+        console.say("decide", "the GPU's holders can't be read: asked as if none held it", err=said)
+    else:
+        console.say("decide", "the GPU's holders are read again")
 
 
 def _read_images(images) -> list[tuple[Path, str, bytes]]:
@@ -449,6 +475,32 @@ def _server_said(body: bytes) -> str:
     return " ".join(str(msg).split())[:ERROR_CUT] if isinstance(msg, str) else ""
 
 
+_CLOCK = time.monotonic  # bound now: a test that patches time.monotonic with a list of answers loses none to a line
+
+
+def _say_ask(say, text: str, began: float, seen: dict, state, questions, images, **more) -> None:
+    """One ask in the operator's log (console.py, 2026-12-06): where it went (a url's host and
+    path, never its userinfo or query; a command's first two words, as shown_command), the model's
+    name, the HTTP status or the exit status, the milliseconds, and the request as counts and a
+    size. Never the state, a question's text, an image, the server's answer or its error's words."""
+    try:
+        counts = {"questions": len(questions), "images": len(images)}
+    except TypeError:
+        counts = {}
+    say("decide", text, **{**seen, **counts, "state": console.size(state),
+                           "ms": round((_CLOCK() - began) * 1000), **more})
+
+
+def _url_seen(url: str) -> dict:
+    """{host, path} of an endpoint for a line of the log: host[:port], never the userinfo netloc
+    carries, and the path without its query."""
+    try:
+        u = urlparse(url)
+        return {"host": (u.hostname or "") + (f":{u.port}" if u.port else ""), "path": u.path}
+    except ValueError:
+        return {}
+
+
 def ask(state: str, questions: dict, images=(), timeout: float | None = None, place=None,
         cfg: dict | None = None, sources=()) -> dict:
     """The answers, keyed as ``questions``, from the configured model; DecideError with one line
@@ -456,22 +508,51 @@ def ask(state: str, questions: dict, images=(), timeout: float | None = None, pl
     the images and ``sources``, the files the state was read from), an unreachable server, a
     broken answer, or one of another shape; DecideBusy when a leased GPU would load it; and for a
     request the endpoint can't take whole (_fits), never sent with a part left out. Through
-    models._open (this machine direct, no HTTP proxy), or the configured command (_ask_command)."""
+    models._open (this machine direct, no HTTP proxy), or the configured command (_ask_command).
+    Every ask passes here, so here is its line in the operator's log (_say_ask): VERBOSE when it
+    was answered or not asked for a leased GPU, NORMAL when it failed or was refused."""
+    seen: dict = {}
+    began = _CLOCK()
+    try:
+        answers = _ask(state, questions, images, timeout, place, cfg, sources, seen)
+    except DecideBusy:
+        _say_ask(console.detail, "not asked: a task holds the GPU and the model isn't loaded", began, seen,
+                 state, questions, images)
+        raise
+    except DecideError:
+        _say_ask(console.say, "ask failed", began, seen, state, questions, images)
+        raise
+    except Exception as e:  # noqa: BLE001 — said and raised on: its type alone (a message can quote the request)
+        _say_ask(console.say, "ask failed", began, seen, state, questions, images, err=type(e).__name__)
+        raise
+    if console.verbose():
+        _say_ask(console.detail, "asked", began, seen, state, questions, images)
+    return answers
+
+
+def _ask(state, questions: dict, images, timeout, place, cfg, sources, seen: dict) -> dict:
+    """ask's work. ``seen``: what its line in the log may say, filled as it goes (`why`: wb's own
+    word for how it failed, never the DecideError's text, which can quote the server)."""
     from . import models
     cfg = config() if cfg is None else cfg
     last_by.clear()
     if why := _refused_here(cfg, place, (*images, *sources)):
+        seen["why"] = "refused here"
         raise DecideError(why)
     if cfg.get("command"):  # this machine's, and not an Ollama wb can read: asked, as a server that isn't
+        seen["via"] = "command"
         imgs = _read_images(images)
         if why := _fits(cfg, questions, imgs):
+            seen["why"] = "the endpoint can't take it"
             raise DecideError(why)
-        return _ask_command(cfg, state, questions, imgs, float(timeout or cfg.get("timeout") or TIMEOUT_S))
+        return _ask_command(cfg, state, questions, imgs, float(timeout or cfg.get("timeout") or TIMEOUT_S), seen)
     url = check_url(cfg["url"])
+    seen.update(via="url", **_url_seen(url), model=cfg.get("model"))
     if on_this_machine(url) and (why := _busy_gpu(url, cfg["model"])):
         raise DecideBusy(why)
     imgs = _read_images(images)
     if why := _fits(cfg, questions, imgs):
+        seen["why"] = "the endpoint can't take it"
         raise DecideError(why)
     named, extra = _named(imgs, cfg.get("images", "ollama"))
     body = {"model": cfg["model"], "state": {"text": state, "images": named} if named else state,
@@ -482,12 +563,15 @@ def ask(state: str, questions: dict, images=(), timeout: float | None = None, pl
         req.add_header("TypeSafe-Danger-Zone-Images", "true")
     if cfg.get("provider") and not on_this_machine(url):
         if key := models.auth_key(cfg["provider"]):
+            console.secret(key)  # by value from now on: no line of this process may carry it
             req.add_header("Authorization", f"Bearer {key}")
     host = urlparse(url).netloc
     try:
         with models._open(req, timeout=float(timeout or cfg.get("timeout") or TIMEOUT_S)) as r:
             raw = r.read()
+            seen["status"] = getattr(r, "status", None)
     except urllib.error.HTTPError as e:
+        seen.update(status=e.code, why="an HTTP error")  # the status: never the body's words
         try:
             said = _server_said(e.read() or b"")
         except (OSError, http.client.HTTPException):
@@ -495,17 +579,22 @@ def ask(state: str, questions: dict, images=(), timeout: float | None = None, pl
         raise DecideError(f"{host} answered HTTP {e.code}" + (f": {said}" if said else "")) from None
     except (OSError, ValueError) as e:  # refused, timed out, a bad URL
         why = getattr(e, "reason", None) or e
+        seen.update(why="unreachable",
+                    err=console.err(why) if isinstance(why, BaseException) else console.foreign(why, 80))
         raise DecideError(f"{host} unreachable ({' '.join(str(why).split())[:ERROR_CUT]})") from None
     except http.client.HTTPException as e:
         # not an OSError: a non-HTTP answer (BadStatusLine: the url names another port) or a body
         # cut short (IncompleteRead: the server killed mid-answer) went up through the run's
         # driver as its crash and out of wb image pick as a traceback (the #1722 review, 2026-12-03)
+        seen.update(why="a broken answer", err=type(e).__name__)
         raise DecideError(f"{host} sent a broken answer ({type(e).__name__})") from None
     try:
         answers = json.loads(raw)["answers"]
     except (ValueError, KeyError, TypeError):
+        seen["why"] = "no answers"
         raise DecideError(f"{host} sent no answers") from None
     if not isinstance(answers, dict) or any(not isinstance(answers.get(q), dict) for q in questions):
+        seen["why"] = "not every question answered"
         raise DecideError(f"{host} didn't answer every question")
     return answers
 
@@ -566,14 +655,18 @@ def _command_answer(prog: str, name: str, a) -> dict:
     return out
 
 
-def _ask_command(cfg: dict, state, questions: dict, imgs: list, timeout: float) -> dict:
+def _ask_command(cfg: dict, state, questions: dict, imgs: list, timeout: float, seen: dict | None = None) -> dict:
     """The answers from decide.json's `command`, run with media.run_group (its group killed after,
     or past ``timeout``) and our questions as its flags; its `--json` events read for the closing
     RUN_FINISHED (`result.structured.answers`) or RUN_ERROR. The host and model it reports go in
-    ``last_by``. Every failure one line (DecideError)."""
+    ``last_by``. Every failure one line (DecideError). ``seen``: ask's, for its line in the
+    operator's log: the command's first two words (the rest of the argv is the state and the
+    questions' text), its exit status, wb's word for how it failed."""
     from . import media
+    seen = {} if seen is None else seen
     argv = command_argv(cfg["command"])
     prog = Path(argv[0]).name
+    seen.update(cmd=console.argv(argv[:2]), model=cfg.get("model"))
     if imgs:
         state = json.dumps({"text": state, "images": {f"image {i + 1}": f"the attached image {i + 1}"
                                                      for i in range(len(imgs))}}, ensure_ascii=False)
@@ -589,13 +682,18 @@ def _ask_command(cfg: dict, state, questions: dict, imgs: list, timeout: float) 
     if cfg.get("model"):
         argv.append(f"--model={cfg['model']}")
     try:
-        r = media.run_group(argv, timeout, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        r = media.run_group(argv, timeout, src=None,  # its outcome is `decide asked`'s (seen)
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:
+        seen["why"] = "not on PATH"
         raise DecideError(f"{argv[0]} isn't on PATH (decide.json's command)") from None
     except subprocess.TimeoutExpired:
+        seen["why"] = "timed out"
         raise DecideError(f"{prog} took over {timeout:.0f} s") from None
     except OSError as e:
+        seen.update(why="can't run", err=console.err(e))
         raise DecideError(f"{prog} can't run ({e.strerror or e})") from None
+    seen["exit"] = r.returncode
     closing = None
     for line in (r.stdout or b"").decode(errors="replace").splitlines():
         try:
@@ -610,10 +708,12 @@ def _ask_command(cfg: dict, state, questions: dict, imgs: list, timeout: float) 
             tail = (r.stderr or b"").decode(errors="replace").strip().splitlines()
             said = tail[-1].removeprefix(f"{prog}:").strip() if tail else ""
         said = " ".join(str(said).split())[:ERROR_CUT]
+        seen["why"] = "the command failed"
         raise DecideError(f"{prog} exited {r.returncode}" + (f": {said}" if said else ""))
     result = (closing or {}).get("result")
     found = (result.get("structured") or {}).get("answers") if isinstance(result, dict) else None
     if not isinstance(found, dict):
+        seen["why"] = "no answers"
         raise DecideError(f"{prog} sent no answers")
     answers = {name: _command_answer(prog, name, found.get(name)) for name in questions}
     model = (result.get("structured") or {}).get("model") or result.get("model")
@@ -644,15 +744,38 @@ def reachable(cfg: dict) -> str:
         return str(e)
     if not on_this_machine(url) and not cfg.get("hosted"):
         return "off this machine, hosted off: not asked"
+    began = _CLOCK()
     try:
-        with models._open(f"{u.scheme}://{u.netloc}/", timeout=STATUS_TIMEOUT_S):
-            return "reachable"
-    except urllib.error.HTTPError:
-        return "reachable"
+        with models._open(f"{u.scheme}://{u.netloc}/", timeout=STATUS_TIMEOUT_S) as r:
+            return _say_reach(url, began, "reachable", status=getattr(r, "status", None))
+    except urllib.error.HTTPError as e:
+        return _say_reach(url, began, "reachable", status=e.code)
     except (OSError, ValueError) as e:
-        return f"unreachable ({' '.join(str(getattr(e, 'reason', None) or e).split())[:ERROR_CUT]})"
+        why = getattr(e, "reason", None) or e
+        return _say_reach(url, began, f"unreachable ({' '.join(str(why).split())[:ERROR_CUT]})",
+                          err=console.err(why) if isinstance(why, BaseException) else console.foreign(why, 80))
     except http.client.HTTPException as e:  # something answers there, not as HTTP
-        return f"unreachable (a broken answer: {type(e).__name__})"
+        return _say_reach(url, began, f"unreachable (a broken answer: {type(e).__name__})", err=type(e).__name__)
+
+
+# what this process said last of an endpoint's status check (_say_reach, by host) and of gpu.json's
+# holders (_say_holders, _HOLDERS): a line when it is news, never one a look or an ask
+_SAID: dict = {}
+
+
+def _say_reach(url: str, began: float, answer: str, **more) -> str:
+    """reachable's ``answer``, handed back as it is, and its GET in the operator's log (console.py,
+    2026-12-06) at VERBOSE: the host, `/`, the status and milliseconds, said when it is news of
+    that host in this process and not at every look (Settings asks each time it is drawn)."""
+    if console.verbose():
+        host, word = _url_seen(url).get("host", ""), answer.split(" ", 1)[0]
+        if _SAID.get(host) != word:
+            if len(_SAID) >= 64:
+                _SAID.clear()
+            _SAID[host] = word
+            console.detail("decide", f"status check: {word}", host=host, path="/",
+                           ms=round((_CLOCK() - began) * 1000), **more)
+    return answer
 
 
 def shown_url(url: str) -> str:
@@ -708,14 +831,24 @@ def record(point: str, key: str, answer: dict, extra: dict | None = None) -> dic
     # command's, the model and host it reported answering (last_by), as its config names them
     by = dict(last_by)
     last_by.clear()
-    return store.append_jsonl(ledger(), {**row, "model": by.get("model") or str(cfg.get("model") or "")[:96] or None,
-                                         **({"by": by} if by else {})})
+    out = store.append_jsonl(ledger(), {**row, "model": by.get("model") or str(cfg.get("model") or "")[:96] or None,
+                                        **({"by": by} if by else {})})
+    if console.verbose():
+        # what it ranked, as the ledger has it (_plain: ids, hashes, numbers; the takes as a count)
+        takes = row.get("takes")
+        console.detail("decide", "ranked", point=row.get("point"), key=row.get("key"), pick=row.get("pick"),
+                       p=row.get("p"), mode=row.get("mode"), options=len(row.get("probs") or ()) or None,
+                       takes=len(takes) if isinstance(takes, list) else None,
+                       **{k: row[k] for k in ("run", "stage", "threshold", "dropped") if k in row})
+    return out
 
 
 def outcome(point: str, key: str, actual) -> dict:
     """The real result of decision ``key`` at ``point``: agreement reads it back."""
-    return store.append_jsonl(ledger(), _plain({"ts": store.now(), "kind": "outcome", "point": point,
-                                                "key": key, "actual": actual}))
+    row = _plain({"ts": store.now(), "kind": "outcome", "point": point, "key": key, "actual": actual})
+    out = store.append_jsonl(ledger(), row)
+    console.detail("decide", "outcome", point=row.get("point"), key=row.get("key"), actual=row.get("actual"))
+    return out
 
 
 def rows() -> list[dict]:
@@ -785,8 +918,9 @@ def pick_takes(files: list, brief: str, place=None) -> tuple[str, list[tuple[flo
     try:
         record("image", key_of(brief, *sorted(ids)), {"probabilities": by}, {"pick": pick, "takes": ids,
                                                                       "ms": round((time.time() - t0) * 1000)})
-    except (OSError, DecideError):
-        pass  # the ledger is a measurement: never the pick's failure
+    except (OSError, DecideError) as e:
+        # the ledger is a measurement: never the pick's failure
+        console.detail("decide", "pick not recorded", takes=len(ids), err=console.err(e))
     ranked = sorted(((by[ids[i]], f) for i, f in enumerate(files)), key=lambda x: -x[0])
     return m, ranked, ""
 

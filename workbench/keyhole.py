@@ -87,7 +87,7 @@ import urllib.request
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import privacy, store
+from . import console, privacy, store
 
 NEEDS = "needs a key wb can hold outside the lane"
 # OpenCode's own command for a key, one terminal line instead of /connect in its TUI (#1189). It asks
@@ -242,6 +242,8 @@ class Key:
         self.source = source
         self.meta = dict(meta or {})
         self.secret = secret
+        if secret:  # before any line this process writes: the operator's log knows it by value
+            console.secret(value)  # (console.py, 2026-12-06); never PUBLIC, an ordinary word
 
     @property
     def value(self) -> str:
@@ -434,12 +436,34 @@ def _opencode(*args: str) -> subprocess.CompletedProcess:
     from . import models, runner
     from .media import run_group  # its group killed whole on a timeout, as _opencode_json's
     where, env = models._opencode_env()
+    cmd, began = [*runner.opencode_bin(), *args, "--standalone"], time.monotonic()
     try:
-        return run_group([*runner.opencode_bin(), *args, "--standalone"], 60, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, text=True, cwd=where, env=env,
-                         stdin=subprocess.DEVNULL)
+        r = run_group(cmd, 60, src=None, stdout=subprocess.PIPE,  # its lines are this function's, below
+                      stderr=subprocess.PIPE, text=True, cwd=where, env=env,
+                      stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
+        # the operator's log (console.py, 2026-12-06): the child that could not run or timed out;
+        # the caller's KeyholeError is the runner's line
+        console.say("keyhole", f"{console.argv(cmd)}: failed", err=console.err(e), ms=_ms(began))
         raise KeyholeError(f"can't run opencode {args[0]} {args[1]}: {type(e).__name__}") from None
+    # its arguments and how it ended, never what it printed: `auth export`'s stdout is the key
+    console.detail("keyhole", console.argv(cmd), exit=r.returncode, ms=_ms(began))
+    return r
+
+
+def _ms(began: float) -> int:
+    """Milliseconds since ``began`` (time.monotonic), for a line of the operator's log."""
+    return int((time.monotonic() - began) * 1000)
+
+
+def _tokens(used: dict, *names: str):
+    """A usage object's count under the first of ``names`` it holds as a number (each protocol
+    names its input and output its own way), or None: for a line of the operator's log."""
+    for name in names:
+        v = used.get(name)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return int(v)
+    return None
 
 
 def _first_line(text: str) -> str:
@@ -642,11 +666,18 @@ def copilot_endpoint(key: Key) -> str | None:
         "User-Agent": "workbench-keyhole", "X-GitHub-Api-Version": COPILOT_USER_API})
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls()))
     user = None
+    began = time.monotonic()
     try:
         with opener.open(req, timeout=COPILOT_LOOKUP_S) as r:
             user = json.loads(r.read(1 << 20))
-    except Exception:  # GitHub's hiccup: the stored endpoint, else the catalog's (never its text)
-        pass
+            console.detail("keyhole", "GET", host=req.host, path=req.selector, status=r.status,
+                           ms=_ms(began))
+    except Exception as e:  # GitHub's hiccup: the stored endpoint, else the catalog's (never its text)
+        # the operator's log (2026-12-06): the failed call, its host and how it failed (an
+        # HTTPError's status, never its body); nothing said it before
+        console.say("keyhole", "Copilot's endpoint lookup failed: the stored or the catalog's serves",
+                    host=req.host, path=req.selector, status=getattr(e, "code", None),
+                    err=console.err(e), ms=_ms(began))
     if isinstance(user, dict) and user.get("chat_enabled") is False:
         raise KeyholeError(f"{COPILOT}: GitHub says this account has no Copilot chat (an active "
                            "Copilot plan, or a seat from an organization, gives it)")
@@ -691,6 +722,29 @@ def layer_options(kh: "Keyhole") -> dict:
     - anthropic: upstream https://api.anthropic.com/v1, base http://127.0.0.1:<port>/v1, posted to
       …/v1/messages?beta=true, the token in `x-api-key`."""
     return {"baseURL": kh.base, "apiKey": kh.token}
+
+
+# The keyhole's lines for runner.log (Keyhole.log) open with this, and one names what a refused
+# request asked for, the agent's own text (a `model` it wrote, 120 characters of it)
+SAYS = "keyhole: "
+_REFUSED_LINE = re.compile(r"refused (.*) \(this task runs (.*)\)", re.S)
+# What a request the keyhole answered with an error was, for the operator's log (Handler.tell):
+# REFUSALS are the keyhole's own (the path, the query, the token, the body, the model, what the
+# meter can't see, the day cap), any other word the provider's or the network's
+REFUSALS = frozenset({"path", "query", "token", "body", "model", "unmetered", "cap"})
+
+
+def said(line: str) -> str:
+    """One of the keyhole's lines (Keyhole.log's: its start, a refused model, a failed handler)
+    as the operator's log says it (console.py, 2026-12-06): without its `keyhole: `, which the
+    line's src says, and without what a refused request named. That name is the agent's text,
+    which no line of the log carries; its length stands for it."""
+    text = line[len(SAYS):] if line.startswith(SAYS) else line
+    if text.startswith("refused "):  # Keyhole.refused's: the name is everything before its last words
+        m = _REFUSED_LINE.fullmatch(text)
+        return (f"refused a request naming {console.elide(m[1])} (this task runs {m[2]})" if m
+                else "refused a request")
+    return text
 
 
 class _Server(ThreadingHTTPServer):
@@ -753,6 +807,17 @@ class Keyhole:
         self.stopped: str | None = None  # close(reason): every model request refused from now on
         self.log = log or (lambda line: print(line, flush=True))
         self.token = secrets.token_urlsafe(32)
+        console.secret(self.token)  # the operator's log knows it by value before its first line
+        # the task's name for that log's lines, and what its close line counts: the requests
+        # answered, those the keyhole refused, those that failed past it, the answers cut short;
+        # `_told` the kinds of refusal and failure said once at normal (Handler.tell)
+        self.name = getattr(task, "name", None)
+        self.home = store.home()  # the state directory its lines belong to (say)
+        self.counts = {"requests": 0, "refused": 0, "failed": 0, "cut": 0}
+        self._told: set = set()
+        self.room_failed: Exception | None = None  # the meter's room hook raised: not yet said
+        self.note_failed: Exception | None = None  # an in-flight note's write failed: not yet said
+        self.usage_failed: Exception | None = None  # the meter's usage hook raised: not yet said
         self._hold = hold
         self.closed = False
         self._marked = False  # status ratelimit written and not yet cleared
@@ -798,14 +863,18 @@ class Keyhole:
         at once (the spend stop, #1019): a 400 OpenCode doesn't retry, so a round stopped for
         spend never waits out a retry loop. Either way a held request stops holding (#1020)."""
         if reason is not None:
-            self.stopped = reason
+            self.stopped = reason  # said in the operator's log by the runner, whose call it is
             return
         with self._lock:
+            was = self.closed
             self.closed = True  # a held request stops holding, and none goes out from now on
             flying = list(self._flying)
             self._moved.notify_all()
         self._server.shutdown()
         self._server.server_close()
+        if not was:  # once: what it served, and the answers still in flight, booked as cut below
+            self.say("closed", model=self.model.id, port=self.port,
+                        in_flight=len(flying), **self.counts)
         # a response still in flight dies with the runner, whose finally this is (wb stop, wb
         # discard, wb stop --all): its handler books its cut only when a write to OpenCode fails,
         # which waits for the provider's next chunk, and the handler threads are daemons. While
@@ -813,11 +882,63 @@ class Keyhole:
         # booked (#1349, bar loop round 9, 2026-11-24): booked here, before the runner exits
         for h in flying:
             h.book_cut(closing=True)
+        self.unsaid()  # a hook that failed booking those
+
+    def unsaid(self) -> None:
+        """The hooks' failures not yet in the operator's log, said now: each is caught under one
+        of the keyhole's locks (the booking lock, the one that admits requests), where no line
+        is written, so a request's end (Handler.tell) and close say them. The first of a kind at
+        normal, the rest at verbose."""
+        for attr, kind, text in (
+                ("usage_failed", "usage", "the meter's usage hook failed: a response's spend is not booked"),
+                ("room_failed", "room", "the meter's room check failed: a request went out with the day "
+                                         "cap unchecked"),
+                ("note_failed", "note", "a request's in-flight note was not written: a kill now books "
+                                         "nothing for it")):
+            if (e := getattr(self, attr)) is not None:
+                setattr(self, attr, None)
+                first = self.once(kind)
+                (self.say if first and kind != "note" else self.detail)(text, err=console.err(e))
 
     def reopen(self) -> None:
         """Serve model requests again after close(reason): a runner that waited behind another
         task's told spend stop goes on once the cap is raised (runner._cap_wait, #1344)."""
-        self.stopped = None
+        self.stopped = None  # said in the operator's log by the runner (runner._keyhole_said)
+
+    def say(self, text: str, /, **fields) -> None:
+        """A NORMAL line of this keyhole's in the operator's log, its task named. Only into the
+        state directory it was started in: the log's path is read anew for each line, and a
+        keyhole closed after its WB_HOME was put back (a test's cleanup runs after its
+        environment is restored) wrote its last line into the user's own log (2026-12-06: 28
+        `closed task=t-kh` lines of a test run). A runner's home never changes, so there this
+        refuses nothing."""
+        if store.home() == self.home:
+            console.say("keyhole", text, task=self.name, **fields)
+
+    def detail(self, text: str, /, **fields) -> None:
+        """A VERBOSE line, as say."""
+        if console.verbose() and store.home() == self.home:
+            console.detail("keyhole", text, task=self.name, **fields)
+
+    def once(self, *kind) -> bool:
+        """Whether ``kind`` is said for the first time by this keyhole: the operator's log gets
+        the first refusal or failure of each kind at normal, the rest only at verbose and in the
+        close line's counts. Each one at normal is the agent's to repeat: a shell loop at the
+        keyhole's port with no token would write a line a request."""
+        with self._lock:
+            if kind in self._told:
+                return False
+            self._told.add(kind)
+            return True
+
+    def tally(self, status, why, cut: bool) -> None:
+        """One answered request, for the close line (counts)."""
+        with self._lock:
+            self.counts["requests"] += 1
+            if cut:
+                self.counts["cut"] += 1
+            if isinstance(status, int) and status >= 400:
+                self.counts["refused" if why in REFUSALS else "failed"] += 1
 
     def __enter__(self):
         return self
@@ -873,11 +994,18 @@ class Keyhole:
         self.task.event({"ts": store.now(), "round": self.task.status.get("round", 1),
                          "kind": "served", **now,
                          "text": f"the provider served {_printable(model)}{via}"})
+        # the operator's log: the names are the provider's own words (console.foreign), said
+        # when they first appear or change, never once a response
+        self.say("the provider names the model it serves",
+                    asked=self.model.id, served=console.foreign(model, 80),
+                    by=console.foreign(now["by"], 60) or None)
         if self.model.provider == privacy.OPENROUTER and privacy.outside_order(now["by"], self.order):
             self.task.event({"ts": store.now(), "round": self.task.status.get("round", 1),
                              "kind": "backend", "by": now["by"],
                              "text": f"OpenRouter served {_printable(now['by'])}, not "
                                      f"{', '.join(_printable(b) for b in self.order)}"})
+            self.say("OpenRouter served a backend outside the role's order",
+                        by=console.foreign(now["by"], 60), order=len(self.order))
 
     def route_body(self, body: dict, raw: bytes) -> bytes:
         """The bytes forwarded: an OpenRouter request's `provider` routing set here, not trusted
@@ -898,8 +1026,11 @@ class Keyhole:
     def health(self, state: str, why: str = "", until: float | None = None) -> None:
         try:
             self.on_health(state, why, until)
-        except Exception:  # a hook's failure never fails a model request
-            pass
+        except Exception as e:  # a hook's failure never fails a model request
+            # the provider's state in api-health.json is stale from here: said once (2026-12-06)
+            if self.once("health"):
+                self.say("the provider's health was not recorded",
+                            state=state, err=console.err(e))
 
     def cooldown(self) -> float:
         """The provider's rate limit as recorded in api-health.json (by any task's keyhole: three
@@ -907,7 +1038,9 @@ class Keyhole:
         try:
             from . import models
             row = models.api_health(self.model.provider)
-        except Exception:
+        except Exception as e:
+            if self.once("cooldown"):
+                self.detail("the provider's cooldown could not be read: none waited", err=console.err(e))
             return 0.0
         if row and row.get("state") == "rate_limited" and isinstance(row.get("until"), (int, float)):
             return float(row["until"])
@@ -936,6 +1069,13 @@ class Keyhole:
             self.task.set_status(ratelimit_until=now + max(wait or 0, HOLD_FLOOR_S), ratelimit=row,
                                  last=last)
             self._marked = True
+        # outside the lock: the operator's log (2026-12-06) gets a hold's start at normal (until
+        # now only status `last` said it, overwritten), each later pass of it at verbose. `why` is
+        # _short_why's few words, never the upstream's text
+        (self.detail if same else self.say)(
+            "the provider holds the request" if same else "a provider hold began",
+            provider=p, kind=kind, status=code, why=why or None,
+            wait_s=None if wait is None else round(wait))
 
     def answered(self) -> None:
         """The first data after a hold or a queue: both status keys cleared."""
@@ -944,6 +1084,7 @@ class Keyhole:
         with self._lock:
             self._marked = False
             self.task.set_status(ratelimit_until=None, ratelimit=None)
+        self.say("the provider answered: the hold ended", provider=self.model.provider)
 
     def quota(self, code: int) -> str:
         """A spent balance or plan: `api_stop` (the runner stops the round, shared with #1019's
@@ -951,6 +1092,8 @@ class Keyhole:
         text = f"{self.model.provider} says the account is out of credit (HTTP {code})"
         if self.task is not None:
             self.task.set_status(api_stop={"guard": "quota", "text": text})
+        self.say("the provider says the account is out of credit: the round stops",
+                 provider=self.model.provider, host=self._up.hostname, status=code)
         return text
 
     def too_large(self, code: int, text: str) -> str:
@@ -960,6 +1103,9 @@ class Keyhole:
         text = f"{self.model.provider} refused the request (HTTP {code})" + (f": {said}" if said else "")
         if self.task is not None:
             self.task.set_status(api_stop={"guard": "refused", "text": text})
+        # its status, never the provider's words (they quote the request's size, and may more)
+        self.say("the provider refused a request over its per-minute limit: the round stops",
+                 provider=self.model.provider, host=self._up.hostname, status=code)
         return text
 
     def unreachable(self, why: str) -> str:
@@ -970,13 +1116,18 @@ class Keyhole:
         text = f"this machine can't reach {self.model.provider} ({self._up.hostname}): {why}"
         if self.task is not None:
             self.task.set_status(api_stop={"guard": "setup", "text": text})
+        # the exception's words are urllib's or ssl's: as foreign text (console.foreign)
+        self.say("this machine's setup can't reach the provider: the round stops",
+                 provider=self.model.provider, host=self._up.hostname, why=console.foreign(why, 120))
         return text
 
     def usage(self, usage) -> None:
         try:
             self.on_usage(usage)
-        except Exception:
-            pass
+        except Exception as e:
+            # a response's spend was not booked, and nothing said so (2026-12-06): said at the
+            # request's end (Handler.tell) or at close, never here, under the booking lock
+            self.usage_failed = e
 
     def refusal(self, body: dict, size: int, flying: float = 0.0) -> str | None:
         """Why this request isn't sent on, or None: the keyhole was closed with a reason, or
@@ -988,7 +1139,10 @@ class Keyhole:
             return None
         try:
             left = self.room(body, size)
-        except Exception:  # the meter's failure never fails a request
+        except Exception as e:  # the meter's failure never fails a request
+            # ... and the request goes out with the day cap unchecked: said at the request's end
+            # (Handler.tell), never here, under the lock that admits the requests one at a time
+            self.room_failed = e
             return None
         if not isinstance(left, (int, float)):
             return None
@@ -999,7 +1153,9 @@ class Keyhole:
         against the room while it is in flight (#1778); 0 without the hook or on its failure."""
         try:
             w = self.worst_hook(body, size) if self.worst_hook is not None else 0.0
-        except Exception:
+        except Exception as e:
+            if self.once("worst"):
+                self.detail("the meter's worst case failed: none held for the request", err=console.err(e))
             return 0.0
         return float(w) if isinstance(w, (int, float)) and w > 0 else 0.0
 
@@ -1171,9 +1327,99 @@ def _handler(kh: Keyhole):
         used, ended, sse, tokens = None, False, False, 0
         said = deltas = streamed = 0
         started = queued = booked = False  # booked: some usage of this answer went to kh.usage
+        # one request's line in the operator's log (tell): the status answered, why an error
+        # was (REFUSALS, else the provider's or the network's), when it came, the passes sent
+        # upstream, its body's size, the usage booked for it and whether its answer was cut
+        sent = why = None
+        came = 0.0
+        passes = size_in = 0
+        counted, cut = None, False
 
         def log_message(self, *args):  # nothing about a request reaches runner.log
             pass
+
+        def handle_one_request(self):
+            """A request, and its one line in the operator's log once it is answered (tell):
+            the one place every answer passes, whatever refused, forwarded or failed it."""
+            self.sent = self.why = self.counted = None
+            self.came, self.passes, self.size_in, self.cut = 0.0, 0, 0, False
+            try:
+                super().handle_one_request()
+            finally:
+                self.tell()
+
+        def parse_request(self):
+            # The request's clock starts once its first line is read, never before the wait for
+            # it: the connection is kept open (HTTP/1.1) and handle_one_request blocks reading
+            # the next request's line, so stamped there a request's ms counted the idle time
+            # before it. Two POSTs on one connection, 1.5 s apart, to an upstream answering in
+            # 15 ms said ms=15 then ms=1512: every request after a tool run carried the tool's
+            # time as the provider's (the review of 2026-12-06).
+            self.came = time.monotonic()
+            return super().parse_request()
+
+        def took(self):
+            """Milliseconds since the request's first line was read; None when none was parsed
+            (a line over the limit is answered 414 before parse_request: its wait is no time)."""
+            return _ms(self.came) if self.came else None
+
+        def send_response(self, code, message=None):
+            self.sent = code  # every answer's status passes here: tell's
+            super().send_response(code, message)
+
+        def route_word(self) -> str:
+            """The request's route as a line may say it: one of the protocol's own words, never
+            the path as it came (a refused one is whatever the agent's shell wrote)."""
+            try:
+                rest = self.route(self.command) if self.command in ("GET", "POST") else None
+            except Exception:
+                rest = None
+            if rest is None:
+                return "other"
+            if kh.protocol == "google":
+                return "streamGenerateContent"
+            return "converse-stream" if kh.protocol == "converse" else rest
+
+        def tell(self) -> None:
+            """This request in the operator's log (console.py, 2026-12-06), one line whatever
+            it was, never a line a chunk: at verbose each request (its model, route, status,
+            milliseconds, passes upstream, bytes and the tokens booked); at normal the first
+            refusal or failure of each kind (Keyhole.once), which until now only the client
+            was told. Names, counts and sizes: no path as it came, no header, no body."""
+            try:
+                code = self.sent
+                if code is None:
+                    # the connection closed with no request on it; or one came and got no
+                    # answer (drop: OpenCode hung up while it was held, or the keyhole closed)
+                    if self.size_in:
+                        kh.detail("a request was dropped unanswered: its client or the keyhole had gone",
+                                  model=kh.model.id, route=self.route_word(), ms=self.took(),
+                                  passes=self.passes or None, bytes_in=self.size_in)
+                    return
+                bad = isinstance(code, int) and code >= 400
+                why = self.why or ("upstream" if bad else None)
+                kh.tally(code, why, self.cut)
+                kh.unsaid()  # a hook's failure met under a lock on the way
+                # a refused model or option is said already, once a name (Keyhole.refused)
+                first = bad and why not in ("model", "unmetered") and kh.once(code, why)
+                if not first and not console.verbose():
+                    return
+                used = self.counted if isinstance(self.counted, dict) else {}
+                (kh.say if first else kh.detail)(
+                    ("refused a request" if why in REFUSALS else "a request failed")
+                    if bad else "request", model=kh.model.id,
+                    method=getattr(self, "command", None), route=self.route_word(), status=code,
+                    why=why, ms=self.took(), passes=self.passes or None,
+                    upstream=kh._up.hostname if self.passes else None,
+                    # `streamed` is the last pass's (lift zeroes it): none sent on, none to say
+                    bytes_in=self.size_in or None, bytes_out=(self.streamed if self.passes else 0) or None,
+                    in_tokens=_tokens(used, "prompt_tokens", "input_tokens", "inputTokens",
+                                      "promptTokenCount"),
+                    out_tokens=_tokens(used, "completion_tokens", "output_tokens", "outputTokens",
+                                       "candidatesTokenCount"),
+                    cut=1 if self.cut else None)
+            except Exception:  # a line lost, never a request
+                pass
 
         def lift(self, tokens: int, reserve: float = 0.0) -> bool:
             """A request about to go out, ``tokens`` its input as the room reckons it (a cut's
@@ -1214,8 +1460,8 @@ def _handler(kh: Keyhole):
                         **kh.priced, "ts": round(time.time(), 3), "round": self.rnd,
                         "tokens": self.tokens, "out": self.out_so_far(), "used": self.used or {},
                         "queued": self.queued, "started": self.started})
-                except OSError:  # a full disk never fails the request: close() still books it
-                    pass
+                except OSError as e:  # a full disk never fails the request: close() still books it
+                    kh.note_failed = e  # said at the request's end (tell), never under this lock
 
         def unnote(self) -> bool:
             """Its note claimed and removed (under kh._booking), before its usage is booked: a
@@ -1299,6 +1545,7 @@ def _handler(kh: Keyhole):
                 used, self.used = self.used, {}
                 if used and mine:
                     self.booked = True
+                    self.counted = used  # for the request's line (tell): the counts alone
                     kh.usage(used)
 
         def out_so_far(self) -> int:
@@ -1312,7 +1559,10 @@ def _handler(kh: Keyhole):
             except (BrokenPipeError, ConnectionResetError, socket.timeout):
                 pass
 
-        def send_json(self, code: int, message: str, close: bool = False, etype=None):
+        def send_json(self, code: int, message: str, close: bool = False, etype=None, why=None):
+            """``why``: the answer's kind for the operator's log (tell), one word, never the
+            message, which may quote the path or the provider."""
+            self.why = why
             body = json.dumps({"error": {"type": etype or "invalid_request_error",
                                          "message": message}}).encode()
             self.send_response(code)
@@ -1344,7 +1594,7 @@ def _handler(kh: Keyhole):
         def query_ok(self) -> bool:
             query = urllib.parse.urlsplit(self.path).query
             if not QUERY.fullmatch(query):
-                self.send_json(400, "keyhole: a query that isn't printable ASCII", close=True)
+                self.send_json(400, "keyhole: a query that isn't printable ASCII", close=True, why="query")
                 return False
             if kh.protocol != "google" or self.command == "GET" and not query:
                 return True
@@ -1352,16 +1602,18 @@ def _handler(kh: Keyhole):
             # header the keyhole swaps; OpenCode 2.3.2 sends `alt=sse` alone (#1192)
             names = [k.lower() for k, _ in urllib.parse.parse_qsl(query, keep_blank_values=True)]
             if "key" in names:
-                self.send_json(400, "keyhole: a key in the query is refused", close=True)
+                self.send_json(400, "keyhole: a key in the query is refused", close=True, why="query")
                 return False
             if query != "alt=sse" and self.command == "POST":
-                self.send_json(400, "keyhole: Gemini's model path takes only ?alt=sse", close=True)
+                self.send_json(400, "keyhole: Gemini's model path takes only ?alt=sse", close=True,
+                               why="query")
                 return False
             return True
 
         def refuse_path(self):
             path = urllib.parse.urlsplit(self.path).path
-            self.send_json(404, f"keyhole: {_printable(path)} isn't a model request", close=True)
+            self.send_json(404, f"keyhole: {_printable(path)} isn't a model request", close=True,
+                           why="path")
 
         def do_GET(self):
             if self.route("GET") is None:
@@ -1369,7 +1621,7 @@ def _handler(kh: Keyhole):
             if not self.query_ok():
                 return
             if not kh.token_ok(self.headers):
-                return self.send_json(401, "keyhole: not this task's token", close=True)
+                return self.send_json(401, "keyhole: not this task's token", close=True, why="token")
             name = kh.model.name
             if kh.protocol == "anthropic":
                 listing = {"data": [{"type": "model", "id": name, "display_name": name}],
@@ -1393,28 +1645,29 @@ def _handler(kh: Keyhole):
             if not self.query_ok():
                 return
             if not kh.token_ok(self.headers):
-                return self.send_json(401, "keyhole: not this task's token", close=True)
+                return self.send_json(401, "keyhole: not this task's token", close=True, why="token")
             raw = self.read_body()
             if raw is None:
                 return
+            self.size_in = len(raw)
             try:
                 body = _strict_json(raw)
             except _Ambiguous as e:
                 kh.refused(str(e))
-                return self.send_json(403, f"keyhole: this task may use only {kh.model.id}")
+                return self.send_json(403, f"keyhole: this task may use only {kh.model.id}", why="model")
             except ValueError:
-                return self.send_json(400, "keyhole: the body isn't JSON")
+                return self.send_json(400, "keyhole: the body isn't JSON", why="body")
             if not isinstance(body, dict):
-                return self.send_json(400, "keyhole: the body isn't a JSON object")
+                return self.send_json(400, "keyhole: the body isn't a JSON object", why="body")
             if (other := self.other_model(body)) is not None:
                 kh.refused(other)
-                return self.send_json(403, f"keyhole: this task may use only {kh.model.id}")
+                return self.send_json(403, f"keyhole: this task may use only {kh.model.id}", why="model")
             if why := unmetered(body):  # what the meter would never see (#1778)
                 kh.refused(why)
                 return self.send_json(400, f"keyhole: {why} is refused: the day's API spend cap "
-                                           "can't see what it spends")
+                                           "can't see what it spends", why="unmetered")
             if why := kh.refusal(body, len(raw)):  # a 400: OpenCode doesn't retry it (#1019)
-                return self.send_json(400, f"workbench: {_printable(why)}")
+                return self.send_json(400, f"workbench: {_printable(why)}", why="cap")
             self.forward(kh.route_body(body, raw), body, len(raw))
 
         def other_model(self, body: dict) -> str | None:
@@ -1452,7 +1705,7 @@ def _handler(kh: Keyhole):
                 while True:
                     line = self.rfile.readline(LINE_CAP).split(b";")[0].strip()
                     if not CHUNK_SIZE.fullmatch(line):  # "-1" read to EOF, "zz" a traceback
-                        self.send_json(400, "keyhole: a bad chunk size", close=True)
+                        self.send_json(400, "keyhole: a bad chunk size", close=True, why="body")
                         return None
                     size = int(line, 16)
                     if size == 0:
@@ -1461,11 +1714,11 @@ def _handler(kh: Keyhole):
                                 break
                         return bytes(out)
                     if len(out) + size > BODY_CAP:
-                        self.send_json(413, "keyhole: the request is over 32 MB", close=True)
+                        self.send_json(413, "keyhole: the request is over 32 MB", close=True, why="body")
                         return None
                     piece = self.rfile.read(size)
                     if len(piece) < size:
-                        self.send_json(400, "keyhole: the body ended early", close=True)
+                        self.send_json(400, "keyhole: the body ended early", close=True, why="body")
                         return None
                     out += piece
                     self.rfile.readline(LINE_CAP)
@@ -1474,10 +1727,10 @@ def _handler(kh: Keyhole):
             except ValueError:
                 n = -1
             if n < 0:
-                self.send_json(400, "keyhole: a bad Content-Length", close=True)
+                self.send_json(400, "keyhole: a bad Content-Length", close=True, why="body")
                 return None
             if n > BODY_CAP:
-                self.send_json(413, "keyhole: the request is over 32 MB", close=True)
+                self.send_json(413, "keyhole: the request is over 32 MB", close=True, why="body")
                 return None
             return self.rfile.read(n)
 
@@ -1516,7 +1769,7 @@ def _handler(kh: Keyhole):
             reserve = kh.worst(body, size or len(raw)) if body is not None else 0.0
             while True:
                 if not first and body is not None and (why := kh.refusal(body, size)):
-                    return self.send_json(400, f"workbench: {_printable(why)}")  # as do_POST's
+                    return self.send_json(400, f"workbench: {_printable(why)}", why="cap")  # as do_POST's
                 first = False
                 # another task's 429 on this provider (api-health.json): wait it out first, within
                 # this request's hold
@@ -1525,25 +1778,37 @@ def _handler(kh: Keyhole):
                     kh.held("rate_limited", 429, cool)
                     if not self.nap(min(cool, left)):
                         return self.drop()
+                asked = time.monotonic()
                 flying, why = self.admit(tokens, body, size or len(raw), reserve)
                 if why:  # no room beside the requests in flight, nor once they landed (#1778)
-                    return self.send_json(400, f"workbench: {_printable(why)}")
+                    return self.send_json(400, f"workbench: {_printable(why)}", why="cap")
                 if not flying:  # closed: the runner is going (#1349); or OpenCode hung up
                     return self.drop()
+                if (waited := _ms(asked)) >= 250:  # it waited for one in flight to land (#1778)
+                    kh.detail("a request waited for spend room", ms=waited)
                 conn = kh.connection()
+                self.passes += 1
+                sent_at = time.monotonic()
                 try:
                     try:
                         conn.request("POST", target, body=raw, headers=heads)
                         resp = conn.getresponse()
                     except Exception as e:
                         self.land()  # nothing answered: nothing billed
+                        # this pass in the operator's log: the host and how it failed in
+                        # _short_why's words or the exception's type, never its message (a
+                        # ValueError from http.client quotes the header, the key in it)
+                        kh.detail("POST", host=kh._up.hostname,
+                                       route=self.route_word(), failed=_short_why(e)
+                                       if isinstance(e, OSError) else type(e).__name__,
+                                       ms=_ms(sent_at), **{"pass": self.passes})
                         if isinstance(e, (OSError, http.client.HTTPException)) and not isinstance(
                                 e, http.client.InvalidURL):
                             why = kh.redact(_unreachable_why(kh, e))
                             kh.health("unreachable", why)
                             if _setup_failure(e):  # the round stops: no wait or retry helps (#1080)
                                 return self.send_json(400, f"keyhole: {kh.unreachable(why)}: "
-                                                           "the round stops")
+                                                           "the round stops", why="setup")
                             how = (self.hold_on("outage", None, backoff, deadline, _short_why(e))
                                    if _transient(e) else "pass")
                             if how == "again":
@@ -1552,24 +1817,31 @@ def _handler(kh: Keyhole):
                             if how == "gone":
                                 return self.drop()
                             return self.send_json(502, f"keyhole: can't reach {kh._up.hostname}: {why}",
-                                                  etype="api_error")
+                                                  etype="api_error", why="unreachable")
                         # nothing was sent, and not the upstream's fault (InvalidURL, a ValueError or
                         # UnicodeError from http.client): never `unreachable`, and only the type, since
                         # putheader's ValueError quotes the header, the key in it (the reviews,
                         # 2026-11-23)
                         return self.send_json(502, f"keyhole: can't send this request on "
-                                                   f"({type(e).__name__})", etype="api_error")
+                                                   f"({type(e).__name__})", etype="api_error", why="send")
                     if 200 <= resp.status < 300:
                         return self.stream(resp)
                     self.land()  # an error answer: not billed
+                    # an error's pass (the answered one is the request's own line, tell): the
+                    # host and the status, never the body
+                    kh.detail("POST", host=kh._up.hostname,
+                                   route=self.route_word(), status=resp.status, ms=_ms(sent_at),
+                                   **{"pass": self.passes})
                     # without Retry-After, the provider's cooldown is the backoff this keyhole
                     # waits itself, not RATE_LIMIT_SECS: its own next pass reads it back (cooldown)
                     status, sent, text, kind = self.read_error(
                         resp, backoff if backoff <= deadline - time.monotonic() else None)
                     if kind == "quota":  # no wait helps: the round stops, and OpenCode doesn't retry a 400
-                        return self.send_json(400, f"keyhole: {kh.quota(status)}: the round stops")
+                        return self.send_json(400, f"keyhole: {kh.quota(status)}: the round stops",
+                                              why="quota")
                     if kind == "too_large":  # nor here (#1380): never held, sent again or a cooldown
-                        return self.send_json(400, f"keyhole: {kh.too_large(status, text)}: the round stops")
+                        return self.send_json(400, f"keyhole: {kh.too_large(status, text)}: the round "
+                                                   "stops", why="too_large")
                     if kind in ("rate_limited", "outage"):
                         after = _after_secs(resp.getheader("Retry-After"))
                         if after is None:
@@ -1756,6 +2028,7 @@ def _handler(kh: Keyhole):
                 self.wfile.flush()
             except (OSError, http.client.HTTPException):
                 self.close_connection = True  # the client or the upstream went away mid-answer
+                self.cut = True  # said in the request's line (tell)
                 # cut before its end, where Chat Completions and the Responses API put their
                 # usage: wb stopping OpenCode (the think nudge, steer --now, wb stop, a guard, the
                 # spend stop) booked $0 for a request the provider bills (#1276, 2026-11-24); what
@@ -1801,6 +2074,7 @@ def _handler(kh: Keyhole):
                 # booked from now on, never again from its note; or book_left's already (#1801)
                 if used and self.unnote():
                     self.booked = True
+                    self.counted = used  # for the request's line (tell): the counts alone
                     kh.usage(used)
 
         def data_line(self, ln: bytes) -> bytes:
@@ -2169,6 +2443,13 @@ def start(task, m, *, log=None, on_usage=None, on_health=None, room=None, worst=
                  on_usage=on_usage, on_health=on_health, room=room, worst=worst,
                  query=upstream_query(package, m.base_url),
                  order=task.spec.get("order") if task is not None else None)  # #1021
+    # what it decided on, for the operator's log at verbose: names and counts, the key's source
+    # as the start line says it (the variable's name, or its store), never the key. The protocol
+    # last: one of them is the word `bearer`, and the log's scrubber takes whatever follows that
+    # word for a credential (console.py's shapes)
+    kh.detail("serving", model=m.id, provider=m.provider,
+                   upstream=kh._up.hostname, key=key.source or ("public" if not key.secret else "stored"),
+                   order=len(kh.order) or None, protocol=protocol)
     # the variable's name, never its value: where the key came from, for runner.log (#1189)
     kh.log(f"keyhole: {m.provider} on 127.0.0.1:{kh.port} for {m.id}{via}"
            + (f" (key from {key.source})" if key.source else ""))

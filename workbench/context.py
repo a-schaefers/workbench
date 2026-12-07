@@ -26,13 +26,57 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import audio, chat, gitops, hardware, images, lane, models, ocplugin, privacy, routes, skills, store, studio, videos
+from . import audio, chat, console, gitops, hardware, images, lane, models, ocplugin, privacy, routes, skills, store, studio, videos
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 HANDBOOK = PKG_ROOT / "agent" / "HANDBOOK.md"
 WRITING = PKG_ROOT / "agent" / "WRITING.md"  # the writing role's, in HANDBOOK.md's place (#1025)
 HANDBOOK_FILES = {"writing": WRITING}  # routes.HANDBOOKS' files (#1652): a role's, by its data, not its name
 ROOT_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+
+# The operator's log (console.py, the 2026-12-06 design), src `lane`: what the agent may do, as it
+# is built. Counts, names, paths and ports, never a file's text (the user's instructions are named
+# by path and size), never a config entry, and of the token files only how many there are. The
+# lists here are built many times a round (writable alone by the layer, the lane and the report),
+# so what they find is said when it changes, once a process (_once), never at each call.
+_SAID: set = set()
+
+
+def _once(*key) -> bool:
+    """Whether this process hasn't said ``key`` yet (and now has)."""
+    if key in _SAID:
+        return False
+    if len(_SAID) > 512:
+        _SAID.clear()
+    _SAID.add(key)
+    return True
+
+
+def _not_made(what: str, path, e) -> None:
+    """VERBOSE, once a process for each place: a directory or file the lane wanted there first
+    (a split home refuses a new entry) couldn't be made; the task starts all the same."""
+    if _once("made", str(path)):
+        console.detail("lane", f"{what} not made first", path=console.where(path), err=console.err(e))
+
+
+def _granted(key: str, items) -> dict:
+    """What a line may say of a grant's items: how many of its kind (the line's ``key``), a
+    directory through console.where and a TCP port's number as they are. Of a command pattern
+    nothing but the count: a pattern is a command line, the user's or the driver's own words (a
+    header, a key), and so is the word it starts with: the tool's name was said here until the
+    2026-12-07 merge, when another lane's canary, a pattern starting with its word, came out as
+    `tools="CANARY-GRANT, grep"`. Which ones is in the task's grants.json and commands.json."""
+    items = list(items or ())
+    out = {"n": len(items)}
+    if key == "paths":
+        shown = [console.where(x) for x in items]
+    elif key == "ports":
+        shown = [str(x) for x in items if isinstance(x, int) and not isinstance(x, bool)]
+    else:
+        return out
+    if shown:
+        out[key] = ", ".join(shown[:12]) + (f" and {len(shown) - 12} more" if len(shown) > 12 else "")
+    return out
 # Tools an unattended run in a worktree must not use. Nobody answers `question`. Code mode
 # (`execute`) and the opencode_* tools can move the session or remove worktrees. A `subagent`
 # would load a second model onto the GPU behind the task's back. Denied tools also leave the prompt, which cuts
@@ -687,6 +731,7 @@ def allow_always(key: str, items: list[str]) -> None:
     with store.edit_config(commands_path(), commands_conf) as conf:
         have = conf.get(key) or []
         conf[key] = have + [x for x in items if x not in have]
+    console.say("lane", "standing grant, for every task", key=key, **_granted(key, items))
 
 
 def users_denied_skills() -> list[str]:
@@ -706,6 +751,10 @@ def set_opencode_skill(name: str, on: bool) -> None:
             conf["denied_skills"] = have
         else:
             conf.pop("denied_skills", None)
+    # how many are off now, never which: the name is the caller's word (`wb skill opencode <any
+    # word> on` is taken), and the list is commands.json's
+    console.say("lane", "an OpenCode skill turned on for agents" if on
+                else "an OpenCode skill turned off for agents", off=len(have))
 
 
 def with_repo_test(standing: str | None, test: str | None, at: str = "") -> str | None:
@@ -946,7 +995,11 @@ def set_experiment(name: str, value) -> None:
     with store.locked(experiments_path().with_suffix(".lock")):
         saved = store.read_json(experiments_path(), {}) or {}
         saved = saved if isinstance(saved, dict) else {}
-        store.write_json(experiments_path(), {**saved, name: setting(name, value)})
+        now = setting(name, value)
+        store.write_json(experiments_path(), {**saved, name: now})
+    # was: the setting as read (on or off), never the file's own value, which is whatever it holds
+    console.say("lane", "experiment set", name=name if name in EXPERIMENTS else None, value=now,
+                was=setting(name, saved.get(name)) if name in saved else None)
 
 
 def probe_bin() -> str | None:
@@ -957,12 +1010,20 @@ def probe_bin() -> str | None:
     found = shutil.which("probe", path=agent_path(os.environ.get("PATH") or os.defpath))
     if not found:
         return None
+    t0 = time.monotonic() if console.verbose() else None
     try:  # any bytes: a `probe` that isn't probelabs' may print anything (#518)
-        out = subprocess.run([found, "--help"], capture_output=True, text=True, errors="replace",
-                             timeout=10).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run([found, "--help"], capture_output=True, text=True, errors="replace",
+                           timeout=10)
+        out = r.stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        console.say("lane", "probe could not be asked: it counts as off", cmd=console.argv([found, "--help"]),
+                    err=console.err(e))
         return None
-    return found if re.search(r"^\s+symbols\s", out, re.M) else None
+    has = bool(re.search(r"^\s+symbols\s", out, re.M))
+    if t0 is not None:
+        console.detail("lane", console.argv([found, "--help"]), exit=r.returncode,
+                       ms=int((time.monotonic() - t0) * 1000), symbols=int(has))
+    return found if has else None
 
 
 # What probe is and where its release binary is: wb experiment, wb doctor and the pane's note to
@@ -1071,11 +1132,17 @@ def probe_languages(exe: str) -> frozenset[str] | None:
     lists), or None when its help can't be read or parsed: then probe counts as off, never on.
     Read once per probe version (`probe --version`) and kept in probe-languages.json."""
     def run(*args) -> str | None:
+        t0 = time.monotonic() if console.verbose() else None
         try:  # any bytes: a `probe` that isn't probelabs' may print anything (#518)
             r = subprocess.run([exe, *args], capture_output=True, text=True, errors="replace",
                                timeout=10, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as e:
+            console.say("lane", "probe could not be asked: it counts as off",
+                        cmd=console.argv([exe, *args]), err=console.err(e))
             return None
+        if t0 is not None:
+            console.detail("lane", console.argv([exe, *args]), exit=r.returncode,
+                           ms=int((time.monotonic() - t0) * 1000))
         return r.stdout if r.returncode == 0 else None
     version = (run("--version") or "").strip()
     key = {"probe": os.path.realpath(exe), "version": version}
@@ -1091,8 +1158,8 @@ def probe_languages(exe: str) -> frozenset[str] | None:
         if version:  # a probe that names no version is asked each time
             try:
                 store.write_json(probe_languages_path(), {**key, "languages": names, "at": store.now()})
-            except OSError:
-                pass
+            except OSError as e:  # asked again next time: slower, never wrong
+                console.detail("lane", "probe's languages not kept", err=console.err(e))
     return frozenset(e for n in names for e in PROBE_LANGUAGES.get(n, ()))
 
 
@@ -1224,8 +1291,9 @@ def long_files(text: str, root: Path, sub: str | None = None, rev: str | None = 
             # of it, at wb start inside Claude's Bash limit (review, 2026-11-21)
             lines = _Lines()
             if rev:
-                try:
-                    gitops.git_hash(root, lines, "cat-file", "blob", f"{rev}:{rel}")
+                try:  # quiet: a name the commit doesn't hold (a file the spec is to create, or
+                    # one tried in the package first) is an answer, up to 80 of them a start
+                    gitops.git_hash(root, lines, "cat-file", "blob", f"{rev}:{rel}", quiet=True)
                 except gitops.GitError:
                     continue
             else:
@@ -1297,8 +1365,8 @@ def repo_conf_dir(repo: str | Path, sub: str | None = None) -> str:
             and (spot == kr or spot.startswith(kr.rstrip(os.sep) + os.sep)):
         rel = os.path.relpath(kr, top)
     else:  # by git dir: the key's path inside its own worktree
-        try:
-            rel = os.path.relpath(kr, real(gitops.toplevel(kp)))
+        try:  # quiet: a key that is in no repository it can read has no directory to name
+            rel = os.path.relpath(kr, real(gitops.toplevel(kp, quiet=True)))
         except gitops.GitError:
             return ""
     depth = 0 if rel == "." else len(Path(rel).parts)
@@ -1348,8 +1416,8 @@ def repo_entries(repo: str | Path, sub: str | None = None,
         if whole and within(real(kp), top) or (kc := gitops.common_dir(kp)) is None \
                 or real(kc) != real(common):
             continue
-        try:
-            rel = os.path.relpath(real(kp), real(gitops.toplevel(kp)))
+        try:  # quiet: such a key is skipped, its answer
+            rel = os.path.relpath(real(kp), real(gitops.toplevel(kp, quiet=True)))
         except gitops.GitError:
             continue
         if (near := within(rel_spot, rel)) or whole:
@@ -1662,6 +1730,10 @@ def lane_paths(task: store.Task) -> list[str]:
     for p in [*commands_conf().get("paths", []), *(grants(task).get("paths") or [])]:
         if p == "*" or not lane_refusal(p):
             out.append(p)
+        elif _once("refused", task.name, str(p)):  # a path of the user's or a grant's, left out
+            console.say("lane", "a granted path stays out of the lane: the whole home, or a place "
+                        "that holds credentials or workbench's own state", task=task.name,
+                        path=console.where(p))
     return out
 
 
@@ -2093,13 +2165,16 @@ def writable(task: store.Task) -> list[str] | None:
         except OSError as e:
             print(f"workbench: can't make OpenCode's directory {d} ({e.strerror}): "
                   f"its first run fails without it", file=sys.stderr)
+            if _once("opencode-dir", str(d)):  # the print is every call's, the line once
+                console.say("lane", "OpenCode's directory can't be made: its first run fails without it",
+                            path=console.where(d), err=console.err(e))
     # pnpm's store, made first: the lane writes only what exists, and a pnpm the user never ran
     # would put its store in the worktree (#1583)
     if pnpm := pnpm_store(task):
         try:
             pnpm.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
+        except OSError as e:
+            _not_made("pnpm's store", pnpm, e)
     places = [tempfile.gettempdir(), *TEMP_ROOTS, *darwin_cache(), *DEV_NODES, *gpu_nodes(task),
               "/proc", *tool_homes(), *(x for x in xdg if x),
               *flutter_caches(),
@@ -2126,12 +2201,13 @@ def writable(task: store.Task) -> list[str] | None:
             if r and os.path.isabs(r) and os.path.isdir(r):  # made, so it is split out: else
                 try:                                         # the agent could make it and
                     os.makedirs(os.path.join(r, n), exist_ok=True)  # plant one
-                except OSError:
-                    pass
+                except OSError as e:
+                    _not_made("a tool home's own directory", os.path.join(r, n), e)
     for npm in plugin_caches():  # the OpenCode plugin's there or about to be: made first, so
         try:                      # split out, and OpenCode's own bin/ beside it (#1311's review)
             npm.mkdir(parents=True, exist_ok=True)
-        except OSError:
+        except OSError as e:
+            _not_made("OpenCode's plugin cache", npm, e)
             continue
         _make_first(str(npm.parent), OPENCODE_CACHE_MADE)
     # with Landlock a NOT_WRITABLE place splits its home like a secret (~/.cache around
@@ -2160,8 +2236,8 @@ def writable(task: store.Task) -> list[str] | None:
         for n in CACHE_MADE:
             try:
                 os.makedirs(os.path.join(cache, n), exist_ok=True)
-            except OSError:  # a read-only home: the task starts all the same
-                pass
+            except OSError as e:  # a read-only home: the task starts all the same
+                _not_made("a cache directory", os.path.join(cache, n), e)
     # Of the task's directory only its worktree, ask/, where the ask server writes its
     # questions, and opencode/, its OpenCode's data and state (#1010): the rest (task.json,
     # status.json, steer.jsonl, the rounds, runner.log) steers the runner and wb, outside the
@@ -2227,8 +2303,10 @@ def _make_first(home: str, names) -> None:
             elif not os.path.lexists(os.path.join(home, n)):
                 with open(os.path.join(home, n), "x") as f:  # never over the tool's own
                     f.write(MADE_TEXT.get(n, ""))
-        except OSError:  # a read-only home, or the tool made it first: the task starts all the same
+        except FileExistsError:  # the tool made it first
             pass
+        except OSError as e:  # a read-only home: the task starts all the same
+            _not_made("a split tool home's entry", os.path.join(home, n), e)
 
 
 def flutter_caches() -> list[str]:
@@ -2392,6 +2470,8 @@ def make_opencode_home(task: store.Task) -> Path:
         except OSError as e:
             print(f"workbench: can't make the task's OpenCode home {d} ({e.strerror})",
                   file=sys.stderr)
+            console.say("lane", "the task's OpenCode home can't be made", task=task.name,
+                        path=console.where(d), err=console.err(e))
     return home
 
 
@@ -3112,11 +3192,18 @@ def mise_trusted(task: store.Task, path: str | None = None) -> bool | None:
     mise = shutil.which("mise", path=path)
     if not mise:
         return None
+    t0 = time.monotonic() if console.verbose() else None
     try:
-        out = subprocess.run([mise, "trust", "--show"], cwd=at, capture_output=True, text=True,
-                             timeout=10, stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.SubprocessError):
+        r = subprocess.run([mise, "trust", "--show"], cwd=at, capture_output=True, text=True,
+                           timeout=10, stdin=subprocess.DEVNULL)
+        out = r.stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        console.say("lane", "mise could not be asked whether the checkout's config is trusted",
+                    task=task.name, cmd=console.argv([mise, "trust", "--show"]), err=console.err(e))
         return None
+    if t0 is not None:
+        console.detail("lane", console.argv([mise, "trust", "--show"]), exit=r.returncode,
+                       ms=int((time.monotonic() - t0) * 1000), cwd=console.where(at))
     said = []
     for line in out.splitlines():  # `~/src/app: trusted`, one line per directory
         where, _, verdict = line.rpartition(": ")
@@ -3665,6 +3752,10 @@ def _api_hidden_tools(copies: bool = True) -> dict[str, str]:
         if privacy.holds_credential(r, shell=tool == SHELL_TOOL) or (
                 ((of or p.name) in API_HIDDEN_BARE or var in API_HIDDEN_BARE) and _filled(r)):
             out[r] = tool
+    # how many, and whose: never which files (asked at every lane and layer, so said on a change)
+    if console.verbose() and _once("api-hidden", frozenset(out.items())):
+        console.detail("lane", "token files that hold a credential: an API task's lane hides them",
+                       n=len(out), of=len(paths), tools=", ".join(sorted(set(out.values()))))
     return out
 
 
@@ -3793,6 +3884,8 @@ def git_url_note(repo) -> str:
                 files.append(name)
     if not files:
         return ""
+    console.detail("lane", "a git config holds a URL with a login, which an API task can read",
+                   files=len(files), repo=console.where(repo))
     return (f"an API task can read the login in a git URL in {', '.join(files)} (`git remote -v`, "
             "which would send it to the provider): keep the token in a credential helper instead "
             "(`git config --global credential.helper store` puts it in ~/.git-credentials, which no "
@@ -4053,13 +4146,33 @@ def lane_wrap(task: store.Task, ports: list[int] | None = None):
     with the lane off."""
     places = writable(task)
     if places is None:
+        if _once("off", task.name):  # the user's own choice, said once a process for a task
+            console.say("lane", "off for this task: a path of commands.json or a grant is \"*\"",
+                        task=task.name)
         return lambda cmd: lane.wrap(None, cmd)
     if lane.kind() == "seatbelt":
         reads, sockets, denied = read_rules(task), socket_places(task), write_denied(places)
+        _drawn(task, "seatbelt", places, sockets, rules=len(reads or ()), deny_write=len(denied))
         return lambda cmd: lane.wrap(places, cmd, unix=sockets, reads=reads, deny_write=denied)
     readable_, sockets = readable(task), unix_paths(task)
     denied_ports = deny_ports(task) if ports is None else ports
+    _drawn(task, lane.kind() or "none", places, sockets, readable=len(readable_ or ()),
+           deny_ports=", ".join(map(str, denied_ports)) or "none")
     return lambda cmd: lane.wrap(places, cmd, readable_, sockets, deny_ports=denied_ports)
+
+
+def _drawn(task: store.Task, kind: str, places, sockets, **more) -> None:
+    """VERBOSE: the lane as lane_wrap drew it, in counts (the paths it writes, reads and may
+    connect to, the token files an API task's hides) and the TCP ports it refuses. Never raises:
+    the count of hidden files reads them again."""
+    if not console.verbose():
+        return
+    try:
+        console.detail("lane", "drawn", task=task.name, kind=kind, via=task.spec.get("via") or "gpu",
+                       writable=len(places), sockets=len(sockets or ()), **more,
+                       hidden_files=len(api_hidden(task)), granted_paths=len(lane_paths(task)))
+    except Exception as e:
+        console.detail("lane", "drawn", task=task.name, kind=kind, err=console.err(e))
 
 
 def read_only(task: store.Task, lane: list[str]) -> list[str]:
@@ -4185,7 +4298,10 @@ def users_mcp_servers() -> dict:
     its name stops it (both measured, 2026-11-24, #1202)."""
     try:
         mcp = models.read_config().get("mcp") or {}
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError) as e:
+        if _once("mcp-config", type(e).__name__):  # the type alone: a parse error quotes the file
+            console.detail("lane", "OpenCode's config can't be read for its MCP servers: none go to agents",
+                           err=type(e).__name__)
         return {}
     if not isinstance(mcp, dict):
         return {}
@@ -4256,7 +4372,13 @@ def mcp_names(repo: str | Path, sub: str | None = None) -> list[str]:
 def task_mcp(task: store.Task) -> dict:
     """The user's servers this task's agent gets: task.json `mcp` (fixed at wb start), less any
     that now holds a credential (checked again every round: the user's config can change)."""
-    return mcp_servers(task.spec.get("mcp") or [])[0]
+    ok, _ = mcp_servers(task.spec.get("mcp") or [])
+    # how many, never which: a server's name is a key of the user's config, their own word; the
+    # names and the why are the refusal line's (the runner's notice). Said when the set changes
+    if (kept := frozenset(n for n in task.spec.get("mcp") or [] if n not in ok)) and _once("mcp", task.name, kept):
+        console.say("lane", "MCP servers kept from the agent: each entry is gone or holds a credential",
+                    task=task.name, n=len(kept), of=len(task.spec.get("mcp") or []))
+    return ok
 
 
 # What marks a server's own project (mcp_project): its node_modules, its venv and its sources
@@ -4382,6 +4504,10 @@ def grant(task: store.Task, key: str, new: list[str]) -> list[str]:
         if added:
             store.write_json(rules_dir(task) / "grants.json",
                              {**have, key: (have.get(key) or []) + added})
+    if added:  # outside the lock
+        console.say("lane", "grant", task=task.name, key=key, **_granted(key, added))
+    elif new:
+        console.detail("lane", "grant: held already", task=task.name, key=key, n=len(new))
     return added
 
 
@@ -4703,8 +4829,12 @@ def instruction_files(task: store.Task) -> tuple[list[Path], list[str]]:
     # lane can't read workbench's config directory (private_paths)
     user, mine = user_agents_md(), rules_dir(task) / "AGENTS.md"
     if user.is_file():
-        mine.write_bytes(user.read_bytes())  # as it is: a CP1252 byte failed every start (#784)
+        text = user.read_bytes()
+        mine.write_bytes(text)  # as it is: a CP1252 byte failed every start (#784)
         roots.append((mine, user, True))
+        # named by its path and size, never its text (the user's private instructions)
+        console.detail("lane", "the user's instructions for agents copied to the task's rules",
+                       task=task.name, path=console.where(user), bytes=len(text))
     else:
         mine.unlink(missing_ok=True)
     # the copies of Claude's that an earlier wb made for this task, which the lane could still read
@@ -5323,7 +5453,8 @@ def layer(task: store.Task) -> dict:
     rules = [dict(r) for r in MCP_RULES]   # external_directory gets its own below
     # the user's servers commands.json names (#1202): after MCP_RULES' deny, before DENIED_TOOLS,
     # whose `opencode_*` and `execute` the last match keeps denied
-    rules += [{"action": f"{n}_*", "resource": "*", "effect": "allow"} for n in task_mcp(task)]
+    servers = task_mcp(task)
+    rules += [{"action": f"{n}_*", "resource": "*", "effect": "allow"} for n in servers]
     rules += [{"action": t, "resource": "*", "effect": "deny"} for t in DENIED_TOOLS]
     rules += shell_rules(task)
     rules += external_rules(task)
@@ -5347,6 +5478,11 @@ def layer(task: store.Task) -> dict:
     rules += [{"action": "edit", "resource": f"{p.rstrip('/')}/*", "effect": "deny"}
               for p in _both([skills.library()])]
     rules += report_rules(task)  # last: the last match wins (#1278)
+    if console.verbose():  # counts and the files' own sizes, never a rule or a file's text
+        console.detail("lane", "layer built", task=task.name, instructions=len(files) + bool(note),
+                       instruction_bytes=sum(_size(p) or 0 for p in files), nested=len(nested),
+                       rules=len(rules), skills=len(handed), project_skills=len(own),
+                       mcp=len(servers))
     return {"instructions": [str(p) for p in files + ([note] if note else [])],
             "permissions": rules, "skills": [*handed, *map(str, own)],
             "agents": json.loads(json.dumps(AGENT_OFF)),  # made afresh in the content (AGENT)

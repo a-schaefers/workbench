@@ -38,13 +38,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import sys
 import threading
 import time
 from pathlib import Path
 
-from . import __version__, chat, store
+from . import __version__, chat, console, store
 
 ASK_WAIT = 600            # seconds an ask waits for the user on the page; then it is refused
 MODES = ("refuse", "fail")
@@ -70,6 +71,32 @@ OPEN_FAIL = " and the turn ends"
 CLOSED_ROW = "Nobody answered {what} by {by}, so it was declined{fail}."
 FAIL_TAIL = " and the turn ended"
 TOO_LATE = "Too late: nobody answered this by {at}, so it was declined."
+# The operator's log (console.py, the design of 2026-12-06), src `permit`. This module is also a
+# stdio MCP server: its stdout is JSON-RPC and its stderr Claude Code's, so the log is a file and
+# nothing here prints. Normal: an ask raised and how it ended, as its kind, the tool's name, its
+# card's id, its thread and the mode; the server's start and exit; a request that failed. Verbose:
+# each request's method. Never an ask's text: the command, the path, the questions, the answers.
+SRC = "permit"
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/#@+\-\[\]]{0,119}")  # a tool, a card, a thread, a method
+_HEARD: list = [None]  # the last method said: a host's pings in a row are one line
+
+
+def _name(v) -> str | None:
+    """``v`` fit for a line as a name: one word of a name's characters as it is, anything else its
+    size alone (`<N chars>`: a tool's name is the driver's to choose); None for none."""
+    if v is None or v == "":
+        return None
+    s = v if isinstance(v, str) else str(v)
+    return s if NAME.fullmatch(s) else console.elide(s)
+
+
+def _err(e) -> str:
+    """An exception on an ask's path, fit for a line: an OSError as console.err says it (its errno
+    and its file), any other by its type alone, as the refusal itself names it: its words may
+    quote the ask (a command, a question, an answer)."""
+    return console.err(e) if isinstance(e, OSError) else type(e).__name__
+
+
 DENY = {
     "unanswered": ("Nobody answered this on the web app within {mins} min (asked at {at}): refused. Carry on "
                    "without it, and say in your reply what you skipped."),
@@ -126,6 +153,8 @@ def config(d: Path, mode: str, thread: str = "", wait: float | None = None) -> P
     path = d / CONFIG
     store.write_json(path, {"mcpServers": {SERVER: {"type": "stdio", "command": sys.executable, "args": args,
                                                     "env": env}}})
+    console.detail(SRC, "the prompt tool's config written", path=console.where(path), thread=_name(thread),
+                   mode=mode if valid(mode) else DEFAULT)
     return path
 
 
@@ -243,10 +272,19 @@ class Ask:
         if got is None:
             return False
         self.card = got["id"]
+        self._log("ask raised: it waits for the user on the web app", wait=self.wait)
         say(self.thread, OPEN_ROW.format(asks=self.asks, by=hhmm(self.at + self.wait),
                                          fail=OPEN_FAIL if self.mode == "fail" else ""),
             self.card, self.driver)
         return True
+
+    def _log(self, text: str, **fields) -> None:
+        """A line of this ask in the operator's log: what it is by kind, the tool's name, its
+        card's id, its thread (a schedule's fire has none: its directory) and the mode. Never
+        `what`, the questions or an answer."""
+        console.say(SRC, text, kind=self.kind, tool=_name(self.tool), card=_name(self.card),
+                    thread=_name(self.thread), dir=None if self.thread else console.where(self.d),
+                    driver=_name(self.driver), mode=_name(self.mode), **fields)
 
     def left(self) -> float:
         return self.at + self.wait - store.now()
@@ -259,6 +297,8 @@ class Ask:
     def unanswered(self) -> str:
         """Closed unanswered: the card settled so, the thread told, the ask recorded; the deny text."""
         close(self.card, "unanswered")
+        self._log("ask ended: nobody answered, declined" + (" and the turn ends" if self.mode == "fail" else ""),
+                  how="unanswered")
         tail = FAIL_TAIL if self.mode == "fail" else ""
         say(self.thread, CLOSED_ROW.format(by=hhmm(self.at + self.wait), what=self.line, fail=tail), self.card,
             self.driver)
@@ -276,6 +316,9 @@ class Ask:
     def ended(self, how: str, reply: str | None = None) -> None:
         record(self.d, {"tool": self.tool, "what": self.what[:300], "how": how, **({"reply": reply} if reply else {}),
                         **({"card": self.card} if self.card else {}), "mode": self.mode})
+        # how it ended (web, terminal, off, unsigned, gone, cancelled, refused, settled) and the
+        # reply's word (once, answer, reject): wb's own, never the answer
+        self._log("ask ended", how=_name(how), reply=_name(reply))
 
 
 def decide(args: dict, d: Path, mode: str, wait: float, thread: str, progress=None) -> dict:
@@ -292,7 +335,8 @@ def decide(args: dict, d: Path, mode: str, wait: float, thread: str, progress=No
               driver=(t or {}).get("driver") or "claude")
     try:
         posted = ask.post()
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:  # refused as with the web's answers off, as before: now said
+        console.say(SRC, "an ask couldn't be posted: refused", thread=_name(thread), kind=ask.kind, err=_err(e))
         posted = False
     if not posted:
         ask.ended("off")
@@ -328,6 +372,7 @@ def verdict(ask: Ask, got: str) -> dict | None:
         # an answer came before the close (ask_expire saw it on the card): taken now, as it stands,
         # never waited for again; the user's answer reaches the turn, a late one was told TOO_LATE
         got = (chat.ask_signed(ask.card) or {}).get("reply") or "settled"
+        console.detail(SRC, "an answer came just before the ask's close: taken", card=_name(ask.card))
     if got == "once":
         close(ask.card, "web", "once")
         ask.ended("web", "once")
@@ -372,7 +417,8 @@ def hook_open(t: dict, tool: str, text: str, questions: str | None, pid: int, se
               driver="claude")
     try:
         posted = ask.post()
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        console.say(SRC, "an ask couldn't be posted: refused", thread=_name(tid), kind=ask.kind, err=_err(e))
         posted = False
     if not posted:
         ask.ended("off")
@@ -407,12 +453,15 @@ def _stop_turn(grace: float) -> None:
         try:
             os.kill(parent, 0)
         except OSError:
+            console.detail(SRC, "fail: Claude Code ended the turn itself", parent=parent)
             return
         time.sleep(0.1)
     try:
         os.kill(parent, signal.SIGTERM)
-    except OSError:
-        pass
+    except OSError as e:
+        console.say(SRC, "fail: the turn's Claude Code couldn't be stopped", parent=parent, err=console.err(e))
+        return
+    console.say(SRC, "fail: an ask nobody answered, the turn's Claude Code stopped", parent=parent, sig="SIGTERM")
 
 
 TOOL = {
@@ -428,6 +477,9 @@ TOOL = {
 def handle(msg: dict, d: Path, mode: str, wait: float, thread: str, emit=None):
     """One JSON-RPC message's reply (None for a notification). ``emit`` writes a notification."""
     method, mid = msg.get("method"), msg.get("id")
+    if console.verbose() and (method != "ping" or _HEARD[0] != "ping"):
+        console.detail(SRC, "request" if mid is not None else "notification", method=_name(method))
+    _HEARD[0] = method
     if mid is None:
         return None
     if method == "initialize":
@@ -441,6 +493,7 @@ def handle(msg: dict, d: Path, mode: str, wait: float, thread: str, emit=None):
     elif method == "tools/call":
         params = msg.get("params") or {}
         if params.get("name") != TOOL_NAME:
+            console.say(SRC, "a tool this server doesn't have was called: refused", tool=_name(params.get("name")))
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool {params.get('name')}"}}
         token = ((params.get("_meta") or {}) if isinstance(params.get("_meta"), dict) else {}).get("progressToken")
 
@@ -454,9 +507,11 @@ def handle(msg: dict, d: Path, mode: str, wait: float, thread: str, emit=None):
             got = decide(args, d, mode, wait, thread, progress)
         except Exception as e:  # never an allow by accident: any failure is a refusal
             got = {"behavior": "deny", "message": f"Workbench couldn't ask the user ({type(e).__name__}): refused."}
+            console.say(SRC, "an ask failed: refused", thread=_name(thread), err=_err(e))
         reply = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(got)}]}}
         return {**reply, "_stop": True} if got.get("interrupt") else reply
     else:
+        console.detail(SRC, "a method this server doesn't have: refused", method=_name(method))
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
@@ -485,20 +540,26 @@ def main(argv: list[str] | None = None) -> int:
             reply = handle(msg, d, a.mode, a.wait, a.thread, emit)
         except Exception as e:
             reply = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(e)}}
+            console.say(SRC, "a request failed", thread=_name(a.thread), err=_err(e))
         if reply is not None:
             stop = reply.pop("_stop", False)
             emit(reply)
             if stop:  # unattended: fail, an ask nobody answered: the turn ends at once
                 _stop_turn(FAIL_GRACE)
 
+    # this server's life, in the log's file: stdout is the protocol's, stderr the host's
+    console.say(SRC, "server started", thread=_name(a.thread), dir=console.where(d), mode=a.mode, wait=a.wait)
+    calls = 0
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
         if '"tools/call"' in line:  # an ask waits for the user: pings go on meanwhile
+            calls += 1
             threading.Thread(target=serve, args=(line,), daemon=True).start()
         else:
             serve(line)
+    console.say(SRC, "server exited: its host closed it", thread=_name(a.thread), asks=calls)
     return 0
 
 

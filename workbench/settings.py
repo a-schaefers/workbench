@@ -54,7 +54,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import chat, cli, context, driver, models, ocplugin, progress, routes, runs, savings, store, story, upstream
+from . import __version__, chat, cli, console, context, driver, models, ocplugin, progress, routes, runs, savings, store, story, upstream
 
 # display order. A card per role first (#1553, 2026-11-26): its
 # GPU or API, then its GPU model, API model and thinking under More (`more`), where one role's
@@ -71,8 +71,12 @@ from . import chat, cli, context, driver, models, ocplugin, progress, routes, ru
 # its own section since the owner read it as a role, 2026-12-04), Models and spending (`shared`, `gpu`,
 # `api`), Asking first, Studio and media (`media`: the default engines, which sat in the GPU card, and
 # Studio's pointer), Deep workflows, Terminal, Experimental, then Web app, which the page's device cards end
+# `console`: the Console (the owner, 2026-12-06: "like almost any serious dashboard app for a backend
+# server"): the web app's server stopped, started, restarted, started at boot and updated, and the
+# log's level (console_rows). The page draws it first (settings.ts's SECTIONS); here it is last, where
+# the server's rows were, so the roles stay GROUPS' first three and `wb settings` opens with them
 GROUPS = (*routes.ROLES, "addrole", "setup", "shared", "gpu", "api", "asking", "media", "studio", "workflows",
-          "terminal", "experimental", "web")
+          "terminal", "experimental", "web", "console")
 # form: Add a role's fields, #1625; page, found, learned, choose: the studio's (studio_rows)
 # asking: Asking first's card (#1720), its topics' lines written through it
 KINDS = ("choice", "number", "info", "action", "note", "form", "page", "found", "learned", "choose", "asking")
@@ -80,6 +84,11 @@ ACTOR = "WB_ACTOR"  # env var; "web" stamps a role change by="web" (cli._route_a
 ROWS_CACHE_S = 10  # the pane's ROLES_CACHE_MS
 READ_TIMEOUT_S = 15  # wb route --json, wb models --json (the pane's 15 s)
 WRITE_TIMEOUT_S = 60
+# the Console's Check for updates (`wb update --check`): its fetch alone may take cli.FETCH_SECS,
+# which was this child's whole limit, so a remote that did not answer had the child killed just
+# before it could say so: the page read "took longer than 60 s" and nothing said a check was tried
+# (the review, 2026-12-06). Past the fetch's limit, inside the mod's 120 s for a wb command
+CHECK_TIMEOUT_S = cli.FETCH_SECS + 30
 WB = Path(__file__).resolve().parent.parent / "bin" / "wb"  # the clone's launcher; tests swap it
 CLASH = 3  # `wb studio page --set-file`'s exit when the page changed since --base: HTTP 409 with it now
 IN_USE = "In use"  # an API row's first group: the role's own model, the other roles', those used (#1617)
@@ -133,7 +142,13 @@ RUN_DETAIL_CHARS = 16_000  # the Summary's text past this is cut: wb run report 
 # key prefixes whose action changes no setting (record): a run's Stop or Summary, and Optimize's
 # Measure now, a button logged "Optimize: off → start", from a value that never was (the web app's
 # review, 2026-11-26)
-NOT_RECORDED = ("run-", "mine-", "outbox")  # outbox: a Send or Drop, no setting
+# `console-` and `web-restart`: the Console's buttons (Stop, Start, Update, Check, Restart). A press
+# is a line of the operator's log (console.py), never a row here, so the driver isn't told "the user
+# changed Stop the web app from off to stop" of a web chat that just went away (2026-12-06)
+NOT_RECORDED = ("run-", "mine-", "outbox", "console-", "web-restart")  # outbox: a Send or Drop, no setting
+# the rows that are a button, pressed and never changed from a value: logged() records one with no
+# `from` (only Optimize's is recorded: NOT_RECORDED has the Console's)
+ACTIONS = ("optimize", "web-restart", "console-stop", "console-start", "console-update")
 # Customize (#1463 P6): a row per card and flow of the user's own, in the workflows group: its
 # mark (cards.shadow_mark), and for one that shadows a shipped one its Diff (wb card|flow diff,
 # drawn under the row as a run's Summary is) and Reset (yours moved aside to .bak, never lost).
@@ -359,6 +374,9 @@ LABELS = {"agents": "Every role on", "busy": "When the GPU is busy", "driver": "
           "web-mirror": "Show the terminal's answers here",
           "web-boot": "Start at boot", "web-carry-on": "Carry on after a restart",
           "web-live": "Live Claude conversations", "web-restart": "Restart the web app",
+          # the Console's (2026-12-06): Restart and Start at boot above, moved there under their keys
+          "console-stop": "Stop the web app", "console-start": "Start the web app",
+          "console-update": "Update Workbench", "log-level": "Log level",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date", "decide": "Decision model",
           "decide-via": "Decision model runs on",
@@ -423,15 +441,25 @@ def child_env(by: str = "web", via: str | None = None) -> dict[str, str]:
 
 def _call(argv: list[str], timeout: float, by: str = "web", via: str | None = None) -> tuple[int | None, str, str]:
     """wb ARGV as a child of child_env(by, via): (exit code, stdout, stderr); a timeout or a launch
-    failure is None, its reason in stderr."""
+    failure is None, its reason in stderr.
+    In the operator's log (console.py): each child at VERBOSE, its words through console.argv, its
+    exit status and milliseconds, never what it printed (a child that ended says its own record,
+    refusal included). One that timed out or could not start is a NORMAL line here: it was killed
+    before its record, so a Check cut at the limit left no line anywhere (the review, 2026-12-06)."""
+    who = (f"web:{via}" if via and chat.AGENT_NAME.fullmatch(via) else "web") if by == "web" else actor()
+    began = cli._STOPWATCH()  # the clock as it was at import: a test's patched time.monotonic is never asked
     try:
         p = subprocess.run([sys.executable, "-X", "utf8", str(WB), *argv], env=child_env(by, via),
                            capture_output=True, text=True, errors="replace", timeout=timeout,
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
+        console.say("settings", "wb child timed out: killed", cmd=console.argv(["wb", *argv]), after_s=f"{timeout:g}", by=who)
         return None, "", f"wb {argv[0]} took longer than {timeout:g} s"
     except OSError as e:
+        console.say("settings", "wb child could not start", cmd=console.argv(["wb", *argv]), why=console.err(e), by=who)
         return None, "", f"wb couldn't run: {e}"
+    console.detail("settings", console.argv(["wb", *argv]), exit=p.returncode,
+                   ms=round((cli._STOPWATCH() - began) * 1000), by=who)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -832,18 +860,89 @@ def _outbox_row(waiting: list[dict]) -> dict:
                         {"value": "drop", "label": "Drop all", "says": "Deletes them, unsent."}]}
 
 
-# Settings' Restart the web app (2026-12-04, the owner): `wb server restart`, which the web's own child
-# detaches (cli.cmd_chat) so the click is answered first; the page reconnects by itself. No Off row: off
-# from its own page cuts the page off, so the note says where it is turned off
-WEB_OFF = "wb server off in a terminal turns the web app off."
+# The Console (the owner, 2026-12-06: "like almost any serious dashboard app for a backend server";
+# the design's section 4): the web app's server run from its own page. Its rows are read in this
+# process from small files (the switch, chat.json, update.json, the log's level), never through a wb
+# child and never from the cache when one is pressed (console_rows, _row), as the studio's are.
+# Stop and Start are the switch (`wb server off|on`). Run by the web's own child, off leaves the
+# server that answers for the page up (cli.cmd_chat), so Start can be pressed there: until then there
+# was no Off row ("off from its own page cuts the page off") and a note said to type it in a terminal.
+# Restart (2026-12-04: `wb server restart`, which the web's own child detaches so the click is
+# answered first) and Start at boot keep their keys, web-restart and web-boot, and moved here from
+# the web group. Update is `wb update --when-idle`, detached the same way, each step a line of the
+# log; Check is `wb update --check`. Log level is `wb logs level`. The buttons are no settings
+# (NOT_RECORDED): of these rows only Start at boot and Log level are rows of settings-changes.jsonl
+CONSOLE_KEYS = ("console-stop", "console-start", "web-restart", "web-boot", "console-update", "log-level")
+LOG_LEVELS = [("normal", "Normal (default)", "The log holds what an operator needs: each start and stop, every "
+               "change, error and refusal."),
+              ("verbose", "Verbose", "The log also holds each request, each command run and each decision. "
+               "Neither level logs a key, a message or a file's text.")]
+UPDATE_CHECK = ("check", "Check for updates", "Looks for a newer Workbench. Changes nothing.")
+UPDATE_NOW = ("update", "Update", "Updates Workbench once no task is running, then restarts the web app onto "
+              "the new code. The log says each step.")
+
+
+def _button(key: str, text: str, stops: list, **extra) -> dict:
+    """One of the Console's action rows: its ``stops`` (value, label, says) are its buttons."""
+    return {"key": key, "group": "console", "label": LABELS[key], "kind": "action", "text": text, "brief": "",
+            "choices": [{"value": v, "label": lab, "says": says} for v, lab, says in stops], **extra}
 
 
 def _restart_row() -> dict:
-    return {"key": "web-restart", "group": "web", "label": LABELS["web-restart"], "kind": "action",
-            "text": "Restarts the web app onto the code installed now. This page reconnects by itself.",
-            "brief": "",
-            "choices": [{"value": "restart", "label": "Restart now",
-                         "says": "Restarts the web app; this page goes quiet for a few seconds and comes back."}]}
+    return _button("web-restart", "Restarts the web app onto the code installed now. This page reconnects by itself.",
+                   # "Restart", as the bar's other buttons are one word of what they do (Stop, Update): "Restart
+                   # now" was its name as the Web app card's lone button, under a row named Restart the web app
+                   [("restart", "Restart", "Restarts the web app; this page goes quiet for a few seconds and "
+                     "comes back.")])
+
+
+def _update_row() -> dict:
+    """Update Workbench: how many commits behind its origin this copy is, as the last check left it in
+    update.json ({checked_at, behind}: wb update's), never asked here; `version`, `behind` (None
+    for not checked) and `checked` (its time, epoch seconds) say the same for a page that words it
+    itself. On OpenCode's install the row only says that OpenCode updates it, and offers no button:
+    wb update pulls nothing there."""
+    head = f"Workbench {__version__}"
+    if cli._install_kind() == "opencode":
+        return _button("console-update", f"{head}, installed by OpenCode. {ocplugin.updated_by()}.", [],
+                       brief="OpenCode updates it", version=__version__, behind=None, checked=None)
+    last = store.read_json(store.home() / "update.json", {})
+    at, behind = (last.get("checked_at"), last.get("behind")) if isinstance(last, dict) else (None, None)
+    try:
+        day = datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M") if isinstance(at, (int, float)) and at > 0 else ""
+    except (OverflowError, ValueError, OSError):  # a stamp no calendar has: as never checked
+        day = ""
+    if not day or isinstance(behind, bool) or not isinstance(behind, int):
+        state, short, at, behind = "Not checked for an update yet.", "not checked", None, None
+    elif behind > 0:
+        state, short = f"{behind} new commit{'' if behind == 1 else 's'} to install, as of {day}.", f"{behind} behind"
+    else:
+        state, short = f"Up to date as of {day}.", "up to date"
+    return _button("console-update", f"{head}. {state}", [UPDATE_CHECK, UPDATE_NOW], brief=short,
+                   version=__version__, behind=behind, checked=at)
+
+
+def console_rows() -> list[dict]:
+    """The `console` group's rows, read now (none cached, no wb child): Stop (drawn while the web
+    app is on) or Start (while it is off), the other `hidden`; Restart; Start at boot; Update; Log
+    level. What can't be read is a `note` row."""
+    try:
+        on = chat.is_on()
+        stop = _button("console-stop", "Stops the web app: messages sent here reach no conversation and its link "
+                       "leaves the terminal, until Start. This page stays open.",
+                       [("stop", "Stop", "Messages from the web app reach no conversation until you press Start.")],
+                       **({} if on else {"hidden": True}))
+        start = _button("console-start", "The web app is stopped: messages sent here reach no conversation. Start "
+                        "turns it back on.",
+                        [("start", "Start", "Conversations hear from the web app again, and its link is back in "
+                          "the terminal.")], **({"hidden": True} if on else {}))
+        return [stop, start, _restart_row(),
+                # Start at boot always drawn (2026-12-04, the owner): hidden until a token dispatched, nobody found it
+                _choice("web-boot", "console", LABELS["web-boot"], BOOT_MACOS if chat._macos() else BOOT, _always_on()[0]),
+                _update_row(),
+                _choice("log-level", "console", LABELS["log-level"], LOG_LEVELS, console.level())]
+    except OSError as e:
+        return [_note("console-why", "console", f"The Console can't be read: {e}")]
 
 
 def _optimize_row(m: dict) -> dict:
@@ -1463,22 +1562,22 @@ def _build() -> dict:
     answers = "on" if chat.answers_on() else "off"
     out.append(_choice("web-answers", "web", LABELS["web-answers"], ANSWERS, answers))
     out.append(_choice("web-mirror", "web", LABELS["web-mirror"], MIRROR, "on" if chat.mirror_on() else "off"))
-    boot, carry = _always_on()
+    boot, carry = _always_on()  # Start at boot's own row is the Console's (console_rows)
     shown = boot == "on" or carry == "on" or any(r.get("dispatch") is True for r in chat.agent_tokens().values())
-    # Start at boot always drawn (2026-12-04, the owner): hidden until a token dispatched, nobody found it
-    out.append(_choice("web-boot", "web", LABELS["web-boot"], BOOT_MACOS if chat._macos() else BOOT, boot))
     out.append(_choice("web-carry-on", "web", LABELS["web-carry-on"], CARRY, carry, **({} if shown else {"hidden": True})))
     live = _live()
     seen = live == "on" or (bool(shutil.which("tmux")) and any(
         r.get("dispatch") is True and (r.get("driver") or "claude") == "claude" for r in chat.agent_tokens().values()))
     out.append(_choice("web-live", "web", LABELS["web-live"], LIVE, live, **({} if seen else {"hidden": True})))
-    out.append(_restart_row())
-    out.append(_note("web-off", "web", WEB_OFF))
+    out += console_rows()
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
-    # a role of the user's own (#1625): its card after the built-ins', before Agents and roles
-    out.sort(key=lambda x: order.get(x["group"], len(routes.ROLES) - 0.5))  # stable: each group's rows keep their order
+    # a role of the user's own (#1625): its card after the built-ins', before Add a role. By
+    # `addrole`'s place, never by a count of the roles: that held only while the roles were GROUPS'
+    # first entries, and a group put ahead of them would have sorted it between two built-ins
+    # (the Console's map, 2026-12-06)
+    out.sort(key=lambda x: order.get(x["group"], order["addrole"] - 0.5))  # stable: each group's rows keep their order
     return {"at": time.monotonic(), "rows": out, "routes": r, "models": m}
 
 
@@ -1925,6 +2024,14 @@ def _argv(row: dict, value) -> list[str]:
         return ["server", "live", value]
     if key == "web-restart":
         return ["server", "restart"]
+    if key == "console-stop":  # the Console's (2026-12-06): the switch, a check or an update, the log's level
+        return ["server", "off"]
+    if key == "console-start":
+        return ["server", "on"]
+    if key == "console-update":
+        return ["update", "--check" if value == "check" else "--when-idle"]
+    if key == "log-level":
+        return ["logs", "level", value]
     if key == "tool-updates":
         return ["studio", "updates", value]
     if key == STUDIO_LEVEL:
@@ -2041,10 +2148,18 @@ def studio_only(key: str) -> bool:
     return key.startswith("studio.") and key not in ASKING_KEYS
 
 
+def console_only(key: str) -> bool:
+    """Whether a write of ``key`` can be answered with console_rows alone (the Console's card, read
+    in-process): a press there never needs the whole table's two wb children, and a Restart's
+    answer must reach the page before the server goes."""
+    return key in CONSOLE_KEYS
+
+
 def _row(key: str) -> dict:
-    # a studio or Asking first row read now, as both are cheap: never the whole table's children for a Save
+    # a studio or Asking first row read now, as both are cheap: never the whole table's children for a Save;
+    # the Console's too, and as it stands now (Stop pressed twice, a level set in a terminal meanwhile)
     rows = (asking_rows() if key in ASKING_KEYS else studio_rows()) if key.startswith("studio.") \
-        else _fresh(False)["rows"]
+        else console_rows() if key in CONSOLE_KEYS else _fresh(False)["rows"]
     row = next((x for x in rows if x["key"] == key), None)
     if row is None:
         raise KeyError(key)
@@ -2089,17 +2204,23 @@ def apply(key: str, value, by: str = "web", via: str | None = None, said: str | 
     refusal, `said` its line. `help`, when the value chosen needs Claude's help to work (HELP).
     `by` (BY): "web", the user's click, never gated; "claude", run as its caller (child_env).
     ``via``: the delegate whose token asked (#1724), named on the logged row. ``said``: the
-    user's words, a driver's (with_said)."""
+    user's words, a driver's (with_said). The Console's rows (CONSOLE_KEYS) are read as they stand
+    now, their `said` never holds the web app's link past its `#`, and its Update is the page's
+    alone: by "claude" it is a ValueError naming the command to run."""
     if by not in BY:
         raise ValueError(f"by is one of {', '.join(BY)}")
     calls = [with_said(a, said) for a in _argvs(_row(key), value)]
+    if by == "claude" and calls[0] == ["update", "--when-idle"]:
+        # only the web's own child detaches it (cli.cmd_update): a driver's would run here, cut at
+        # WRITE_TIMEOUT_S in the middle of a pull or a plugin step
+        raise ValueError("an update outlasts wb settings set: run wb update --when-idle yourself")
     if by == "claude" and store.under_model():
         _one_call(key, calls)
     argv, lines = calls[0], []
     with _WRITE:
         try:
             for argv in calls:  # Add a role's add, then its side: each after the one before went through
-                code, out, err = _call(argv, WRITE_TIMEOUT_S, by, via)
+                code, out, err = _call(argv, CHECK_TIMEOUT_S if argv == ["update", "--check"] else WRITE_TIMEOUT_S, by, via)
                 lines.append(_said(argv, code == 0, out, err))
                 if code != 0:
                     break
@@ -2114,6 +2235,11 @@ def apply(key: str, value, by: str = "web", via: str | None = None, said: str | 
     # click added "<name>-2" (the correctness review, 2026-12-04)
     half = not ok and len(lines) > 1
     result = {"ok": ok or half, "said": " ".join(lines) if ok else lines[-1] if len(lines) == 1 else f"{lines[0]} But: {lines[-1]}"}
+    if key in CONSOLE_KEYS:
+        # the Console's commands are the server's: `wb server on` prints the link, whose fragment is
+        # the user's key, at a terminal. The web's child gets it cut (cli._chat_link_shown); here, so
+        # nothing a later wb prints there reaches a page, a delegate or the log either (2026-12-06)
+        result["said"] = console.scrub(result["said"].split("#token=", 1)[0])
     if key == STUDIO_PAGE and code == CLASH:  # changed since the Save's base: the page as it is now
         from . import studio
         text, version = studio.page()
@@ -2158,8 +2284,23 @@ def page_line(key: str, said: str, ok: bool = False) -> str:
                 "says." if "once Agents is Both" in said else "")
     if head == "role" and rest in routes.LABELS and "has no API model" in said:
         return f"Pick {routes.LABELS[rest]}'s API model first: tap API or Both and pick it in the list."
-    text = _page_words(said)
+    text = _page_words(_verb_words(said) if key in CONSOLE_KEYS else said)
     return f"{label_of(key)} wasn't changed: {text}." if text else f"{label_of(key)} wasn't changed."
+
+
+# A Console row's refusal is a server verb's own line, "wb: wb server restart: <why> (wb server serve):
+# <what to do>": its command's name first, and a command in brackets in its middle. Read as any row's,
+# the page said "Restart the web app: wb server restart: the web app on port 8090 was started by hand."
+# under the bar: wb's command where the reason goes, and the cut at the bracket took what to do with
+# it (seen on the real page against a server run by hand, 2026-12-07). The name and the bracket go,
+# the rest stays: "the web app on port 8090 was started by hand: restart it where it runs"
+_VERB_HEAD = re.compile(r"^(?:wb: )?wb [a-z]+(?: [a-z-]+)?: ")
+_VERB_ASIDE = re.compile(r" \(wb [a-z][^()]*\)")
+
+
+def _verb_words(said: str) -> str:
+    """A server verb's refusal without the verb's name ahead of it and without a wb command in brackets."""
+    return _VERB_ASIDE.sub("", _VERB_HEAD.sub("", said.strip(), count=1))
 
 
 def _page_words(said: str) -> str:
@@ -2218,12 +2359,32 @@ def _same(a, b) -> bool:
         return str(na) == str(nb)
 
 
+# a value as a line of the operator's log may say it: a choice's word, a model's id, a number, a
+# button's value, How you work's "6 lines". Text the user wrote never: a role's Used for, a new
+# role's label of several words, anything with a space in it are their size (console.size)
+TEXT_ROWS = ("usedfor-",)
+_VALUE_WORD = re.compile(r"[A-Za-z0-9_.:/@+~%=,-]{1,120}")
+
+
+def _line_value(key: str, v):
+    """``v``, row ``key``'s value before or after a change, for its line of the log; None (left
+    out) for no value, a button's `from`."""
+    if v is None or isinstance(v, (bool, int, float)):
+        return v
+    v = str(v)
+    if key == STUDIO_PAGE:  # logged()'s own words for it: "6 lines", "not written"
+        return v
+    return v if not key.startswith(TEXT_ROWS) and _VALUE_WORD.fullmatch(v) else console.size(v)
+
+
 def record(before: dict, key: str, value, done: dict, by: str) -> dict | None:
     """Append a change that went through to settings-changes.jsonl (chat.CHANGES): {ts, key,
     label, from, to, said, help?, by}, ``before`` the row as it was, and stamp chat/settings-rev.json
     with it, which wakes every open page's stream (the page draws who changed what, #1355). The mod
     tells Claude of the web's (#1283); Claude's own (by "claude") it made itself. None, nothing
-    written, for a choice or a number set to the value it had: no change to tell anyone of."""
+    written, for a choice or a number set to the value it had: no change to tell anyone of.
+    Each row written is one NORMAL line of the operator's log too, `settings changed key= by= was=
+    to=` (_line_value: never a text's words), but the log level's, which console.set_level says."""
     if before.get("kind") in ("choice", "number") and _same(before.get("value"), value):
         return None
     if key.startswith(NOT_RECORDED):  # a run's Stop or Summary: no setting changed (a run's stop is a notice)
@@ -2236,6 +2397,11 @@ def record(before: dict, key: str, value, done: dict, by: str) -> dict | None:
              **({"version": done["version"]} if done.get("version") else {}), "by": by,
              **({"via": v} if by == "web" and (v := store.web_via()) else {})}  # a delegate's (#1724)
     store.append_jsonl(chat.changes_path(), entry)
+    if key != "log-level":  # its change is console.set_level's own line: one a change
+        # the operator's log (the review, 2026-12-06: no line said a setting changed): the row, who,
+        # and its values where they are a choice's word, a number or a button; a text's size only
+        console.say("settings", "changed", key=key, by=f"web:{entry['via']}" if entry.get("via") else by,
+                    was=_line_value(key, was), to=_line_value(key, value))
     stamp = {k: entry[k] for k in ("ts", "key", "label", "to", "by")}
     if key == STUDIO_PAGE:  # its line counts too: an open page's toast says them (the UX panel's spec)
         stamp["said"] = entry["said"]
@@ -2253,8 +2419,11 @@ def record(before: dict, key: str, value, done: dict, by: str) -> dict | None:
 ROUTE_FLAGS = {"--gpu": "gpu", "--api": "api", "--thinking": "think", "--thinking-review": "review"}
 DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "skills", "--skill-from": "skillup",
                   "--generator": "gen"}
+# `logs`: the Console's Log level (`wb logs level <value>`, 2026-12-06). `update` is none of them: the
+# Console's Check and Update are buttons (NOT_RECORDED), and the hosts' weekly `wb update --check
+# --if-due` needn't import this module to log nothing; key_for reads its line all the same
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
-          "image", "audio", "video", "chat", "server", "skill", "upstream", "studio", "decide")  # the commands key_for reads: cli.main imports this module only for them
+          "image", "audio", "video", "chat", "server", "skill", "upstream", "studio", "decide", "logs")  # the commands key_for reads: cli.main imports this module only for them
 # the studio's settings (studio.py): How you work, written whole with its flags, the paid limit,
 # Asking first's level and a topic's line in How you work (`studio.ask-<topic>`, logged as its own
 # row: "Asking first: spend", default → never; #1720)
@@ -2296,6 +2465,12 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return None
     if a[:2] == ["route", "add"] and len(a) > 2 and "--dry-run" not in a and "--json" not in a:
         return "add-role", a[2]
+    # the Console's (2026-12-06): Update's two buttons, each its own line, and the log's level. A
+    # check with --if-due is the hosts' weekly one, an update with --stop or bare the terminal's
+    if a in (["update", "--check"], ["update", "--when-idle"]):
+        return "console-update", "check" if a[1] == "--check" else "update"
+    if len(a) == 3 and a[:2] == ["logs", "level"] and a[2] in console.LEVELS:
+        return "log-level", a[2]
     # a learned change undone (#1733): the card's Undo, the terminal's, or a driver's on the user's
     # words (--said, which the row's value never holds)
     if a[:2] == ["route", "undo"] and len(a) in (3, 5) and not a[2].startswith("-") \
@@ -2350,6 +2525,9 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return "web-mirror", rest[1]
     if web and rest == ["restart"]:  # Settings' Restart the web app; its detached restart has --delay: no second row
         return "web-restart", "restart"
+    # the Console's Stop and Start (2026-12-06): the switch alone, never `on <port>` (a move) or --boot
+    if web and rest in (["off"], ["on"]):
+        return ("console-stop", "stop") if rest == ["off"] else ("console-start", "start")
     if a == ["optimize", "start"]:
         return "optimize", "start"
     if cmd == "upstream" and len(rest) == 2 and rest[0] == "mode":
@@ -2473,6 +2651,8 @@ def current(key: str):
             return "on" if chat.answers_on() else "off"
         if key in ("web-boot", "web-carry-on"):
             return _always_on()[key == "web-carry-on"]
+        if key == "log-level":  # the Console's (2026-12-06): logs/level.json, through its own module
+            return console.level()
         if key == "web-live":
             return _live()
         if key == "web-mirror":
@@ -2510,7 +2690,7 @@ def logged(key: str, value: str, before, said: str, by: str | None = None) -> di
     after it, wb's last line ``said`` and the note HELP gives for it; None for a no-op."""
     if key == STUDIO_PAGE:
         return _page_logged(before, said, by)
-    kind = "action" if key in ("optimize", "web-restart") else "number" if key in ("cap", STUDIO_LIMIT) else "choice"
+    kind = "action" if key in ACTIONS else "number" if key in ("cap", STUDIO_LIMIT) else "choice"
     after = current(key)
     to = value if kind == "action" or after is None else after
     said = said or "done"

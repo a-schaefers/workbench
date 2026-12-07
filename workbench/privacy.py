@@ -19,6 +19,22 @@ from pathlib import Path
 
 from . import store
 
+# The operator's log (console.py, the 2026-12-06 design), src `lane`: a verdict and the path it is
+# about, never a line of the file it was read from. These are asked for every token file at every
+# lane and layer, so a file that can't be read is said once a process (_once). console.py is
+# imported where a line is written, never at the top: routes imports this module, and `wb
+# complete roles` (a TAB, completion.live) loads no log.
+_SAID: set = set()
+
+
+def _once(*key) -> bool:
+    if key in _SAID:
+        return False
+    if len(_SAID) > 512:
+        _SAID.clear()
+    _SAID.add(key)
+    return True
+
 FREE_LINE = "free: the provider may keep or train on your code"
 OPENROUTER = "openrouter"
 
@@ -116,7 +132,12 @@ def holds_credential(path, shell: bool = False, _seen: set[str] | None = None) -
         with open(p, "rb") as f:
             data = f.read(CREDENTIAL_MAX + 1)
         text = data.decode("utf-8-sig")
-    except (OSError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError) as e:
+        if _once("unread", p):  # the type alone: a decode error quotes the bytes it stopped at
+            from . import console
+            console.detail("lane", "a config file can't be read: it counts as holding a credential",
+                           path=console.where(p), err=console.err(e) if isinstance(e, OSError)
+                           else type(e).__name__)
         return True
     if len(data) > CREDENTIAL_MAX:
         return True
@@ -184,9 +205,13 @@ def copy_holds_credential(path) -> bool:
     or one of a directory's dotfiles or COPY_CONFIG_SUFFIXES files outside COPY_SKIP_DIRS, if it
     shows a strong signal (_copy_file_holds, _dir_file_holds). A binary file, one over the cap, a
     FIFO or one that can't be read goes along as configured."""
+    from . import console
     p = str(path)
     if not os.path.isdir(p):
-        return _copy_file_holds(p)
+        held = _copy_file_holds(p)
+        if held:
+            console.detail("lane", "a standing copy entry holds a credential", path=console.where(p))
+        return held
     if os.path.basename(os.path.normpath(p)) in COPY_SKIP_DIRS:
         return False
     for d, dirs, files in os.walk(p):           # links to directories aren't followed
@@ -197,6 +222,8 @@ def copy_holds_credential(path) -> bool:
             if (f.startswith(".") or under_dot or f.lower() in COPY_CREDENTIAL_NAMES
                     or os.path.splitext(f)[1].lower() in COPY_CONFIG_SUFFIXES) \
                     and _dir_file_holds(os.path.join(d, f)):
+                console.detail("lane", "a standing copy entry holds a credential", path=console.where(p),
+                               file=console.where(os.path.join(d, f)))
                 return True
     return False
 
@@ -559,8 +586,9 @@ def local_only_place(path) -> str | None:
     for key in marks:
         if within(place, real(key)) or within(real(key), place):
             return key
-    try:
-        top = gitops.toplevel(path)
+    try:  # quiet: a place in no repository git can read carries no mark, its answer; asked of
+        # every place a lane reads at each start, dry run and round, it is no line of the log's
+        top = gitops.toplevel(path, quiet=True)
     except gitops.GitError:
         return None
     if real(top) == place:
@@ -579,10 +607,16 @@ def local_only_reach(repo, sub: str | None = None, base: str | None = None,
     asked, so a local-only repo linked as a sibling or granted by path went to the provider.
     wb start, its busy opt-in and the mod's dry run (cli.lane_places), and the runner before
     every round (runner.local_only_now) ask this."""
+    from . import console
     if key := local_only(repo, sub, base):
+        console.detail("lane", "local-only: the repo is marked, so no API model may read it",
+                       repo=console.where(repo), mark=console.where(key))
         return key, ""
     for path, how in places:
         if key := local_only_place(path):
+            console.detail("lane", "local-only: a place the lane would read is marked",
+                           repo=console.where(repo), mark=console.where(key), how=how,
+                           place=console.where(path))
             return key, how
     return None
 
@@ -640,6 +674,9 @@ def standing_refusal(entry: str, advice: bool = True) -> str:
     (holds_credential): an API task never takes it, named or not (#1322; naming every standing
     entry on every start was #1021's way, a step that guarded nothing the user hadn't set up).
     ``advice`` False: the busy opt-in's note, its role on the GPU already."""
+    from . import console
     fix = " (run on the GPU, or keep the secret in an environment variable)" if advice else ""
+    console.detail("lane", "an API task doesn't take a standing copy entry: it holds a credential",
+                   entry=console.where(entry))
     return (f"commands.json copies {entry} into every task and it holds a credential: "
             f"an API task doesn't take it{fix}")

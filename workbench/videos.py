@@ -32,7 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import media, store
+from . import console, media, store
 
 PLACEHOLDERS = ("prompt", "out", "seconds", "width", "height", "seed")
 FORMATS = {"mp4": ".mp4", "webm": ".webm", "mov": ".mov", "mkv": ".mkv", "gif": ".gif", "avi": ".avi"}
@@ -159,14 +159,22 @@ def _exe(name: str) -> str | None:
 
 
 def _run(name: str, *args: str, timeout: int = 300) -> subprocess.CompletedProcess | None:
+    """ffprobe or ffmpeg with ``args``, or None without one. Every one of the video checks passes
+    here: its line in the operator's log (2026-12-06) is VERBOSE with its exit status and
+    milliseconds, and NORMAL when it timed out or could not run, which the checks then read as the
+    program missing. Never its arguments (a clip's path is named after the prompt) nor its output."""
     exe = _exe(name)
     if not exe:
         return None
+    t0 = media._CLOCK()
     try:
-        return subprocess.run([exe, "-hide_banner", *args], capture_output=True, stdin=subprocess.DEVNULL,
-                              encoding="utf-8", errors="replace", timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run([exe, "-hide_banner", *args], capture_output=True, stdin=subprocess.DEVNULL,
+                           encoding="utf-8", errors="replace", timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        console.say("media", f"{name} did not run: read as no {name}", why=console.err(e), ms=media._ms(t0))
         return None
+    console.detail("media", f"child: {name}", exit=r.returncode, ms=media._ms(t0))
+    return r
 
 
 def _rate(text) -> float | None:
@@ -247,12 +255,15 @@ def summary(found: dict, seconds: float, size: tuple[int, int]) -> str:
 
 # --- generation ---------------------------------------------------------------------------------
 
-def _command(e: dict, values: dict, log: Path) -> None:
+def _command(e: dict, values: dict, log: Path, name: str = "") -> None:
     argv = media.fill(e["command"], {k: values[k] for k in PLACEHOLDERS})
     from . import services
     try:
         with open(log, "a") as f:  # a service's key from the login shell too (services.env_for, 2026-12-04)
-            r = media.run_group(argv, float(e.get("timeout", 3600)), stdin=subprocess.DEVNULL, stdout=f,
+            # the operator's log gets the engine's name and its template, never this argv: the prompt is in it
+            r = media.run_group(argv, float(e.get("timeout", 3600)), said=media.engine_said(name, e),
+                                quiet=True,  # the batch's end says a failure
+                                stdin=subprocess.DEVNULL, stdout=f,
                                 stderr=subprocess.STDOUT, env=services.env_for(e))
     finally:  # a timeout or a kill too: the key an adapter echoed never stays in engine.log (the review, 2026-12-04)
         text = services.scrub(e, log)  # a service's key never in the log or the error (2026-12-04)
@@ -267,47 +278,56 @@ def generate(prompt: str, out_dir: Path, n: int = 2, seconds: float | None = Non
     """Make n clips (seeds seed, seed+1, …); returns their paths, each with a .json sidecar and,
     with ffmpeg here, a .png strip of its frames. While anything holds the GPU it refuses at once
     (RuntimeError), unless ``wait``, as `wb image` does."""
-    name, e = engine(name)
-    if why := ready(e):
-        raise RuntimeError(f"video engine {name}: {why}")
-    seconds = float(seconds if seconds is not None else e.get("seconds") or DEFAULT_SECONDS)
-    size = size_of(e, size)
-    suffix = FORMATS[e.get("format") or "mp4"]
-    out_dir = Path(out_dir).resolve()  # absolute: an engine that changes directory (images' #751)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    seed = int(time.time()) % 1_000_000 if seed is None else seed
-    made = []
-    with media.turns("wb video", say, wait, e):
-        for i in range(n):
-            s = seed + i
-            stem = f"{media.slug(prompt, 'video')}-{s}"
-            # made in a directory of its own, then published under a name nothing has (#267)
-            with tempfile.TemporaryDirectory(prefix=store.scratch(".wb-video-"), dir=out_dir) as tmp:
-                fresh = Path(tmp) / f"{stem}{suffix}"
-                values = {"prompt": prompt, "out": fresh, "seconds": seconds, "width": size[0],
-                          "height": size[1], "seed": s}
-                t0 = time.time()
-                _command(e, values, out_dir / "engine.log")
-                secs = round(time.time() - t0, 1)
-                if fresh.is_symlink() or not fresh.is_file() or not fresh.stat().st_size:
-                    raise RuntimeError(f"video engine {name} wrote no video")
-                fmt = kind(fresh)
-                if not fmt:
-                    raise RuntimeError(f"video engine {name} wrote no video ({media.starts(fresh)})")
-                measured = probe(fresh)
-                if measured and "unreadable" in measured:  # nothing published, no sidecar
-                    raise RuntimeError(f"video engine {name} wrote an unreadable video ({measured['unreadable']})")
-                if FORMATS[fmt] != fresh.suffix:  # published under its real suffix (images' #744)
-                    fresh = fresh.rename(fresh.with_suffix(FORMATS[fmt]))
-                found = {"measured": measured}
-                drew = strip(fresh, fresh.with_suffix(".png"), (measured or {}).get("duration") or seconds)
-                store.write_json(fresh.with_suffix(".json"), {
-                    "prompt": prompt, "seed": s, "seconds": seconds, "width": size[0], "height": size[1],
-                    "engine": name, "secs": secs, "ts": store.now(), "format": fmt, **found})
-                out = media.free(out_dir, stem, fresh.suffix, (".png",))
-                media.publish(fresh, out, (".png",))
-            say(f"{out}  ({secs} s)\n  {summary(found, seconds, size)}"
-                + (f"\n  frames: {out.with_suffix('.png')}" if drew and out.with_suffix(".png").is_file()
-                   else "\n  frames: no ffmpeg to draw them" if not _exe("ffmpeg") else ""))
-            made.append(out)
-    return made
+    with media.batch("video", n) as log:  # its start, each clip and its end in the operator's log
+        name, e = engine(name)
+        log.engine(name, e)
+        if why := ready(e):
+            raise RuntimeError(f"video engine {name}: {why}")
+        seconds = float(seconds if seconds is not None else e.get("seconds") or DEFAULT_SECONDS)
+        size = size_of(e, size)
+        suffix = FORMATS[e.get("format") or "mp4"]
+        out_dir = Path(out_dir).resolve()  # absolute: an engine that changes directory (images' #751)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        seed = int(time.time()) % 1_000_000 if seed is None else seed
+        made = []
+        with media.turns("wb video", say, wait, e):
+            for i in range(n):
+                s = seed + i
+                stem = f"{media.slug(prompt, 'video')}-{s}"
+                # made in a directory of its own, then published under a name nothing has (#267)
+                with tempfile.TemporaryDirectory(prefix=store.scratch(".wb-video-"), dir=out_dir) as tmp:
+                    fresh = Path(tmp) / f"{stem}{suffix}"
+                    values = {"prompt": prompt, "out": fresh, "seconds": seconds, "width": size[0],
+                              "height": size[1], "seed": s}
+                    t0 = time.time()
+                    _command(e, values, out_dir / "engine.log", name)
+                    secs = round(time.time() - t0, 1)
+                    if fresh.is_symlink() or not fresh.is_file() or not fresh.stat().st_size:
+                        raise RuntimeError(f"video engine {name} wrote no video")
+                    fmt = kind(fresh)
+                    if not fmt:  # the file's first bytes are the engine's output: on stderr, never in the log
+                        raise media.refusal(f"video engine {name} wrote no video ({media.starts(fresh)})",
+                                            "the engine's file is no video")
+                    measured = probe(fresh)
+                    if measured and "unreadable" in measured:  # nothing published, no sidecar
+                        # ffprobe's words name the clip's path, the prompt's first words in it
+                        raise media.refusal(f"video engine {name} wrote an unreadable video ({measured['unreadable']})",
+                                            "ffprobe finds no video stream in the engine's file")
+                    if FORMATS[fmt] != fresh.suffix:  # published under its real suffix (images' #744)
+                        fresh = fresh.rename(fresh.with_suffix(FORMATS[fmt]))
+                    found = {"measured": measured}
+                    drew = strip(fresh, fresh.with_suffix(".png"), (measured or {}).get("duration") or seconds)
+                    store.write_json(fresh.with_suffix(".json"), {
+                        "prompt": prompt, "seed": s, "seconds": seconds, "width": size[0], "height": size[1],
+                        "engine": name, "secs": secs, "ts": store.now(), "format": fmt, **found})
+                    out = media.free(out_dir, stem, fresh.suffix, (".png",))
+                    media.publish(fresh, out, (".png",))
+                say(f"{out}  ({secs} s)\n  {summary(found, seconds, size)}"
+                    + (f"\n  frames: {out.with_suffix('.png')}" if drew and out.with_suffix(".png").is_file()
+                       else "\n  frames: no ffmpeg to draw them" if not _exe("ffmpeg") else ""))
+                m = measured if isinstance(measured, dict) else {}
+                log.one(secs, out_dir, seed=s, format=fmt, duration=m.get("duration"),
+                        size=f"{m.get('width')}x{m.get('height')}" if m.get("width") else None,
+                        frames_drawn="yes" if drew else "no")
+                made.append(out)
+        return made

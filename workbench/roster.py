@@ -85,7 +85,15 @@ def kind_why(kind: str, doc: dict) -> str:
 def record_seen(kind: str, what: str, makes: str | None = None) -> dict:
     row = {"ts": store.now(), "kind": kind, "what": " ".join(what.split())[:routes.ABOUT_MAX],
            "by": store.caller_kind(), **({"makes": makes} if makes else {})}
-    return store.append_jsonl(seen_path(), row)
+    row = store.append_jsonl(seen_path(), row)
+    # the operator's log, at verbose (console.py, the design of 2026-12-06): the kind, who and
+    # what it makes; of `what` (the job in the user's or the driver's words) only its size.
+    # console is imported here, not at the top: routes is, by completion.live's roles
+    from . import console
+    if console.verbose():
+        console.detail("routes", "a job no role fits, tallied", kind=kind if routes.CUSTOM_RE.match(str(kind)) else "?",
+                       by=row.get("by"), makes=makes if makes in MAKES else None, what=console.size(what))
+    return row
 
 
 def api_for_new(doc: dict, ok: Callable[[str], bool] = lambda mid: True) -> str | None:
@@ -384,7 +392,20 @@ def learn(doc: dict, rows: list[dict], lines: dict | None = None, only: str | No
     """Each role's proposal from its own record (``rows``: results rows, generator ones included), at
     most one a role: {role, frm, to, kind ("learn": a --learned command; "recommend": the user's to
     decide), line, command}. ``only``: that role alone. ``can_run``: why a target can't run here
-    ("" when it can): a model gone from the catalog or an engine not ready is never proposed."""
+    ("" when it can): a model gone from the catalog or an engine not ready is never proposed.
+    At verbose each proposal is a line in the operator's log: the role, from, to and its kind."""
+    out = _proposals(doc, rows, lines, only, can_run, now)
+    from . import console  # here, as record_seen's
+    if out and console.verbose():
+        for p in out:
+            console.detail("routes", "a role's record argues for another model", role=p.get("role"),
+                           frm=p.get("frm"), to=p.get("to"), kind=p.get("kind"), rows=len(rows))
+    return out
+
+
+def _proposals(doc: dict, rows: list[dict], lines: dict | None = None, only: str | None = None,
+               can_run: Callable[[str], str] = lambda target: "", now: float | None = None) -> list[dict]:
+    """learn's proposals, unsaid: tipped works them out twice, with and without the newest row."""
     lines = studio.role_lines() if lines is None else lines
     out = []
     for role in routes.roles_of(doc):
@@ -444,10 +465,13 @@ def tipped(row: dict, doc: dict, rows: list[dict], lines: dict | None = None,
     role = row.get("role") if isinstance(row, dict) else None
     if not role or role not in doc["roles"]:
         return ""
-    after = learn(doc, rows, lines, only=role, can_run=can_run)
+    after = _proposals(doc, rows, lines, only=role, can_run=can_run)
     if not after:
         return ""
-    before = learn(doc, [r for r in rows if r is not row and r != row], lines, only=role, can_run=can_run)
+    before = _proposals(doc, [r for r in rows if r is not row and r != row], lines, only=role, can_run=can_run)
     if before and before[0]["to"] == after[0]["to"]:
         return ""
+    from . import console  # here, as record_seen's
+    console.detail("routes", "a task's result tipped its role's record", role=role, task=row.get("task"),
+                   frm=after[0].get("frm"), to=after[0]["to"], kind=after[0].get("kind"))
     return f"note: the {role} role's record now argues for {after[0]['to']}: wb route learn"

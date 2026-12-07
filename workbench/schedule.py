@@ -32,7 +32,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import meter, models, routes, store
+from . import console, meter, models, routes, store
 from .runner import PKG_ROOT
 
 # a schedule's name, short enough that its batch, `<name>-YYYY-MM-DD` or a second fire's that day
@@ -242,7 +242,9 @@ def parse_at(text: str) -> dict:
     if not shutil.which("systemd-analyze"):
         raise ScheduleError(f"{text!r} is not [DAYS] HH:MM{f' ({not_days})' if not_days else ''}, and no "
                             "systemd-analyze here checks it as OnCalendar")
+    began = _CLOCK()
     r = subprocess.run(["systemd-analyze", "calendar", text], capture_output=True, text=True, timeout=10)
+    _say_child(["systemd-analyze", "calendar", text], r.returncode, began, quiet=True)  # its no is an answer
     if r.returncode != 0:
         raise ScheduleError(f"{text!r} is neither [DAYS] HH:MM{f' ({not_days})' if not_days else ''} nor "
                             f"an OnCalendar systemd takes: {(r.stderr or r.stdout).strip()[:200]}")
@@ -402,12 +404,34 @@ def launchd_plist(name: str, s: dict) -> bytes:
                            "StandardOutPath": log, "StandardErrorPath": log})
 
 
-def _run(argv: list[str]) -> tuple[int, str]:
+_CLOCK = time.monotonic  # bound now: a test that patches time.monotonic with a list of answers loses none to a line
+
+
+def _say_child(argv: list[str], code: int, began: float, quiet: bool = False, **fields) -> None:
+    """A child of a schedule in the operator's log (console.py, 2026-12-06), at the one place each
+    passes: systemctl and launchctl (_run), a flow fire's `wb run start`, a backlog fire's headless
+    driver. VERBOSE with its command line (console.argv: never what follows `--`, the fire's
+    prompt with the user's backlog in it, nor a --title's or a --param's value), its exit status
+    and milliseconds; NORMAL when it failed or could not start, unless ``quiet``: a failure that
+    is an answer (no earlier unit to boot out, a text systemd reads as no calendar). Never what
+    it printed: a driver's output is the conversation. Uninstall's exits were dropped unsaid."""
+    loud = bool(code) and not quiet
+    if not loud and not console.verbose():
+        return
+    (console.say if loud else console.detail)("schedule", console.argv(argv), exit=code,
+                                              ms=round((_CLOCK() - began) * 1000), **fields)
+
+
+def _run(argv: list[str], quiet: bool = False) -> tuple[int, str]:
+    began = _CLOCK()
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
+        _say_child(argv, 127, began, quiet, err=console.err(e))
         return 127, str(e)
-    return r.returncode, (r.stderr or r.stdout).strip()
+    said = (r.stderr or r.stdout).strip()
+    _say_child(argv, r.returncode, began, quiet, said=console.foreign(said) if r.returncode else None)
+    return r.returncode, said
 
 
 def install(name: str, s: dict) -> None:
@@ -420,7 +444,7 @@ def install(name: str, s: dict) -> None:
         path = plist_path(unit)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(launchd_plist(name, s))
-        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}{unit}"])  # an earlier one, if any
+        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}{unit}"], quiet=True)  # an earlier one, if any
         code, said = _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])
         if code:
             path.unlink(missing_ok=True)
@@ -451,6 +475,7 @@ def _drop_old(name: str, unit: str) -> None:
     under its own: removed when it fires in this profile, another profile's left alone."""
     if unit != name and any(p.exists() for p in unit_files(name)) and _ours(name):
         _uninstall(name)
+        console.say("schedule", "its unit under the old name removed", name=name, unit=name, now=unit)
 
 
 NO_SYSTEMD = ("no systemd user manager takes the timer here ({why}): wb schedule needs one (WSL2: "
@@ -629,6 +654,8 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
         shutil.rmtree(d, ignore_errors=True)
         raise
     store.write_json(d / "schedule.json", s)
+    console.say("schedule", "added", name=name, at=s["at"]["said"], repo=console.where(top), flow=flow or None,
+                file=console.where(path) if path else None, driver=s.get("driver"), unit=s["unit"])
     if flow:
         out = [f"scheduled {name}: {s['at']['said']} · {top} · flow {flow}",
                f"each fire: wb run start {name}-YYMMDD --flow {flow} --overnight --budget-usd "
@@ -668,8 +695,9 @@ def _env_key_notes() -> list[str]:
             continue
         try:
             m = models.lookup(mid, cached=True)
-        except Exception:
+        except Exception as e:
             m = None
+            _say_lookup(role, mid, e)
         if m is not None and (note := env_key_note(role, m)):
             out.append(note)
     return out
@@ -691,6 +719,10 @@ def remove(name: str) -> str:
     own = uninstall(name, s)
     shutil.rmtree(sched_dir(name), ignore_errors=True)
     lock_path(name).unlink(missing_ok=True)
+    # its history (runs.jsonl, fire.log) goes with the directory: this line is what stays. What
+    # rmtree could not remove was left unsaid
+    console.say("schedule", "removed", name=name, timer="removed" if own else "another profile's: left",
+                left=console.where(sched_dir(name)) if os.path.isdir(sched_dir(name)) else None)
     return (f"removed schedule {name} (its timer too; the tasks it started stay)" if own else
             f"removed schedule {name} (its timer was another profile's {name} by then, left; the tasks it started stay)")
 
@@ -825,8 +857,9 @@ def spend_skip(roles=None) -> str | None:
             continue
         try:
             m = models.lookup(mid, cached=True)
-        except Exception:
+        except Exception as e:
             m = None
+            _say_lookup(role, mid, e)
         if m is not None:
             why = meter.refusal(m, role, advice=False)
         elif (cap := meter.cap()) is None:
@@ -835,13 +868,34 @@ def spend_skip(roles=None) -> str | None:
             why = f"{role} role: API spend today is {meter.usd(t)} of the {meter.usd(cap)} day cap"
         else:
             why = None
-        if why := why or _env_key_skip(role, m):
+        why = why or _env_key_skip(role, m)
+        console.detail("schedule", "spend check", role=role, model=mid, verdict="skip" if why else "room")
+        if why:
             return why
     return None
 
 
-def _row(name: str, row: dict) -> dict:
-    return store.append_jsonl(sched_dir(name) / "runs.jsonl", row)
+def _say_lookup(role, mid, e) -> None:
+    """A role's model models.lookup could not read, VERBOSE: the fire's (or add's) check of that
+    role goes on without it, on the day cap alone, with no word of it before (2026-12-06)."""
+    if console.verbose():
+        console.detail("schedule", "a role's model can't be looked up: checked without it", role=role, model=mid,
+                       err=console.err(e))
+
+
+def _row(name: str, row: dict, said: str | None = None) -> dict:
+    """One row of schedules/<name>/runs.jsonl, and with it the fire's outcome in the operator's log
+    (console.py, 2026-12-06: under systemd a fire's output is in the user journal alone, and `wb
+    schedule rm` deletes this history with the directory), NORMAL: `fire skipped`, `started` (a
+    flow's run), `ran` or `error`, with its batch or run, the driver's exit status and session and
+    how many tasks it left. ``said``: why, in wb's own words; never the row's `why`, which can
+    quote the driver's output, a child's stderr or a run's status."""
+    out = store.append_jsonl(sched_dir(name) / "runs.jsonl", row)
+    tasks = row.get("tasks")
+    console.say("schedule", f"fire {row.get('outcome')}", name=name, batch=row.get("batch"), run=row.get("run"),
+                flow=row.get("flow"), driver=row.get("driver"), exit=row.get("exit"), session=row.get("session"),
+                tasks=len(tasks) if isinstance(tasks, list) else None, api_usd=row.get("api_usd"), why=said)
+    return out
 
 
 def batch_name(name: str, started: float) -> str:
@@ -901,21 +955,24 @@ def _fire_flow(name: str, s: dict, started: float) -> int:
     last = next((r for r in reversed(runs(name)) if r.get("run")), None)
     if last and (lr := runs_.Run(last["run"])).exists and lr.open() and runs_.driver_alive(lr):
         why = held_why(lr)
-        _row(name, {"ts": started, "outcome": "skipped", "why": why})
+        _row(name, {"ts": started, "outcome": "skipped", "why": why},
+             said=f"its last run, {lr.name}, is {lr.status.get('phase')}")
         print(f"{name}: skipped, {why}")
         return 0
     try:  # only the roles its stages run on (#1621): wb run start says why for a flow it can't read
         used = runs_.flow_roles(runs_.load_flow(s["flow"]))
-    except RuntimeError:
+    except RuntimeError as e:
         used = set()
+        console.detail("schedule", "the flow can't be read for its roles: none checked", name=name, err=console.err(e))
     if why := spend_skip(used):
-        _row(name, {"ts": started, "outcome": "skipped", "why": why})
+        _row(name, {"ts": started, "outcome": "skipped", "why": why}, said=why)  # spend_skip's: wb's own words
         print(f"{name}: skipped: {why}")
         return 0
     try:
         run = run_name(name, started)
     except ScheduleError as e:
-        _row(name, {"ts": started, "outcome": "skipped", "why": str(e).split(": ", 1)[-1]})
+        _row(name, {"ts": started, "outcome": "skipped", "why": str(e).split(": ", 1)[-1]},
+             said=str(e).split(": ", 1)[-1])
         print(f"{e}: skipped")
         return 0
     argv = [sys.executable, "-X", "utf8", str(PKG_ROOT / "bin" / "wb"), "run", "start", run, "--flow", s["flow"],
@@ -924,14 +981,21 @@ def _fire_flow(name: str, s: dict, started: float) -> int:
         argv += ["--param", kv]
     if s.get("unattended") in ("refuse", "fail"):  # the run's own (#1710): a repo's flow only tightens it
         argv += ["--unattended", s["unattended"]]
+    began = _CLOCK()
     try:
         p = subprocess.run(argv, cwd=s["repo"], env=_fire_env(name), capture_output=True, text=True, timeout=115)
-        ok, said = p.returncode == 0, (p.stdout if p.returncode == 0 else p.stderr or p.stdout).strip()
+        ok, said, code = p.returncode == 0, (p.stdout if p.returncode == 0 else p.stderr or p.stdout).strip(), p.returncode
+    except subprocess.TimeoutExpired:
+        # never str() of it (2026-12-06): that is the whole argv, each --param's value with it,
+        # and it went into the row's `why` and the fire's output
+        ok, said, code = False, "wb run start timed out", 124
     except (OSError, subprocess.SubprocessError) as e:
-        ok, said = False, str(e)
+        ok, said, code = False, str(e), 127
+    _say_child(argv, code, began, name=name)
+    # scrubbed: what wb run start said can quote a key (console.scrub; the row is kept and printed)
     row = {"ts": started, "run": run, "flow": s["flow"], "outcome": "started" if ok else "error",
-           **({} if ok else {"why": said.removeprefix("wb: ")[:300]}), "end": store.now()}
-    _row(name, row)
+           **({} if ok else {"why": console.scrub(said.removeprefix("wb: ")[:4096])[:300]}), "end": store.now()}
+    _row(name, row, said=None if ok else f"wb run start: exit {code}")
     print(f"{name}: {summary(row)}")
     return 0 if ok else 1
 
@@ -952,6 +1016,7 @@ def fire(name: str) -> int:
     s = read(name)
     if s is None:
         print(f"wb schedule fire: no schedule {name!r}", file=sys.stderr)
+        console.say("schedule", "fire: no such schedule", name=name)
         return 1
     started = store.now()
     lock = lock_path(name)
@@ -960,9 +1025,13 @@ def fire(name: str) -> int:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:  # no batch of its own: it starts nothing
-            _row(name, {"ts": started, "outcome": "skipped", "why": "the last fire is still running"})
+            _row(name, {"ts": started, "outcome": "skipped", "why": "the last fire is still running"},
+                 said="the last fire is still running")
             print(f"{name}: skipped, the last fire is still running")
             return 0
+        # the fire's life in the operator's log: this line, then its outcome's (_row), each NORMAL
+        console.say("schedule", "fire begins", name=name, what="flow" if s.get("flow") else "backlog",
+                    flow=s.get("flow"), driver=None if s.get("flow") else driver_of(s))
         if s.get("flow"):
             try:
                 return _fire_flow(name, s, started)
@@ -971,7 +1040,8 @@ def fire(name: str) -> int:
         try:
             batch = batch_name(name, started)
         except ScheduleError as e:
-            _row(name, {"ts": started, "outcome": "skipped", "why": str(e).split(": ", 1)[-1]})
+            _row(name, {"ts": started, "outcome": "skipped", "why": str(e).split(": ", 1)[-1]},
+                 said=str(e).split(": ", 1)[-1])
             print(f"{e}: skipped")
             fcntl.flock(fh, fcntl.LOCK_UN)
             return 0
@@ -996,7 +1066,9 @@ def plugin_loaded() -> bool:
     from . import ocplugin
     try:
         found = ocplugin.installs()
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError) as e:
+        console.detail("schedule", "OpenCode's plugins can't be read: taken as without the Workbench plugin",
+                       err=console.err(e))
         return False
     return bool(found) and found[-1]["kind"] != "off"
 
@@ -1075,12 +1147,14 @@ def opencode_outcome(code: int, out: str, err: str) -> dict:
     row: dict = {"opencode": {**use, **({"usd": round(usd, 4)} if usd else {})}} if seen else {}
     if sid:
         row["session"] = sid
+    # a why is scrubbed (console.scrub, 2026-12-06): the row is kept and printed, and an error
+    # event or OpenCode's stderr can quote the provider's key
     if code == 0 and seen and error is None:
         row["outcome"] = "ran"
     elif error:
-        row["why"] = error[:200]
+        row["why"] = console.scrub(error[:4096])[:200]
     elif not seen:
-        row["why"] = f"opencode run exited {code} without an event: {(err or out).strip()[:200]}"
+        row["why"] = f"opencode run exited {code} without an event: {console.scrub((err or out).strip()[:4096])[:200]}"
     else:
         row["why"] = f"exit {code}"
     return row
@@ -1130,16 +1204,25 @@ def fire_thread(name: str, s: dict, driver: str, sid) -> str:
         return tid
     except OSError as e:
         print(f"{name}: its conversation isn't a thread: {e}", file=sys.stderr)
+        console.say("schedule", "fire's conversation isn't a thread", name=name, err=console.err(e))
         return ""
+
+
+def _event_lines(out: str) -> dict:
+    """{lines, not_events} of an OpenCode fire's output, for its VERBOSE line: opencode_outcome
+    passes over each line that is no JSON without counting it."""
+    lines = out.splitlines()
+    return {"lines": len(lines), "not_events": sum(1 for ln in lines if not ln.lstrip().startswith("{"))}
 
 
 def _fire(name: str, s: dict, started: float, batch: str) -> int:
     from . import bench, cli, media
     if why := spend_skip():
-        _row(name, {"ts": started, "outcome": "skipped", "batch": batch, "why": why})
+        _row(name, {"ts": started, "outcome": "skipped", "batch": batch, "why": why}, said=why)  # wb's own words
         print(f"{name}: skipped: {why}")
         return 0
     row = {"ts": started, "batch": batch, "outcome": "error"}
+    how = None  # why it ended in error, in words fit for the operator's log (_row's ``said``)
     driver = driver_of(s)
     if driver == "opencode":
         row["driver"] = driver
@@ -1151,10 +1234,11 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
         text = Path(s["file"]).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as e:
         row["why"] = f"the backlog file: {e}"
+        how = f"the backlog file: {console.err(e)}"
     if text is not None and not exe:
-        row["why"] = f"{driver} ({DRIVER_NAMES[driver]}) isn't on the unit's PATH"
+        row["why"] = how = f"{driver} ({DRIVER_NAMES[driver]}) isn't on the unit's PATH"
     if "why" in row:
-        _row(name, {**row, "end": store.now()})
+        _row(name, {**row, "end": store.now()}, said=how)  # the log's line beside the print
         print(f"{name}: {row['why']}", file=sys.stderr)
         return 1
     store.write_json(sched_dir(name) / "fire.json", {"pid": os.getpid(), "started": started, "batch": batch})
@@ -1180,19 +1264,29 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
                 *headless.claude_permissions(sched_dir(name), s.get("unattended") or permit.DEFAULT),
                 "--allowedTools", *ALLOWED, "--disallowedTools", *DENIED, "--", prompt]
         last = "last.json"
+    began = _CLOCK()
     try:
-        p = media.run_group(argv, FIRE_HOURS * 3600, cwd=s["repo"], env=env,
+        if console.verbose():  # a child that lasts the night: its start too
+            console.detail("schedule", f"{console.argv(argv)}: started", name=name, turns=turns, hours=FIRE_HOURS)
+        p = media.run_group(argv, FIRE_HOURS * 3600, src=None, cwd=s["repo"], env=env,  # _say_child says it
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         (sched_dir(name) / last).write_text(p.stdout or "", encoding="utf-8")
         row["exit"] = p.returncode
+        # its output's sizes, never a word of it; an OpenCode driver's lines that were no event too
+        _say_child(argv, p.returncode, began, name=name, stdout_chars=len(p.stdout or ""),
+                   stderr_chars=len(p.stderr or ""),
+                   **(_event_lines(p.stdout or "") if driver == "opencode" and console.verbose() else {}))
         if driver == "opencode":
             row.update(opencode_outcome(p.returncode, p.stdout or "", p.stderr or ""))
         else:
             try:
                 result, calls = bench._self_result(json.loads(p.stdout))
             except ValueError:
+                # scrubbed (console.scrub, 2026-12-06): the row is kept and printed, and claude's
+                # stderr can quote a key
                 row["why"] = (f"claude -p exited {p.returncode} without a JSON result: "
-                              f"{(p.stderr or p.stdout or '').strip()[:200]}")
+                              f"{console.scrub((p.stderr or p.stdout or '').strip()[:4096])[:200]}")
+                how = "no JSON result from the driver"
             else:
                 row["claude"] = bench._self_usage(result, calls)
                 if sid := session_of(result.get("session_id")):
@@ -1202,9 +1296,9 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
                 else:
                     row["why"] = str(result.get("subtype") or f"exit {p.returncode}")
     except subprocess.TimeoutExpired:
-        row["why"] = f"stopped after {FIRE_HOURS} h"
+        row["why"] = how = f"stopped after {FIRE_HOURS} h"
     except SystemExit:
-        row["why"] = "stopped by a signal"
+        row["why"] = how = "stopped by a signal"
     finally:
         signal.signal(signal.SIGTERM, old)
         if driver == "claude":  # its asks (#1710): how each ended, and under `fail` the one that ended it
@@ -1213,8 +1307,10 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
                 row["asks"] = [{k: a[k] for k in ("tool", "how", "reply") if a.get(k)} for a in asked]
             if failed := permit.failed_since(sched_dir(name), started):
                 row.update(outcome="error", why=failed.get("why") or "an ask nobody answered", unattended="fail")
+                how = "an ask nobody answered"
         tasks, usd = _tasks_of(batch)
-        _row(name, {**row, "end": store.now(), "tasks": tasks, **({"api_usd": usd} if usd is not None else {})})
+        _row(name, {**row, "end": store.now(), "tasks": tasks, **({"api_usd": usd} if usd is not None else {})},
+             said=None if row["outcome"] == "ran" else how or "the driver failed")
         (sched_dir(name) / "fire.json").unlink(missing_ok=True)
         fire_thread(name, s, driver, row.get("session"))
     print(f"{name}: {summary(runs(name)[-1])}")

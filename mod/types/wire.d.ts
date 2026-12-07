@@ -368,6 +368,30 @@ export type SettingsOffers = {
  * with now, or null; the mod asks it before an old web offer (#1557's review) */
 export type SettingsHelp = { key?: string; help?: string | null }
 
+// ---- the Console (workbench/console.py's log; Settings' first section, 2026-12-06)
+
+/** one line of the operator's log (console.tail): `ts` its time as the file has it (ISO 8601, the
+ * machine's local time with ms and offset; "" for a line that isn't one of wb's), `level` the word,
+ * `src` the part that spoke, `text` the rest of the line, scrubbed */
+export type ConsoleLine = { ts: string; level: 'normal' | 'verbose'; src: string; pid: number; text: string }
+/** lines after a cursor: `next` the cursor to ask from, `reset` true when the cursor given was unusable and
+ * these start at the oldest of the current file (the page clears its pane first) */
+export type ConsoleLines = { lines: ConsoleLine[]; next: string; reset: boolean }
+/** the server as the Console's status line says it, built in-process: `state` the web app's switch,
+ * `since` when this code started (seconds; reset by a reload), `newer_on_disk` the code on disk newer than
+ * the code running, `kept_by` what keeps it up, `boot` whether it starts with the machine (null: not known),
+ * `behind` commits behind upstream (null: not known), `tasks` the tasks open, `level` the log's level,
+ * `log` the file. A page takes each key as it comes and draws without one that is missing */
+export type ConsoleStatus = {
+  state?: 'running' | 'stopped'; version?: string; newer_on_disk?: boolean; pid?: number; port?: number; since?: number
+  kept_by?: 'systemd' | 'launchd' | 'wb' | 'hand'; boot?: boolean | null; behind?: number | null; tasks?: number
+  level?: 'normal' | 'verbose'; log?: { path?: string; bytes?: number }
+}
+/** GET /api/console[?after=<cursor>&n=<1..500>]: the status, the last `n` lines (or those after the cursor),
+ * the log's level and the server's clock. GET /api/console/stream?after=<cursor> then sends `event: lines`
+ * (a ConsoleLines) as the file grows and `event: status` (a ConsoleStatus) when it changes */
+export type ConsoleRead = ConsoleLines & { status?: ConsoleStatus; level?: 'normal' | 'verbose'; now?: number }
+
 // ---- wb's JSON outputs the panes read
 
 /** One line of `wb watch --json`: a style name and the text. */
