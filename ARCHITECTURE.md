@@ -2887,7 +2887,8 @@ deliberately hostile process.
   auto-save, `#name#`; a copy's copy too (`.netrc.bak~`). The whole name and a tail, never a
   prefix: `.dockerignore` is no copy of `.docker`, `gh-dash` none of `gh`, `.netrc.gpg` none of
   `.netrc`. A directory's copy counts as a file's (`cp -r ~/.ssh ~/.ssh.bak`): an entry that
-  isn't there can't say which it was.
+  isn't there can't say which it was. Names compare folded (case and Unicode form, `_fold`), so
+  `.NETRC.old` is `.netrc`'s copy too.
   The same rule holds for the files only an API lane hides (`_api_hidden_tools`): a copy beside
   one is hidden under its original's tool when it holds a credential too, by the same check
   (`privacy.holds_credential`), so `.bashrc~`, which stock Emacs leaves beside a `~/.bashrc`
@@ -3327,7 +3328,14 @@ deliberately hostile process.
   (the 0.90 review: "allowed", then refused again), a missing path with a suffix (`debug.keystore`
   made a directory broke keytool, #670), and a `kept_out` place (#912: the PERMISSION notice then
   says no grant reaches it). Then it creates the directory. `lane_paths` drops a `commands.json`
-  or grant path the same check refuses. `*` turns the lane off for the task; `"paths": ["*"]` in
+  or grant path the same check refuses. Each check (`lane_refusal`, `hidden_over`, `hidden_why`,
+  `api_hidden_refusal`, `kept_out`) judges a path by its names on disk (`context.on_disk`): on a
+  disk that finds a name in another case or Unicode form (APFS's default, a Windows drive under
+  WSL) `~/.AUTHINFO` opens `~/.authinfo` and `.authinfo.BAK` the copy listed `.authinfo.bak`
+  (macOS's nightly, 2026-12-07); `lane_paths` keeps such a grant by its listed name, which every
+  split compares, and the user's hidden list and the secrets an environment variable moves are
+  read the same way. Elsewhere it costs a stat a part and no listing.
+  `*` turns the lane off for the task; `"paths": ["*"]` in
   `commands.json` for every task (with a hidden list, `*` is the user's alone: *The user's hidden list*). For an API task a place local_only marks is refused (`wb allow
   --path`, wb start's `--allow-path` and standing `paths`: *Privacy for API roles*, #1268, #1269). A refused TCP connect: `ask_reviewer` with `port`, a PERMISSION
   question naming `wb allow <task> --port N` (`--always`: commands.json `ports`) when N is a
@@ -18615,7 +18623,7 @@ macOS), 15 minutes short of their jobs' 60-minute timeout (`tests/test_workflows
 `scripts/install-opencode.sh` against `OPENCODE_SHA256` (2.x isn't on npm), print the Landlock ABI (the macOS job its lane's kind, `seatbelt`), lift Ubuntu's
 `kernel.apparmor_restrict_unprivileged_userns` (`sudo sysctl`, the `User namespaces` step, Phase 3b: else the agent's network
 namespace can't bring `lo` up and its tests skip) and print `netns.probe()`'s verdict, and `check.yml`'s
-`Git LFS` step installs git-lfs. Credential-hiding tests skip when the home is in a temp root (`home_outside_the_lane`);
+`Git LFS` step installs git-lfs. Credential-hiding tests skip when the home is in a temp root (`home_outside_the_lane`), and `case_blind` gives any machine macOS's disk that finds a name in any case (2026-12-07);
 a profile without a git identity gets a scratch one. Credential-read enforcement needs Landlock (Seatbelt's real test,
 `test_seatbelt_holds_the_lane_on_a_real_mac`, runs on the macOS job, #1194), the Snap launcher test
 Linux; the killed-runner test checks kernel cleanup on Linux, cleanup after reaping on both. `chat.yml` runs the browser tests (`e2e_chat.mts`, then `e2e_live.mts`; `PLAYWRIGHT_VERSION`) when

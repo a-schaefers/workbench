@@ -266,6 +266,35 @@ def home_outside_the_lane(test):
                            "which the lane writes whole (context.home_gap)")(test)
 
 
+@contextlib.contextmanager
+def case_blind(root):
+    """A disk that finds a name under ``root`` in any case and lists it as it was made, as
+    APFS's default and a Windows drive under WSL do, on any machine: a lookup that misses
+    retries by the folded name. For the lane's checks by name, which macOS's nightly caught
+    taking `.authinfo.BAK` for no copy of a secret (2026-12-07)."""
+    root, lstat, stat_ = os.path.realpath(root), os.lstat, os.stat
+
+    def found(p):
+        if not isinstance(p, str) or not (p == root or p.startswith(root + os.sep)):
+            return p
+        out = root
+        for name in filter(None, p[len(root):].split(os.sep)):
+            q = os.path.join(out, name)
+            try:
+                lstat(q)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    q = os.path.join(out, next((n for n in os.listdir(out)
+                                                if n.casefold() == name.casefold()), name))
+            out = q
+        return out
+
+    def blind(call):
+        return lambda p, *a, **k: call(found(os.fspath(p) if isinstance(p, os.PathLike) else p), *a, **k)
+    with mock.patch("os.lstat", blind(lstat)), mock.patch("os.stat", blind(stat_)):
+        yield
+
+
 def lane_device():
     """A device node the lane would refuse, for a test that fakes the refusal: one this user may
     open (#773: one it may not is the user's own permissions, not the lane's, as on CI's runners
@@ -17432,6 +17461,43 @@ class Lane(Base):
             self.assertEqual(context.copied_names(name), set(), name)
 
     @home_outside_the_lane
+    def test_a_secret_or_its_copy_named_in_another_case_is_refused_where_the_disk_finds_it_so(self):
+        # 2026-12-07 (macOS's nightly): on APFS `.authinfo.BAK` is the copy listed as
+        # `.authinfo.bak`, and lane_refusal, comparing names, took it, so a grant by that name
+        # reached a hidden file; `~/.AUTHINFO`, `~/.SSH` and an API lane's `~/.NPMRC` alike. The
+        # checks go by the names on disk (on_disk), and a grant by another spelling joins the
+        # lane by its listed name, which every split compares. Simulated, so Linux guards it too
+        home = self.fake_home()
+        token = "//registry.npmjs.org/:_authToken=npm_0000000000000000000000000000000000\n"
+        for f, text in {".authinfo": "CANARY", ".authinfo.bak": "CANARY", ".ssh/id_ed25519": "CANARY",
+                        ".npmrc": token, "Private/notes": "CANARY", ".bashrc": "CANARY",
+                        ".netrc": "CANARY", ".NETRC.old": "CANARY"}.items():
+            (home / f).parent.mkdir(parents=True, exist_ok=True)
+            (home / f).write_text(text)
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps(
+            {"hidden": ["~/private"], "paths": [str(home / ".NPMRC")]}))
+        tasks = self.two_sides("t-case")
+        with case_blind(home):
+            self.assertEqual(context.on_disk(home / ".AUTHINFO.Bak"), os.path.realpath(home / ".authinfo.bak"))
+            self.assertEqual(context.on_disk(home / ".SSH" / "nothing-yet"),
+                             os.path.join(os.path.realpath(home / ".ssh"), "nothing-yet"))
+            for f in (".AUTHINFO", ".authinfo.BAK", ".SSH", ".Ssh/id_ed25519", "PRIVATE/notes"):
+                self.assertIsNotNone(context.lane_refusal(str(home / f)), f)
+            self.assertIn("hidden list holds it (~/private", context.lane_refusal(str(home / "PRIVATE")))
+            self.assertIsNone(context.lane_refusal(str(home / ".BASHRC")))
+            self.assertIn("an API task's lane hides it", context.api_hidden_refusal(tasks["api"], str(home / ".NPMRC")))
+            # the GPU task's grant joins by its listed name; the API lane keeps it out
+            self.assertIn(os.path.realpath(home / ".npmrc"), context.lane_paths(tasks["gpu"]))
+            self.assertNotIn(os.path.realpath(home / ".npmrc"),
+                             {context.on_disk(p) for p in context.writable(tasks["api"])})
+            # a copy named in another case than its secret is that secret's copy
+            self.assertIn(os.path.realpath(home / ".NETRC.old"), context.secret_paths())
+            # and the user's `~/private` hides ~/Private, as its directory lists it
+            self.assertIn(os.path.realpath(home / "Private"), context.user_hidden())
+            notes = str(home / "Private" / "notes")
+            self.assertEqual(self.lane_reads(tasks["gpu"], [notes]), {notes: False})
+
+    @home_outside_the_lane
     def test_a_copy_of_a_file_an_api_lane_hides_is_hidden_with_it_when_it_holds_the_credential_too(self):
         # 2026-12-06 (the verifiers, the day's incident on the lane where a read goes to the
         # provider): with a key in ~/.bashrc and a token in ~/.npmrc, an API task's lane hid both
@@ -17931,6 +17997,11 @@ class Lane(Base):
         (home / ".config" / "opencode").mkdir(parents=True)
         conf = Path(os.environ["WB_COMMANDS"])
         python = os.path.realpath(sys.executable)
+        # the place holding workbench holds the home too where the clone sits straight in it
+        # (WSL's nightly, /home/ci/workbench, 2026-12-07): refused for the home, said first
+        top, mine = os.path.realpath(ROOT.parent), os.path.realpath(home)
+        holder = ("it holds the whole of your home" if mine == top or context._under(mine, top)
+                  else f"it holds {context.privacy.home_path(ROOT)}, workbench itself")
         cases = (("/usr", "it is /usr, a system directory every agent's tools run from"),
                  ("/etc", f"it is {os.path.realpath('/etc')}, a system directory every agent's tools run from"),
                  # refused either way: where a runner's Python sits on PATH (CI's tool cache) the
@@ -17943,7 +18014,7 @@ class Lane(Base):
                  ("~/.config/opencode/opencode.json", "it lies in ~/.config/opencode, OpenCode's configuration"),
                  (str(ROOT), "workbench itself: every lane must read it"),
                  (str(ROOT / "workbench" / "lane.py"), f"it lies in {context.privacy.home_path(ROOT)}, workbench itself"),
-                 (str(ROOT.parent), f"it holds {context.privacy.home_path(ROOT)}, workbench itself"),
+                 (str(ROOT.parent), holder),
                  (os.environ["WB_HOME"], "workbench's own state, each task's files in it"),
                  ("~/.tools", "it holds ~/.tools/bin, a directory on your PATH: its programs would run in "
                               "no lane (take it off PATH first if that is meant)"))
@@ -17958,6 +18029,12 @@ class Lane(Base):
                 self.assertTrue(any(w in said for w in ((why,) if isinstance(why, str) else why)),
                                 (who, place, said))
                 self.assertIn("nothing changed", said, (who, place))
+        # WSL's layout wherever this runs: a home beside the clone, in the place that holds it
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT.parent / ".wb-no-such-home"), "PATH": path}), \
+                self.assertRaises(SystemExit), redirect_stderr(err):
+            run_wb("hide", str(ROOT.parent))
+        self.assertIn("it holds the whole of your home", err.getvalue())
         self.assertFalse(conf.exists() and "hidden" in json.loads(conf.read_text()))
         with mock.patch.dict(os.environ, {"PATH": path}):
             self.assertIn("hidden: /usr/share/wb-test-private", run_wb("hide", "/usr/share/wb-test-private"))
