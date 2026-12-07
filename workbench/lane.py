@@ -123,6 +123,24 @@ SOCKETCALL_NR = {0x40000003: 102, 0x00000014: 102, 0x80000015: 102, 0xC0000015: 
                  0x00000016: 102, 0x80000016: 102}
 X86_64, X32 = 0xC000003E, 0x40000000           # x32's bit on x86_64's syscall numbers
 IO_URING_SETUP = 425                              # the same on every arch the unified table has
+# The strict filter's namespaces (the review of 2026-12-07): from inside a profile's lane a forked
+# child's unshare(CLONE_NEWUSER|CLONE_NEWNET) gave it a full capability set in a new namespace,
+# netfilter's netlink with it (where most unprivileged-namespace kernel exploits live), and held
+# open they use up the user's namespace quota, which every other sandbox of theirs and netns.py's
+# probe need. So: unshare and setns EPERM, clone with any CLONE_NEW* flag EPERM, clone3 ENOSYS (its
+# flags are in memory, out of a filter's sight; glibc falls back to clone, whose flags it reads).
+# Per arch (AUDIT_ARCH_*): (clone, unshare, setns, clone's flags argument); clone3 is 435 on all
+CLONE3 = 435
+NS_NR = {X86_64: (56, 272, 308, 0), 0x40000003: (120, 310, 346, 0), 0xC00000B7: (220, 97, 268, 0),
+         0x40000028: (120, 337, 375, 0), 0xC00000F3: (220, 97, 268, 0), 0xC0000102: (220, 97, 268, 0),
+         0xC0000015: (120, 282, 350, 0), 0x80000015: (120, 282, 350, 0), 0x00000014: (120, 282, 350, 0),
+         0x80000016: (120, 303, 339, 1), 0x00000016: (120, 303, 339, 1)}  # s390's clone: (newsp, flags)
+# CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET (NEWTIME, 0x80, is clone's exit
+# signal byte there: clone3 and unshare alone take it, and both are refused whole)
+CLONE_NEW = 0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000
+# and netlink to the routing family alone (getifaddrs' own: Bun's os.networkInterfaces): netfilter's,
+# xfrm's and the rest administer a namespace's network
+NETLINK_ROUTE = 0
 # AUDIT_ARCH_* and socket(2)'s number on it, the compat ones too (a 32-bit program on a 64-bit
 # kernel). socketcall(2) (i386, ppc, s390) passes its arguments in memory, which seccomp can't
 # read: a 32-bit x86 program calling it still makes an MPTCP socket
@@ -335,8 +353,10 @@ def stream_filter(strict: bool = False) -> bytes:
     ENOSYS (as where it's off). Everything else is allowed. ``strict`` (an allow-only lane's):
     a family but STRICT_FAMILIES is EAFNOSUPPORT, an IPv4 or IPv6 socket that is no stream
     (UDP, ICMP, raw, SCTP's seqpacket) EACCES, a stream of any protocol but TCP's
-    EPROTONOSUPPORT, and socketcall ENOSYS. A task's lane gets the program it always had, byte
-    for byte (its agent's tools use UDP: DNS, QUIC, mDNS)."""
+    EPROTONOSUPPORT, netlink of any family but NETLINK_ROUTE EPROTONOSUPPORT, socketcall ENOSYS;
+    and no namespace (NS_NR: unshare, setns and a clone with a CLONE_NEW flag EPERM, clone3
+    ENOSYS). A task's lane gets the program it always had, byte for byte (its agent's tools use
+    UDP: DNS, QUIC, mDNS; a test suite may make namespaces)."""
     big = sys.byteorder == "big"
     arg = lambda i: 16 + 8 * i + (4 if big else 0)  # noqa: E731 an int argument's low word
     prog: list[tuple] = [("ld", 4)]                 # seccomp_data.arch
@@ -349,12 +369,25 @@ def stream_filter(strict: bool = False) -> bytes:
             :2 if a == X86_64 else 1]]
         if strict and a in SOCKETCALL_NR:
             prog.append(("jeq", SOCKETCALL_NR[a], "nosys"))
+        if strict:
+            clone, unshare, setns, flags = NS_NR[a]
+            prog += [("jeq", unshare, "eperm"), ("jeq", setns, "eperm"), ("jeq", CLONE3, "nosys"),
+                     *((("jeq", X32 | n, t) for n, t in ((unshare, "eperm"), (setns, "eperm"),
+                                                         (CLONE3, "nosys"), (clone, "clone0")))
+                       if a == X86_64 else ()),
+                     ("jeq", clone, f"clone{flags}")]
         prog.append(("ret", RET_ALLOW))
     if strict:
-        prog += [("label", "socket"), ("ld", arg(0)),
-                 ("jeq", AF_INET, "inet"), ("jeq", AF_INET6, "inet"),
-                 *(("jeq", f, "allow") for f in STRICT_FAMILIES if f not in (AF_INET, AF_INET6)),
+        prog += [("label", "clone0"), ("ld", arg(0)), ("and", CLONE_NEW), ("jeq", 0, "allow"),
+                 ("ret", RET_ERRNO | errno.EPERM),
+                 ("label", "clone1"), ("ld", arg(1)), ("and", CLONE_NEW), ("jeq", 0, "allow"),
+                 ("label", "eperm"), ("ret", RET_ERRNO | errno.EPERM),
+                 ("label", "socket"), ("ld", arg(0)),
+                 ("jeq", AF_INET, "inet"), ("jeq", AF_INET6, "inet"), ("jeq", AF_NETLINK, "netlink"),
+                 *(("jeq", f, "allow") for f in STRICT_FAMILIES if f not in (AF_INET, AF_INET6, AF_NETLINK)),
                  ("ret", RET_ERRNO | errno.EAFNOSUPPORT),
+                 ("label", "netlink"), ("ld", arg(2)), ("jeq", NETLINK_ROUTE, "allow"),
+                 ("ret", RET_ERRNO | errno.EPROTONOSUPPORT),
                  ("label", "inet"), ("ld", arg(1)), ("and", SOCK_TYPE_MASK),
                  ("jeq", SOCK_STREAM, "proto"), ("ret", RET_ERRNO | errno.EACCES),
                  ("label", "proto"), ("ld", arg(2)), ("jeq", 0, "allow"),

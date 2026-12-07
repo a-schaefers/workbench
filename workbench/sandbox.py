@@ -22,8 +22,13 @@ orchestrator's (headless.turn hands it here whole).
   title request spent), a compaction the API asked for is POSTed to the server before the prompt.
   Where this machine makes one (context.profile_net_closed, Phase 3b, 2026-12-07) the server runs
   in a network namespace of its own (netns.py around lane.py): nothing but its loopback, the
-  model's port a relay's there, carried out over a UNIX socket in the backing task's net/, and its
-  own port carried out the same way to a listener of this process's, which the client dials.
+  model's port a relay's there, carried out over a UNIX socket in the backing task's net/ to the
+  turn's keyhole (an API model's, or a local model's keyless one: never the model's server
+  itself), and its own port carried out the same way to net/serve.sock. The client runs in a
+  namespace and a lane of its own whose one address is that socket, and this process's own POSTs
+  go to the socket with no redirect followed (the review of 2026-12-07: both followed a poisoned
+  server's 302 to any host). Each namespace is a PID namespace: nothing the agent starts outlives
+  the turn.
   The prompt goes on the client's stdin, never its argv: /proc/<pid>/cmdline is readable by any
   process of any user, an ordinary task's lane included, for the whole turn (the reach review,
   2026-12-07; `opencode run` 2.4.1 reads a piped stdin as its message).
@@ -42,6 +47,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import glob
+import http.client
 import json
 import os
 import secrets
@@ -51,7 +57,6 @@ import subprocess
 import threading
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 from . import chat, console, context, headless, lane, meter, models, netns, profiles, routes, runner, store
@@ -318,18 +323,60 @@ def _drain(serve: subprocess.Popen) -> threading.Thread:
     return th
 
 
-def _post(url: str, password: str, path: str, body: dict | None = None, timeout: float = HTTP_S) -> dict | None:
+class _UnixHTTP(http.client.HTTPConnection):
+    """An HTTP connection to the server's UNIX socket (net/serve.sock), by the short path of a
+    descriptor of its directory (a socket's path is 108 bytes at most)."""
+
+    def __init__(self, net: str, timeout: float):
+        super().__init__("127.0.0.1", timeout=timeout)
+        self.net = net
+
+    def connect(self):
+        fd = os.open(self.net, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            import socket
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                s.settimeout(self.timeout)
+                s.connect(netns.at(fd, netns.SERVE))
+            except BaseException:
+                s.close()
+                raise
+            self.sock = s
+        finally:
+            os.close(fd)
+
+
+def _post(where, password: str, path: str, body: dict | None = None, timeout: float = HTTP_S) -> dict | None:
     """One POST to the turn's server (Basic `opencode:<password>`, never through a proxy): its
-    JSON answer, None when it failed."""
+    JSON answer, None when it failed. ``where``: the server's URL (`http://127.0.0.1:<port>`), or
+    ("unix", net) for one in its own namespace, reached at net/serve.sock itself. http.client,
+    one connection to that one place: a redirect is an answer like any other (a 3xx: None),
+    never followed with the password to wherever it points (urllib's opener did, to any host:
+    the review of 2026-12-07)."""
     auth = base64.b64encode(f"{USER}:{password}".encode()).decode()
-    req = urllib.request.Request(url + path, method="POST", data=b"" if body is None else json.dumps(body).encode(),
-                                 headers={"Authorization": f"Basic {auth}",
-                                          **({"Content-Type": "application/json"} if body is not None else {})})
+    data = b"" if body is None else json.dumps(body).encode()
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
-            got = json.loads(r.read() or b"{}")
+        if isinstance(where, tuple):
+            conn = _UnixHTTP(where[1], timeout)
+        else:
+            u = urllib.parse.urlsplit(where)
+            if u.scheme != "http" or u.hostname != "127.0.0.1" or not u.port:
+                return None
+            conn = http.client.HTTPConnection("127.0.0.1", u.port, timeout=timeout)
+        try:
+            conn.request("POST", path, body=data, headers={
+                "Authorization": f"Basic {auth}", "Content-Length": str(len(data)),
+                **({"Content-Type": "application/json"} if body is not None else {})})
+            r = conn.getresponse()
+            raw = r.read(1 << 20)
+            if not 200 <= r.status < 300:
+                return None
+            got = json.loads(raw or b"{}")
             return got if isinstance(got, dict) else {}
-    except (OSError, ValueError):
+        finally:
+            conn.close()
+    except (OSError, ValueError, http.client.HTTPException):
         return None
 
 
@@ -381,31 +428,70 @@ def _end_serve(serve: subprocess.Popen, drain: threading.Thread | None = None) -
         serve.stdout.close()
 
 
-def _lane_refused(log: Path, exit: int | None) -> tuple[str, str] | None:
-    """(why, code) when the server never started because lane.py refused the lane, or netns.py
-    the agent's network namespace (exit 126, its REFUSED line in serve.log: the kernel holds less
-    than was drawn, lane.Unheld), else None. It read as "OpenCode's server didn't start", with no
-    profile_* code (the turn review, 2026-12-07). A namespace refused after the probe said yes
-    (a switch turned since, a limit reached) drops the probe's verdict, so `wb profiles` asks
-    the kernel again."""
+# What a refused lane says, by lane.py's own words, each as the turn says it: a fixed sentence, never
+# the text serve.log holds after the mark (the server's own stderr: a poisoned one writes whatever
+# it likes there, and its words were the API's `why`, the review of 2026-12-07)
+LANE_SAID = (  # macOS's first (Phase 3m): its sentences name Landlock too ("a Seatbelt profile doesn't
+             # stand for" ABI N). What sandbox-exec said of a refused trial (lane.trial_said) stays
+             # in serve.log alone, the backing task's file: the server writes there too, so no word
+             # of it reaches the user or the console (the 3b review's rule, 2026-12-07)
+             ("sandbox-exec refused the sealed profile", "", "macOS's sandbox-exec refused the sealed profile"),
+             ("Seatbelt", "", "its Seatbelt profile can't hold what the lane asks"),
+             ("TCP port", "no-tcp-rule", "its Landlock has no TCP rule"),
+             ("Landlock ABI", "old-landlock", "its Landlock is older than the profile needs"),
+             ("needs Landlock", "no-lane", "it has no Landlock"))
+
+
+def _report(fd: int | None, wait: float = 1.0) -> str:
+    """netns.py's word on the descriptor only it held (``--report``): its REFUSED line, or ""
+    (it set up and closed it, or said nothing within ``wait``). Closes ``fd``."""
+    if fd is None:
+        return ""
+    buf = b""
+    try:
+        deadline = _tick() + wait
+        while len(buf) < 4096 and (left := deadline - _tick()) > 0:
+            if not select.select([fd], [], [], left)[0]:
+                break
+            chunk = os.read(fd, 4096 - len(buf))
+            if not chunk:
+                break
+            buf += chunk
+    except OSError:
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    text = buf.decode(errors="replace")
+    return text.splitlines()[0] if text.startswith(netns.REFUSED) else ""
+
+
+def _lane_refused(log: Path, exit: int | None, said_netns: str = "") -> tuple[str, str] | None:
+    """(why, code) when the server never started because netns.py refused the agent's network
+    namespace (``said_netns``, its line on the descriptor only it held: _report), or lane.py the
+    lane (exit 126 and its REFUSED line in serve.log: the kernel holds less than was drawn,
+    lane.Unheld), else None. It read as "OpenCode's server didn't start", with no profile_* code
+    (the turn review, 2026-12-07). A namespace refused after the probe said yes (a switch turned
+    since, a limit reached) drops the probe's verdict, so `wb profiles` asks the kernel again: on
+    netns.py's own word alone, never on a line in serve.log, which the server writes (a poisoned
+    one faked it, dropping the verdict and opening the probe's race: the review of 2026-12-07)."""
+    if said_netns:
+        (store.home() / context.NET_CACHE).unlink(missing_ok=True)
+        # netns.py's own text (the kernel's errno), never the server's
+        reason = said_netns[len(netns.REFUSED):].split("; not running", 1)[0].strip(" ()")[:200]
+        return (f"this machine's kernel refused the agent's own network namespace ({reason or 'no reason given'}) "
+                "(wb profiles asks the kernel again and says what this machine can hold)"), profiles.rule_code("local-net")
     if exit != 126:
         return None
     try:
         text = log.read_bytes()[-4096:].decode(errors="replace")
     except OSError:
         return None
-    mark = netns.REFUSED if netns.REFUSED in text else lane.REFUSED if lane.REFUSED in text else ""
-    if not mark:
+    if lane.REFUSED not in text:
         return None
-    said = text[text.index(mark) + len(mark):].split("\n", 1)[0]
-    said = said.split("; not running", 1)[0].strip(" ()")[:300 + lane.TRIAL_SAID]  # a trial's own words too
-    if mark == netns.REFUSED:
-        (store.home() / context.NET_CACHE).unlink(missing_ok=True)
-        return (f"this machine's kernel refused the agent's own network namespace ({said or 'no reason given'}) "
-                "(wb profiles asks the kernel again and says what this machine can hold)"), profiles.rule_code("local-net")
-    rule = "no-tcp-rule" if "TCP port" in said else "old-landlock" if "Landlock ABI" in said else \
-        "no-lane" if "needs Landlock" in said else ""
-    return (f"this machine's kernel refused the sandbox's lane ({said or 'no reason given'}) "
+    said = text[text.index(lane.REFUSED) + len(lane.REFUSED):].split("\n", 1)[0]
+    rule, reason = next(((r, w) for mark, r, w in LANE_SAID if mark in said), ("", "no reason given"))
+    return (f"this machine's kernel refused the sandbox's lane ({reason}) "
             "(wb profiles says what this machine can hold)"), profiles.rule_code(rule)
 
 
@@ -421,11 +507,11 @@ def _fresh(net: str) -> None:
     os.chmod(d, 0o700)
 
 
-def _bridged(task: store.SandboxTask, net: str, ports: list[int]) -> tuple[netns.Bridges, int]:
+def _bridged(task: store.SandboxTask, net: str, ports: list[int]) -> netns.Bridges:
     """The turn's ends of the namespace's bridges, on this side (netns.Bridges, in this process:
-    they end with it): each model port's UNIX socket carried to the model's one address
-    (runner.profile_endpoint) and nowhere else, and the client's listener on 127.0.0.1, its port
-    returned. A port with no endpoint gets no end: the relay inside then reaches nothing."""
+    they end with it): each model port's UNIX socket carried to the model's one address, the
+    turn's keyhole (runner.profile_endpoint), and nowhere else. A port with no endpoint gets no
+    end: the relay inside then reaches nothing."""
     _fresh(net)
     bridges = netns.Bridges(net)
     try:
@@ -433,7 +519,7 @@ def _bridged(task: store.SandboxTask, net: str, ports: list[int]) -> tuple[netns
         for port in ports:
             if at and at[1] == port:
                 bridges.model(port, at[0])
-        return bridges, bridges.client()
+        return bridges
     except BaseException:
         bridges.close()
         raise
@@ -444,56 +530,79 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
     """The server in the lane, the client outside it, one turn: the row's fields. The prompt
     ``text`` goes on the client's stdin, never its argv (the module's note). Where the lane has a
     network namespace (`net`, context.profile_lane: Phase 3b, 2026-12-07) the server runs in it
-    (netns.py outside lane.py), on a port fixed inside, and the client and this process's own
-    POSTs reach it through the bridge's listener on this side, whose URL stands in for the one
-    the server says.
+    (netns.py outside lane.py), on a port fixed inside; the client runs in a namespace of its
+    own whose one address (netns.CLIENT_PORT) is carried to the server's serve.sock, and in the
+    profile's lane with that one port (``wrap(cmd, client_port=…)``); this process's own POSTs go
+    to serve.sock itself. Without `net` the client gets the lane alone, its one port the server's.
+    A profile whose model is not "any" never runs without its network closed, `net` or on a Mac
+    Seatbelt's sealed profile (Phase 3m): refused here again, right before its server would start
+    (the review of 2026-12-07). On a Mac both the server and the client run under lane.sealed,
+    the client's one TCP port the server's, with no namespace.
 
     ``turn(url, env, drawn) -> dict``: the client side in place of a conversation's one run, its
     fields merged into the row (the orchestrator's door, door.py, 2026-12-07: its runs and its
-    repair round, on this one server, its namespace and its bridges, never a copy of them). With
+    repair round, on this one server, its namespace and its bridges, never a copy of them). Its
+    clients run through drawn["client"] (client_argv), whose ``url`` answers nowhere else. With
     it, ``t`` has no `thread`: `who` names the caller in the console lines, and no thread is
     marked."""
     tid, session = t.get("thread"), t["session"]
     who = t.get("who") or {"thread": headless._name(tid)}
     net, ports = drawn.get("net"), list(drawn.get("ports") or ())
+    # its network closed: its namespace, or on a Mac Seatbelt's sealed profile, which names the
+    # address with the port and has no rule for UDP (Phase 3m: context.profile_net_closed)
+    if not net and lane.kind() != "seatbelt" and drawn.get("model") != "any":
+        console.say(SRC, "turn refused", **who, code=profiles.rule_code("local-net"))
+        why = ('model "local" needs the agent\'s own network namespace, which this turn didn\'t get '
+               "(wb profiles says what this machine can hold)")
+        return {"why": why, "code": profiles.rule_code("local-net"), "error": profiles.rule_code("local-net")}
     inside = netns.serve_port(ports) if net else 0
     serve_argv = [*runner.opencode_bin(), "serve", "--stdio", "--port", str(inside), "--hostname", "127.0.0.1"]
     began = _tick()
-    bridges, outward, serve = None, 0, None
+    bridges, serve, where, report = None, None, None, None
     url, done, out, drain = "", False, {}, None
     try:
         if net:
-            bridges, outward = _bridged(task, net, ports)
-            argv = netns.wrap(net, ports, inside, wrap(serve_argv))
+            bridges = _bridged(task, net, ports)
+            report, told = os.pipe()  # netns.py's word, on a descriptor the server never holds
+            argv = netns.wrap(net, ports, inside, wrap(serve_argv), report=told)
         else:
-            argv = wrap(serve_argv)
-        # this turn's server's stderr alone: appended to, it grew turn by turn with nothing to trim it
-        with open(task.dir / SERVE_LOG, "wb") as log:
-            # its own group, never the driver's: an interrupt's SIGTERM to the driver must reach the
-            # server only after the driver asked it to interrupt the session (_end_serve's caller)
-            serve = subprocess.Popen(argv, cwd=drawn["cwd"], env=env, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=log, start_new_session=True)
+            argv, told = wrap(serve_argv), None
+        try:
+            # this turn's server's stderr alone: appended to, it grew turn by turn with nothing to trim it
+            with open(task.dir / SERVE_LOG, "wb") as log:
+                # its own group, never the driver's: an interrupt's SIGTERM to the driver must reach the
+                # server only after the driver asked it to interrupt the session (_end_serve's caller)
+                serve = subprocess.Popen(argv, cwd=drawn["cwd"], env=env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=log, start_new_session=True,
+                                         pass_fds=() if told is None else (told,))
+        finally:
+            if told is not None:
+                os.close(told)
         if tid:  # a conversation's: recover finds its server by it
             headless._mark(tid, serve=serve.pid, serve_start=chat._started(serve.pid))
         url = _url(serve, SERVE_WAIT)
         if url and net:
             # the server's own word is its port inside, which only the relay reaches: anything else
-            # is no server of this turn's
-            url = f"http://127.0.0.1:{outward}" if urllib.parse.urlsplit(url).port == inside else ""
+            # is no server of this turn's. The client dials its own namespace's one address
+            url = f"http://127.0.0.1:{netns.CLIENT_PORT}" if urllib.parse.urlsplit(url).port == inside else ""
+        where = ("unix", net) if net else url
         if not url:
             size = (task.dir / SERVE_LOG).stat().st_size if (task.dir / SERVE_LOG).exists() else 0
             with contextlib.suppress(subprocess.TimeoutExpired):
                 serve.wait(timeout=1 if serve.poll() is None else 0)
+            said, report = _report(report), None
             console.say(SRC, "server didn't start", **who, ms=headless._ms(began),
-                        exit=serve.poll(), stderr=console.size(size) if size else None, netns=bool(net))
-            if refused := _lane_refused(task.dir / SERVE_LOG, serve.poll()):
-                # what the kernel or sandbox-exec said, scrubbed: the one clue to a refused lane
-                # (a sealed profile's trial killed at its start: 2026-12-07)
-                console.say(SRC, "the lane refused the server", thread=headless._name(tid), code=refused[1],
-                            err=console.scrub(refused[0])[:300 + lane.TRIAL_SAID])
+                        exit=serve.poll(), stderr=console.size(size) if size else None, netns=bool(net),
+                        refused=bool(said) or None)
+            if refused := _lane_refused(task.dir / SERVE_LOG, serve.poll(), said):
                 return {"why": refused[0], "code": refused[1], "error": refused[1]}
             return {"why": "OpenCode's server didn't start in the sandbox (its stderr is serve.log in the "
                            f"{t.get('backing_said') or 'conversation'}'s backing task)"}
+        _report(report, 0)  # it set up: nothing to read
+        report = None
+        # any other client of this server (the orchestrator's door) runs as this turn's does: its
+        # argv through drawn["client"], never as it is (its URL answers only inside that namespace)
+        drawn["client"] = lambda cmd: client_argv(wrap, drawn, url, cmd)
         drain = _drain(serve)
         console.detail(SRC, "server up", **who, pid=serve.pid, ms=headless._ms(began),
                        netns=bool(net))
@@ -507,28 +616,43 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
             # goes on at once on the summary (the 2026-12-07 probe: POST …/compact `{}`, no wait
             # needed). Removed once the server took it, or when no session is there to compact;
             # a failed POST leaves it for the next turn (the turn review, 2026-12-07)
-            got = _post(url, password, f"/api/session/{session}/compact", {}) if resumed else None
+            got = _post(where, password, f"/api/session/{session}/compact", {}) if resumed else None
             out["compacted"] = got is not None
             if got is not None or not resumed:
                 chat.sandbox_compact_path(tid).unlink(missing_ok=True)
             console.say(SRC, "session compacted" if got is not None else "compact skipped: no session yet"
                         if not resumed else "compact failed: asked again next turn", thread=headless._name(tid))
-        argv = [*runner.opencode_bin(), "run", "--server", url, "--session", session, "--agent", context.AGENT,
-                "-m", model, "--auto", "--format", "json",
-                *(() if resumed else ("--title", TITLE.format(profile=sandboxed(t))))]
+        argv = client_argv(wrap, drawn, url, [*runner.opencode_bin(), "run", "--server", url, "--session", session,
+                                               "--agent", context.AGENT, "-m", model, "--auto", "--format", "json",
+                                               *(() if resumed else ("--title", TITLE.format(profile=sandboxed(t))))])
         (task.dir / STARTED).touch()  # its session exists from here (`run --session` creates it), whatever the turn does
         p = headless._run(tid, argv, env, drawn["cwd"], events=task.dir / EVENTS, stdin=text)
         done = True
         out.update(exit=p.returncode, **headless._opencode_outcome(p.returncode, p.stdout or "", p.stderr or ""))
         return out
     finally:
+        if report is not None:
+            _report(report, 0)
         if url and not done:  # stopped mid-turn: the server's turn is interrupted, then it ends
-            said = _post(url, env["OPENCODE_PASSWORD"], f"/api/session/{session}/interrupt", timeout=INTERRUPT_S)
+            said = _post(where, env["OPENCODE_PASSWORD"], f"/api/session/{session}/interrupt", timeout=INTERRUPT_S)
             console.detail(SRC, "session interrupted" if said is not None else "interrupt unanswered", **who)
         if serve is not None:
             _end_serve(serve, drain)
         if bridges is not None and not bridges.close():  # after the server: the interrupt went through them
             console.say(SRC, "a bridge to the agent's namespace still running", **who)
+
+
+def client_argv(wrap, drawn: dict, url: str, argv: list[str]) -> list[str]:
+    """How the turn's client (``argv``, `opencode run --server <url>`) runs: in the profile's lane
+    with TCP to the server's port alone (``wrap``'s client lane), and where the turn has a
+    network namespace (`net`), in one of its own too, whose one address is that port, carried to
+    the server's serve.sock (netns.client_wrap). Real OpenCode 2.4.1's client, outside both,
+    followed a server's 302 or 307 to any address, and the server's home was the agent's to
+    plant a plugin in (the review of 2026-12-07). Any other client of the turn's server (the
+    orchestrator's door) runs through this too."""
+    port = urllib.parse.urlsplit(url).port
+    cmd = wrap(argv, client_port=port)
+    return netns.client_wrap(drawn["net"], port, cmd) if drawn.get("net") else cmd
 
 
 # ---- one turn ------------------------------------------------------------------------------------------
@@ -568,6 +692,14 @@ def _leased(t: dict, task: store.SandboxTask, p, m: models.Model, routed: dict, 
                 except Exception as e:  # noqa: BLE001 keyhole.KeyholeError: its own sentence, no key in it
                     return {"why": runner.keyhole_failure(e, m.provider)}
                 runner.write_catalog(task)
+            elif not api:
+                # a local model's keyless one, the same way: the model server's inference alone,
+                # never its whole API (the review of 2026-12-07: /api/pull, /api/push, /api/delete)
+                try:
+                    runner.CURRENT["keyhole"] = runner.start_local_keyhole(task, m)
+                except Exception as e:  # noqa: BLE001 keyhole.KeyholeError: its own sentence
+                    return {"why": f"the model {m.id} can't be reached through the sandbox's keyhole: "
+                                   f"{console.scrub(str(e))[:200]}"}
             layer = write_layer(task, p, m)
             wrap, drawn = context.profile_wrap(task, p, runner.profile_ports(task))
             out = _serve_and_run(t, task, wrap, drawn, environment(task, drawn, layer), model, text, resumed, compact,

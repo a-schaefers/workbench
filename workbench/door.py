@@ -6,7 +6,7 @@ my mail and tell me what needs an answer", through a REPORT TASK whose role card
 The task's agent runs exactly as a sandboxed conversation's turn does (sandbox.py): the profile's
 EMPTY lane, its one MCP server's tools alone, the profile's role's model under its rule, the GPU
 lease or a provider slot with the keyhole and the meter, the same layer and environment made from
-nothing, the server in the lane (and its network namespace, Phase 3b) and the client outside it,
+nothing, the server in the lane (and its network namespace, Phase 3b) and the client in a lane of its own,
 all of it sandbox.py's own code: door.py adds only the client side (_turn). Its answer is one JSON object, checked
 outside the lane against the card's schema (schema.check, as a report task's is), and that object
 is the only thing that leaves: no diff, no worktree, no commit (it has no repository), no review
@@ -309,8 +309,8 @@ def _failed(task: store.Task, why: str, code: str, secs: int | None = None, resu
 
 
 def _client(argv: list[str], env: dict, cwd: str, events: Path, text: str, secs: int) -> subprocess.CompletedProcess:
-    """`opencode run --server` outside the lane, the prompt on its stdin (never its argv: any
-    process reads /proc/<pid>/cmdline), its stdout to ``events`` under the backing task, its group
+    """`opencode run --server` in its own lane (``argv`` as drawn["client"] made it), the prompt on
+    its stdin (never its argv: any process reads /proc/<pid>/cmdline), its stdout to ``events`` under the backing task, its group
     its own and killed after, or when the runner is stopped (runner.CURRENT `proc`: _on_term)."""
     from . import headless
     with open(events, "w") as out:
@@ -343,7 +343,11 @@ def _turn(t: dict, box: store.SandboxTask, model: str, text: str):
             argv = [*runner.opencode_bin(), "run", "--server", url, "--session", t["session"], "--agent",
                     context.AGENT, "-m", model, "--auto", "--format", "json",
                     *(("--title", TITLE.format(card=t["card"])) if n == 1 else ())]
-            res = _client(argv, env, drawn["cwd"], box.dir / f"turn{n}.{sandbox.EVENTS}", prompt_now, t["secs"])
+            # as the turn's own client runs (sandbox.client_argv): the profile's lane, and where the
+            # turn has one, a namespace of its own whose one address is the server's (the 3b
+            # review, 2026-12-07: a client outside both followed a poisoned server's redirects)
+            res = _client(drawn["client"](argv), env, drawn["cwd"], box.dir / f"turn{n}.{sandbox.EVENTS}",
+                          prompt_now, t["secs"])
             got = {"exit": res.returncode, **headless._opencode_outcome(res.returncode, res.stdout or "", res.stderr or "")}
             if n == 2:
                 got["repaired"] = True

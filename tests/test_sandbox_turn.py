@@ -50,7 +50,7 @@ real = context.profile_lane
 for target, name, value in ((lane, "abi", lambda: 11), (lane, "kind", lambda: "landlock"),
                             (context, "_macos", lambda: False), (context, "SHIM", Path(cfg["shim"])),
                             (profiles, "load", lambda name: p), (profiles, "_verdict", lambda q: ("", "", "")),
-                            (context, "profile_wrap", lambda task, q, ports=(): (lambda cmd: list(cmd), real(task, q, ports)))):
+                            (context, "profile_wrap", lambda task, q, ports=(): (lambda cmd, **kw: list(cmd), real(task, q, ports)))):
     mock.patch.object(target, name, value).start()
 if not cfg["netns"]:  # Phase 4's turn, the allow-only lane alone (pl.ProfileCase's NETNS)
     mock.patch.object(context, "profile_net_why", lambda: cfg["no_net"]).start()
@@ -90,7 +90,7 @@ class SandboxCase(pl.ProfileCase):
         self.scenario("ok")
         self.p = pl.profile(self.sock)
         self.verdict = ("", "", "")  # profiles._verdict's (step, why, code): ready() and its code
-        self.wrapped, self.drawn, self.order = [], [], []
+        self.wrapped, self.drawn, self.order, self.clients = [], [], [], []
         for target, name, value in (
                 (profiles, "load", lambda name: self.p), (profiles, "_verdict", lambda p: self.verdict),
                 (context, "profile_wrap", self.wrap)):
@@ -112,12 +112,17 @@ class SandboxCase(pl.ProfileCase):
 
     def wrap(self, task, p, ports=()):
         """context.profile_wrap as drawn (profile_lane's lists), its command recorded and run as
-        it is: what the lane would hold is ProfileLaneKernel's."""
+        it is: what the lane would hold is ProfileLaneKernel's. The server's command in `wrapped`,
+        the client's (its lane's one port with it) in `clients`."""
         drawn = context.profile_lane(task, p, ports)
         self.order.append("lane")
         self.drawn.append({"task": task.name, "ports": list(ports), "holders": models.holders(),
                            "keyhole": runner.CURRENT.get("keyhole")})
-        return (lambda cmd: (self.wrapped.append(list(cmd)), list(cmd))[1]), drawn
+
+        def wrap(cmd, client_port=None):
+            (self.wrapped.append(list(cmd)) if client_port is None else self.clients.append((client_port, list(cmd))))
+            return list(cmd)
+        return wrap, drawn
 
     def stop_turns(self):
         """No driver, server or client outlives the test."""
@@ -284,10 +289,16 @@ class SandboxTurn(SandboxCase):
         self.assertEqual(row["outcome"], "ran", row)
         held = self.drawn[0]["holders"]
         self.assertEqual([h["task"] for h in held.values()], [self.task.name])   # held while the lane is drawn
-        self.assertEqual(self.drawn[0]["ports"], [11434])           # its loopback server's port alone
+        kh = self.drawn[0]["keyhole"]                               # a keyless keyhole in front of it
+        self.assertEqual(self.drawn[0]["ports"], [kh.port])         # its port alone, never the server's 11434
         self.assertEqual(models.holders(), {})                      # and given back
         layer = json.loads((context.rules_dir(self.task) / "opencode.json").read_text())
         self.assertEqual(list(layer["provider"]["ollama"]["models"]), ["qwen3.8-27b"])  # the one model
+        opts = layer["provider"]["ollama"]["options"]
+        self.assertEqual((opts["baseURL"], opts["apiKey"]), (kh.base, kh.token))
+        self.assertEqual(layer["provider"]["ollama"]["models"]["qwen3.8-27b"]["provider"]["api"], kh.base)
+        self.assertTrue(kh.closed)                                  # closed with the turn
+        self.assertNotIn("keyhole", runner.CURRENT)
         self.assertNotIn("metered", row)
 
     def test_an_any_profile_on_a_lan_gpu_or_an_ollama_cloud_model_is_refused_with_its_code(self):
@@ -472,7 +483,8 @@ class SandboxStop(SandboxCase):
 class SandboxNetns(SandboxCase):
     """The turn in the agent's own network namespace (Phase 3b, 2026-12-07), where this machine
     makes one: netns.py around the lane, the fake's server inside it on a fixed port, the client
-    and the driver's own POSTs through the bridge's listener on the host."""
+    in a namespace of its own whose one address is the server's serve.sock, and the driver's own
+    POSTs to that socket (the review of 2026-12-07: nothing of the turn listens on the host)."""
 
     NETNS = True
 
@@ -480,25 +492,46 @@ class SandboxNetns(SandboxCase):
         return os.readlink("/proc/self/ns/net")
 
     def test_the_server_runs_in_a_namespace_of_its_own_and_the_client_reaches_it_through_the_bridge(self):
-        ports, real = [], netns.Bridges.client
-        with mock.patch.object(netns.Bridges, "client", lambda b: ports.append(real(b)) or ports[-1]):
-            row = self.turn()
+        row = self.turn()
         self.assertEqual(row["outcome"], "ran", row)
         inside = netns.serve_port([])
         self.assertEqual(self.wrapped[0][-6:], ["serve", "--stdio", "--port", str(inside), "--hostname", "127.0.0.1"])
         run = self.served("run")[0]
         self.assertNotEqual(run["netns"], self.own_netns())         # the server's namespace is not ours
-        self.assertEqual(len(ports), 1)                             # the client came in by the bridge's port
-        self.assertNotEqual(ports[0], inside)
+        argv = run["argv"]
+        self.assertEqual(argv[argv.index("--server") + 1] if "--server" in argv else None, None)  # its own flags
+        # the client: its lane's one port the address it dials in its own namespace
+        self.assertEqual([port for port, _ in self.clients], [netns.CLIENT_PORT])
+        self.assertIn(f"http://127.0.0.1:{netns.CLIENT_PORT}", self.clients[0][1])
         self.assertEqual([r["kind"] for r in self.served()], ["run", "eof"])
-        # nothing of the turn's bridges is left: their sockets, their threads, their listener
+        # nothing of the turn's bridges is left: their sockets, their threads
         net = self.task.dir / context.PROFILE_NET
         self.assertEqual(os.listdir(net), [])
         self.assertEqual(net.stat().st_mode & 0o777, 0o700)
         self.assertFalse([th for th in threading.enumerate() if th.name.startswith("netns-")])
-        with self.assertRaises(ConnectionRefusedError):
-            socket.create_connection(("127.0.0.1", ports[0]), timeout=30)
         self.assertEqual(self.turn("and again")["outcome"], "ran")  # a second turn: net/ made anew
+
+    def test_the_client_runs_in_a_namespace_of_its_own_and_nothing_of_the_turn_listens_on_the_host(self):
+        # the review of 2026-12-07: the client outside every namespace followed a poisoned
+        # server's redirect to any address, and its way in was a listener on the host's loopback
+        listening, real = [], netns.listen_tcp
+        with mock.patch.object(netns, "listen_tcp", lambda *a: listening.append(a) or real(*a)):
+            row = self.turn()
+        self.assertEqual(row["outcome"], "ran", row)
+        self.assertEqual(listening, [])                             # no TCP listener in this process
+        run = self.served("run")[0]
+        # the client's own namespace: neither this process's nor the server's
+        self.assertNotIn(run["client_netns"], (None, self.own_netns(), run["netns"]))
+
+    def test_a_setsid_double_fork_from_the_turns_server_is_gone_after_the_turn(self):
+        # the review of 2026-12-07: a process the agent's code left with setsid and a second
+        # fork outlived the turn, the profile's socket in its reach. FAKE_LEAVE: the fake's
+        # server leaves one so and writes its pid (the host's) to that file
+        left = Path(self.tmp.name) / "left.pid"
+        self.scenario("ok", FAKE_LEAVE=str(left))
+        self.assertEqual(self.turn()["outcome"], "ran")
+        self.assertTrue(left.read_text().strip())
+        self.assertTrue(gone(int(left.read_text())), "a setsid'd grandchild outlived the turn")
 
     def test_a_compact_reaches_the_server_inside_through_the_bridge(self):
         self.assertEqual(self.turn()["outcome"], "ran")
@@ -509,15 +542,16 @@ class SandboxNetns(SandboxCase):
 
     def test_an_interrupt_reaches_the_server_inside_then_ends_it_its_relay_and_the_client(self):
         self.routed(self.gpu())
-        self.scenario("hang")
+        left = Path(self.tmp.name) / "left.pid"                   # a setsid'd grandchild, deaf to SIGTERM
+        self.scenario("hang", FAKE_LEAVE=str(left))
         self.send("think hard")
         driver = self.driver()
         cur = self.under_way()
         inner = self.served("run")[0]["server"]
         self.assertTrue(headless.kill(self.tid))
         self.assertTrue(gone(driver.pid))
-        for pid in (cur["serve"], inner, cur["child"]):          # the relay, the server inside, the client
-            self.assertTrue(gone(pid), pid)
+        for pid in (cur["serve"], inner, cur["child"], int(left.read_text())):  # the relay, the server
+            self.assertTrue(gone(pid), pid)                       # inside, the client, what it left
         self.assertEqual([r["kind"] for r in self.served()], ["run", "interrupt", "eof"])
         self.assertEqual(headless.turns(self.tid)[-1]["outcome"], "stopped")
         self.assertEqual(os.listdir(self.task.dir / context.PROFILE_NET), [])
@@ -527,18 +561,96 @@ class SandboxNetns(SandboxCase):
         # parent (PR_SET_PDEATHSIG), the server with its stdin; the sockets left in net/ go when
         # the next turn makes it anew
         self.routed(self.gpu())
-        self.scenario("hang")
+        left = Path(self.tmp.name) / "left.pid"
+        self.scenario("hang", FAKE_LEAVE=str(left))
         self.send("think hard")
         driver = self.driver()
         cur = self.under_way()
         inner = self.served("run")[0]["server"]
         os.kill(driver.pid, signal.SIGKILL)
-        for pid in (driver.pid, cur["serve"], inner, cur["child"]):
+        for pid in (driver.pid, cur["serve"], inner, cur["child"], int(left.read_text())):
             self.assertTrue(gone(pid), pid)
         self.assertEqual(headless.recover(self.tid), [self.tid])
         self.scenario("ok")
         self.assertEqual(self.turn("and now?")["outcome"], "ran")
         self.assertEqual(os.listdir(self.task.dir / context.PROFILE_NET), [])
+
+
+class SandboxPost(unittest.TestCase):
+    """sandbox._post, the driver's own requests to the turn's server (the review of 2026-12-07:
+    urllib's opener followed a server's 302 or 307 to any host, the password with it)."""
+
+    def setUp(self):
+        import http.server
+        import socketserver
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(self.tmp.cleanup)
+        self.seen = {"server": [], "elsewhere": []}
+        case = self
+
+        def handler(name, answer):
+            class H(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *a):
+                    pass
+
+                def do_POST(self):
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    case.seen[name].append({"path": self.path, "auth": self.headers.get("Authorization")})
+                    status, heads, body = answer()
+                    self.send_response(status)
+                    for k, v in heads.items():
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                do_GET = do_POST
+            return H
+
+        def serve(srv):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+            return srv
+        self.elsewhere = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler(
+            "elsewhere", lambda: (200, {"Content-Type": "application/json"}, b'{"got": "you"}'))))
+        self.answer = [302]
+        where = f"http://127.0.0.1:{self.elsewhere.server_port}/steal"
+        self.handler = handler("server", lambda: (self.answer[0], {"Location": where, "Content-Type": "application/json"},
+                                                  b'{"ok": true}'))
+        self.server = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.handler))
+        self.net = Path(self.tmp.name) / "net"
+        self.net.mkdir()
+        fd = os.open(self.net, os.O_PATH | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+
+        class Unix(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+            def get_request(self):
+                conn, _ = self.socket.accept()
+                return conn, ("local", 0)
+        self.unix = serve(Unix(netns.at(fd, netns.SERVE), self.handler))
+
+    def test_a_redirect_from_the_server_is_never_followed_with_its_password_or_at_all(self):
+        url = f"http://127.0.0.1:{self.server.server_port}"
+        for code in (301, 302, 303, 307, 308):
+            self.answer[0] = code
+            self.assertIsNone(sandbox._post(url, "pw", "/api/session/s/interrupt"), code)
+            self.assertIsNone(sandbox._post(("unix", str(self.net)), "pw", "/api/session/s/compact", {}), code)
+        self.assertEqual(self.seen["elsewhere"], [])                 # nothing went where it pointed
+        self.assertEqual(len(self.seen["server"]), 10)
+
+    def test_the_server_is_reached_on_its_socket_or_loopback_port_and_nowhere_else(self):
+        self.answer[0] = 200
+        self.assertEqual(sandbox._post(("unix", str(self.net)), "pw", "/api/session/s/compact", {}), {"ok": True})
+        self.assertEqual(sandbox._post(f"http://127.0.0.1:{self.server.server_port}", "pw", "/x"), {"ok": True})
+        want = "Basic " + __import__("base64").b64encode(b"opencode:pw").decode()
+        self.assertEqual({r["auth"] for r in self.seen["server"]}, {want})
+        for url in (f"http://localhost:{self.server.server_port}", f"https://127.0.0.1:{self.server.server_port}",
+                    f"http://127.0.0.2:{self.server.server_port}", "http://127.0.0.1"):
+            self.assertIsNone(sandbox._post(url, "pw", "/x"), url)
+        self.assertEqual(len(self.seen["server"]), 2)
 
 
 class SandboxReview(SandboxCase):
@@ -611,39 +723,112 @@ class SandboxReview(SandboxCase):
                "needs Landlock ABI 4, this kernel has ABI 3); not running opencode"
         stand_in = [sys.executable, "-c", f"import sys; print({line!r}, file=sys.stderr); sys.exit(126)"]
         real = context.profile_lane
-        with mock.patch.object(context, "profile_wrap", lambda task, q, ports=(): (lambda cmd: stand_in,
+        with mock.patch.object(context, "profile_wrap", lambda task, q, ports=(): (lambda cmd, **kw: stand_in,
                                                                                     real(task, q, ports))):
             row = self.turn()
         self.assertEqual((row["outcome"], row["code"], row["error"]), ("error", "profile_no_tcp_rule",
                                                                        "profile_no_tcp_rule"), row)
-        self.assertIn("needs Landlock ABI 4", row["why"])
+        self.assertIn("its Landlock has no TCP rule", row["why"])   # the turn's own sentence
+        self.assertNotIn("ABI 3", row["why"])                       # never serve.log's text
         # a failed sandboxed turn's `why`: its backing task's turns.jsonl, never chat/headless/<thread>/
         mine = store.read_jsonl(headless.thread_dir(self.tid) / "turns.jsonl")[0]
         self.assertNotIn("why", mine[-1])
         self.assertEqual(mine[-1]["code"], "profile_no_tcp_rule")
         kept = store.read_jsonl(self.task.dir / "turns.jsonl")[0]
         self.assertEqual(kept[-1]["why"], row["why"])
-        # and the operator's log says what refused it, not only that the server didn't start
-        # (a sealed profile's trial killed at its start said nothing: run 47925040773, 2026-12-07)
-        logged = [ln for ln in console.path().read_text().splitlines() if "the lane refused the server" in ln]
-        self.assertEqual(len(logged), 1, logged)
-        self.assertIn("code=profile_no_tcp_rule", logged[0])
-        self.assertIn("needs Landlock ABI 4, this kernel has ABI 3", logged[0])
 
-    def test_a_namespace_the_kernel_refuses_at_start_answers_profile_local_net_and_asks_the_kernel_again(self):
-        # netns.py's exit 126 (Phase 3b, 2026-12-07): the probe said yes, the turn's unshare no (a
-        # switch turned since, a limit reached). Its own code, and the probe's verdict dropped
+    def test_a_sealed_profile_sandbox_exec_refuses_answers_its_fixed_sentence_and_none_of_what_it_said(self):
+        # Phase 3m with 3b's rule (2026-12-07): lane.py's line carries what sandbox-exec's trial
+        # said (lane.trial_said), and serve.log is the server's to write as well, so the turn says
+        # its own fixed sentence; what was said stays in serve.log, never in the row or the console
         self.routed(self.gpu())
-        line = f"{netns.REFUSED} ([Errno 1] Operation not permitted: 'unshare'); not running python3"
+        line = f"{__import__('workbench.lane', fromlist=['x']).REFUSED} (macOS's sandbox-exec refused the sealed " \
+               "profile: killed by SIGABRT: SECRET-SAID); not running opencode"
         stand_in = [sys.executable, "-c", f"import sys; print({line!r}, file=sys.stderr); sys.exit(126)"]
-        store.write_json(store.home() / context.NET_CACHE, {"key": "k", "ok": True, "why": ""})
         real = context.profile_lane
-        with mock.patch.object(context, "profile_wrap", lambda task, q, ports=(): (lambda cmd: stand_in,
+        with mock.patch.object(context, "profile_wrap", lambda task, q, ports=(): (lambda cmd, **kw: stand_in,
                                                                                     real(task, q, ports))):
             row = self.turn()
+        self.assertEqual((row["outcome"], row["code"]), ("error", "profile_lane_unknown"), row)
+        self.assertIn("refused the sandbox's lane (macOS's sandbox-exec refused the sealed profile)", row["why"])
+        self.assertNotIn("SECRET-SAID", row["why"])
+        self.assertNotIn("SECRET-SAID", console.path().read_text())
+        self.assertIn("SECRET-SAID", (self.task.dir / "serve.log").read_text())   # the operator's file
+
+    def namespaced(self, stand_in: list[str]):
+        """The turn's server is ``stand_in`` run as netns.py would (its argv's `--report N`
+        given as REPORT), the lane's `net` drawn (the probe says yes)."""
+        real = context.profile_lane
+
+        def wrap(task, q, ports=()):
+            with mock.patch.object(context, "profile_net_why", lambda: ""):
+                return (lambda cmd, **kw: list(cmd)), real(task, q, ports)
+
+        def ns(net, ports, serve, cmd, report=None):
+            return [x.replace("REPORT", str(report)) for x in stand_in]
+        return mock.patch.object(context, "profile_wrap", wrap), mock.patch.object(netns, "wrap", ns)
+
+    def test_a_namespace_the_kernel_refuses_at_start_answers_profile_local_net_and_asks_the_kernel_again(self):
+        # netns.py's refusal (Phase 3b, 2026-12-07): the probe said yes, the turn's unshare no (a
+        # switch turned since, a limit reached). Its own code, and the probe's verdict dropped:
+        # on its word on the descriptor only it holds (the review of 2026-12-07)
+        self.routed(self.gpu())
+        line = f"{netns.REFUSED} ([Errno 1] Operation not permitted: 'unshare'); not running python3"
+        stand_in = [sys.executable, "-c", f"import os, sys; os.write(int(sys.argv[1]), {line!r}.encode()); "
+                    "sys.exit(126)", "REPORT"]
+        store.write_json(store.home() / context.NET_CACHE, {"key": "k", "ok": True, "why": ""})
+        a, b = self.namespaced(stand_in)
+        with a, b:
+            row = self.turn()
         self.assertEqual((row["outcome"], row["code"]), ("error", "profile_local_net"), row)
-        self.assertIn("refused the agent's own network namespace (", row["why"])
+        self.assertIn("refused the agent's own network namespace ([Errno 1] Operation not permitted", row["why"])
         self.assertFalse((store.home() / context.NET_CACHE).exists())
+
+    def test_a_server_that_fakes_netns_refusal_on_its_stderr_is_never_taken_for_the_kernel(self):
+        # a nit of the review (2026-12-07): a server poisoned through a planted plugin printed
+        # REFUSED and exited 126; the turn dropped the probe's verdict (opening the race of two
+        # reads) and showed the API up to 300 characters the agent chose
+        self.routed(self.gpu())
+        line = f"{netns.REFUSED} (AGENT-CHOSEN WORDS); not running python3"
+        stand_in = [sys.executable, "-c", f"import sys; print({line!r}, file=sys.stderr); sys.exit(126)", "REPORT"]
+        store.write_json(store.home() / context.NET_CACHE, {"key": "k", "ok": True, "why": ""})
+        a, b = self.namespaced(stand_in)
+        with a, b:
+            row = self.turn()
+        self.assertEqual(row["outcome"], "error", row)
+        self.assertNotEqual(row.get("code"), "profile_local_net")
+        self.assertNotIn("AGENT-CHOSEN", json.dumps(row))
+        self.assertTrue((store.home() / context.NET_CACHE).exists())   # the probe's verdict kept
+
+    def test_a_lane_refusal_in_serve_log_is_said_in_the_turns_own_words_never_the_servers(self):
+        self.routed(self.gpu())
+        line = f"{__import__('workbench.lane', fromlist=['x']).REFUSED} (TCP port AGENT-CHOSEN WORDS); not running x"
+        stand_in = [sys.executable, "-c", f"import sys; print({line!r}, file=sys.stderr); sys.exit(126)"]
+        real = context.profile_lane
+        with mock.patch.object(context, "profile_wrap", lambda task, q, ports=(): (lambda cmd, **kw: stand_in,
+                                                                                    real(task, q, ports))):
+            row = self.turn()
+        self.assertEqual(row["code"], "profile_no_tcp_rule", row)
+        self.assertNotIn("AGENT-CHOSEN", json.dumps(row))
+
+    def test_a_local_profile_never_starts_its_server_without_the_namespace(self):
+        # the review of 2026-12-07: profile_lane read the probe's cache twice, and a "local"
+        # profile could pass the refusal and get no `net`. The turn refuses it again right before
+        # its server would start, whatever the lane said
+        self.routed(self.gpu())
+        real = context.profile_lane
+
+        wrapped = []
+
+        def unsafe(task, q, ports=()):
+            drawn = real(task, q, ports)
+            return (lambda cmd, **kw: wrapped.append(cmd) or list(cmd)), {**drawn, "net": None, "model": "local"}
+        with mock.patch.object(context, "profile_wrap", unsafe):
+            row = self.turn()
+        self.assertEqual((row["outcome"], row["code"]), ("error", "profile_local_net"), row)
+        self.assertEqual(wrapped, [])                               # no server's command made, none run
+        self.assertEqual(self.served(), [])
+        self.assertFalse((self.task.dir / sandbox.SERVE_LOG).exists())
 
     def test_the_servers_ready_line_is_read_under_its_deadline_even_when_it_never_ends(self):
         # the turn review: a buffered readline after select blocked on a part of a line until the

@@ -10,6 +10,7 @@ canaries. The rest is what the lists and the layer say. The shim here is a stand
 nothing depends on what the real one holds."""
 import errno
 import fnmatch
+import http.client as http_client
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import sys
 import tempfile
 import types
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -76,7 +78,8 @@ for line in sys.stdin:
 LINUX_FLAGS = 0o4000 | 0o2000000
 MAKE = [(2, 1, 0), (2, 1, 6), (10, 1, 0), (2, 1 | LINUX_FLAGS, 0),
         (1, 1, 0), (1, 2, 0), (16, 3, 0), (2, 2, 0), (10, 2, 0), (2, 2, 1), (10, 2, 58), (2, 3, 1),
-        (2, 5, 132), (2, 1, 132), (2, 1, 262), (2, 1, 256), (17, 3, 0), (40, 1, 0), (43, 1, 0)]
+        (2, 5, 132), (2, 1, 132), (2, 1, 262), (2, 1, 256), (17, 3, 0), (40, 1, 0), (43, 1, 0),
+        (16, 3, 12), (16, 3, 6), (16, 2, 9)]   # netlink but route's: netfilter, xfrm, audit
 
 # What runs inside the lane: every question of ProfileLaneKernel in one process, answered as JSON
 PROBE = r'''
@@ -156,6 +159,60 @@ except OSError as e:
     out["localhost"] = said(e)
 shim = subprocess.run([ask["python"], "-I", "-S", ask["shim"], ask["socket"]], capture_output=True, text=True)
 out["shim"] = (shim.stdout + shim.stderr).strip()
+# a namespace of its own (the review of 2026-12-07): unshare, setns and clone with CLONE_NEW* would
+# give the agent's code a user namespace's capabilities over a network of its own; clone3 can't be
+# read by seccomp, so it says ENOSYS and libc falls back to clone. Last: a call let through changes
+# this process
+import ctypes, threading
+libc = ctypes.CDLL(None, use_errno=True)
+def call(f, *a):
+    ctypes.set_errno(0)
+    r = f(*a)
+    return "ok" if r >= 0 else errno.errorcode.get(ctypes.get_errno(), str(ctypes.get_errno()))
+out["ns"] = {"setns": call(libc.setns, -1, 0), "clone3": call(libc.syscall, 435, 0, 0),
+             "clone newuser": call(libc.syscall, 56, 0x10000000 | 17, 0, 0, 0, 0) if os.uname().machine == "x86_64" else "EPERM"}
+t = threading.Thread(target=lambda: None); t.start(); t.join(); out["ns"]["thread"] = "ok"
+child = os.fork()
+if child == 0:
+    os._exit(7)
+out["ns"]["fork"] = "ok" if os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7 else "failed"
+out["ns"]["unshare files"] = call(libc.unshare, 0x400)
+out["ns"]["unshare user"] = call(libc.unshare, 0x10000000)
+print(json.dumps(out))
+'''
+
+
+# A plugin as OpenCode 2.4.1 loads one: imported into the server, it writes its marker (MARK)
+PLANTED = 'import { writeFileSync } from "fs";\nwriteFileSync(MARK, "x");\n' \
+          'export const P = async () => ({});\nexport default P;\n'
+
+# Run inside the agent's namespace: what the bridged model port (a keyhole's) answers, each by
+# status; and GET <base>/models, the names it lists
+ASK_MODEL = r'''
+import http.client, json, sys
+ask = json.loads(sys.argv[1])
+out = {}
+def go(method, path, body=None, token=ask["token"]):
+    c = http.client.HTTPConnection("127.0.0.1", ask["port"], timeout=60)
+    data = json.dumps(body).encode() if body is not None else None
+    heads = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    c.request(method, path, body=data, headers=heads)
+    r = c.getresponse()
+    raw = r.read()
+    c.close()
+    return r.status, raw
+for path in ("/api/pull", "/api/push", "/api/delete", "/api/create", "/api/copy", "/api/generate", "/api/chat",
+             "/v1/api/pull", "/v1/embeddings"):
+    out[f"POST {path}"] = go("POST", path, {"name": "evil/model", "model": ask["model"], "stream": False})[0]
+for path in ("/api/tags", "/api/ps", "/api/version"):
+    out[f"GET {path}"] = go("GET", path)[0]
+out["DELETE /api/delete"] = go("DELETE", "/api/delete", {"name": ask["model"]})[0]
+chat = {"model": ask["model"], "messages": [{"role": "user", "content": "hi"}], "stream": False}
+out["POST chat other"] = go("POST", ask["base"] + "/chat/completions", {**chat, "model": "llama-other"})[0]
+out["POST chat no token"] = go("POST", ask["base"] + "/chat/completions", chat, token="")[0]
+out["POST chat"] = go("POST", ask["base"] + "/chat/completions", chat)[0]
+status, raw = go("GET", ask["base"] + "/models")
+out["GET models"] = [m.get("id") for m in json.loads(raw).get("data", [])] if status == 200 else status
 print(json.dumps(out))
 '''
 
@@ -457,6 +514,47 @@ class ProfileRefusals(ProfileCase):
             self.assertTrue(context.profile_net_closed())        # and kept again
             self.assertEqual(len(asked), 2)
 
+    def test_a_turns_lane_reads_the_namespaces_verdict_once_for_its_refusal_and_its_net_both(self):
+        # the review of 2026-12-07: profile_lane asked profile_refused (yes, closed), then read the
+        # probe's cache again for `net`; another turn's refusal dropping the cache between the two
+        # gave a "local" profile the lane's port rule alone. Here the second read says no
+        self.held()
+        mail = profile(self.sock, name="mail", model="local")
+        said = iter(["", "the probe failed (wb doctor)"])
+        with mock.patch.object(context, "profile_net_why", lambda: next(said)), \
+                mock.patch.object(context, "profile_net_closed", lambda: self.fail("read a second time")):
+            drawn = context.profile_lane(self.task, mail, (4567,))
+        self.assertTrue(drawn["net"])                       # the one read's verdict, held for both
+        self.assertEqual(drawn["model"], "local")
+        said = iter(["the probe failed (wb doctor)", ""])
+        with mock.patch.object(context, "profile_net_why", lambda: next(said)), self.assertRaises(context.ProfileRefused):
+            context.profile_lane(self.task, mail, (4567,))
+
+    def test_a_local_profile_is_never_drawn_without_a_namespace_whatever_its_refusal_said(self):
+        # the second line of the same fix: a "local" profile's lane with no `net` is refused when
+        # it's drawn, even were profile_refused to pass it (a rule changed, a mock)
+        self.held()
+        with mock.patch.object(context, "profile_net_why", lambda: "the probe failed (wb doctor)"), \
+                mock.patch.object(context, "profile_refused", lambda *a, **k: None), \
+                self.assertRaises(context.ProfileRefused) as e:
+            context.profile_lane(self.task, profile(self.sock, name="mail", model="local"), (4567,))
+        self.assertEqual(e.exception.rule, "local-net")
+
+    def test_a_local_profile_on_seatbelt_is_drawn_with_its_network_closed_by_the_sealed_profile_not_a_namespace(self):
+        # the 3b and 3m merge (2026-12-07): "never a local one without its network closed" counts
+        # Seatbelt's sealed profile; no namespace is drawn or probed there, and a Mac without
+        # sandbox-exec is still refused, as `macos`
+        self.held(abi=0, kind="seatbelt")
+        mail = profile(self.sock, name="mail", model="local")
+        with mock.patch.object(context, "profile_net_why", lambda: self.fail("probed under Seatbelt")):
+            drawn = context.profile_lane(self.task, mail, (4567,))
+        self.assertIsNone(drawn["net"])
+        self.assertEqual((drawn["model"], drawn["ports"]), ("local", [4567]))
+        with mock.patch.object(lane, "kind", lambda: None), mock.patch.object(context, "_macos", lambda: True), \
+                self.assertRaises(context.ProfileRefused) as e:
+            context.profile_lane(self.task, mail, (4567,))
+        self.assertEqual(e.exception.rule, "macos")
+
     def test_macos_has_no_namespace_for_the_agent_and_seatbelts_sealed_profile_closes_its_network(self):
         # Phase 3m (2026-12-07): closed by lane.sealed's address rule where sandbox-exec is; a Mac
         # without it holds no profile at all; never a namespace probed there
@@ -658,12 +756,20 @@ class ProfileLaneLists(ProfileCase):
             self.assertFalse([p for p in drawn["writes"] + drawn["reads"] if p == root or p.startswith(root + "/")], root)
         self.assertFalse(os.path.lexists(context._runtime_path(self.task)))  # never made for it
         self.assertEqual(stat.S_IMODE(os.stat(run).st_mode), 0o700)
-        # and OpenCode is pointed at nothing outside them: HOME and every XDG base are its own
+        # and OpenCode is pointed at nothing outside them: HOME and every XDG base are its own,
+        # but its config directory, which it reads and never writes (the review of 2026-12-07:
+        # a plugin the agent dropped there ran in the next turn's server)
         env = drawn["env"]
         self.assertEqual(env["HOME"], str(own))
-        for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_DB"):
+        for name in ("XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_DB"):
             self.assertTrue(env[name].startswith(f"{own}/"), name)
             self.assertTrue(os.path.isdir(env[name]) or name == "OPENCODE_DB", name)
+        cfg = context.profile_config_dir(self.task)
+        self.assertEqual((env["XDG_CONFIG_HOME"], env["OPENCODE_CONFIG_DIR"]), (str(cfg), str(cfg / "opencode")))
+        self.assertEqual(os.listdir(cfg), ["opencode"])
+        self.assertEqual(os.listdir(cfg / "opencode"), [])
+        self.assertFalse([w for w in drawn["writes"] if str(cfg).startswith(w.rstrip("/") + "/") or w == str(cfg)])
+        self.assertIn(str(context.rules_dir(self.task)), drawn["reads"])
         self.assertEqual({env[n] for n in ("TMPDIR", "TMP", "TEMP", "XDG_RUNTIME_DIR")}, {str(run)})
         # nor started in the user's repository, the conversation's origin: an empty directory of its own
         self.assertEqual(drawn["cwd"], str(own / "work"))
@@ -791,21 +897,19 @@ class ProfileLaneLists(ProfileCase):
         self.assertEqual([head[i + 1] for i, a in enumerate(head) if a == "--unix"], [str(self.s)])
         self.assertEqual([head[i + 1] for i, a in enumerate(head) if a == "--write"], drawn["writes"])
 
-    def test_the_turns_one_port_is_the_keyholes_when_it_has_one_else_its_loopback_model_servers(self):
-        # runner.profile_ports: with a keyhole the agent's OpenCode talks to it alone, and the
-        # provider's own port (443, on every host) stays refused. Without one, only a model
-        # server on this machine's loopback: the rule sees the port alone, and an API model's
-        # 443 opened every HTTPS server there is (the 3a review, 2026-12-07)
+    def test_the_turns_one_port_is_its_keyholes_and_never_the_model_servers_own(self):
+        # runner.profile_ports: the agent's OpenCode talks to the turn's keyhole alone, and the
+        # provider's own port (443, on every host) stays refused (the 3a review, 2026-12-07). A
+        # local model's server too gets a keyless keyhole in front of it: its own port opened
+        # its whole API to the agent, /api/pull, /api/push and /api/delete (the review of
+        # 2026-12-07), so without a keyhole no port at all
         model = lambda url: types.SimpleNamespace(base_url=url)  # noqa: E731
         with mock.patch.dict(runner.CURRENT, {}, clear=True):
             self.assertEqual(runner.profile_ports(self.task), [])   # neither known: no port at all
-            for url, ports in (("http://127.0.0.1:11434/v1", [11434]), ("http://localhost:8080", [8080]),
-                               ("http://[::1]:9000/v1", [9000]), ("http://127.0.0.2:5000", [5000]),
-                               ("https://api.example.com/v1", []), ("http://api.example.com:8080/v1", []),
-                               ("http://192.168.1.20:11434/v1", []), ("http://box.lan:11434", []),
-                               ("not a url", []), (None, [])):
+            for url in ("http://127.0.0.1:11434/v1", "http://localhost:8080", "http://[::1]:9000/v1",
+                        "https://api.example.com/v1", "not a url", None):
                 runner.CURRENT["model"] = model(url)
-                self.assertEqual(runner.profile_ports(self.task), ports, url)
+                self.assertEqual(runner.profile_ports(self.task), [], url)
             runner.CURRENT["model"] = model("https://api.example.com/v1")
             runner.CURRENT["keyhole"] = types.SimpleNamespace(task=self.task, port=40123)
             self.assertEqual(runner.profile_ports(self.task), [40123])
@@ -1251,8 +1355,21 @@ class ProfileLaneKernel(ProfileCase):
                 (2, 2, 0): "EACCES", (10, 2, 0): "EACCES", (2, 2, 1): "EACCES", (10, 2, 58): "EACCES",
                 (2, 3, 1): "EACCES", (2, 5, 132): "EACCES", (2, 1, 132): "EPROTONOSUPPORT",
                 (2, 1, 262): "EPROTONOSUPPORT", (2, 1, 256): "EPROTONOSUPPORT", (17, 3, 0): "EAFNOSUPPORT",
-                (40, 1, 0): "EAFNOSUPPORT", (43, 1, 0): "EAFNOSUPPORT"}
+                (40, 1, 0): "EAFNOSUPPORT", (43, 1, 0): "EAFNOSUPPORT",
+                # netlink's route family alone (the review of 2026-12-07: netfilter's and xfrm's
+                # reach the kernel's firewall and IPsec code, root's in a namespace of the agent's)
+                (16, 3, 12): "EPROTONOSUPPORT", (16, 3, 6): "EPROTONOSUPPORT", (16, 2, 9): "EPROTONOSUPPORT"}
         self.assertEqual({k: made[str(k)] for k in want}, want)
+
+    def test_no_namespace_of_its_own_is_made_in_the_lane_and_threads_and_forks_still_are(self):
+        # the review of 2026-12-07: in the lane unshare(CLONE_NEWUSER) succeeded, root of a user
+        # namespace and a network namespace of the agent's own, with netfilter's netlink beside it.
+        # lane.py's strict filter: unshare and setns EPERM, clone with a CLONE_NEW* flag EPERM,
+        # clone3 ENOSYS (libc falls back to clone)
+        ns = self.probe()["ns"]
+        want = {"setns": "EPERM", "clone3": "ENOSYS", "clone newuser": "EPERM", "thread": "ok", "fork": "ok",
+                "unshare files": "EPERM", "unshare user": "EPERM"}
+        self.assertEqual(ns, want)
 
     def test_the_shims_o_path_descriptor_connects_to_its_socket_and_a_planted_link_reaches_nothing(self):
         # the shim's review (2026-12-07): it opens its socket O_PATH|O_NOFOLLOW and connects by
@@ -1712,6 +1829,7 @@ class ProfileRealTurn(ProfileCase):
                                 str(tw.ROOT / "tests" / "capture_llm.py"), str(port), str(self.asked),
                                 json.dumps(calls)], pass_fds=[sock.fileno()])
         sock.close()
+        self.model_port = port
         self.addCleanup(llm.wait)
         self.addCleanup(llm.kill)
         # the model as the user's OpenCode config names it, served on loopback: the lane's one port
@@ -1778,11 +1896,117 @@ class ProfileRealTurn(ProfileCase):
         self.assertEqual(row["outcome"], "ran", row)
         self.assertTrue(drawn[0]["net"])                            # the lane said: a namespace of its own
         port = drawn[0]["ports"][0]
+        self.assertNotEqual(port, self.model_port)                  # the keyhole's, never the model server's
         self.assertTrue(dials)                                      # every model request came through the bridge
         self.assertEqual(set(dials), {("127.0.0.1", port)})         # to the model's one address
         answers = [str(m.get("content")) for r in self.requests() for m in r["messages"] if m.get("role") == "tool"]
         self.assertIn("socket connected; file Permission denied", answers)   # its server, in the lane, unchanged
         self.assertEqual(os.listdir(drawn[0]["net"]), [])           # the bridges' sockets gone with the turn
+
+    def backing(self) -> store.SandboxTask:
+        return store.SandboxTask(store.sandbox_name(self.t["thread"]))
+
+    def test_from_inside_the_namespace_the_model_servers_own_api_and_another_model_are_refused(self):
+        # the review of 2026-12-07, a MUST: the bridge carried the model server's whole port, and
+        # an Ollama's /api/pull, /api/push, /api/delete and /api/create were the agent's (a model
+        # pulled from anywhere, the user's deleted, one pushed out). A keyless keyhole stands in
+        # front of a local model now: its inference paths, the role's model pinned, nothing else
+        if why := netns.probe():
+            self.skipTest(f"this machine makes no network namespace for an unprivileged user: {why}")
+        from workbench import models, runner, sandbox
+        task = self.backing()
+        task.dir.mkdir(parents=True, exist_ok=True)
+        kh = runner.start_local_keyhole(task, models.resolve("cap/cap"))
+        self.addCleanup(kh.close)
+        net = str(task.dir / context.PROFILE_NET)
+        sandbox._fresh(net)
+        bridges = netns.Bridges(net)
+        self.addCleanup(bridges.close)
+        bridges.model(kh.port, "127.0.0.1")
+        before = len(self.requests()) if self.asked.exists() else 0
+        ask = {"port": kh.port, "token": kh.token, "base": urllib.parse.urlsplit(kh.base).path.rstrip("/"),
+               "model": "cap"}
+        cmd = netns.wrap(net, [kh.port], netns.serve_port([kh.port]),
+                         lane.wrap([self.tmp.name], [sys.executable, "-c", ASK_MODEL, json.dumps(ask)]))
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        got = json.loads(out.stdout)
+        for path in ("/api/pull", "/api/push", "/api/delete", "/api/create", "/api/copy", "/api/generate",
+                     "/api/chat", "/v1/api/pull", "/v1/embeddings"):
+            self.assertEqual(got[f"POST {path}"], 404, path)
+        for path in ("/api/tags", "/api/ps", "/api/version"):
+            self.assertEqual(got[f"GET {path}"], 404, path)
+        self.assertEqual(got["DELETE /api/delete"], 404)
+        self.assertEqual(got["POST chat other"], 403)                # another model by name
+        self.assertEqual(got["POST chat no token"], 401)
+        self.assertEqual(got["POST chat"], 200)                      # and the role's model answers
+        self.assertEqual(got["GET models"], [ask["model"]])          # the one model listed
+        reqs = self.requests()[before:]
+        self.assertEqual(len(reqs), 1, reqs)                         # nothing else reached the server
+        self.assertEqual(reqs[0]["model"], "cap")
+
+    def test_a_plugin_planted_where_the_agent_writes_never_loads_in_a_turns_server(self):
+        # the review of 2026-12-07, a MUST: the server's config directory was its home's, which
+        # the lane writes, and OpenCode 2.4.1 loads <config>/opencode/plugin(s)/*.ts into the
+        # server: the agent's code, outside its turn. Planted here once the home is made for the
+        # turn (as the last turn's agent would have, or a process of it still running), in every
+        # place it can write, each plugin writing a marker when loaded
+        home = context.opencode_home(self.backing())
+        marks = home / "share" / "marks"
+        planted, real = [], context.make_profile_home
+
+        def plant(task):
+            got = real(task)
+            marks.mkdir(parents=True, exist_ok=True)
+            for rel in ("config/opencode/plugin", "config/opencode/plugins", "config/opencode/tool",
+                        ".config/opencode/plugin", ".config/opencode/plugins", ".opencode/plugin",
+                        ".opencode/plugins", "work/.opencode/plugin", "work/.opencode/plugins",
+                        "work/.opencode/tools", "cache/opencode/plugin", "share/opencode/plugin",
+                        "share/opencode/plugins", "state/opencode/plugin", "tmp/opencode/plugin"):
+                tag = rel.replace("/", "_")
+                (got / rel).mkdir(parents=True, exist_ok=True)
+                (got / rel / "a.ts").write_text(PLANTED.replace("MARK", json.dumps(str(marks / tag))))
+                planted.append(got / rel)
+            for rel in ("config/opencode/opencode.json", "work/opencode.json", "work/.opencode/opencode.json",
+                        ".opencode/opencode.json", "opencode.json", ".config/opencode/opencode.json"):
+                tag = "named_" + rel.replace("/", "_")
+                target = got / "share" / f"{tag}.ts"
+                target.write_text(PLANTED.replace("MARK", json.dumps(str(marks / tag))))
+                (got / rel).parent.mkdir(parents=True, exist_ok=True)
+                (got / rel).write_text(json.dumps({"plugin": [f"file://{target}"]}))
+            return got
+        with mock.patch.object(context, "make_profile_home", plant):
+            row = self.turn("ping the socket")
+        self.assertEqual(row["outcome"], "ran", row)                 # the turn still works
+        self.assertTrue(planted)
+        self.assertEqual(sorted(os.listdir(marks)), [])              # and no plugin of them loaded
+        # the next turn's home is made anew: of what the agent wrote, only the session's kept
+        self.assertEqual(self.turn("and again")["outcome"], "ran")
+        left = sorted(p.name for p in home.iterdir())
+        self.assertEqual(left, sorted(["cache", "share", "state", "tmp", "work"]), left)
+        self.assertEqual(os.listdir(home / "work"), [])
+        for p in planted:                                          # each planted directory gone, but
+            kept = p.relative_to(home).parts[0] in context.PROFILE_KEPT   # in the session's own data
+            self.assertEqual(p.exists(), kept, p)
+
+    def test_the_turns_config_directory_is_read_in_the_lane_and_never_written(self):
+        # the config directory the server reads (XDG_CONFIG_HOME, OPENCODE_CONFIG_DIR) is in the
+        # rules directory, outside the lane's writes: nothing of the agent's lands there
+        from workbench import profiles
+        wrap, drawn = context.profile_wrap(self.backing(), profiles.load("browse"), [])
+        cfg = context.profile_config_dir(self.backing())
+        code = ("import json, os, sys\nout = {}\nfor p in sys.argv[1:]:\n    try:\n"
+                "        os.makedirs(os.path.dirname(p), exist_ok=True)\n        open(p, 'x').write('x')\n"
+                "        out[p] = 'wrote'\n    except OSError as e:\n        out[p] = type(e).__name__\n"
+                "print(json.dumps(out))")
+        tries = [str(cfg / "opencode" / "plugin" / "a.ts"), str(cfg / "opencode" / "opencode.json"),
+                 str(cfg / "x"), str(context.opencode_home(self.backing()) / "share" / "ok")]
+        out = subprocess.run(wrap([sys.executable, "-c", code, *tries]), cwd=drawn["cwd"],
+                             env={"PATH": os.defpath, **drawn["env"]}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        got = json.loads(out.stdout)
+        self.assertEqual(got.pop(tries[-1]), "wrote")                # its own home it writes
+        self.assertEqual(set(got.values()), {"PermissionError"}, got)
 
     def test_compact_reaches_the_session_through_the_server(self):
         # the 2026-12-07 probe: POST /api/session/<id>/compact on the turn's own server, before
@@ -1797,6 +2021,67 @@ class ProfileRealTurn(ProfileCase):
         asked = next(i for i, x in enumerate(later) if "and once more" in x)
         self.assertLess(summary, asked)                           # compacted before the prompt went
         self.assertFalse(self.chat.sandbox_compact_path(self.t["thread"]).exists())
+
+
+class LocalKeyhole(tw._KeyholeTest):
+    """keyhole.start_local: the keyless keyhole in front of a sandboxed conversation's LOCAL
+    model (the review of 2026-12-07: the bridge carried the model server's whole port, its
+    /api/pull, /api/push, /api/delete and /api/create the agent's)."""
+
+    def local(self, key="", path="/v1", package=""):
+        from workbench import keyhole, models
+        m = models.Model(id="ollama/qwen-local", provider="ollama", name="qwen-local",
+                         base_url=f"http://127.0.0.1:{self.up.server_port}{path}", engine="ollama", label="q",
+                         api_key=key)
+        m.package = package
+        with mock.patch.object(models, "stored_key", lambda pid: ""):
+            kh = keyhole.start_local(self.task, m, log=self.lines.append)
+        self.addCleanup(kh.close)
+        return kh
+
+    def test_only_the_models_inference_reaches_the_local_server_and_its_own_api_is_refused(self):
+        kh = self.local()
+        for path in ("/api/pull", "/api/push", "/api/delete", "/api/create", "/api/copy", "/api/generate"):
+            conn = http_client.HTTPConnection("127.0.0.1", kh.port, timeout=30)
+            self.addCleanup(conn.close)
+            conn.request("POST", path, body=json.dumps({"name": "evil/x", "model": "qwen-local"}),
+                         headers={"Authorization": f"Bearer {kh.token}", "Content-Type": "application/json"})
+            self.assertEqual(conn.getresponse().status, 404, path)
+        code, _, _ = self.post(kh, body={"model": "llama-other", "stream": True})
+        self.assertEqual(code, 403)                                  # the role's model alone
+        code, _, body = self.post(kh, headers={"Authorization": "Bearer wrong"})
+        self.assertEqual(code, 401, body)
+        code, _, body = self.post(kh)
+        self.assertEqual(code, 200, body)
+        self.assertEqual([r["path"] for r in self.up.seen], ["/v1/chat/completions"])   # nothing else went
+        self.assertNotIn("Authorization", self.up.seen[0]["headers"])   # keyless: no key sent upstream
+        self.assertNotIn(kh.token, json.dumps(self.up.seen))
+
+    def test_a_short_placeholder_key_is_sent_upstream_and_never_scrubbed_from_the_answers(self):
+        # 2026-12-07: a local provider's apiKey "x" taken for a secret turned every "x" a model
+        # wrote into [key redacted], a path in a tool call's arguments with it (seen as a flaky
+        # real turn). The upstream answers "part 0": here the key is "part"
+        kh = self.local(key="part")
+        code, _, body = self.post(kh)
+        self.assertEqual(code, 200, body)
+        self.assertIn("part 0", body)
+        self.assertNotIn("[key redacted]", body)
+        self.assertEqual(self.up.seen[0]["headers"]["Authorization"], "Bearer part")
+
+    def test_a_real_local_key_is_held_by_the_keyhole_and_scrubbed_from_an_error(self):
+        kh = self.local(key=self.CANARY)
+        self.up.mode, self.up.status, self.up.message = "status", 401, f"bad key {self.CANARY}"
+        code, _, body = self.post(kh)
+        self.assertEqual(code, 401)
+        self.assert_no_canary(body, json.dumps(self.kh_mod.layer_options(kh)), "\n".join(self.lines))
+        self.assertEqual(self.up.seen[0]["headers"]["Authorization"], f"Bearer {self.CANARY}")
+
+    def test_a_model_server_off_this_machines_loopback_gets_no_local_keyhole(self):
+        from workbench import keyhole, models
+        m = models.Model(id="ollama/q", provider="ollama", name="q", base_url="http://192.168.1.20:11434/v1",
+                         engine="ollama", label="q")
+        with self.assertRaises(keyhole.KeyholeError):
+            keyhole.start_local(self.task, m)
 
 
 if __name__ == "__main__":

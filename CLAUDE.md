@@ -71,13 +71,13 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
 - `context.py`: what the agent knows and may do (`agent_setup`: every source that reaches it, #1295; instructions: the user's are `USER_AGENTS_MD`,
   `~/.config/workbench/AGENTS.md`, never Claude's `~/.claude` files, #1061; denies, the shell allowlist, the
   lane's paths: `writable`, the worktree, `ask/` and the task's `opencode/`, `opencode_home`;
-  `API_HIDDEN`, the token files an API task's lane hides too when they hold a credential; grants). `lane.py`: the Landlock lane, Seatbelt's on macOS (a profile's: `sealed`). `gitguard.py`: the agent's read-only `git`.
+  `API_HIDDEN`, the token files an API task's lane hides too when they hold a credential; grants). `lane.py`: the Landlock lane, Seatbelt's on macOS. `gitguard.py`: the agent's read-only `git`.
   Neither imports the rest of the package: the lane runs as a file, the shim on every git call.
   `profiles.py`: sandbox profiles (`wb profiles`; their empty lane and layer, `context.profile_*`);
   `mcp_shim.py`: a profile's one MCP server, stdio to its socket; `netns.py`: its agent's own network namespace (3b); files as `lane.py` is.
 - `keyhole.py`: the per-task key proxy, outside the lane: only the task's model, the key swapped
   in, errors redacted (ARCHITECTURE.md, *The keyhole*); `runner.drive` starts it for an API task,
-  and `keyhole_overlay` goes in both the layer and `rules_env`'s restatement.
+  and `keyhole_overlay` goes in both the layer and `rules_env`'s restatement; keyless before a sandboxed local model (`start_local`).
 - `gitops.py`: worktrees, the review diff, commits (no hooks); a call on a task's worktree is
   pinned to its git dir (`gitdir.json`).
 - `patches.py`: `wb patch`, the user's own fixes to workbench (ARCHITECTURE.md, *Local patches*):

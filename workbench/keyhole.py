@@ -62,6 +62,14 @@ OpenCode Zen's free models with no key stored (models.keyless_free, #1193) go th
 Zen's own `public` as the key (PUBLIC): no secret, so none is loaded and nothing is redacted for
 it, but the hold, the health record, the meter and the pin to the task's model are the same.
 
+A sandboxed conversation's LOCAL model (start_local, the review of 2026-12-07) goes through it as
+well, keyless: a model server on this machine's loopback answers far more than inference (Ollama's
+/api/pull and /api/push fetch and send to a host the request names, /api/create and /api/delete
+rewrite the user's models; llama-server's /slots, vLLM's LoRA loading), and a bridge that carried
+bytes gave the agent all of it. Here steps 1 to 3 hold as for an API model (only the base plus a
+model path, the token, the role's model by name), with no meter and no health record, and the key
+is the server's own (its options.apiKey, or OpenCode's stored one) or none at all.
+
 Standard library only: it runs in the runner.
 """
 from __future__ import annotations
@@ -963,7 +971,9 @@ class Keyhole:
             self._refused.add(name)
         self.log(f"keyhole: refused {_printable(name)} (this task runs {self.model.id})")
 
-    def auth_header(self) -> tuple[str, str]:
+    def auth_header(self) -> tuple[str, str] | None:
+        if not self._key.value:  # a local server with no key (start_local): no header at all
+            return None
         header = {"anthropic": "x-api-key", "google": "x-goog-api-key", "api-key": "api-key"}
         if name := header.get(self.protocol):
             return name, self._key.value
@@ -1747,8 +1757,8 @@ def _handler(kh: Keyhole):
                         "host", "content-length", "accept-encoding"):
                     continue
                 heads[k] = v
-            name, value = kh.auth_header()
-            heads[name] = value
+            if (auth := kh.auth_header()) is not None:
+                heads[auth[0]] = auth[1]
             heads["Host"] = kh.upstream_host
             heads["Accept-Encoding"] = "identity"
             heads["Content-Length"] = str(len(raw))
@@ -2453,4 +2463,37 @@ def start(task, m, *, log=None, on_usage=None, on_health=None, room=None, worst=
     # the variable's name, never its value: where the key came from, for runner.log (#1189)
     kh.log(f"keyhole: {m.provider} on 127.0.0.1:{kh.port} for {m.id}{via}"
            + (f" (key from {key.source})" if key.source else ""))
+    return kh
+
+
+LOCAL_SECRET_MIN = 12  # a local model's key this long or longer is redacted from answers (start_local)
+
+
+def start_local(task, m, *, log=None) -> Keyhole:
+    """The keyhole in front of a sandboxed conversation's LOCAL model ``m`` (a GPU model on this
+    machine's loopback), keyless (the review of 2026-12-07): the module's three steps and
+    nothing of the API's (no meter, no health record, no in-flight notes), so the agent reaches
+    the model's inference and none of the rest of its server's API. Its key is the server's own,
+    held here (``m.api_key``, else OpenCode's stored one, models.stored_key), or none: no
+    Authorization goes on. The package says the protocol, an OpenAI-compatible one when none is
+    named (OpenCode's default for a provider with no npm). Raises KeyholeError for a server off
+    this machine's loopback or a package the keyhole can't speak."""
+    from . import models, runner
+    package = getattr(m, "package", "") or ""
+    protocol = protocol_of(package) if package else "bearer"
+    if protocol is None:
+        raise KeyholeError(f"the keyhole can't carry {m.id}'s requests ({_printable(package)})")
+    if not m.base_url or not runner._loopback(m.base_url):
+        raise KeyholeError(f"{m.id} isn't served on this machine's loopback")
+    value = str(getattr(m, "api_key", "") or "") or models.stored_key(m.provider)
+    # a local server's key is mostly a placeholder ("x", "ollama", "EMPTY"): scrubbed from every
+    # answer as a secret, each "x" a model wrote became [key redacted] (a path in a tool call's
+    # arguments, 2026-12-07). Only one as long as redact's fragments is a secret here
+    key = Key(m.provider, value, source="", secret=len(value) >= LOCAL_SECRET_MIN)
+    kh = Keyhole(task, m, key, mirror_path(package, m.base_url), protocol, log=log,
+                 query=upstream_query(package, m.base_url))
+    kh.flying = None  # nothing to book: no note of a request in flight under the task
+    kh.detail("serving a local model", model=m.id, provider=m.provider, upstream=kh._up.hostname,
+              key="stored" if value else "none", protocol=protocol)
+    kh.log(f"keyhole: {m.provider} on 127.0.0.1:{kh.port} for {m.id} (a local model)")
     return kh

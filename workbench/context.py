@@ -5601,11 +5601,19 @@ PROFILE_DEVICES = ("/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/u
 # the one of them it writes: the sink every program opens for the output it drops
 PROFILE_SINK = "/dev/null"
 # OpenCode's own directories, each inside the task's OpenCode home (opencode_home) and nowhere
-# else: its config (the user's global one holds their MCP servers, AGENTS.md, skills, plugins
-# and may hold an apiKey: none of it is read here, so the layer must carry what the turn needs),
-# its package cache (a provider package OpenCode doesn't build in can't be fetched: the lane
-# has no network but the model's port), and the data and state a task's own already has
-PROFILE_HOME_PARTS = ("config", "cache", *OPENCODE_HOME_PARTS)
+# else: its package cache (a provider package OpenCode doesn't build in can't be fetched: the lane
+# has no network but the model's port), and the data and state a task's own already has. Its
+# config directory is NOT among them (profile_config_dir): the user's global one holds their MCP
+# servers, AGENTS.md, skills, plugins and may hold an apiKey, so none of it is read, and a config
+# directory in the lane's writes let the agent drop a plugin there that the next turn's server ran
+# (shown, the review of 2026-12-07, OpenCode 2.4.1 loads <config>/plugin(s)/*.ts)
+PROFILE_HOME_PARTS = ("cache", *OPENCODE_HOME_PARTS)
+# What of the home outlives a turn: the session database and OpenCode's state (OPENCODE_HOME_PARTS).
+# Everything else of it (the cache, temp, work/, a `.opencode` or `.config` of the home, Bun's
+# native libraries extracted to its TMPDIR) is made anew before each turn's server starts, when
+# nothing of the last turn runs (netns.py's PID namespace): nothing the agent wrote there is loaded
+PROFILE_KEPT = OPENCODE_HOME_PARTS
+PROFILE_CONFIG = "config"  # the turn's config directory, in the rules directory: read, never written
 PROFILE_WORK = "work"  # and beside them the empty directory its turns run in (profile_workdir)
 # and its temp and runtime directory (TMPDIR, XDG_RUNTIME_DIR), here and not a task's wb-run-* in
 # /tmp: every task's lane reads and writes /tmp whole, so a coding agent would read what the
@@ -5828,7 +5836,7 @@ PROFILE_RULES = ("macos", "no-lane", "lane-off", "no-tcp-rule", "old-landlock", 
                  "socket", "local-net")
 
 
-def profile_refused(profile) -> tuple[str, str] | None:
+def profile_refused(profile, net_why: str | None = None) -> tuple[str, str] | None:
     """(rule, sentence) for why this machine cannot hold ``profile``'s agent, or None: the
     fail-closed rules of a sandboxed conversation, each with its own sentence and the way out.
     Never a weaker lane instead: with no lane, or the lane turned off for everything; on a Mac
@@ -5838,7 +5846,10 @@ def profile_refused(profile) -> tuple[str, str] | None:
     (profile_net_closed: its own namespace). Each sentence is "<what is missing> (<the fix>)" and names no profile:
     the caller does (wb profiles, the API's list). Asked by `wb profiles`, `wb doctor`, the
     API's list and profiles.ready, so it logs nothing: profile_lane and profile_layer say the
-    line when a turn is refused (the integrator's rule, 2026-12-07)."""
+    line when a turn is refused (the integrator's rule, 2026-12-07). ``net_why``: profile_net_why's
+    answer as the caller read it, so a turn decides on one read (profile_lane: two reads of the
+    probe's cache could say yes, then no, and a "local" profile ran with no namespace, the review
+    of 2026-12-07); "" where Seatbelt's sealed profile closes the network (Phase 3m)."""
     seatbelt = lane.kind() == "seatbelt"
     if _macos() and not seatbelt:
         # Phase 3m (2026-12-07): a Mac's lane is lane.sealed, under /usr/bin/sandbox-exec
@@ -5866,8 +5877,10 @@ def profile_refused(profile) -> tuple[str, str] | None:
     if why := profile_socket_refusal(getattr(profile, "socket", None),
                                      name=getattr(profile, "name", None)):
         return "socket", why
-    if getattr(profile, "model", None) != "any" and not profile_net_closed():
-        what, _, fix = (profile_net_why() or "its probe failed (wb doctor)").rpartition(" (")
+    if net_why is None and getattr(profile, "model", None) != "any":
+        net_why = "" if profile_net_closed() else profile_net_why()
+    if getattr(profile, "model", None) != "any" and net_why != "":
+        what, _, fix = (net_why or "its probe failed (wb doctor)").rpartition(" (")
         return "local-net", ('model "local" needs the agent\'s network closed whole, in a network '
                              f"namespace of its own, but {what} ({fix.rstrip(')')}; until then only a "
                              'profile whose model is "any", one that holds nothing of yours, can run)')
@@ -5945,9 +5958,22 @@ def profile_home_env(task: store.Task) -> dict:
     and writes. For OpenCode's process alone, on top of what the turn gives it."""
     home = opencode_home(task)
     run = str(home / PROFILE_TMP)
+    cfg = profile_config_dir(task)
+    # the config directory, both ways OpenCode 2.4.1 finds it (XDG_CONFIG_HOME, and
+    # OPENCODE_CONFIG_DIR, which replaces its global one): the empty one in the rules directory
     return {**opencode_home_env(task), "HOME": str(home),
-            "XDG_CONFIG_HOME": str(home / "config"), "XDG_CACHE_HOME": str(home / "cache"),
+            "XDG_CONFIG_HOME": str(cfg), "OPENCODE_CONFIG_DIR": str(cfg / "opencode"),
+            "XDG_CACHE_HOME": str(home / "cache"),
             "XDG_RUNTIME_DIR": run, "TMPDIR": run, "TMP": run, "TEMP": run}
+
+
+def profile_config_dir(task: store.Task) -> Path:
+    """A sandboxed conversation's OpenCode config directory (XDG_CONFIG_HOME): `config/` in the
+    task's rules directory, which its lane reads and never writes, empty but for `opencode/`,
+    made anew before each turn (make_profile_home). OpenCode 2.4.1 loads every plugin in its
+    `opencode/plugin(s)/` into the server (run 2026-12-07), and its agents, commands and tools:
+    the layer alone configures the turn."""
+    return rules_dir(task) / PROFILE_CONFIG
 
 
 def profile_workdir(task: store.Task) -> Path:
@@ -5957,17 +5983,41 @@ def profile_workdir(task: store.Task) -> Path:
     return opencode_home(task) / PROFILE_WORK
 
 
+def _gone(p: Path) -> None:
+    """``p`` removed, a directory with what it holds, never through a link (a link is the thing
+    removed)."""
+    if p.is_symlink() or not p.is_dir():
+        p.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(p)
+
+
 def make_profile_home(task: store.Task) -> Path:
-    """The task's OpenCode home with a sandboxed conversation's parts (PROFILE_HOME_PARTS) and
-    its working directory (profile_workdir), each a private directory of its own, never a link
-    left in its place (make_opencode_home's rule)."""
+    """The task's OpenCode home for a sandboxed conversation's turn: everything in it but the
+    session's data and state (PROFILE_KEPT) removed, then its parts (PROFILE_HOME_PARTS), its
+    temp directory and its working directory (profile_workdir) made empty, each a private
+    directory of its own, never a link left in its place (make_opencode_home's rule); and its
+    config directory (profile_config_dir), outside the lane's writes, made anew and empty. So a
+    plugin, a config file, an agent or a native library the last turn's agent wrote is gone
+    before this turn's server starts (the review of 2026-12-07)."""
     home = make_opencode_home(task)
+    cfg = profile_config_dir(task)
+    try:
+        for p in home.iterdir():
+            if p.name not in PROFILE_KEPT:
+                _gone(p)
+        if os.path.lexists(cfg):
+            _gone(cfg)
+    except OSError as e:
+        console.say("lane", "the task's OpenCode home can't be emptied", task=task.name,
+                    path=console.where(home), err=console.err(e))
+        raise
     for d in (*(home / p for p in PROFILE_HOME_PARTS if p not in OPENCODE_HOME_PARTS),
-              home / PROFILE_TMP, profile_workdir(task)):
+              home / PROFILE_TMP, profile_workdir(task), cfg, cfg / "opencode"):
         try:
             if os.path.islink(d) or (os.path.lexists(d) and not os.path.isdir(d)):
                 os.unlink(d)
-            d.mkdir(mode=0o700, exist_ok=True)
+            d.mkdir(mode=0o700, parents=d == cfg, exist_ok=True)
             os.chmod(d, 0o700)
         except OSError as e:
             console.say("lane", "the task's OpenCode home can't be made", task=task.name,
@@ -5983,16 +6033,30 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     run on less), and what the turn's OpenCode is started with: `env`, its own directories
     (profile_home_env), `cwd`, its empty working directory (profile_workdir), and `net`, the
     directory of its network namespace's sockets where this machine makes one
-    (profile_net_closed; sandbox.py then runs the server through netns.py), else None. ProfileRefused
+    (profile_net_closed; sandbox.py then runs the server through netns.py), else None, and
+    `model`, the profile's rule (sandbox.py refuses a "local" one with no `net` again, right
+    before its server starts). ProfileRefused
     when profile_refusal says no, the socket's directory is not there or not the socket's own
     (profile_socket_dir_refusal, looked at as the lane is drawn), or a port is one the lane
-    refuses every agent (daemon_ports): the normal console line then (_turn_refused).
+    refuses every agent (daemon_ports): the normal console line then (_turn_refused). The
+    namespace is decided by ONE read of profile_net_why, for the refusal and `net` both: two
+    reads, with the probe's cache dropped between them by another turn's refusal, ran a "local"
+    profile on the lane's port rule alone (the review of 2026-12-07).
 
     Nothing of commands.json: no `paths`, `ports` or `mcp`, and "*" there is a refusal. No
     repository, no tool root of the user's PATH. Of the home, only what running OpenCode and
     the shim reads of their own installs, where those are under it."""
-    if why := profile_refused(profile):
+    # read once: the refusal's and `net`'s. Seatbelt's sealed profile closes the network itself,
+    # with no namespace (Phase 3m: profile_net_closed); a Mac without it is refused as `macos`
+    seatbelt = lane.kind() == "seatbelt"
+    net_why = "" if seatbelt else "macos" if _macos() else profile_net_why()
+    if why := profile_refused(profile, net_why=net_why):
         raise _turn_refused(task, profile, *why)
+    net = str(task.dir / PROFILE_NET) if not net_why and not seatbelt else None
+    if getattr(profile, "model", None) != "any" and net is None and not seatbelt:
+        # never a "local" one without its network closed: its namespace, or Seatbelt's profile
+        raise _turn_refused(task, profile, "local-net", 'model "local" needs the agent\'s own network '
+                            "namespace, which this machine didn't make (wb profiles)")
     if why := profile_socket_refusal(profile.socket, must_exist=True, name=profile.name):
         raise _turn_refused(task, profile, "socket", why)
     allowed = sorted({p for p in ports or () if _tcp_port(p)})
@@ -6072,8 +6136,7 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     out = {"writes": [p for p in writes if os.path.exists(p)],
            "reads": list(dict.fromkeys(reads)), "unix": unix, "ports": allowed,
            "need_abi": PROFILE_ABI, "env": profile_home_env(task),
-           "cwd": str(profile_workdir(task)),
-           "net": str(task.dir / PROFILE_NET) if not _macos() and not profile_net_why() else None}
+           "cwd": str(profile_workdir(task)), "net": net, "model": getattr(profile, "model", None)}
     if console.verbose() and _once("profile-lane", task.name, tuple(allowed), len(out["reads"])):
         console.detail("lane", "a profile's lane drawn", task=task.name, profile=_profile_said(profile),
                        kind=lane.kind() or "none", abi=lane.abi(), readable=len(out["reads"]),
@@ -6086,11 +6149,18 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
 def profile_wrap(task: store.Task, profile, ports=()):
     """What runs a command in ``profile``'s lane for ``task`` (lane.wrap with profile_lane's
     lists, drawn once), and the lane it drew: (wrap, lane). The command is never returned as it
-    is: lane.py stops it where the kernel holds less than was asked (lane.Unheld)."""
+    is: lane.py stops it where the kernel holds less than was asked (lane.Unheld).
+    ``wrap(cmd, client_port=P)`` is the turn's CLIENT's lane (`opencode run --server`, the review
+    of 2026-12-07: outside any lane it followed a poisoned server's redirects anywhere): the same
+    reads and writes, no UNIX socket, and TCP to port P alone, the server's."""
     drawn = profile_lane(task, profile, ports)
-    return (lambda cmd: lane.wrap(drawn["writes"], cmd, drawn["reads"], drawn["unix"],
-                                  only_ports=drawn["ports"], need_abi=drawn["need_abi"],
-                                  no_list=True)), drawn
+
+    def wrap(cmd, client_port: int | None = None):
+        client = client_port is not None
+        return lane.wrap(drawn["writes"], cmd, drawn["reads"], [] if client else drawn["unix"],
+                         only_ports=[client_port] if client else drawn["ports"],
+                         need_abi=drawn["need_abi"], no_list=True)
+    return wrap, drawn
 
 
 def profile_server(profile) -> dict:
