@@ -21,7 +21,18 @@ every N-th test of the discovered order, so a suite splits across a matrix (chec
 Linux nightly's three), as does naming the package (`python3 -m unittest tests`). Tests, not
 classes: dealt whole by size, one class of slow end-to-end tests (Lifecycle, 147) weighed on one
 shard; dealt one by one, each shard gets a slice of every class (no test has class or module
-fixtures). Naming test modules, classes or tests on the command line runs exactly those."""
+fixtures). Naming test modules, classes or tests on the command line runs exactly those.
+
+Always on: the operator's log (workbench/console.py) is each test's own. A console line said while
+the state directory is the one the suite started with (no WB_HOME of a test's in force: on a
+developer's machine their own ~/.local/state/workbench) is kept out of that log and fails the
+test, by name, after its last cleanup; one said between two tests fails the next, naming the one
+before (`_own_log_only`, `_no_stray_line`). 516 lines `models[1] API slot released task=t-1
+model=zen/coder …` stood in the developer's real logs/wb.log (2026-12-07): a test let its leases
+go in a cleanup, cleanups run after tearDown, and the tests' Base had put the user's environment
+back by then. Base now puts it back after every cleanup; this guard is for whatever else says a
+line too late or too early: a thread that outlives its test, a test with no state of its own.
+This process's lines only: a child a test starts writes where the environment it was given says."""
 import faulthandler
 import os
 import signal
@@ -81,6 +92,72 @@ if HANG_SECS and hasattr(signal, "SIGALRM"):
             signal.signal(signal.SIGALRM, before)
 
     unittest.TestCase.run = _run_watched
+
+
+# ---- the operator's log is each test's own (the docstring's last paragraph) ---------------------
+try:
+    from workbench import console as _console
+    from workbench import store as _store
+except ImportError:  # this file alone, beside no package (test_workflows' scratch suites): no log to keep
+    _console = _store = None
+
+OUTSIDE = str(_store.home()) if _store else ""  # the state directory the suite started with: no test's
+STRAY: list[tuple[str, str]] = []  # (a line said into OUTSIDE, when): each kept out of its log
+STRAY_MAX = 200  # a thread left saying a line a second names itself in the first few
+_when = ["before the first test"]
+
+
+def _own_log_only(mark, src, text, fields) -> None:
+    """console._write for the suite: a line whose state directory is a test's is written there, as
+    ever; one whose state directory is OUTSIDE is recorded for _no_stray_line and written nowhere.
+    Asked of the environment at each line, as console._where asks it, never of whether the
+    directory is there: CI's runner has none, and a line lost there is a line written here."""
+    try:
+        stray = str(_store.home()) == OUTSIDE
+    except Exception:  # an environment a test broke on purpose: the log's own business
+        stray = False
+    if not stray:
+        return _write_line(mark, src, text, fields)
+    try:
+        said = _console._line(mark, src, text, fields).split(" ", 1)[1]  # scrubbed, without its time
+    except Exception:
+        said = f"{mark} {src}"
+    if len(STRAY) < STRAY_MAX:
+        STRAY.append((said, _when[0]))
+
+
+def _no_stray_line(test) -> None:
+    """The last cleanup of every test (_run_own_log): fails it when a line was said into OUTSIDE
+    during it, or since the test before it ended."""
+    if not STRAY:
+        return
+    said = STRAY[:]
+    del STRAY[:len(said)]
+    here = f"during {test.id()}"  # said of a line of another moment only: after the test before
+    shown = "; ".join(f"`{line}`" + ("" if when == here else f" ({when})") for line, when in said[:6])
+    raise test.failureException(
+        f"{len(said)} console line{'' if len(said) == 1 else 's'} said with no test's state directory in force "
+        f"(WB_HOME was the suite's own, {OUTSIDE}: on a developer's machine their real logs/wb.log), kept out "
+        f"of it: {shown}{'; …' if len(said) > 6 else ''}. What says a line (a lease let go, a server stopped, "
+        f"a thread still running) ends while the test's WB_HOME is set: in the test, its tearDown or a cleanup.")
+
+
+if _console is not None:
+    _write_line = _console._write
+    _run_any = unittest.TestCase.run  # the watched one, with WB_TEST_HANG_SECS
+
+    def _run_own_log(self, result=None):
+        # registered before setUp, so the last cleanup to run: after every one of the test's own,
+        # and inside the test's own outcome, so the failure is this test's by name
+        self.addCleanup(_no_stray_line, self)
+        _when[0] = f"during {self.id()}"
+        try:
+            return _run_any(self, result)
+        finally:
+            _when[0] = f"after {self.id()}"
+
+    _console._write = _own_log_only
+    unittest.TestCase.run = _run_own_log
 
 
 def _cases(suite):
