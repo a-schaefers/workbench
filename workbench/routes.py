@@ -1854,7 +1854,8 @@ def model_line(model_id: str, routed: dict) -> str:
 
 
 def resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None = None,
-            gate: Callable | None = None, tokens: int | None = None, side: str = "roles") -> tuple:
+            gate: Callable | None = None, tokens: int | None = None, side: str = "roles",
+            cached: bool = False) -> tuple:
     """wb start's model: (model, state, why, routed), `routed` the task.json keys (`via`, `role`;
     for API `provider`, `provider_name`, `thinking`, `said`, `said_ts`). Refused, with the one
     line, for what can't run as asked. In order: routes.json must read (never as all GPU); a
@@ -1868,12 +1869,16 @@ def resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None
     request at its worst of it, #1150, its input ``tokens``: round 1's, runner.first_tokens,
     #1173; None, a fresh session's least) first: the `--model` one before the dialog, the role's
     (agreed to in `wb route`'s) before it starts. ``side``: a deep workflow's item's (run_side,
-    #1627), which overrides the role's own side.
+    #1627), which overrides the role's own side. ``cached``: an API role's model found in
+    hosted.json as it is, however old, before the catalog is read again (profiles.ready: a read
+    takes OpenCode about 4 s, past `wb profiles`' 3 s deadline, so the rebuild never finished
+    and every profile on an API role read "busy" once hosted.json was 10 minutes old,
+    2026-12-07); a miss still reads it again.
 
     At verbose the decision goes to the operator's log with what it weighed (_resolved): never
     the refusal's words, which are wb start's to print and can quote a provider's answer."""
     try:
-        got = _resolve(role, size, wanted, stack, name, gate, tokens, side)
+        got = _resolve(role, size, wanted, stack, name, gate, tokens, side, cached)
     except Refused as e:
         _resolved(role, size, wanted, name, side, refused=e)
         raise
@@ -1903,7 +1908,8 @@ def _resolved(role, size, wanted, name, side, got=None, refused=None) -> None:
 
 
 def _resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None = None,
-             gate: Callable | None = None, tokens: int | None = None, side: str = "roles") -> tuple:
+             gate: Callable | None = None, tokens: int | None = None, side: str = "roles",
+             cached: bool = False) -> tuple:
     from . import meter, models, router  # they import more than routes needs at its import
     first = meter.FIRST_TOKENS if tokens is None else tokens
     try:
@@ -1967,7 +1973,7 @@ def _resolve(role: str, size: str, wanted: str | None, stack=(), name: str | Non
     mid = row.get("api")
     if not mid:  # only with Agents on API: a role on API of its own has one (normalize)
         raise Refused(no_api_model(role))
-    m = models.lookup(mid)
+    m = (models.lookup(mid, cached=True) if cached else None) or models.lookup(mid)
     if m is None or m.kind != "api":  # a provider with no key named as such (#1529)
         raise Refused(cant_run(role, mid, models.unlisted_why(mid), "", doc),
                       gpu_ok=not forced and gpu_side_ok(doc))

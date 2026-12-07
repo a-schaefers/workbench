@@ -579,7 +579,9 @@ def _model_verdict(p: Profile) -> tuple[str, str]:
     if role not in routes.roles_of(doc):
         return code, f"its role {role} is not one of your roles (wb route lists them; {other})"
     try:
-        m, _, _, routed = routes.resolve(role, routes.role_and_size(role, None)[1], None)
+        # hosted.json as it is (routes.resolve's `cached`): this is a listing's check, and the
+        # catalog's rebuild outlasted its deadline
+        m, _, _, routed = routes.resolve(role, routes.role_and_size(role, None)[1], None, cached=True)
     except routes.RoutesError as e:  # Refused: the sentence wb start would print
         return code, f"its role {role} has no model that can start: {shown(e, 400)} (wb route {role}; {other})"
     if p.model != "local":

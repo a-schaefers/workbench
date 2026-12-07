@@ -4444,7 +4444,11 @@ profile is judged at once, a thread each (`profiles.verdicts`, `wb profiles` too
 verdict is used again for `LIST_CACHE_SECS` (5 s) while the profile's file, socket and descriptor are as
 they were (`_seen_key`), so a GET asked again is instant (the turn review, 2026-12-07: three busy
 profiles took 9 s one after another, past the 5 s the commander waits). POST thread/new and the turn
-ask `profiles.ready` fresh, never the list's verdict.
+ask `profiles.ready` fresh, never the list's verdict. Its model step finds an API role's model in
+`hosted.json` as it is, however old (`routes.resolve`'s `cached`; a miss reads the catalog again):
+OpenCode's catalog read takes about 4 s, so once `hosted.json` was past `HOSTED_TTL` the rebuild never
+finished inside the deadline and every profile on an API role read `profile_no_answer` at every
+listing (2026-12-07).
 
 **Profile codes** (`profiles.CODES`, one table for the API, `wb profiles --json` and the turn).
 `profiles.ready` leaves the refusal's code on `Profile.code`: `profile_file` (no file, one wb can't
