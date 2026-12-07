@@ -71,7 +71,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
 - `context.py`: what the agent knows and may do (`agent_setup`: every source that reaches it, #1295; instructions: the user's are `USER_AGENTS_MD`,
   `~/.config/workbench/AGENTS.md`, never Claude's `~/.claude` files, #1061; denies, the shell allowlist, the
   lane's paths: `writable`, the worktree, `ask/` and the task's `opencode/`, `opencode_home`;
-  `API_HIDDEN`, the token files an API task's lane hides too when they hold a credential; grants). `lane.py`: the Landlock lane, Seatbelt's on macOS. `gitguard.py`: the agent's read-only `git`.
+  `API_HIDDEN`, the token files an API task's lane hides too when they hold a credential; grants). `lane.py`: the Landlock lane, Seatbelt's on macOS (a profile's: `sealed`). `gitguard.py`: the agent's read-only `git`.
   Neither imports the rest of the package: the lane runs as a file, the shim on every git call.
   `profiles.py`: sandbox profiles (`wb profiles`; their empty lane and layer, `context.profile_*`);
   `mcp_shim.py`: a profile's one MCP server, stdio to its socket; `netns.py`: its agent's own network namespace (3b); files as `lane.py` is.

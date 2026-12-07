@@ -17,8 +17,9 @@ only ports it connects to (`--only-ports`, each `--only-port`; context.profile_l
 conversation's, 2026-12-07): those get the rules and every other port is refused, and so may it
 name the least Landlock version it can be drawn with (`--need-abi`), and have listing a
 directory outside its read lane refused as reading a file there is (`--no-list`). None of the
-three is ever dropped: a kernel that cannot hold one (no Landlock, an older ABI, Seatbelt, whose
-profile here has no network rule) stops the command, exit 126, as a refused lane does. Such a
+three is ever dropped: a kernel that cannot hold one (no Landlock, an older ABI) stops the
+command, exit 126, as a refused lane does; on Seatbelt they draw the SEALED profile (`sealed`,
+below) or nothing. Such a
 lane's seccomp filter is strict too: an IPv4 or IPv6 socket is TCP or nothing (no UDP, ICMP,
 SCTP or raw socket: the port rule sees none of them), and no family but UNIX, IPv4, IPv6 and
 netlink. Else listing directories, binding and the rest of the network (UDP) stay as they
@@ -33,7 +34,11 @@ from the same lists (`profile`): writes only beneath `--write`, a UNIX socket on
 `--unix`, signals and process information only within the sandbox, and no sudo, su or login.
 Reads there are the read lane's complement, `--hide` and `--show` in context.read_rules' order
 (ancestors first), the last match winning as Seatbelt's own rules do: Seatbelt can't allow reads
-by a list the way Landlock does without naming the whole of dyld and /System.
+by a list the way Landlock does without naming the whole of dyld and /System. A sandboxed
+conversation's lane (`--only-ports`, `--need-abi`, `--no-list`: Phase 3m, 2026-12-07) is drawn
+the other way, `sealed`: `(deny default)`, its read lane and writes named, TCP to its ports on
+localhost alone, a UNIX socket only beneath `--unix`; it needs `--reads` and `--only-ports`
+said, or the command doesn't run.
 
 No-new-privileges (no sudo, su or other setuid program) is set on every Linux machine, Landlock
 or not. Without either (an old or locked-down kernel, a Mac without sandbox-exec) it otherwise
@@ -83,6 +88,17 @@ SEATBELT_SOCKETS = ("/private/var/run/mDNSResponder", "/private/var/run/syslog")
 SEATBELT_REFUSED = ("/usr/bin/sudo", "/usr/bin/su", "/usr/bin/login",
                     "/usr/libexec/security_authtrampoline", "/usr/bin/open", "/bin/launchctl",
                     "/usr/bin/osascript")
+# The Landlock version whose guarantees a SEALED Seatbelt profile (`sealed`, a sandboxed
+# conversation's on macOS: Phase 3m, 2026-12-07) stands for, so a lane's `--need-abi` up to it is
+# held there: TCP connect to the named ports only (ABI 4; Seatbelt's rule names the address too,
+# localhost, and UDP has no rule at all), signals within the sandbox (6), a UNIX socket only
+# beneath `--unix` (9), and with `(deny default)` no listing and no read outside the read lane.
+# A floor above it asks for something this profile wasn't written to hold: refused, not drawn.
+SEATBELT_HOLDS = 9
+# the root directory opened, which every program does as it starts (sealed); literal: not beneath it
+SEATBELT_ROOT = '(allow file-read-data (literal "/"))'
+# the Mach services a sealed profile lets any program look up as it starts (sealed), by name
+SEATBELT_MACH = ("com.apple.system.notification_center", "com.apple.system.logger", "com.apple.logd")
 CONNECT_TCP = 1 << 1                             # ABI 4: ruleset_attr.handled_access_net
 NET_ABI = 4                                      # the first Landlock with a TCP rule (Linux 6.7)
 
@@ -531,6 +547,102 @@ def profile(writable: list[str], reads: list[tuple[str, str]] | None = None,
     return "\n".join(text) + "\n", params
 
 
+def sealed(writable: list[str], readable: list[str], unix: list[str],
+           only_ports: list[int]) -> tuple[str, list[str]]:
+    """The SEALED Seatbelt profile, a sandboxed conversation's lane on macOS (Phase 3m,
+    2026-12-07), and its `-D` parameters as `profile` makes them: `(deny default)`, so whatever
+    is not named here is refused, the way Landlock's empty lane is drawn on Linux. A task's
+    profile above is the other way round (everything allowed but what is named), which can't
+    keep a home unread without naming it all.
+
+    - reads: `readable` and `writable` only (contents, listings, exec, mapping code), metadata
+      (stat, readlink) anywhere, as Landlock leaves it on Linux, and "/" itself opened
+      (SEATBELT_ROOT: its entries' names, nothing beneath it);
+    - writes: `writable` only, and no hard link anywhere (a link of a file outside would carry
+      it in, to be read there; Landlock's REFER refuses the same);
+    - the network: TCP connect to `localhost:<port>` for each of `only_ports` and to no other
+      port or address, a UNIX socket only beneath `unix`, binding and taking connections on a
+      localhost TCP port alone (the turn's `opencode serve` listens there for the client
+      outside); UDP, every other address and every other family have no rule, so none is
+      allowed (what Landlock's port rule can't do: profile_net_closed);
+    - processes: fork, signals and process information within the sandbox only, nothing of
+      SEATBELT_REFUSED run; no Mach service but SEATBELT_MACH's (Darwin notifications and the
+      system log, which libSystem asks for as any program starts), no IPC but the notification
+      center's shared page read, no IOKit (no rule names one).
+
+    Every rule is in the profile language a task's profile already uses (#1194: `param`,
+    `subpath`, `literal`, `target same-sandbox`, the bare path filter of a UNIX socket in
+    network-outbound) or the network filters Apple's own profiles use (`remote tcp
+    "localhost:PORT"`, `local tcp "localhost:*"`): none is proven here from Linux, so each is a
+    test on the nightly's macOS job. A macOS whose sandbox-exec doesn't take one refuses the whole
+    profile, which `_sandbox_exec` tries first: the command then doesn't run (exit 126)."""
+    params: list[str] = []
+
+    def ref(prefix: str, path: str) -> str:
+        name = f"{prefix}{len(params)}"
+        params.append(f"-D{name}={os.path.realpath(path)}")
+        return f'(subpath (param "{name}"))'
+
+    def lines(effect: str, ops: str, refs: list[str]) -> list[str]:
+        return [f"({effect} {ops} {' '.join(refs)})"] if refs else []
+
+    write = [ref("W", p) for p in dict.fromkeys(writable)]
+    read = [ref("R", p) for p in dict.fromkeys(readable)]
+    sock = [ref("U", p) for p in dict.fromkeys(unix)]
+    ports = sorted({int(p) for p in only_ports if 0 < int(p) <= 65535})
+    text = ["(version 1)", "(deny default)",
+            # the file system: metadata anywhere (a realpath, a stat), the rest by the lists
+            "(allow file-read-metadata)",
+            *lines("allow", "file-read*", read + write),
+            # and the root directory itself opened: dyld and libSystem open "/" as any program
+            # starts, and die by SIGABRT when refused (the macos-sandbox run 47932207028,
+            # 2026-12-07: `deny(1) file-read-data /` the one denial of /usr/bin/true and Python);
+            # its names (Applications, System, Users, ...) are every Mac's, never a file's contents
+            SEATBELT_ROOT,
+            *lines("allow", "file-write*", write),
+            "(deny file-link)",
+            # running what the lane reads: exec and mapping its code (dyld, Python's extension
+            # modules), a fork of its own
+            *lines("allow", "process-exec", read),
+            *lines("allow", "file-map-executable", read),
+            "(allow process-fork)",
+            "(allow signal (target same-sandbox))",
+            "(allow process-info* (target same-sandbox))",
+            "(allow sysctl-read)",
+            # what libSystem asks of the system as any program starts: Darwin notifications (read
+            # through their shared page) and the system log, by name, as Apple's own system.sb
+            # and Chromium's renderer grant them; no other Mach service. The sealed profile's
+            # first run on a Mac killed /usr/bin/true at its start (SIGABRT, nothing said: run
+            # 47925040773, 2026-12-07), these and the cryptex's other name the likely lack
+            *(f'(allow mach-lookup (global-name "{n}"))' for n in SEATBELT_MACH),
+            '(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))',
+            # the network: each allowed port on localhost, TCP; the socket's directory; a
+            # listener on localhost for the client outside. Nothing else, UDP included
+            *(f'(allow network-outbound (remote tcp "localhost:{p}"))' for p in ports),
+            *lines("allow", "network-outbound", sock),
+            '(allow network-bind (local tcp "localhost:*"))',
+            '(allow network-inbound (local tcp "localhost:*"))']
+    xs = []
+    for p in SEATBELT_REFUSED:  # after the allows: the last match wins
+        name = f"X{len(params)}"
+        params.append(f"-D{name}={p}")
+        xs.append(f'(literal (param "{name}"))')
+    text.append(f"(deny process-exec {' '.join(xs)})")
+    return "\n".join(text) + "\n", params
+
+
+def sealed_unheld(only_ports, need_abi: int, readable) -> str:
+    """Why a lane asking for `only_ports`, `need_abi` or `--no-list` (any of them makes it a
+    sandboxed conversation's, drawn SEALED on Seatbelt) can't be drawn so, or "": the sealed
+    profile is an allow list, so it needs the read lane and the port set (empty for none) said
+    whole, and holds no floor above SEATBELT_HOLDS. Never drawn as a task's profile instead."""
+    if readable is None or only_ports is None:
+        return "a sealed Seatbelt lane needs its read lane and its allow-only port set"
+    if int(need_abi or 0) > SEATBELT_HOLDS:
+        return f"this lane needs Landlock ABI {int(need_abi)}, which a Seatbelt profile doesn't stand for"
+    return ""
+
+
 def _between(root: str, place: str) -> list[str]:
     """The directories from ``root`` down to ``place`` (real paths), ``root`` included and
     ``place`` not; [] when ``place`` isn't strictly under ``root``."""
@@ -562,20 +674,42 @@ def die_with_parent() -> None:
 
 def seatbelt(writable: list[str], reads: list[tuple[str, str]], unix: list[str],
              cmd: list[str], deny_write: list[str] | None = None) -> None:
-    """Exec `cmd` under sandbox-exec with the lane's profile; never outside it. The profile is
-    tried first on /usr/bin/true: a refused one (a macOS that dropped a rule) stops the command
-    with lane.py's own message and 126, not sandbox-exec's exit that reads as the agent's."""
-    text, params = profile(writable, reads, unix, deny_write)
+    """Exec `cmd` under sandbox-exec with the lane's profile; never outside it."""
+    _sandbox_exec(*profile(writable, reads, unix, deny_write), cmd,
+                  "workbench lane: macOS refused the lane")
+
+
+TRIAL_SAID = 400  # characters of a refused trial's own output a refusal carries
+
+
+def trial_said(code: int, out: str, err: str) -> str:
+    """What a refused trial of a profile said, on one line: how it ended (an exit, or the signal
+    that killed it) and the first TRIAL_SAID characters of its stderr then stdout. The sealed
+    profile's first run on a Mac died by SIGABRT, said as "exit -6" alone, with nothing to go on
+    (run 47925040773, 2026-12-07): sandbox-exec names a rule it can't compile, and a program
+    killed at its start says whatever it managed to."""
+    try:
+        end = f"killed by {signal.Signals(-code).name}" if code < 0 else f"exit {code}"
+    except ValueError:
+        end = f"exit {code}"
+    said = " | ".join(ln.strip() for ln in f"{err}\n{out}".splitlines() if ln.strip())
+    return f"{end}: {said[:TRIAL_SAID]}" if said else end
+
+
+def _sandbox_exec(text: str, params: list[str], cmd: list[str], refused: str, said: str = "") -> None:
+    """Exec `cmd` under sandbox-exec with profile `text`. The profile is tried first on
+    /usr/bin/true: a refused one (a macOS that dropped a rule, or doesn't know one a sealed
+    profile names) stops the command with `refused`, lane.py's own message, and 126, not
+    sandbox-exec's exit that reads as the agent's."""
     base = [SANDBOX_EXEC, "-p", text, *params]
     try:
         tried = subprocess.run([*base, "/usr/bin/true"], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, errors="replace", timeout=60)
-        why = (tried.stderr.strip()[-300:] or f"exit {tried.returncode}") if tried.returncode else ""
+        why = trial_said(tried.returncode, tried.stdout, tried.stderr) if tried.returncode else ""
     except (OSError, subprocess.SubprocessError) as e:
         why = str(e)
     if why:
-        print(f"workbench lane: macOS refused the lane ({why}); not running {cmd[0]}",
-              file=sys.stderr)
+        print(f"{refused} ({said}{why}); not running {cmd[0]}", file=sys.stderr)
         sys.exit(126)
     if not shutil.which(cmd[0]):  # as Landlock's side says it: sandbox-exec's own exit isn't 127
         print(f"workbench lane: can't run {cmd[0]} (No such file or directory)", file=sys.stderr)
@@ -595,10 +729,25 @@ def main(argv: list[str]) -> None:
     # what the lane must hold or not run at all (wrap's own numbers: a bad one is a traceback)
     only = [int(p) for p in pick("--only-port")] if "--only-ports" in argv[:sep] else None
     need = max([int(n) for n in pick("--need-abi")] or [0])
+    no_list = "--no-list" in argv[:sep]
+    # On Seatbelt any of the three is a sandboxed conversation's lane, drawn SEALED (deny
+    # default: Phase 3m, 2026-12-07) or not at all; never as a task's profile, which has no
+    # network rule and reads the home
+    if kind() == "seatbelt" and (only is not None or need or no_list):
+        if why := sealed_unheld(only, need, readable):
+            print(f"{REFUSED} ({why}); not running {argv[sep + 1]}", file=sys.stderr)
+            sys.exit(126)
+        try:
+            _sandbox_exec(*sealed(pick("--write"), readable, pick("--unix"), only), argv[sep + 1:],
+                          REFUSED, "macOS's sandbox-exec refused the sealed profile: ")
+        except OSError as e:
+            print(f"workbench lane: can't run {argv[sep + 1]} ({e.strerror})", file=sys.stderr)
+            sys.exit(126)
+        return  # execv doesn't return, but a test's stand-in does
     # said before either kernel's lane is tried: Seatbelt has no Landlock version, and a machine
     # with neither would exec the command unrestricted below
     why = unheld(only, need, abi())
-    if not why and "--no-list" in argv[:sep] and (kind() != "landlock" or readable is None):
+    if not why and no_list and (kind() != "landlock" or readable is None):
         why = "refusing directory listings needs Landlock and a read lane"
     if why:
         print(f"{REFUSED} ({why}); not running {argv[sep + 1]}", file=sys.stderr)

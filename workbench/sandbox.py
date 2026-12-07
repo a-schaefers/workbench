@@ -398,7 +398,7 @@ def _lane_refused(log: Path, exit: int | None) -> tuple[str, str] | None:
     if not mark:
         return None
     said = text[text.index(mark) + len(mark):].split("\n", 1)[0]
-    said = said.split("; not running", 1)[0].strip(" ()")[:300]
+    said = said.split("; not running", 1)[0].strip(" ()")[:300 + lane.TRIAL_SAID]  # a trial's own words too
     if mark == netns.REFUSED:
         (store.home() / context.NET_CACHE).unlink(missing_ok=True)
         return (f"this machine's kernel refused the agent's own network namespace ({said or 'no reason given'}) "
@@ -487,6 +487,10 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
             console.say(SRC, "server didn't start", **who, ms=headless._ms(began),
                         exit=serve.poll(), stderr=console.size(size) if size else None, netns=bool(net))
             if refused := _lane_refused(task.dir / SERVE_LOG, serve.poll()):
+                # what the kernel or sandbox-exec said, scrubbed: the one clue to a refused lane
+                # (a sealed profile's trial killed at its start: 2026-12-07)
+                console.say(SRC, "the lane refused the server", thread=headless._name(tid), code=refused[1],
+                            err=console.scrub(refused[0])[:300 + lane.TRIAL_SAID])
                 return {"why": refused[0], "code": refused[1], "error": refused[1]}
             return {"why": "OpenCode's server didn't start in the sandbox (its stderr is serve.log in the "
                            f"{t.get('backing_said') or 'conversation'}'s backing task)"}

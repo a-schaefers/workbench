@@ -77,7 +77,7 @@ def gone(pid: int, wait: float = 30) -> bool:
     return ended
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "a profile runs on Linux alone (macOS: profile_macos)")
+@unittest.skipUnless(sys.platform.startswith("linux"), "pidfd waits are Linux's (a turn under Seatbelt: test_profile_lane.ProfileRealTurn)")
 class SandboxCase(pl.ProfileCase):
     """A profile `browse` on a machine that holds one, a sandboxed conversation opened on it, and
     the fake OpenCode; the lane is drawn (context.profile_lane) but not entered."""
@@ -623,6 +623,12 @@ class SandboxReview(SandboxCase):
         self.assertEqual(mine[-1]["code"], "profile_no_tcp_rule")
         kept = store.read_jsonl(self.task.dir / "turns.jsonl")[0]
         self.assertEqual(kept[-1]["why"], row["why"])
+        # and the operator's log says what refused it, not only that the server didn't start
+        # (a sealed profile's trial killed at its start said nothing: run 47925040773, 2026-12-07)
+        logged = [ln for ln in console.path().read_text().splitlines() if "the lane refused the server" in ln]
+        self.assertEqual(len(logged), 1, logged)
+        self.assertIn("code=profile_no_tcp_rule", logged[0])
+        self.assertIn("needs Landlock ABI 4, this kernel has ABI 3", logged[0])
 
     def test_a_namespace_the_kernel_refuses_at_start_answers_profile_local_net_and_asks_the_kernel_again(self):
         # netns.py's exit 126 (Phase 3b, 2026-12-07): the probe said yes, the turn's unshare no (a

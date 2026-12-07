@@ -47,7 +47,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import console, context, routes, store
+from . import console, context, lane, routes, store
 
 VERSION = 1
 KEYS = ("version", "server", "model", "role", "socket", "description")
@@ -156,9 +156,11 @@ def shown(text, n: int = 160) -> str:
 
 def runtime_dir() -> Path | None:
     """$XDG_RUNTIME_DIR by its real path, as emacs-os-mcp's launcher reads it (`readlink -f`: the
-    descriptor's socket is written from that), or None when this login has none."""
-    raw = os.environ.get("XDG_RUNTIME_DIR") or ""
-    return Path(os.path.realpath(raw)) if os.path.isabs(raw) else None
+    descriptor's socket is written from that), or None when this login has none; on macOS, which
+    has none, the user's own temp directory (context.profiles_runtime, the one place: Phase 3m,
+    2026-12-07)."""
+    raw = context.profiles_runtime()
+    return Path(raw) if raw else None
 
 
 def default_socket(name: str) -> Path | None:
@@ -986,6 +988,8 @@ def net_line() -> tuple[bool | None, str]:
     2026-12-07): (True, …) where a namespace of its own holds each sandboxed agent; else (None,
     …) with why not and its fix, since "any" profiles still run on the lane's port rule alone
     and only "local" ones wait (their own lines say so)."""
+    if lane.kind() == "seatbelt":  # Phase 3m: lane.sealed's own rule, no namespace
+        return True, "the agents' network: Seatbelt's sealed profile, TCP to its model's localhost port alone"
     why = context.profile_net_why()
     if not why:
         return True, "the agents' network: a namespace of its own, nothing but its loopback and its model"
