@@ -514,10 +514,12 @@ def profile_config(task: store.Task, m: models.Model) -> dict:
     `small_model` and the hidden agents' model (SYSTEM_AGENTS) on it, and the compaction a task's
     layer gets. Its OpenCode reads none of the user's config (its HOME is its own, in its lane),
     so a GPU model's provider entry comes whole from the user's OpenCode config, narrowed to the
-    one model, with a local server's stored key (stored_key) and the timeouts (provider_timeouts);
-    an API model's is the keyhole's (keyhole_overlay last, as in write_config_layer), its pins
-    (api_pins) and OpenRouter's routing. Never write_config_layer's whole: that merges the
-    user's permissions, servers and OPENCODE_CONFIG_CONTENT, none of which a sandbox may have."""
+    one model, with the timeouts (provider_timeouts) and the turn's keyless keyhole last as its
+    base and key (local_overlay: the review of 2026-12-07, the server's whole API was the agent's
+    through a raw bridge; its own key stays in the keyhole); an API model's is the keyhole's
+    (keyhole_overlay last, as in write_config_layer), its pins (api_pins) and OpenRouter's
+    routing. Never write_config_layer's whole: that merges the user's permissions, servers and
+    OPENCODE_CONFIG_CONTENT, none of which a sandbox may have."""
     pid, _, key = m.id.partition("/")
     if m.kind == "api":
         base, over = {}, models._merge(models._merge(api_pins(task), openrouter_routing(task)), keyhole_overlay(task))
@@ -527,12 +529,26 @@ def profile_config(task: store.Task, m: models.Model) -> dict:
         entry = json.loads(json.dumps(entry)) if isinstance(entry, dict) else {}
         own = (entry.get("models") or {}).get(key) if isinstance(entry.get("models"), dict) else None
         base = {"provider": {pid: {**entry, "models": {key: own if isinstance(own, dict) else {}}}}}
-        over, cfg = stored_key(task), m.config
+        over, cfg = local_overlay(task, m), m.config
     buffer = compaction_buffer(cfg)
     return {**models._merge(models._merge(base, provider_timeouts(task)), over), "small_model": m.id,
             "agents": system_agents(m.id),
             "compaction": {"background": False, **({"auto": True, "buffer": buffer,
                                                      "keep": {"tokens": compaction_keep(cfg)}} if buffer else {})}}
+
+
+def local_overlay(task: store.Task, m: models.Model) -> dict:
+    """A sandboxed turn's local model pointed at its keyhole (keyhole.start_local): the provider's
+    and the model's own base and key the keyhole's (OpenCode sends a model's `provider.api` or
+    `options.baseURL` over its provider's: keyhole_overlay), the model by its key in the user's
+    config; {} with no keyhole, and the turn then has no port at all (profile_endpoint)."""
+    kh = keyhole_of(task)
+    if not kh:
+        return {}
+    pid, _, key = m.id.partition("/")
+    opts = keyhole.layer_options(kh)
+    return {"provider": {pid: {"options": dict(opts), "models": {key: {"provider": {"api": kh.base},
+                                                                         "options": dict(opts)}}}}}
 
 
 def openrouter_routing(task: store.Task) -> dict:
@@ -3137,23 +3153,21 @@ def lane_ports(task: store.Task) -> list[int]:
 
 def profile_endpoint(task: store.Task) -> tuple[str, int] | None:
     """Where a sandboxed conversation's OpenCode reaches its model, (host, port), or None: the
-    keyhole's when the turn has one, since the agent's OpenCode then talks to the keyhole alone
-    and the provider's own port (443, on every host) stays refused; else its model server's,
-    only where that server is on this machine's loopback. The lane's TCP rule sees the port
-    alone, so an API model's port without its keyhole would open 443 to every server there is
-    (the 3a review, 2026-12-07): none then, and the turn fails, as it does while neither is
-    known. In the agent's network namespace (netns.py, Phase 3b) the host is where the bridge's
-    end on this side dials, the one address it carries a connection to."""
+    turn's keyhole, always, and never the model's server itself. An API model's (the 3a review,
+    2026-12-07: the lane's TCP rule sees the port alone, and the provider's 443 would open every
+    server there is) and a local model's, keyless (keyhole.start_local: the review of 2026-12-07,
+    a raw bridge to Ollama gave the agent /api/pull and /api/push to any host, and /api/delete
+    and /api/create on the user's models). With none, no port, and the turn fails. In the
+    agent's network namespace (netns.py, Phase 3b) this is where the bridge's end on this side
+    dials, the one address it carries a connection to."""
     kh = keyhole_of(task)
-    if kh:
-        return ("127.0.0.1", kh.port) if kh.port else None
-    m = CURRENT.get("model")
-    url = getattr(m, "base_url", None) or ""
-    port = context.url_port(url)
-    if not (port and _loopback(url)):
-        return None
-    host = urllib.parse.urlsplit(url).hostname or "127.0.0.1"
-    return (host, port)
+    return ("127.0.0.1", kh.port) if kh and kh.port else None
+
+
+def start_local_keyhole(task: store.Task, m: models.Model) -> keyhole.Keyhole:
+    """A sandboxed turn's keyless keyhole in front of its local model (keyhole.start_local), its
+    lines as the API one's (keyhole_log)."""
+    return keyhole.start_local(task, m, log=keyhole_log(task))
 
 
 def profile_ports(task: store.Task) -> list[int]:

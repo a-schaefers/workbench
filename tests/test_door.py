@@ -65,13 +65,22 @@ class DoorCase(st.SandboxCase):
         self.scenario("door", **more)
 
     def mail(self, closed=True) -> None:
-        """The profile is mail: its model "local", its network closed (Phase 3b's: mocked when
-        ``closed``, this machine's own probe's verdict when None)."""
+        """The profile is mail: its model "local", its network closed (Phase 3b's: the probe's
+        verdict said yes when ``closed``, this machine's own probe's verdict when None). A mail
+        turn's lane then draws the agent's own namespace, which the turn really enters: a test
+        that drives one asks for it (in_namespace), since a "local" profile never runs on the lane
+        alone (the 3b review, 2026-12-07: profile_lane reads that verdict once, and refuses)."""
         self.p = pl.profile(self.sock, name="mail", server="emacs-mail", model="local")
         if closed:
-            patch = mock.patch.object(context, "profile_net_closed", lambda: True)
+            patch = mock.patch.object(context, "profile_net_why", lambda: "")
             patch.start()
             self.addCleanup(patch.stop)
+
+    def in_namespace(self) -> None:
+        """Skipped where this machine makes no namespace for an unprivileged user: a mail turn's
+        server runs in one (CI's workflows lift Ubuntu's AppArmor rule, so it runs there)."""
+        if why := netns.probe():
+            self.skipTest(f"a mail turn runs in the agent's own network namespace, which this machine doesn't make: {why}")
 
     def start(self, name="ask-1", card="browse-report", question="When does the library open?", *flags):
         q = Path(self.tmp.name) / f"{name}.question"
@@ -115,7 +124,10 @@ class TheDoor(DoorCase):
         argv = self.served("run")[0]["argv"]
         self.assertEqual(argv[argv.index("--agent") + 1], context.AGENT)
         self.assertEqual(argv[argv.index("--title") + 1], "door: browse-report")  # never anyone's words
-        self.assertEqual(self.drawn[0]["ports"], [11434])            # the loopback model server's alone
+        # its one port the turn's keyless keyhole's, never the loopback model server's 11434 (the
+        # 3b review, 2026-12-07: that port carried the server's whole API)
+        self.assertEqual(self.drawn[0]["ports"], [self.drawn[0]["keyhole"].port])
+        self.assertNotIn(11434, self.drawn[0]["ports"])
         self.assertEqual(self.drawn[0]["task"], door.backing_name("ask-1"))
         self.assertEqual(models.holders(), {})                       # the GPU given back
         # the prompt went on stdin: the card's text, the question, the protocol and the schema
@@ -145,6 +157,7 @@ class TheDoor(DoorCase):
         self.assertEqual([r["kind"] for r in self.served()], ["run", "run", "eof"])  # one server for both
 
     def test_a_result_that_fails_twice_fails_the_task_saying_paths_and_never_the_agents_values(self):
+        self.in_namespace()
         self.mail()
         bad = {"needs_answer": ["canary-VALUE with words"], "count": "canary-COUNT", "oldest": "canary-DATE",
                "canary-KEY": 1}
@@ -173,6 +186,7 @@ class TheDoor(DoorCase):
 
 class TheMailDoor(DoorCase):
     def test_mail_through_the_door_runs_on_its_closed_schema_and_only_ids_counts_and_dates_leave(self):
+        self.in_namespace()
         self.mail()
         self.result(MAIL_OK)
         code, out = self.start(card="mail-triage", question="which unread mails need an answer?")
@@ -182,7 +196,8 @@ class TheMailDoor(DoorCase):
         self.assertEqual(task.status["phase"], "review", task.status)
         self.assertEqual(json.loads((task.dir / runner.RESULT).read_text()), MAIL_OK)
         self.assertIn(door.CLOSED.strip(), self.sent())  # told: no words of what it read
-        self.assertEqual(self.drawn[0]["ports"], [11434])
+        self.assertEqual(self.drawn[0]["ports"], [self.drawn[0]["keyhole"].port])   # the keyless keyhole's
+        self.assertNotEqual(self.served("run")[0]["netns"], os.readlink("/proc/self/ns/net"))  # in its own
 
     def test_a_mail_card_is_refused_while_the_agents_network_is_not_closed(self):
         # PLAN 4.1 and 4.4 (2026-12-06): mail does not start without its own network namespace,
@@ -197,17 +212,18 @@ class TheMailDoor(DoorCase):
             self.assertEqual(started[0], 3, started[1])
             self.assertIn("can't run now", started[1])
             self.assertFalse(store.Task("ask-1").dir.exists())        # nothing made
-            with mock.patch.object(context, "profile_net_closed", lambda: True):
+            with mock.patch.object(context, "profile_net_why", lambda: ""):
                 code, why = door.refusal("mail-triage", self.p, doc)
                 self.assertNotEqual(code, "profile_local_net")      # past the machine's rule now
         self.assertEqual(self.spawned, [])
 
     def test_the_turns_lane_refuses_mail_while_its_network_is_not_closed_whatever_ready_said(self):
-        # the lane is the last word: context.profile_lane asks profile_refused again as it is drawn
+        # the lane is the last word: context.profile_lane reads the namespace's verdict again, once,
+        # as it is drawn (the 3b review, 2026-12-07)
         self.mail(closed=True)
         self.result(MAIL_OK)
         self.assertEqual(self.start(card="mail-triage")[0], 0)
-        with mock.patch.object(context, "profile_net_closed", lambda: False):
+        with mock.patch.object(context, "profile_net_why", lambda: pl.NO_NET):
             task = self.drive()
         self.assertEqual((task.status["phase"], task.status.get("code")), ("failed", "profile_local_net"))
         self.assertEqual(self.wrapped, [])                            # no server started
@@ -265,6 +281,7 @@ class Canary(DoorCase):
         return found
 
     def test_the_agents_words_stay_in_its_backing_task_and_go_with_it(self):
+        self.in_namespace()
         console.set_level("verbose")
         self.mail()
         self.result(MAIL_OK)

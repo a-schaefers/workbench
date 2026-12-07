@@ -123,7 +123,7 @@ wb-python` against a second hand-over; with none, exit 78 and one line (the chat
 | the git shim | the agent's shell (`<rules>/bin/git`) | a `/bin/sh` wrapper exec'ing `<python> -I -c` (quoted: a shebang splits at a space) with `sys.path.insert` |
 | the lane | the runner (`context.lane_wrap`); a sandboxed conversation's turn (`sandbox.py`, `context.profile_wrap`: its `opencode serve`) | `python -I lane.py …`, standard library only; on macOS it execs `/usr/bin/sandbox-exec -p <profile> -D… -- …` |
 | a sandbox profile's MCP shim | OpenCode, a profile's layer (`context.profile_server`, *Sandbox profiles*) | `[sys.executable, -I, -S, <root>/workbench/mcp_shim.py, <socket>]`: a file, standard library only, nothing of the package |
-| the agent's network namespace | a sandboxed conversation's turn (`sandbox.py`, `netns.wrap` around the lane's command), `wb sandbox-run`'s program (`sandbox_run.run`, the same), and `context.profile_net_why`'s probe | `[sys.executable, -I, -S, <root>/workbench/netns.py, --net DIR, --port P…, --serve-port S, --, <lane.py's argv>]`, or `… netns.py --probe`: a file, standard library only, nothing of the package |
+| the agent's network namespace | a sandboxed conversation's turn (`sandbox.py`, `netns.wrap` around the server's lane command, `netns.client_wrap` around the client's), `wb sandbox-run`'s program (`sandbox_run.run`, `netns.wrap`), and `context.profile_net_why`'s probe | `[sys.executable, -I, -S, <root>/workbench/netns.py, --net DIR, --port P…, --serve-port S, [--report FD,] --, <lane.py's argv>]`, the client's `--net DIR --client-port C [--report FD] -- <lane.py's argv>`, or `… netns.py --probe`: a file, standard library only, nothing of the package |
 | a scheduled fire | the user's systemd timer or launchd agent (`wb schedule add`), or `wb schedule run` | `[sys.executable, -X, utf8, <root>/bin/wb, schedule, fire, <name>]` by full path (`schedule.fire_argv`), from OpenCode's install the newest generation's (`schedule._NEWEST`, #1497), with the PATH it was added under |
 | a headless conversation's driver | `headless.start` (`chat.start_headless`: a send held for the thread, New chat) | `python -X utf8 -m workbench.headless <thread>`, cwd the package root, `cli.detach`ed and kept awake, its environment `headless.env` (`WB_HEADLESS`, no driver's marks), output to `turn.log` |
 | the asks server of a headless `claude -p` | a headless turn's or a fire's `claude -p`, its `--mcp-config` (`permit.claude_flags`, while the web app answers prompts) | `[sys.executable, -X, utf8, -m, workbench.permit, …]`, `PYTHONPATH` the package root and wb's path variables in its `env` |
@@ -3488,6 +3488,18 @@ answer, a model's `public class` read `[key redacted] class` (`Keyhole.secret_by
 it, on `127.0.0.1:0` (never `localhost`, which may be `::1` first). Its start line in runner.log ends
 `(key from $VAR)` for an environment key: the name, never the value.
 
+**A local model's keyhole** (`keyhole.start_local`, the review of 2026-12-07). A sandboxed
+conversation's turn on a local model (*Sandbox profiles*, *Its network*) gets a keyhole too, keyless:
+the model server's inference paths alone (the protocol's `MODEL_PATHS` under the model URL's path;
+an OpenAI-compatible one where the provider names no package), the role's model pinned (403 for
+another), `GET …/models` answered here, anything else 404, so the agent reaches no `/api/pull`,
+`/api/push`, `/api/delete` or `/api/create` of an Ollama. No meter, no health record, no in-flight
+note. The server's own key, when it has one (`options.apiKey`, else OpenCode's stored one), is
+held here and sent upstream; one shorter than `LOCAL_SECRET_MIN` (12) is a placeholder (`x`,
+`ollama`), never scrubbed from answers: a provider's `"x"` turned every `x` a model wrote into
+`[key redacted]`. No key, no Authorization. Refused (KeyholeError) for a server off this machine's
+loopback. `runner.start_local_keyhole` starts it, `runner.local_overlay` points the layer at it.
+
 **A key from the environment (#1189).** With no key stored (`auth export` prints none, or exits
 non-zero beside a lone `{env:VAR}`), `load_key` reads the variable OpenCode itself names for the
 provider: a lone provider-level V1 `options.apiKey` `{env:VAR}` (`_lone_env`), else `auth list`'s
@@ -4101,7 +4113,7 @@ the profile's lane and layer, and the shim; 3b (the same day) the agent's own ne
 (`workbench/netns.py`, below). The conversation that runs a turn on them (a headless
 thread on a hidden backing task, `profile` on POST thread/new, `profiles=1`) is Phase 4's: the next
 section, *Sandboxed conversations*, the caller of `context.profile_wrap`, `profile_layer`,
-`netns.wrap` and `runner.profile_ports`, with the orchestrator's door (Phase 7, *The orchestrator's door*)
+`netns.wrap`, `netns.client_wrap` and `runner.profile_ports`, with the orchestrator's door (Phase 7, *The orchestrator's door*)
 through the same `sandbox._leased` and `sandbox._serve_and_run`.
 Nothing here is about Emacs but the socket's default path: any server that speaks emacs-os-mcp's
 wire on a socket can back a profile.
@@ -4186,7 +4198,12 @@ its fix; on macOS, none (a `"local"` profile waits for Seatbelt's network rules)
 `profile_layer` raise `ProfileRefused` (`.rule` one of those or `port`; `profiles.rule_code` makes
 either the API's code, `port` `profile_model_unreachable`) for a turn refused, with the
 normal line `lane a profile's lane refused task= profile= rule=` once a process for each task and
-rule, never the sentence.
+rule, never the sentence. A turn's lane reads `profile_net_why` ONCE and passes its answer to
+`profile_refused(profile, net_why=…)`, and the lane's `net` comes from the same read (the review of
+2026-12-07: two reads, with the probe's cache dropped between them by another turn's refusal, gave
+a `"local"` profile the lane's port rule alone); a profile whose model is not `any` with no `net`
+is refused `local-net` as the lane is drawn, and the lane says `model` so the turn refuses it again
+right before its server starts (`sandbox._serve_and_run`).
 
 **The lane** (`context.profile_lane`, run through `profile_wrap`). Empty, not a task's: it reads the
 system (`PROFILE_SYSTEM`: `READABLE` less macOS's roots, `/proc` whole), split around the user's
@@ -4200,7 +4217,16 @@ OpenCode home and `/dev/null`. HOME, every XDG base, `TMPDIR` and `XDG_RUNTIME_D
 home (`profile_home_env`; temp and runtime its `opencode/tmp`, `PROFILE_TMP`, under the backing
 task's `sandbox/<sb_…>/`, never a
 `wb-run-*` in `/tmp`, which every task's lane reads and writes), and turns run in its empty `work/`
-(`profile_workdir`). Listing a directory outside the reads is refused too (`--no-list`). Its one
+(`profile_workdir`). Its config directory is not there: `XDG_CONFIG_HOME` and
+`OPENCODE_CONFIG_DIR` (which replaces OpenCode's global one) are `profile_config_dir`, `config/` in the
+task's rules directory, which the lane reads and never writes, made anew and empty (but `opencode/`)
+before each turn. OpenCode 2.4.1 loads every `<config>/opencode/plugin(s)/*.ts` into the server, and
+with the config in the home the agent could plant one there for the next turn's server (the review
+of 2026-12-07). `make_profile_home` also empties the home before each turn but the session's data
+and state (`PROFILE_KEPT`): the cache, temp, `work/`, a `.opencode` or `.config`, Bun's native
+libraries extracted to its temp directory. Run against the real OpenCode with a plugin planted in
+each of those places and a project's (`work/.opencode`, `work/opencode.json`): none loads
+(`ProfileRealTurn`). Listing a directory outside the reads is refused too (`--no-list`). Its one
 UNIX socket grant is the socket's directory, to connect only; no `SYSTEM_SOCKETS`, so libc resolves
 names from `/etc/hosts` alone. That directory must be the socket's own (`profile_socket_refusal`):
 by name, not `/`, `/run`, `/var/run`, `/tmp`, `/var/tmp`, `/dev`, `/dev/shm`
@@ -4215,24 +4241,32 @@ made (`link(2)` never crosses it, EXDEV). The grant is the directory, never the 
 lane.py opens a grant following links, outside the lane.
 
 **Its network** (`lane.py --only-ports`, each `--only-port`). Allow-only: a Landlock connect rule
-for each port named and none other: `runner.profile_ports`, the keyhole's port when the task has
-one, else the model server's only when its host is loopback (`localhost`, a loopback address, or
-`0.0.0.0` and `::`; no name looked up). An API model's 443 is never opened (the rule sees the port
-alone: it would open every HTTPS server); the turn has no port and fails instead. A port of
+for each port named and none other: `runner.profile_ports`, the turn's keyhole's port, and no
+other. An API model's keyhole holds its key; a local model's is keyless (`keyhole.start_local`, *The
+keyhole*; the review of 2026-12-07: the model server's own port opened its whole API to the agent,
+an Ollama's `/api/pull`, `/api/push`, `/api/delete` and `/api/create`), so its server's port is never
+opened. An API model's 443 is never opened (the rule sees the port alone: it would open every HTTPS
+server); with no keyhole the turn has no port and fails instead. A port of
 `context.daemon_ports` is a refusal. With an allow-only set the seccomp filter is strict
 (`lane.stream_filter(strict=True)`, `STRICT_FAMILIES`): an IPv4 or IPv6 socket is a TCP stream
 (protocol 0 or `IPPROTO_TCP`) or refused (UDP, ICMP, raw, SCTP: the 3a review saw an SCTP INIT and
 an ICMP echo leave the lane, beside UDP and DNS), no family but UNIX, IPv4, IPv6 and netlink, and
-`socketcall` is ENOSYS. A task's lane keeps its filter byte for byte, UDP and all. What the lane
-alone leaves open: the allowed port on any host (the TCP rule has no address) and netlink; the
-namespace below closes both where it holds.
+`socketcall` is ENOSYS; netlink is `NETLINK_ROUTE` alone (any other protocol EPROTONOSUPPORT:
+netfilter's and xfrm's reach kernel code that is root's in a namespace of the agent's own), and no
+namespace is made: `unshare` and `setns` are EPERM, `clone` with a `CLONE_NEW*` flag EPERM, `clone3`
+ENOSYS (seccomp can't read its flags; libc falls back to `clone`), per architecture (`lane.NS_NR`;
+the review of 2026-12-07: `unshare(CLONE_NEWUSER)` succeeded in the lane). A task's lane keeps its
+filter byte for byte, UDP and all. What the lane alone leaves open: the allowed port on any host (the
+TCP rule has no address) and route netlink; the namespace below closes both where it holds.
 lane.py refuses to run (exit 126, `lane.Unheld`) where the kernel cannot hold an allow-only set
 (below ABI 4), the lane's floor (`--need-abi`, `PROFILE_ABI`) or `--no-list`, and `lane.wrap(None,
 …)` with any of them is a ValueError, never the command unwrapped. `opencode run` as a round runs it
 can't work here (2.4.1): its client dials a private server on a port the kernel picks. So the
 server, `opencode serve --stdio`, runs inside the lane (binding is not refused) and `opencode run
---server <url>` outside it with `OPENCODE_PASSWORD` set (`ProfileRealOpenCode`), as the turn runs
-(*Sandboxed conversations*).
+--server <url>` with `OPENCODE_PASSWORD` set (`ProfileRealOpenCode`), as the turn runs
+(*Sandboxed conversations*): the client in the same lane (`profile_wrap`'s `wrap(cmd,
+client_port=P)`: the same reads and writes, no UNIX socket, TCP to the server's port alone), since
+2.4.1's client followed a server's 302 or 307 to any address (the review of 2026-12-07).
 
 **Its own network namespace** (`workbench/netns.py`, Phase 3b, 2026-12-07). Where this machine makes
 one (`context.profile_net_closed()`), every profile's turn runs its server in an unprivileged user
@@ -4242,17 +4276,23 @@ and network namespace of its own: `unshare(CLONE_NEWUSER|CLONE_NEWNET)` through 
 and on loopback only the relay answers: the host's daemons (the chat's 8090, emacs-os-mcp's 8731, an
 Ollama) are in another namespace; UDP, ICMP and raw sockets reach nothing, and lane.py's seccomp
 rules stay (defence in depth). Order (run 2026-12-07, `~/.cache/wb-passdown/sandbox/3b/probe.md`):
-the namespace, the relay's listeners bound, every capability dropped (`capset`), `PR_SET_PDEATHSIG`
-(after the credential changes, which may clear it), then a fork whose child execs lane.py's argv:
-no-new-privileges, Landlock (its allow-only port still the model's), seccomp, `opencode serve`,
-whose exec as the user's own uid drops the namespace's capabilities (CapEff 0: it can't change `lo`
-or add a link). The parent stays in the namespace as the relay, outside the lane (it runs this file
-alone and dials two fixed places; the lane's ABI 6 signal scope and Landlock's ptrace rule keep the
-server from it), holds neither of the server's pipes (its 0 and 1 are /dev/null) and ends with the
-server's exit or its own parent's death; it ignores SIGINT and SIGQUIT once it has forked, so a
-terminal's ^C is COMMAND's to answer (`wb sandbox-run`'s program runs in the user's terminal, *Building
-on Workbench's sandbox*). Its ends (`netns.End`, a thread a connection, `PARALLEL` 32
-at once, the rest left in the listen queue, `BYTES` 1 GiB each way on one connection): each
+the namespace, the relay's listeners bound, `PR_SET_PDEATHSIG`, then a fork: the helper makes a PID
+namespace (`netns.new_pids`: never the relay's own, since a process that unshared one can start no
+thread, and the relay's ends are threads), drops every capability (`capset`), and forks the reaper,
+PID 1 there (`_reap`), which forks and execs lane.py's argv: no-new-privileges, Landlock (its
+allow-only port still the model's), seccomp, `opencode serve`, whose exec as the user's own uid
+drops the namespace's capabilities (CapEff 0: it can't change `lo` or add a link). The reaper passes
+SIGTERM and SIGHUP on, reaps every orphan and exits with the command; then the kernel kills
+whatever is left in the namespace, a `setsid` double fork included (the review of 2026-12-07: one
+outlived the turn), also when the driver is SIGKILLed (each level dies with its parent). A
+terminal's ^C and ^\ (`TERMINAL_SIGNALS`) reach the whole foreground group: the relay, the helper
+and the reaper ignore them and never pass them on (`wb sandbox-run`'s program runs in the user's terminal, *Building on Workbench's
+sandbox*: it decides; passed on, it got each twice). The relay drops its own capabilities after the fork and stays in the namespace,
+outside the lane (it runs this file alone and dials two fixed places; the lane's ABI 6 signal scope
+and Landlock's ptrace rule keep the server from it), holds neither of the server's pipes (its 0 and
+1 are /dev/null) and ends with the helper's exit or its own parent's death. Its ends (`netns.End`, a thread a connection, `PARALLEL` 32
+at once, the rest left in the listen queue, `BYTES` 1 GiB each way on one connection, cut after
+`IDLE_SECS` (1800) with no byte either way, looked at every `IDLE_POLL` 30 s through `poll()`): each
 `--port P` (runner.profile_ports) a listener on 127.0.0.1:P and [::1]:P (OpenCode may take
 `localhost` either way; no ::1 with IPv6 off) carried to the UNIX socket `DIR/m<P>.sock`; and
 `DIR/serve.sock` carried to 127.0.0.1:S, the server's port inside, fixed since the namespace is the
@@ -4262,18 +4302,27 @@ task's `net/` (`context.PROFILE_NET`, 0700, made anew each turn), reached throug
 sockets named in the file system cross namespaces, abstract ones don't. The lane has no grant for
 `net/`: only the relay touches it, before the lane is drawn. On the host the turn's own process
 holds the other ends (`netns.Bridges`): `DIR/m<P>.sock` carried to the model's one address
-(`runner.profile_endpoint`: the keyhole's 127.0.0.1, else the model URL's loopback host) and nowhere
-else, and a listener on the host's 127.0.0.1 carried to `serve.sock`, whose URL the client and the
-driver's POSTs use in place of the one the server says. Its threads end with the turn (`close()`,
-waited `CLOSE_SECS`, the socket files removed) or with the driver. A step the kernel refuses stops
-the command: `netns.REFUSED` on stderr, exit 126, never the server on the host's network.
+(`runner.profile_endpoint`: the turn's keyhole, never the model's server itself) and nowhere else;
+nothing of a turn listens on the host. The client runs in a namespace of its own (`netns.client_wrap`,
+`--client-port C`: `CLIENT_PORT` 1023, a privileged port bound before the capabilities go, so a
+client run outside by mistake finds nothing of an unprivileged user's there), whose one listener,
+127.0.0.1:C and [::1]:C, is carried to `DIR/serve.sock`; the driver's own POSTs go to `serve.sock`
+itself (`sandbox._post`). Its threads end with the turn (`close()`, waited `CLOSE_SECS`, the socket
+files removed, `serve.sock` too) or with the driver. A step the kernel refuses stops the command:
+`netns.REFUSED` on stderr and, with `--report FD`, on that descriptor, exit 126, never the server on
+the host's network. The relay closes the descriptor before anything of the command's runs, so the
+turn trusts it alone (the server writes serve.log, and a poisoned one faked REFUSED there: the review
+of 2026-12-07).
 `profile_net_why` asks the kernel, never assumes: `netns.probe()` runs `netns.py --probe` (makes the
-namespace, asks its loopback, checks `/proc/self/net/dev` lists `lo` alone, drops its capabilities)
+namespace, asks its loopback, checks `/proc/self/net/dev` lists `lo` alone, makes the PID
+namespace and sees its first child as pid 1, drops its capabilities)
 and its verdict is kept in `$WB_HOME/netns.json` (`NET_CACHE`: `{key, ok, why, ts}`) for `netns.key()`,
 this boot's id and the switches above, so a user who turns one is asked again; a verbose line `lane
 the agent's network namespace probed ok= err=`. An `"any"` profile runs on the lane alone where it
 can't be made (Phase 4's turn); a `"local"` one doesn't start. Not on macOS. `wb sandbox-run` runs
-a calling program in one the same way, its one bridged port the web app's.
+a calling program in one the same way, its one bridged port the web app's: the same PID namespace
+(nothing it starts outlives it), idle cut and ^C handling, and its lane's strict seccomp filter
+(no namespace of its own, route netlink alone).
 
 **The layer** (`context.profile_layer`). Its rules (`profile_rules`): deny `*` first, allow
 `<server>_*` and `doom_loop`, then deny `DENIED_TOOLS` and OpenCode's underscored tools
@@ -4338,11 +4387,18 @@ The shim runs as OpenCode runs it; where its own wait or a moment inside it is t
 loaded as a module and that one number shortened or call watched. No test sleeps: each waits on
 what the fake saw, a line, the exit or a hook.
 `test_netns.py` (`BridgeEnds`: the host's ends on any Linux, one target each, the byte cap, the
-connection cap, `close()`; `NamespaceKernel`, where `netns.probe()` makes one, else skipped with its
-reason: a command run as a turn's server reaches the bridged model on both loopbacks and nothing
-else, not 8090, 8731, a host listener of the test's own or an address off the machine, UDP
-ENETUNREACH, `lo` the one link, CapEff 0, the client in through the outward bridge, the relay and
-the command gone with a SIGKILLed driver, and a refused step exit 126 with the command never run).
+connection cap, the idle cut, `close()`, no TCP listener; `NamespaceKernel`, where `netns.probe()`
+makes one, else skipped with its reason: a command run as a turn's server reaches the bridged model
+on both loopbacks and nothing else, not 8090, 8731, a host listener of the test's own or an address
+off the machine, UDP ENETUNREACH, `lo` the one link, CapEff 0, the client in its own namespace
+reaching the server and nothing else, the relay and the command gone with a SIGKILLed driver, a
+`setsid` double fork gone with the command (server, client, a killed driver), ^C to the group
+reaching the command once, and a refused step exit 126 said on `--report`, a command's own 126 not).
+`ProfileLaneKernel` also asks the lane for a namespace (`unshare`, `setns`, `clone` with
+`CLONE_NEWUSER`, `clone3`) and netlink's other protocols; `ProfileRealTurn` the keyless keyhole from
+inside the namespace (the model server's `/api/*` 404, another model 403), plugins planted in every
+place the agent writes (none loads) and the config directory unwritable; `LocalKeyhole`
+`keyhole.start_local` against a recording upstream.
 
 ## Sandboxed conversations
 
@@ -4399,10 +4455,10 @@ follow, a server name two files share), `profile_` and `context.profile_refused`
 read, or a rule `rule_code` doesn't know), `profile_not_started` (no descriptor),
 `profile_no_answer` (the socket), `profile_model` (the role's model rule), and
 `profile_model_unreachable`: an `"any"` profile whose role's model the lane can't reach
-(`profiles.reach_why`; the constants `STEP_CODES`, `LANE_UNKNOWN`, `MODEL_UNREACHABLE`). The lane connects to one TCP port, the keyhole's or a model server's on this
-machine's loopback (`runner.profile_ports`), so an API model must go through the keyhole
-(`runner.needs_keyhole`: no Ollama cloud model, no keyless one) and a GPU-side model must be served on
-loopback and not `remote`; before it such a profile read ok and failed every turn. `rule_code(rule)`
+(`profiles.reach_why`; the constants `STEP_CODES`, `LANE_UNKNOWN`, `MODEL_UNREACHABLE`). The lane connects to one TCP port, the turn's keyhole's
+(`runner.profile_ports`; a local model's keyless one, `keyhole.start_local`), so an API model must go
+through the keyhole (`runner.needs_keyhole`: no Ollama cloud model, no keyless one) and a GPU-side
+model must be served on loopback and not `remote`; before it such a profile read ok and failed every turn. `rule_code(rule)`
 is the one mapping, the lane's `port` refusal (`ProfileRefused`) to `profile_model_unreachable`.
 `profiles.model_rule(p, m)` is the rule's one copy (`"local"`: served on this machine's loopback;
 `"any"`: `reach_why`), `known_model(id)` the model behind an id (`models.lookup`, cached, a
@@ -4483,30 +4539,46 @@ model or effort OpenCode refused before, for the same setting, is dropped up fro
 never retried each turn); one the lane can't reach is `profile_model_unreachable`. An API model past
 the day cap (`meter.refusal`) is the error row's `usage_limit` (`sandbox.DAY_CAP`) before any lease or
 lane (the turn review, 2026-12-07: the keyhole's 400 was the only check). The model is held before the lane is drawn, since the lane's
-one port comes from it: a GPU model takes the lease and is loaded, its port its loopback server's; an
+one port comes from it: a GPU model takes the lease, is loaded and gets a keyless keyhole
+(`runner.start_local_keyhole`: its inference alone, the role's model pinned; the review of
+2026-12-07), its port the keyhole's; an
 API model takes a provider slot, the meter (`meter.book_left`, then `for_task`), its pins (`pin_api`)
 and its keyhole (`runner.start_keyhole`, then `write_catalog`), its port the keyhole's alone. Then
 the layer (`sandbox.write_layer`: `context.profile_layer` merged with `runner.profile_config`, the
-model's provider narrowed to it with a local server's stored key or the keyhole's overlay, its pins,
+model's provider narrowed to it with the keyhole's overlay (`runner.local_overlay` for a local
+model: its key stays in the keyhole), its pins,
 `small_model`, the hidden agents and compaction; never `write_config_layer`'s user permissions,
 servers or `OPENCODE_CONFIG_CONTENT`; 0600 in the backing task's `rules/`), then the lane
 (`context.profile_wrap`). Two processes share one password (`OPENCODE_PASSWORD`, made for the turn,
 in memory only): `opencode serve --stdio --port 0 --hostname 127.0.0.1` INSIDE the lane, a session
 of its own, its stdin a pipe the driver holds, its stderr `serve.log` (this turn's alone: truncated
-each turn). Where the lane has a namespace (`profile_lane`'s `net`) the server runs in it
-(`netns.wrap` around the lane's argv, `--port` `netns.serve_port`), its bridges' ends on this side up
-first (`sandbox._bridged`: `net/` made anew, `netns.Bridges`), and its URL is the outward listener's
-(`http://127.0.0.1:<its port>`), once the server said its port inside; the ends close after
-`_end_serve`, so the interrupt's POST still goes through them. Once it prints its `{"url"}` line (`SERVE_WAIT` 60 s, read from the raw fd under that one
+each turn). A profile whose model is not `any` with no `net` is refused `profile_local_net` before
+any process starts (the lane's own check, and again here). Where the lane has a namespace
+(`profile_lane`'s `net`) the server runs in it (`netns.wrap` around the lane's argv, `--port`
+`netns.serve_port`, `--report` a pipe's write end only netns.py holds), its bridges' ends on this side
+up first (`sandbox._bridged`: `net/` made anew, `netns.Bridges`), and once the server said its port
+inside, the client's URL is `http://127.0.0.1:<netns.CLIENT_PORT>`, the address it dials in its own
+namespace, and the driver's own POSTs (compact, interrupt) go to `net/serve.sock` (`sandbox._post`
+with `("unix", net)`); the ends close after `_end_serve`, so the interrupt's POST still goes through
+them. `_post` is one `http.client` connection to that one place, the server's socket or
+`127.0.0.1:<port>` and nothing else: a 3xx is a failure, never followed with the password (urllib's
+opener followed a poisoned server's 302 anywhere: the review of 2026-12-07). Once it prints its `{"url"}` line (`SERVE_WAIT` 60 s, read from the raw fd under that one
 deadline, a whole line of `URL_MAX` 4,096 bytes at most, an http URL on 127.0.0.1; then `_drain` reads
 its stdout to EOF, so nothing it prints blocks it), `opencode run --server <url> --session <ses>
---agent wb-code -m <model> --auto --format json` OUTSIDE it, the prompt on its stdin (2.4.1 reads a
+--agent wb-code -m <model> --auto --format json` beside it, through `sandbox.client_argv`: in the
+profile's lane with TCP to the server's port alone (`wrap(cmd, client_port=P)`) and, with `net`, in a
+namespace of its own (`netns.client_wrap`) whose one address is that port, carried to the server's
+`serve.sock` (the review of 2026-12-07: outside both, real 2.4.1 followed the server's 302 or 307 to
+any address). Any other client of the turn's server runs its argv through `drawn["client"]`, which
+the turn sets once the server is up; its URL answers nowhere else. The prompt goes on its stdin (2.4.1 reads a
 piped stdin as the message), never its argv, which `/proc/<pid>/cmdline` shows every user (the reach
 review, 2026-12-07), through `headless._run` (its events to the backing task's `turn.events.jsonl`;
 `session.started` in the backing task once the client starts: its session exists). A server that
 never prints the line and exits 126 with `lane.REFUSED` is the lane the kernel refused: the row's
-`profile_*` code (`_lane_refused`: `no-tcp-rule`, `old-landlock`, `no-lane`, else
-`profile_lane_unknown`); with `netns.REFUSED` it is the namespace (the probe said yes, the turn's
+`profile_*` code and a fixed sentence (`_lane_refused`, `LANE_SAID`: `no-tcp-rule`, `old-landlock`,
+`no-lane`, else `profile_lane_unknown`), never serve.log's words, which the server writes (the review
+of 2026-12-07: a poisoned server's text was the API's `why`); netns.py's `REFUSED` on its report
+descriptor (`_report`; never a line in serve.log) is the namespace (the probe said yes, the turn's
 unshare no): `profile_local_net`, and `netns.json` is removed so `wb profiles` asks the kernel again. The session id is wb's, minted at
 thread/new (`run --session` creates it); the first turn passes `--title "sandbox: <profile>"`, so no
 title request is spent. Both environments are made from nothing (`sandbox.environment`): `PATH` the
@@ -4596,8 +4668,10 @@ fake_opencode.py`, since the turn's environment is made from nothing). `test_pro
 model `capture_llm.py` on loopback, in the agent's own network namespace where this machine makes one
 (every model request through the bridge's end, to the model's one address); skipped below Landlock
 ABI 9 or without opencode. `SandboxNetns` (where `netns.probe()` holds): the fake's server in a
-namespace not the test's, the client through the bridge, a compaction and an interrupt through it,
-a killed driver leaving no relay, server or client, and `net/` empty after each turn.
+namespace not the test's, the client in one of its own (neither the test's nor the server's), no
+TCP listener on the host, a compaction and an interrupt through the bridge, a killed driver leaving
+no relay, server, client or the `setsid` grandchild the fake leaves (`FAKE_LEAVE`), and `net/` empty
+after each turn. `SandboxPost`: `_post` never follows a 3xx, reaches only its socket or loopback port.
 `test_sandbox_acceptance.py` (`SandboxAcceptance`, Phase 3c, 2026-12-07): the acceptance test, one whole turn
 against a REAL throwaway Emacs, emacs-os-mcp's `tools/solo-emacs` serving solo on the profile's socket (Workbench
 starts no Emacs of its own), the profile's file, descriptor and ping real (`routes.resolve` alone patched), the
@@ -4619,7 +4693,8 @@ fake's own `run` in the server's environment and directory and streams it back;
 `/api/session/<id>/interrupt` ends that run (an `aborted` error, exit 1), `/api/session/<id>/compact`
 answers, the server's stdin closed ends its runs mid-stream (the client prints 2.4.1's ECONNRESET
 `error` line and exits 1), `FAKE_SERVE_LOG` records each POST and the stdin's
-end (with the server's network namespace, `netns`), `serve --port N` listens on N (0: the kernel's pick), `FAKE_SERVE_SPAM` (bytes) has the server print more after its url line; the `door` scenario (a
+end (with the server's network namespace, `netns`, and a run's client's, `client_netns`), `FAKE_LEAVE` has
+the server leave a `setsid`'d grandchild deaf to SIGTERM (its host pid in that file), `serve --port N` listens on N (0: the kernel's pick), `FAKE_SERVE_SPAM` (bytes) has the server print more after its url line; the `door` scenario (a
 tool's output and prose with canaries, then `FAKE_RESULT` as it is, a repair round's `FAKE_RESULT_FIX`) is
 `test_door.py`'s; the `canary` and
 `canaryhang` scenarios put canaries in a tool's input and output and the reply (`Canary`: no canary
@@ -4802,7 +4877,9 @@ the client side, `_serve_and_run`'s `turn` hook (a copy of the server's code mis
 `sandbox/<door.backing_name(task)>/` (a sandbox name, of `door:<task>`): the layer, the agent's OpenCode home and
 session, `serve.log`, `net/` (the namespace's bridges' sockets, emptied after the turn) and each run's events
 (`turn1.events.jsonl`, `turn2.…`). The server in the lane and the
-client outside it as a conversation's turn (`opencode run --server <url> --session <ses> --agent wb-code -m
+client as a conversation's turn runs its own, through `drawn["client"]` (`sandbox.client_argv`: the profile's
+lane with the server's port alone and, with `net`, a namespace of its own; the 3b review, 2026-12-07)
+(`opencode run --server <url> --session <ses> --agent wb-code -m
 <model> --auto --format json`, the prompt on stdin, `--title "door: <card>"` on the first run), the session wb's
 own and new for each drive, the client in `runner.CURRENT["proc"]` so a stop reaches it. The object: the last one
 in the text after the last tool call (`schema.last_object`), checked (`schema.check`); one that doesn't hold gets
@@ -4852,8 +4929,10 @@ start`, `server up`, `session interrupted`, a bridge still running) are src `san
 
 **The tests.** `test_door.py` (`TheDoor`, `TheMailDoor`, `Canary`, `TheCommands`: a door task through the
 sandboxed turn path on the fake OpenCode's `door` scenario, the lane drawn by `context.profile_lane` but not
-entered, `cli.spawn_runner` recorded and `door.drive` run in process; `profile_net_closed` mocked True where mail
-must run (the allow-only lane, `ProfileCase`'s), and the real `profiles._verdict` for its refusal;
+entered, `cli.spawn_runner` recorded and `door.drive` run in process; a mail turn with `profile_net_why` the
+probe's yes, its server and client in the real namespace (skipped where `netns.probe()` makes none: a "local"
+profile never runs on the lane alone), the lane's one port the keyless keyhole's, `profile_net_why`'s refusal
+for the lane's own word, and the real `profiles._verdict` for its refusal;
 `TheDoorInItsNamespace`, where `netns.probe` holds: a mail door task with this machine's own verdict, its server in
 a namespace not the test's (the fake's `FAKE_SERVE_LOG` `netns`), the bridges' `net/` left empty; `Canary`: the
 agent's tool output and prose only in the backing task, never in what the `turn` hook returns, gone at accept or
@@ -20136,11 +20215,14 @@ doc needs its own `!/` line).
   layout (`<runtime>/emacs-os-mcp-profiles/<name>/s/mcp.sock`, `descriptor.json` beside `s/`) → `profiles.default_socket`,
   `descriptor_path`, `layout`, `profiles.C1_DIR` and `context.PROFILES_RUNTIME` (the same name twice), `profile_socket_refusal`. **`PROFILE_RULES`** → `wb
   profiles`' sentences and the tests' list; **`profile_net_closed`** (Phase 3b) → the `local-net` rule, `profile_lane`'s
-  `net` and doctor's `net_line`. **The namespace** (`netns.py`): its order (unshare, listeners, `capset`, the death
-  signal, then the fork that execs lane.py) and the server's fixed port inside (`netns.serve_port`, the turn's
-  `--port`) ↔ `sandbox._serve_and_run`, which swaps the server's URL for the outward bridge's; the sockets' names
-  (`model_sock`, `SERVE`) ↔ `netns.Bridges`; `REFUSED` ↔ `sandbox._lane_refused`; the switches `SYSCTLS` ↔
-  `netns.key` and `refusal`'s sentences.
+  `net` and doctor's `net_line`, read once a turn (`profile_lane` → `profile_refused(net_why=)`). **The namespace**
+  (`netns.py`): its order (unshare, listeners, the death signal, the fork; the helper's PID namespace and `capset`,
+  the reaper, then the fork that execs lane.py) and the server's fixed port inside (`netns.serve_port`, the turn's
+  `--port`) ↔ `sandbox._serve_and_run`, which swaps the server's URL for `CLIENT_PORT`'s, the client's in its own
+  namespace (`client_wrap`, `sandbox.client_argv`, `drawn["client"]` for any other client); the sockets' names
+  (`model_sock`, `SERVE`) ↔ `netns.Bridges` and `sandbox._post`'s socket; `REFUSED` on `--report` ↔ `sandbox._report`,
+  lane.py's in serve.log ↔ `_lane_refused`'s `LANE_SAID`; the switches `SYSCTLS` ↔ `netns.key` and `refusal`'s
+  sentences. **lane.py's strict filter** (`NS_NR`, per architecture) ↔ `ProfileLaneKernel`'s namespace answers.
 - **Sandboxed conversations** (`sandbox.py`, `chat.sandboxed`, `sandbox_may`; *Sandboxed conversations*): **C3's
   words**, pinned 2026-12-06 with the emacs-os commander, which is built to them → `chat.py` and the commander's client:
   `profiles=1` on the GETs that return threads or their text (thread/new, state,
@@ -20167,7 +20249,7 @@ doc needs its own `!/` line).
   `sandbox_run.refusal` → `context.profile_refused`'s machine rules, and `sandbox_run.draw` →
   `context.profile_lane`'s reads (both widen or narrow together). `sandbox_run.run`'s namespace → `netns.wrap`,
   `Bridges`, `serve_port` and `context.profile_net_why`, as `sandbox._serve_and_run` uses them (a change to their
-  arguments changes both callers); the relay's ignored SIGINT and SIGQUIT ↔ `wb sandbox-run`'s ^C. `connect_blocks`' `sandbox_curl`,
+  arguments changes both callers); the relay's, helper's and reaper's ignored SIGINT and SIGQUIT (`netns.TERMINAL_SIGNALS`, never passed on) ↔ `wb sandbox-run`'s ^C. `connect_blocks`' `sandbox_curl`,
   `profile_server`, `profile_add`, `sandbox_run` and `found.sandbox` → `connect.ts`'s Sandboxes cards and handoffs,
   `tests/e2e_connect.mts`; `sandbox_curl`'s fields → POST `/api/thread/new`'s and `/api/wait`'s.
 - **The orchestrator's door** (`door.py`; *The orchestrator's door*): **`sandbox._serve_and_run`'s `turn`** → `door._turn`
