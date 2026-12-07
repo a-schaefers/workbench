@@ -4516,6 +4516,19 @@ caught it; `Canary`, the reach review's real-turn canaries; FAKE_* settings reac
 fake_opencode.py`, since the turn's environment is made from nothing). `test_profile_lane.py`'s
 `ProfileRealTurn`: a whole turn (its prompt on stdin) and a compaction under the real OpenCode and the real lane, the
 model `capture_llm.py` on loopback; skipped below Landlock ABI 9 or without opencode.
+`test_sandbox_acceptance.py` (`SandboxAcceptance`, Phase 3c, 2026-12-07): the acceptance test, one whole turn
+against a REAL throwaway Emacs, emacs-os-mcp's `tools/solo-emacs` serving solo on the profile's socket (Workbench
+starts no Emacs of its own), the profile's file, descriptor and ping real (`routes.resolve` alone patched), the
+model `capture_llm.py` on loopback scripting the agent's calls. It checks: only `<server>_*` reach the model, every
+tool the Emacs lists; OpenCode's `read` and shell tools are not there to call a home dotfile's canary with, and the
+turn's own lane, asked directly, cannot open it nor list the home; a link planted at the socket's name in `s/`
+mid-turn (by the model's process, between two calls) gets the shim's own refusal by name and reaches nothing; the
+lane connects to the model's port only, not 8731 nor an outside host; a canary in the Emacs's answer is in no file
+of the test's world (state, console log, home, runtime directory) but the backing task's (and its thread's rows).
+The solo Emacs is no sandbox: its `eval` reads any file of the user's, which is the launcher's to keep (bubblewrap),
+never the lane's, so that call is recorded, not asserted. A **local** acceptance test: it needs Landlock ABI 9,
+the real opencode, `emacs` and an emacs-os-mcp clone (`$EMACS_OS_MCP_HOME`, else beside this one); CI has OpenCode
+alone, so there it reports skipped with its reason. Run it on each OpenCode or emacs-os-mcp bump.
 `test_wb_sandbox_hidden.py` (`SandboxHidden`: the `wb` commands leave one out and refuse to write
 into, stop or take one over; its backing task is no task; its GPU lease's holder line).
 `fake_opencode.py`: `run --server <url>` posts its flags and its message (after `--`, else its piped
@@ -18794,7 +18807,7 @@ refused without the user's words; `AlwaysOnRows`, #1748: Start at boot (the Cons
 tmux and a Claude dispatch token too), each read back from chat.json and its `wb server` line (the old `wb chat` one
 too); `RestartRow`, 2026-12-04: Restart the web app's action, in the Console since 2026-12-06, runs `wb server restart` as the web's child, which
 detaches the delayed restart (with `--asked-by web`) and answers at once, no row of the change log, a server run by hand refused at the click, a
-model's shell gated as the old form is); `test_profiles.py`, `test_profile_lane.py`, `test_mcp_shim.py` and its stand-in `fake_mcp_socket.py` (sandbox profiles, 2026-12-07: *Sandbox profiles*, its *The tests*); `test_chat_sandbox.py`, `test_sandbox_turn.py` and `test_wb_sandbox_hidden.py` (sandboxed conversations, 2026-12-07: *Sandboxed conversations*, its *The tests*); `fake_opencode.py`, `capture_llm.py`, `e2e_chat.mts`. The tests' own
+model's shell gated as the old form is); `test_profiles.py`, `test_profile_lane.py`, `test_mcp_shim.py` and its stand-in `fake_mcp_socket.py` (sandbox profiles, 2026-12-07: *Sandbox profiles*, its *The tests*); `test_chat_sandbox.py`, `test_sandbox_turn.py`, `test_wb_sandbox_hidden.py` and `test_sandbox_acceptance.py` (sandboxed conversations, 2026-12-07: *Sandboxed conversations*, its *The tests*); `fake_opencode.py`, `capture_llm.py`, `e2e_chat.mts`. The tests' own
 `HTTPServer`/`ThreadingHTTPServer` (`_Listens`, 0.02 s tick) listen at once: http.server's looked the name up first, 35 s
 on macOS runners (#950), and the fake's `serve --stdio` server too, whose lookup outlasted `model_list`'s 30 s and
 failed every catalog read on macOS (nightly run 45454423406); not patched suite-wide, so `WebChat` still catches
