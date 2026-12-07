@@ -16,6 +16,7 @@ import os
 import select
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -28,8 +29,8 @@ from unittest import mock
 import io
 from contextlib import redirect_stderr, redirect_stdout
 
-from workbench import chat, cli, console, context, headless, meter, models, profiles, routes, runner, sandbox, \
-    savings, store
+from workbench import chat, cli, console, context, headless, meter, models, netns, profiles, routes, runner, \
+    sandbox, savings, store
 from tests import test_profile_lane as pl   # the modules: their test classes would run here too
 from tests import test_workbench as tw
 
@@ -51,6 +52,8 @@ for target, name, value in ((lane, "abi", lambda: 11), (lane, "kind", lambda: "l
                             (profiles, "load", lambda name: p), (profiles, "_verdict", lambda q: ("", "", "")),
                             (context, "profile_wrap", lambda task, q, ports=(): (lambda cmd: list(cmd), real(task, q, ports)))):
     mock.patch.object(target, name, value).start()
+if not cfg["netns"]:  # Phase 4's turn, the allow-only lane alone (pl.ProfileCase's NETNS)
+    mock.patch.object(context, "profile_net_why", lambda: cfg["no_net"]).start()
 sys.exit(headless._main(cfg["thread"]))
 '''
 
@@ -180,7 +183,8 @@ class SandboxCase(pl.ProfileCase):
         turn.lock, its group its own), with this test's patches."""
         d = headless.thread_dir(self.tid)
         d.mkdir(parents=True, exist_ok=True)
-        cfg = {"thread": self.tid, "shim": str(context.SHIM), "profile": {**vars(self.p), "socket": str(self.p.socket)}}
+        cfg = {"thread": self.tid, "shim": str(context.SHIM), "profile": {**vars(self.p), "socket": str(self.p.socket)},
+               "netns": self.NETNS, "no_net": pl.NO_NET}
         with store.locked(d / "turn.lock"):
             proc = subprocess.Popen([sys.executable, "-c", DRIVER, json.dumps(cfg)], cwd=tw.ROOT,
                                     stdout=subprocess.DEVNULL, stderr=open(d / "turn.log", "a"),
@@ -463,6 +467,80 @@ class SandboxStop(SandboxCase):
         self.assertFalse((self.task.dir / headless.CUT_FILE).exists())
 
 
+@unittest.skipUnless(sys.platform.startswith("linux") and not netns.probe(),
+                     "this machine makes no network namespace for an unprivileged user (netns.probe)")
+class SandboxNetns(SandboxCase):
+    """The turn in the agent's own network namespace (Phase 3b, 2026-12-07), where this machine
+    makes one: netns.py around the lane, the fake's server inside it on a fixed port, the client
+    and the driver's own POSTs through the bridge's listener on the host."""
+
+    NETNS = True
+
+    def own_netns(self) -> str:
+        return os.readlink("/proc/self/ns/net")
+
+    def test_the_server_runs_in_a_namespace_of_its_own_and_the_client_reaches_it_through_the_bridge(self):
+        ports, real = [], netns.Bridges.client
+        with mock.patch.object(netns.Bridges, "client", lambda b: ports.append(real(b)) or ports[-1]):
+            row = self.turn()
+        self.assertEqual(row["outcome"], "ran", row)
+        inside = netns.serve_port([])
+        self.assertEqual(self.wrapped[0][-6:], ["serve", "--stdio", "--port", str(inside), "--hostname", "127.0.0.1"])
+        run = self.served("run")[0]
+        self.assertNotEqual(run["netns"], self.own_netns())         # the server's namespace is not ours
+        self.assertEqual(len(ports), 1)                             # the client came in by the bridge's port
+        self.assertNotEqual(ports[0], inside)
+        self.assertEqual([r["kind"] for r in self.served()], ["run", "eof"])
+        # nothing of the turn's bridges is left: their sockets, their threads, their listener
+        net = self.task.dir / context.PROFILE_NET
+        self.assertEqual(os.listdir(net), [])
+        self.assertEqual(net.stat().st_mode & 0o777, 0o700)
+        self.assertFalse([th for th in threading.enumerate() if th.name.startswith("netns-")])
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", ports[0]), timeout=30)
+        self.assertEqual(self.turn("and again")["outcome"], "ran")  # a second turn: net/ made anew
+
+    def test_a_compact_reaches_the_server_inside_through_the_bridge(self):
+        self.assertEqual(self.turn()["outcome"], "ran")
+        chat.compact({"thread": self.tid}, None, "user")
+        row = self.turn("and once more")
+        self.assertEqual((row["outcome"], row.get("compacted")), ("ran", True), row)
+        self.assertEqual([r["kind"] for r in self.served()], ["run", "eof", "compact", "run", "eof"])
+
+    def test_an_interrupt_reaches_the_server_inside_then_ends_it_its_relay_and_the_client(self):
+        self.routed(self.gpu())
+        self.scenario("hang")
+        self.send("think hard")
+        driver = self.driver()
+        cur = self.under_way()
+        inner = self.served("run")[0]["server"]
+        self.assertTrue(headless.kill(self.tid))
+        self.assertTrue(gone(driver.pid))
+        for pid in (cur["serve"], inner, cur["child"]):          # the relay, the server inside, the client
+            self.assertTrue(gone(pid), pid)
+        self.assertEqual([r["kind"] for r in self.served()], ["run", "interrupt", "eof"])
+        self.assertEqual(headless.turns(self.tid)[-1]["outcome"], "stopped")
+        self.assertEqual(os.listdir(self.task.dir / context.PROFILE_NET), [])
+
+    def test_a_driver_killed_outright_leaves_no_relay_server_or_client_and_the_next_turn_runs(self):
+        # SIGKILL runs no finally: the bridges' threads die with the driver, the relay with its
+        # parent (PR_SET_PDEATHSIG), the server with its stdin; the sockets left in net/ go when
+        # the next turn makes it anew
+        self.routed(self.gpu())
+        self.scenario("hang")
+        self.send("think hard")
+        driver = self.driver()
+        cur = self.under_way()
+        inner = self.served("run")[0]["server"]
+        os.kill(driver.pid, signal.SIGKILL)
+        for pid in (driver.pid, cur["serve"], inner, cur["child"]):
+            self.assertTrue(gone(pid), pid)
+        self.assertEqual(headless.recover(self.tid), [self.tid])
+        self.scenario("ok")
+        self.assertEqual(self.turn("and now?")["outcome"], "ran")
+        self.assertEqual(os.listdir(self.task.dir / context.PROFILE_NET), [])
+
+
 class SandboxReview(SandboxCase):
     """The adversarial reviews of Phase 4 (2026-12-07): what each finding would have been caught by."""
 
@@ -545,6 +623,21 @@ class SandboxReview(SandboxCase):
         self.assertEqual(mine[-1]["code"], "profile_no_tcp_rule")
         kept = store.read_jsonl(self.task.dir / "turns.jsonl")[0]
         self.assertEqual(kept[-1]["why"], row["why"])
+
+    def test_a_namespace_the_kernel_refuses_at_start_answers_profile_local_net_and_asks_the_kernel_again(self):
+        # netns.py's exit 126 (Phase 3b, 2026-12-07): the probe said yes, the turn's unshare no (a
+        # switch turned since, a limit reached). Its own code, and the probe's verdict dropped
+        self.routed(self.gpu())
+        line = f"{netns.REFUSED} ([Errno 1] Operation not permitted: 'unshare'); not running python3"
+        stand_in = [sys.executable, "-c", f"import sys; print({line!r}, file=sys.stderr); sys.exit(126)"]
+        store.write_json(store.home() / context.NET_CACHE, {"key": "k", "ok": True, "why": ""})
+        real = context.profile_lane
+        with mock.patch.object(context, "profile_wrap", lambda task, q, ports=(): (lambda cmd: stand_in,
+                                                                                    real(task, q, ports))):
+            row = self.turn()
+        self.assertEqual((row["outcome"], row["code"]), ("error", "profile_local_net"), row)
+        self.assertIn("refused the agent's own network namespace (", row["why"])
+        self.assertFalse((store.home() / context.NET_CACHE).exists())
 
     def test_the_servers_ready_line_is_read_under_its_deadline_even_when_it_never_ends(self):
         # the turn review: a buffered readline after select blocked on a part of a line until the

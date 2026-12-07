@@ -10,6 +10,7 @@ itself are hidden, leaving the project's own; so is `question`, which nobody ans
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import glob
 import hashlib
@@ -26,7 +27,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import audio, chat, console, gitops, hardware, images, lane, models, ocplugin, privacy, routes, skills, store, studio, videos
+from . import audio, chat, console, gitops, hardware, images, lane, models, netns, ocplugin, privacy, routes, skills, store, \
+    studio, videos
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 HANDBOOK = PKG_ROOT / "agent" / "HANDBOOK.md"
@@ -5562,13 +5564,46 @@ class ProfileRefused(ValueError):
         self.rule = rule
 
 
+NET_CACHE = "netns.json"  # $WB_HOME/netns.json: the namespace probe's verdict, for one boot and its switches
+PROFILE_NET = "net"       # the backing task's directory of the namespace's UNIX sockets (netns.py)
+
+
+def profile_net_why() -> str:
+    """Why this machine can't close a sandboxed agent's network whole, as "<what is missing>
+    (<the fix>)", or "" when it can: a network namespace of its own with nothing but its
+    loopback, the model's endpoint bridged in over a UNIX socket (netns.py, Phase 3b of the
+    2026-12-06 plan, built 2026-12-07). Asked of the kernel, never assumed: a fresh `netns.py
+    --probe` makes one and asks its loopback, and its verdict is kept in NET_CACHE for this
+    boot and the switches that decide it (netns.key: a user who turns one is asked again). Not
+    on macOS, which has no network namespace: a "local" profile waits there for Seatbelt's
+    network rules."""
+    if _macos() or not sys.platform.startswith("linux"):
+        return ("this system has no network namespace for the agent (a \"local\" profile waits for "
+                "Seatbelt's network rules on macOS; run it on Linux)")
+    key, path = netns.key(), store.home() / NET_CACHE
+    got = store.read_json(path, None)
+    if isinstance(got, dict) and got.get("key") == key and isinstance(got.get("why"), str):
+        return got["why"]
+    said = netns.probe()
+    why = "" if not said else "{} ({})".format(*netns.refusal(said))
+    with contextlib.suppress(OSError):
+        store.write_json(path, {"key": key, "ok": not why, "why": why, "ts": store.now()})
+    # verbose: a read (wb profiles, the API's list) says no line at normal (the integrator's rule)
+    console.detail("lane", "the agent's network namespace probed", ok=not why,
+                   err=console.scrub(said)[:120] if said else None)
+    return why
+
+
 def profile_net_closed() -> bool:
-    """Whether the agent's network can be closed whole: a network namespace of its own with
-    nothing but its loopback, the model's endpoint bridged in over a UNIX socket. Not built
-    (Phase 3b of the 2026-12-06 plan), so False, and every profile whose model is "local" is
-    refused (profile_refusal): the allow-only TCP rule is blind to addresses and UDP is open,
-    which an agent that holds the user's mail may not have. 3b makes this true where it holds."""
-    return False
+    """Whether the agent's network can be closed whole here (profile_net_why says ""): then
+    every profile's turn runs its server in a namespace of its own (profile_lane's `net`), and a
+    profile whose model is "local" may run at all (profile_refused's `local-net`). Without it an
+    "any" profile runs on the lane's allow-only TCP rule alone, as Phase 4 built it: that rule is
+    blind to addresses and leaves UDP to seccomp, which an agent holding the user's mail may not
+    have."""
+    if _macos():  # no namespace there (Phase 3m's Seatbelt rule goes here: the Linux part stays below)
+        return False
+    return not profile_net_why()
 
 
 def _profile_said(profile) -> str:
@@ -5688,7 +5723,7 @@ def profile_refused(profile) -> tuple[str, str] | None:
     whose Seatbelt lane has no network rule here; below Landlock ABI 4 (no TCP rule) or 9 (a
     UNIX socket made outside the lane is not held); a server name or socket the layer and the
     lane can't take as they are; and a "local" profile until its network is closed whole
-    (profile_net_closed). Each sentence is "<what is missing> (<the fix>)" and names no profile:
+    (profile_net_closed: its own namespace). Each sentence is "<what is missing> (<the fix>)" and names no profile:
     the caller does (wb profiles, the API's list). Asked by `wb profiles`, `wb doctor`, the
     API's list and profiles.ready, so it logs nothing: profile_lane and profile_layer say the
     line when a turn is refused (the integrator's rule, 2026-12-07)."""
@@ -5718,10 +5753,10 @@ def profile_refused(profile) -> tuple[str, str] | None:
                                      name=getattr(profile, "name", None)):
         return "socket", why
     if getattr(profile, "model", None) != "any" and not profile_net_closed():
+        what, _, fix = (profile_net_why() or "its probe failed (wb doctor)").rpartition(" (")
         return "local-net", ('model "local" needs the agent\'s network closed whole, in a network '
-                             "namespace of its own, which this Workbench does not build yet (until it "
-                             'does, only a profile whose model is "any", one that holds nothing of '
-                             "yours, can run)")
+                             f"namespace of its own, but {what} ({fix.rstrip(')')}; until then only a "
+                             'profile whose model is "any", one that holds nothing of yours, can run)')
     return None
 
 
@@ -5832,7 +5867,9 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     (the only TCP ports it connects to: ``ports``, the model server's or the keyhole's,
     runner.profile_ports; none given, none allowed), `need_abi` (PROFILE_ABI: lane.py refuses to
     run on less), and what the turn's OpenCode is started with: `env`, its own directories
-    (profile_home_env), and `cwd`, its empty working directory (profile_workdir). ProfileRefused
+    (profile_home_env), `cwd`, its empty working directory (profile_workdir), and `net`, the
+    directory of its network namespace's sockets where this machine makes one
+    (profile_net_closed; sandbox.py then runs the server through netns.py), else None. ProfileRefused
     when profile_refusal says no, the socket's directory is not there or not the socket's own
     (profile_socket_dir_refusal, looked at as the lane is drawn), or a port is one the lane
     refuses every agent (daemon_ports): the normal console line then (_turn_refused).
@@ -5908,16 +5945,21 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     # socket, the shim's review): /proc is read whole above, and the connect is the socket's own
     # path to Landlock, so the grant holds it, and a link opened that way is no socket.
     unix = [os.path.dirname(os.path.normpath(os.fspath(profile.socket)))]
+    # The network namespace (netns.py, Phase 3b, 2026-12-07), where this Linux makes one (never by
+    # profile_net_closed alone, which a Mac's own network rule may make true): the
+    # server then runs in it, and the model's port is a relay's there, bridged through the task's
+    # net/. No grant of the lane's names net/: only the relay touches it, before the lane is drawn
     out = {"writes": [p for p in writes if os.path.exists(p)],
            "reads": list(dict.fromkeys(reads)), "unix": unix, "ports": allowed,
            "need_abi": PROFILE_ABI, "env": profile_home_env(task),
-           "cwd": str(profile_workdir(task))}
+           "cwd": str(profile_workdir(task)),
+           "net": str(task.dir / PROFILE_NET) if not _macos() and not profile_net_why() else None}
     if console.verbose() and _once("profile-lane", task.name, tuple(allowed), len(out["reads"])):
         console.detail("lane", "a profile's lane drawn", task=task.name, profile=_profile_said(profile),
                        kind=lane.kind() or "none", abi=lane.abi(), readable=len(out["reads"]),
                        writable=len(out["writes"]), sockets=len(unix),
                        socket_dir=console.where(unix[0]),
-                       only_ports=", ".join(map(str, allowed)) or "none")
+                       only_ports=", ".join(map(str, allowed)) or "none", netns=bool(out["net"]))
     return out
 
 

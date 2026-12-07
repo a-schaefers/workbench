@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from workbench import console, context, lane, runner, store
+from workbench import console, context, lane, netns, runner, store
 from tests import test_workbench as tw  # the module: its test classes would run here too
 
 # The stand-in for workbench/mcp_shim.py: run as a file with -I, it says so and dials the socket
@@ -213,14 +213,28 @@ def verdict(rules, action, resource="x"):
     return last
 
 
+REAL_NET_WHY = context.profile_net_why  # before any test's patch
+# A machine that can't make the agent its own network namespace, as context.profile_net_why says one
+NO_NET = ("kernel.unprivileged_userns_clone is 0, which refuses an unprivileged user a network namespace "
+          "(sudo sysctl -w kernel.unprivileged_userns_clone=1)")
+
+
 class ProfileCase(tw.Base):
     """A home of the test's own holding what must stay out, a profile's socket directory, a
-    stand-in shim by its real name, and a backing task with no runner."""
+    stand-in shim by its real name, and a backing task with no runner. The machine makes no
+    network namespace for the agent (NO_NET: Phase 4's turn, the allow-only lane alone) unless
+    the class says NETNS: then this machine's own probe decides (Phase 3b, 2026-12-07)."""
+
+    NETNS = False
 
     def setUp(self):
         super().setUp()
         context._SAID.clear()  # what this process said once: each test's own
         self.addCleanup(context._SAID.clear)
+        if not self.NETNS:
+            patch = mock.patch.object(context, "profile_net_why", lambda: NO_NET)
+            patch.start()
+            self.addCleanup(patch.stop)
         tmp = Path(self.tmp.name)
         self.home = tmp / "home"
         self.home.mkdir()
@@ -306,18 +320,56 @@ class ProfileRefusals(ProfileCase):
         self.assertIn("(run it on a Linux machine", why)
 
     def test_every_local_profile_is_refused_until_the_agents_network_is_closed_whole(self):
-        # Phase 3b of the 2026-12-06 plan is not built: a "local" profile's agent may hold mail,
-        # and the allow-only TCP rule is blind to addresses and leaves UDP open
+        # a "local" profile's agent may hold mail, and the allow-only TCP rule is blind to
+        # addresses and leaves UDP to seccomp: it runs only in a network namespace of its own
+        # (Phase 3b, 2026-12-07), refused with the probe's own sentence where none can be made
         self.held()
         self.assertFalse(context.profile_net_closed())
         rule, why = self.refused(profile(self.sock, name="mail", model="local"))
         self.assertEqual(rule, "local-net")
         self.assertIn("needs the agent's network closed whole", why)
-        self.assertIn('(until it does, only a profile whose model is "any"', why)
+        self.assertIn("but kernel.unprivileged_userns_clone is 0, which refuses an unprivileged user", why)
+        self.assertTrue(why.endswith('(sudo sysctl -w kernel.unprivileged_userns_clone=1; until then only a '
+                                     'profile whose model is "any", one that holds nothing of yours, can run)'), why)
         # anything but "any" is held to the same rule: a file that says neither is no way round
         self.assertEqual(self.refused(profile(self.sock, model="remote"))[0], "local-net")
-        with mock.patch.object(context, "profile_net_closed", lambda: True):  # 3b, once it is true
+        self.assertIsNone(self.refused(profile(self.sock, name="browse", model="any")))
+        with mock.patch.object(context, "profile_net_why", lambda: ""):  # where the namespace holds
+            self.assertTrue(context.profile_net_closed())
             self.assertIsNone(context.profile_refusal(profile(self.sock, name="mail", model="local")))
+
+    def test_the_namespace_is_the_kernels_word_asked_once_a_boot_and_again_when_a_switch_turns(self):
+        # profile_net_closed() is never assumed (the brief, 2026-12-07): netns.py --probe makes one
+        # and asks its loopback; its verdict is kept for this boot and the switches that decide
+        # it, and a failed one says the switch that refused it and its fix
+        sysctl = Path(self.tmp.name) / "apparmor_restrict_unprivileged_userns"
+        sysctl.write_text("1\n")
+        asked = []
+        switches = ((str(sysctl), "1", "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"),)
+        with mock.patch.object(context, "profile_net_why", REAL_NET_WHY), \
+                mock.patch.object(context, "_macos", lambda: False), \
+                mock.patch.object(netns, "SYSCTLS", switches), \
+                mock.patch.object(netns, "probe", lambda: asked.append(1) or "PermissionError: [Errno 1] Operation not permitted"):
+            self.assertFalse(context.profile_net_closed())
+            why = context.profile_net_why()
+            self.assertTrue(why.endswith("(sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)"), why)
+            self.assertIn("which refuses an unprivileged user a network namespace", why)
+            self.assertEqual(len(asked), 1)                     # kept: asked once for this boot and key
+            self.assertFalse(store.read_json(store.home() / context.NET_CACHE)["ok"])
+            sysctl.write_text("0\n")                            # the user turned it: asked again
+            self.assertEqual(len(asked), 1)
+            with mock.patch.object(netns, "probe", lambda: asked.append(1) or ""):
+                self.assertTrue(context.profile_net_closed())
+            self.assertEqual(len(asked), 2)
+            self.assertTrue(context.profile_net_closed())        # and kept again
+            self.assertEqual(len(asked), 2)
+
+    def test_macos_has_no_namespace_for_the_agent_and_says_local_profiles_wait_for_seatbelt(self):
+        with mock.patch.object(context, "profile_net_why", REAL_NET_WHY), \
+                mock.patch.object(context, "_macos", lambda: True), \
+                mock.patch.object(netns, "probe", side_effect=AssertionError("probed on macOS")):
+            self.assertFalse(context.profile_net_closed())
+            self.assertIn("waits for Seatbelt's network rules", context.profile_net_why())
 
     def test_a_server_name_that_would_allow_other_tools_is_refused(self):
         # the layer allows `<server>_*`: an underscore reaches another server's tools, a `*`
@@ -949,8 +1001,16 @@ class ProfileLaneKernel(ProfileCase):
                          [str(self.s / "link.sock"), True], [str(outside / "bus.sock"), False]],
                "make": [list(a) for a in MAKE],
                "python": sys.executable, "shim": str(context.SHIM), "socket": str(self.sock)}
-        out = subprocess.run(wrap([sys.executable, "-c", PROBE, json.dumps(ask)]), cwd=drawn["cwd"],
-                             env={"PATH": os.defpath, **drawn["env"]}, capture_output=True, text=True, timeout=120)
+        cmd = wrap([sys.executable, "-c", PROBE, json.dumps(ask)])
+        if self.NETNS:  # the turn's way where the namespace holds: netns.py around lane.py, the model bridged
+            self.assertTrue(drawn["net"])
+            os.makedirs(drawn["net"], mode=0o700, exist_ok=True)
+            bridges = netns.Bridges(drawn["net"])
+            self.addCleanup(bridges.close)
+            bridges.model(port, "127.0.0.1")
+            cmd = netns.wrap(drawn["net"], [port], netns.serve_port([port]), cmd)
+        out = subprocess.run(cmd, cwd=drawn["cwd"], env={"PATH": os.defpath, **drawn["env"]},
+                             capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
         got = json.loads(out.stdout)
         got.update(canaries={k: str(v) for k, v in canaries.items()}, port=port,
@@ -1090,6 +1150,16 @@ class ProfileLaneKernel(ProfileCase):
         self.assertEqual(out.stdout.strip(), "refused", out.stderr[-2000:])
 
 
+@unittest.skipUnless(lane.abi() >= context.PROFILE_ABI and not netns.probe(),
+                     "needs Landlock ABI 9 and a network namespace an unprivileged user may make")
+class ProfileLaneKernelInItsNamespace(ProfileLaneKernel):
+    """Every answer of ProfileLaneKernel again with the lane inside the agent's own network
+    namespace, as a turn draws it where one can be made (Phase 3b, 2026-12-07): the kernel's
+    rules hold the same in it, and the model's port is the relay's, carried out by the bridge."""
+
+    NETNS = True
+
+
 @unittest.skipUnless(shutil.which("opencode") and lane.abi() >= context.PROFILE_ABI,
                      "needs the real opencode and Landlock ABI 9")
 class ProfileRealOpenCode(ProfileCase):
@@ -1172,7 +1242,11 @@ class ProfileRealOpenCode(ProfileCase):
 class ProfileRealTurn(ProfileCase):
     """A sandboxed conversation's whole turn (sandbox.turn, Phase 4, 2026-12-07) under the real
     OpenCode and the real lane: the conversation opened, a message sent, headless.turn, and the
-    answer in the thread; the model a server on this machine's loopback that records."""
+    answer in the thread; the model a server on this machine's loopback that records. Where this
+    machine makes the agent its own network namespace (Phase 3b), the turn runs in it: the model
+    reached through the bridge, the server through the bridge's listener."""
+
+    NETNS = True
 
     def setUp(self):
         super().setUp()
@@ -1244,6 +1318,30 @@ class ProfileRealTurn(ProfileCase):
         # --title: no title request spent (2.4.1's, toolless: "You name conversations so the user can find them")
         self.assertNotIn("You name conversations", text)
         self.assertTrue(all(r.get("tools") for r in reqs), [len(r.get("tools") or []) for r in reqs])
+
+    def test_the_turn_runs_in_the_agents_own_network_namespace_and_reaches_the_model_through_the_bridge(self):
+        # Phase 3b (2026-12-07): `opencode serve` 2.4.1 in a namespace with nothing but its
+        # loopback, on a fixed port inside; the model's port a relay's there, carried to the
+        # host's model server by the bridge's end in the driver, and the client in by the other
+        if why := netns.probe():
+            self.skipTest(f"this machine makes no network namespace for an unprivileged user: {why}")
+        dials, real = [], netns.dial_tcp
+
+        def dial_tcp(host, port):
+            inner = real(host, port)
+            return lambda: dials.append((host, port)) or inner()
+        drawn, lane_of = [], context.profile_lane
+        with mock.patch.object(netns, "dial_tcp", dial_tcp), \
+                mock.patch.object(context, "profile_lane", lambda *a, **k: drawn.append(lane_of(*a, **k)) or drawn[-1]):
+            row = self.turn("ping the socket")
+        self.assertEqual(row["outcome"], "ran", row)
+        self.assertTrue(drawn[0]["net"])                            # the lane said: a namespace of its own
+        port = drawn[0]["ports"][0]
+        self.assertTrue(dials)                                      # every model request came through the bridge
+        self.assertEqual(set(dials), {("127.0.0.1", port)})         # to the model's one address
+        answers = [str(m.get("content")) for r in self.requests() for m in r["messages"] if m.get("role") == "tool"]
+        self.assertIn("socket connected; file Permission denied", answers)   # its server, in the lane, unchanged
+        self.assertEqual(os.listdir(drawn[0]["net"]), [])           # the bridges' sockets gone with the turn
 
     def test_compact_reaches_the_session_through_the_server(self):
         # the 2026-12-07 probe: POST /api/session/<id>/compact on the turn's own server, before

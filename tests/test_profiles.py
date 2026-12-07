@@ -695,11 +695,16 @@ class Ready(Profiles):
         if self.real_refusal is None:
             self.skipTest("context.profile_refusal is the lane's part, not in this tree yet")
         self.write("zq7", model="local")
+        # a machine that can't make the agent its own network namespace (Phase 3b, 2026-12-07):
+        # where one can, a "local" profile is refused for nothing this test can count on
+        no_net = ("kernel.apparmor_restrict_unprivileged_userns is 1, which refuses an unprivileged user a "
+                  "network namespace (sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)")
         with mock.patch.object(context, "profile_refusal", self.real_refusal), \
+                mock.patch.object(context, "profile_net_why", return_value=no_net), \
                 mock.patch.object(profiles, "changed", return_value=""):
             p = profiles.load("zq7")
             why = self.real_refusal(p)
-            self.assertIsNotNone(why)  # in 3a every "local" profile is refused, on any machine
+            self.assertIsNotNone(why)  # a "local" profile, with no namespace for its agent
             self.assertRegex(why, r"\(.+\)$")
             self.assertNotIn("zq7", why)
             self.assertEqual(profiles.lines()[0].count("zq7"), 1)
@@ -1012,12 +1017,15 @@ class Command(Profiles):
                   "emacs-os-mcp, M-x emacs-os-mcp-profile-start)")
         # a file wb cannot follow is a mistake (BAD); one that is not up now only informs: its
         # Emacs not being started is the everyday state
-        self.assertEqual(profiles.doctor_lines(), [(None, "sandbox profiles (wb profiles):"), (False, broken),
-                                                   (None, browse), (None, "  Browses."), (True, "mail: ok"), (None, f"  {MAIL}")])
-        code, out, _ = tc.wb("doctor")
+        net = "the agents' network: a namespace of its own, nothing but its loopback and its model"
+        with mock.patch.object(context, "profile_net_why", return_value=""):  # this machine's, whatever it is
+            self.assertEqual(profiles.doctor_lines(), [(None, "sandbox profiles (wb profiles):"), (True, net), (False, broken),
+                                                       (None, browse), (None, "  Browses."), (True, "mail: ok"), (None, f"  {MAIL}")])
+            code, out, _ = tc.wb("doctor")
         lines = out.splitlines()
         at = lines.index("--  sandbox profiles (wb profiles):")
-        self.assertEqual(lines[at + 1:at + 6], [f"BAD {broken}", f"--  {browse}", "--    Browses.", "ok  mail: ok", f"--    {MAIL}"])
+        self.assertEqual(lines[at + 1:at + 7], [f"ok  {net}", f"BAD {broken}", f"--  {browse}", "--    Browses.", "ok  mail: ok",
+                                                f"--    {MAIL}"])
         self.assertEqual(code, 1)
         with mock.patch.dict(os.environ, {"WB_TASK": "t-1"}):  # never in an agent's shell
             self.assertEqual(profiles.doctor_lines(), [])

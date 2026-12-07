@@ -78,12 +78,17 @@ class Sandbox(Served):
             return chat.thread_record(tid)
         return open_thread
 
-    def runnable(self, model: str = "any"):
-        """profiles.load and ready for a profile that can run here now."""
+    def runnable(self, model: str = "any", refused: tuple[str, str] | None = None):
+        """profiles.load and ready for a profile that can run here now; ``refused``, (code, why)
+        that ready() answers instead, its code left on the profile as ready leaves it."""
         def load(name):
             return profiles.Profile(name=name, server=f"emacs-{name}", socket=Path("/nowhere"), model=model, role=None,
                                     description=None, ok=True, why="")
-        for p in (mock.patch.object(profiles, "load", load), mock.patch.object(profiles, "ready", return_value=(True, ""))):
+
+        def ready(p):
+            p.code = refused[0] if refused else ""
+            return (False, refused[1]) if refused else (True, "")
+        for p in (mock.patch.object(profiles, "load", load), mock.patch.object(profiles, "ready", ready)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -178,9 +183,13 @@ class ThreadNew(Sandbox):
             code, got = self.new({"repo": self.app, "driver": "opencode", "profile": "zq-none", "text": "hi"})
             self.assertEqual((code, got["code"]), (409, "profile_file"))
             self.assertTrue(got["error"].startswith("zq-none: cannot run: it has no profile file"))
-            self.runnable(model="local")  # Phase 4 runs "any" profiles alone (the integrator, 2026-12-07)
+            # a "local" profile where the agent's own network namespace can't be made: ready()'s
+            # refusal and its code (context.profile_refused's local-net, Phase 3b, 2026-12-07)
+            self.runnable(model="local", refused=("profile_local_net", 'model "local" needs the agent\'s network '
+                                                  "closed whole (a kernel that allows user namespaces)"))
             code, got = self.new({"repo": self.app, "driver": "opencode", "profile": "zq-mail", "text": "hi"})
             self.assertEqual((code, got["code"]), (409, "profile_local_net"))
+            self.assertIn("closed whole", got["error"])
         self.assertEqual((seen, len(chat.threads(live=False))), ([], before))  # nothing opened
         # a headless.open_thread from before the turn runner writes no `profile`: closed, nothing sent
         self.runnable()
@@ -192,6 +201,16 @@ class ThreadNew(Sandbox):
         sent = chat.chat_dir() / "messages.jsonl"
         self.assertNotIn("secret words", sent.read_text() if sent.exists() else "")
         headless.start.assert_not_called()
+
+    def test_thread_new_opens_a_local_profile_where_the_agents_network_namespace_holds(self):
+        # Phase 4 refused every "local" profile here whatever ready() said (it waited for 3b); with
+        # the namespace built (2026-12-07) ready() is the one judge, the API adds no rule of its own
+        self.runnable(model="local")
+        seen: list = []
+        with mock.patch.object(headless, "open_thread", self.fake_open(seen)):
+            code, got = self.new({"repo": self.app, "driver": "opencode", "profile": "zq-mail", "text": "hi"})
+        self.assertEqual(code, 200, got)
+        self.assertEqual(len(seen), 1)
 
     def test_thread_new_with_a_profile_is_refused_while_new_chat_is_off(self):
         self.runnable()
