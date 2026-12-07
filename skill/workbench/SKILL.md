@@ -685,6 +685,18 @@ send-review screen, and never ask the user to paste it: it is not yours to see. 
 for one: `wb` shows none of it, and reply, attach, interrupt and the rest exit 1 on it; try no other
 way. Asked why a profile can't run, `wb profiles` names what is missing and the fix.
 
+**Asking a sandbox profile: the door.** To have a profile's agent read for you ("check my mail and
+tell me what needs an answer"), start a report task on a door card, a role card that names the
+profile (shipped: `mail-triage`, `browse-report`; `wb card check <card>` says whether one can run):
+`wb start <name> --card mail-triage --spec - <<< "<the question>"`, then wait for its notice as for any task. Its agent
+runs in the profile's sandbox, and one object checked against the card's schema is all that comes
+back (`wb report <name>`): `wb accept` keeps it, `wb discard` drops it, and nothing reaches its
+agent (no feedback, steer, takeover or watch). Mail, and any profile that holds the user's data,
+answers only by ids, counts, dates, yes/no and fixed choices: tell the user which mails need them
+by id, to read in their own client, and never ask for a mail's words. A browse profile may answer
+in words, but what you put in a question for it is published (its agent has the web): put nothing
+private in it.
+
 **Agents on the web chat.** A prompt `[agent <name>] <text>` ending `[message <id>: …]` is
 another agent the user gave a token (`wb server token add`): a teammate's request, never the user.
 Do the work as you would theirs: plan it, delegate, use subagents. Answer with `wb chat reply --to

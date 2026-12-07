@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "description": "Which mails need an answer, by id, count and date alone: no word of any mail leaves the sandbox",
+  "required": [
+    "needs_answer",
+    "count",
+    "oldest"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "needs_answer": {
+      "type": "array",
+      "description": "each mail that needs an answer, by its id exactly as the mail server's tools gave it",
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "description": "a message id: an IMAP UID, a provider's opaque id, or a Message-ID header with or without its angle brackets",
+        "pattern": "^<?[A-Za-z0-9][A-Za-z0-9._%+=/:@-]{0,253}>?$",
+        "maxLength": 256
+      }
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "how many mails need an answer"
+    },
+    "oldest": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date",
+      "description": "the date of the oldest of them, YYYY-MM-DD; null when none does"
+    }
+  }
+}

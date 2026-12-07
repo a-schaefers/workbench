@@ -6,18 +6,70 @@ against its inputSchema and hands the errors back to the model (its tool runtime
 nothing the agent writes is trusted outside the lane: the runner checks the object again here.
 Standard library only, so only the keywords a result needs: `type`, `properties`, `required`,
 `additionalProperties` (a bool), `items`, `enum`, `minItems`, `maxItems`, `minLength`,
-`maxLength`, `minimum`, `maximum`, plus `description` and `title`, which say and check nothing.
-A schema naming any other keyword is refused (`valid`), never half-checked.
+`maxLength`, `minimum`, `maximum`, `pattern` (searched, ASCII, as JSON Schema's) and `format`
+(FORMATS alone, asserted here, never an annotation), plus `description` and `title`, which say
+and check nothing. A schema naming any other keyword, or another format, is refused (`valid`),
+never half-checked.
+
+`free_text` (the orchestrator's door, 2026-12-07, Phase 7 of the 2026-12-06 plan: its 4.4): where
+a result could carry words of what the agent read. A card on a profile that holds the user's data
+(its model "local": mail) may have none, so only ids, counts, dates, yes/no and fixed choices
+leave its sandbox.
 """
+import datetime
 import json
+import re
+from pathlib import Path
 
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
 KEYWORDS = frozenset({"type", "properties", "required", "additionalProperties", "items", "enum",
                       "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum",
-                      "description", "title", "$schema"})
+                      "pattern", "format", "description", "title", "$schema"})
+# `format`'s, each checked by its shape and then the calendar (2026-02-30 is no date): RFC 3339's
+FORMATS = {"date": re.compile(r"\d{4}-\d{2}-\d{2}\Z", re.ASCII),
+           "date-time": re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})\Z", re.ASCII),
+           "time": re.compile(r"\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})?\Z", re.ASCII)}
 ERRORS_MAX = 20  # errors one check reports: the repair prompt carries them, and a 9B model
                  # given 200 lines of them fixes none (each is a path, a few words)
 TEXT_MAX = 512 * 1024  # of a final message's end, read for its last object
+ID_MAX = 256  # characters of an id a closed schema's `pattern` string may hold at most (its maxLength)
+# A strict id pattern (strict_pattern): anchored at both ends, built only of character classes of
+# ID_CHARS (with `\-` and `\.`), those characters (`.` and `+` escaped), `\d`, groups, alternation
+# inside a group and quantifiers. None of those matches whitespace or anything past ASCII (every
+# allowed character, and so every range between two of them, lies from `%` to `z`), so no sentence
+# fits, whatever the pattern says. Never `.`, `\S`, `\w`, `\W`, `\D`, `\s`, `\p`, a negated class,
+# a backreference, nor `|` outside a group (`^a|b$` holds any text that ends in b).
+ID_CHARS = "A-Za-z0-9_.@+=/:<>%-"
+_ID_ATOM = (r"\[(?:[A-Za-z0-9_.@+=/:<>%-]|\\[-.])+\]"  # a class, never `[^`, no escape but \- and \.
+            r"|\\[d.\-+@/=:<>%_]"                    # \d, or one escaped character of ID_CHARS
+            r"|[A-Za-z0-9_@=/:<>%\-]"                # a literal character (`.` and `+` only escaped)
+            r"|\{\d+(?:,\d*)?\}|[?*+]"               # a quantifier
+            r"|\((?:\?:)?|\)|\|")                    # a group, alternation
+_STRICT = re.compile(rf"\^(?:{_ID_ATOM})+\$\Z")
+_ATOMS = re.compile(_ID_ATOM)
+
+
+def strict_pattern(pat) -> bool:
+    """Whether ``pat`` is a strict id pattern (the note above): its grammar, its groups balanced,
+    no `|` outside one, and it compiles."""
+    if not isinstance(pat, str) or not _STRICT.match(pat):
+        return False
+    depth = 0
+    for m in _ATOMS.finditer(pat[1:-1]):
+        a = m.group()
+        if a.startswith("("):
+            depth += 1
+        elif a == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif a == "|" and depth == 0:
+            return False
+    try:
+        re.compile(pat, re.ASCII)
+    except re.error:
+        return False
+    return depth == 0
 
 
 def _is(v, t: str) -> bool:
@@ -51,6 +103,11 @@ def _check(v, s: dict, path: str, out: list) -> None:
             out.append(f"{path}: shorter than {s['minLength']} characters")
         if isinstance(s.get("maxLength"), int) and len(v) > s["maxLength"]:
             out.append(f"{path}: longer than {s['maxLength']} characters ({len(v)})")
+        # neither quotes the value: the door's failure says these lines (door.said_errors)
+        if isinstance(s.get("pattern"), str) and not _matches(s["pattern"], v):
+            out.append(f"{path}: doesn't match its pattern")
+        if isinstance(s.get("format"), str) and not is_format(v, s["format"]):
+            out.append(f"{path}: not a {s['format']} ({FORMAT_SAID.get(s['format'], s['format'])})")
     if _is(v, "number"):
         if _is(s.get("minimum"), "number") and v < s["minimum"]:
             out.append(f"{path}: below the minimum {s['minimum']}")
@@ -76,6 +133,40 @@ def _check(v, s: dict, path: str, out: list) -> None:
         if isinstance(s.get("items"), dict):
             for i, item in enumerate(v):
                 _check(item, s["items"], f"{path}[{i}]", out)
+
+
+FORMAT_SAID = {"date": "YYYY-MM-DD", "date-time": "YYYY-MM-DDThh:mm:ss with Z or an offset",
+               "time": "hh:mm:ss"}
+
+
+def _matches(pattern: str, v: str) -> bool:
+    """Whether ``v`` holds ``pattern`` as JSON Schema's `pattern` does (searched, not anchored by
+    itself), ASCII alone: `\\d` is 0-9, never another script's digits. A pattern that doesn't
+    compile holds nothing (`valid` refuses one before any result is checked). A last `$` is the
+    end of the string, as ECMAScript's: Python's also matched before a final newline."""
+    if pattern.endswith("$") and not pattern.endswith("\\$"):
+        pattern = pattern[:-1] + r"\Z"
+    try:
+        return re.search(pattern, v, re.ASCII) is not None
+    except re.error:
+        return False
+
+
+def is_format(v: str, fmt: str) -> bool:
+    """Whether ``v`` is a ``fmt`` (FORMATS): its shape, then a real date and time."""
+    shape = FORMATS.get(fmt)
+    if shape is None or not shape.match(v):
+        return False
+    try:
+        if fmt == "date":
+            datetime.date.fromisoformat(v)
+        elif fmt == "date-time":
+            datetime.datetime.fromisoformat(v.replace("Z", "+00:00"))
+        else:
+            datetime.time.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
 
 
 def _kind(v) -> str:
@@ -123,6 +214,13 @@ def _valid(s, path: str, out: list) -> None:
     for k in ("minItems", "maxItems", "minLength", "maxLength"):
         if k in s and not (isinstance(s[k], int) and not isinstance(s[k], bool) and s[k] >= 0):
             out.append(f"{path}: `{k}` is a whole number")
+    if "pattern" in s:
+        try:
+            re.compile(s["pattern"], re.ASCII)
+        except (re.error, TypeError):
+            out.append(f"{path}: `pattern` is a regular expression")
+    if "format" in s and s["format"] not in FORMATS:
+        out.append(f"{path}: `format` is one of {', '.join(FORMATS)} here, not {json.dumps(s['format'])[:40]}")
     props = s.get("properties")
     if props is not None:
         if not isinstance(props, dict):
@@ -132,6 +230,60 @@ def _valid(s, path: str, out: list) -> None:
                 _valid(sub, f"{path}.{k}", out)
     if "items" in s:
         _valid(s["items"], f"{path}[]", out)
+
+
+def free_text(doc) -> list[str]:
+    """Where ``doc`` (a schema `valid` takes) lets a result carry free text, as `<path>: <why>`
+    lines; [] when it is closed (the door, 2026-12-07): every leaf an integer, a number, a boolean,
+    a null, a string of a FORMATS `format`, a string of a strict id pattern (strict_pattern) and a
+    `maxLength` of at most ID_MAX, or anything with an `enum`; every array's `items` closed and
+    its `maxItems` set; every object's `properties` closed and `additionalProperties` false (its
+    keys are the schema's alone). A `type` list is closed when each of its types is."""
+    out: list[str] = []
+    _free(doc, "$", out)
+    return out
+
+
+def _free(s, path: str, out: list) -> None:
+    if not isinstance(s, dict):
+        out.append(f"{path}: not a schema")
+        return
+    if isinstance(s.get("enum"), list) and s["enum"]:
+        return  # a fixed choice, whatever its type: the card's words, never the agent's
+    t = s.get("type")
+    types = [t] if isinstance(t, str) else t if isinstance(t, list) and t else None
+    if not types:
+        out.append(f"{path}: any value (no `type` and no `enum`)")
+        return
+    for one in types:
+        if one in ("integer", "number", "boolean", "null"):
+            continue
+        if one == "string":
+            if s.get("format") in FORMATS:
+                continue
+            pat = s.get("pattern")
+            if not isinstance(pat, str):
+                out.append(f"{path}: a string with no `enum`, `format` ({', '.join(FORMATS)}) or id `pattern`")
+            elif not strict_pattern(pat):
+                out.append(f"{path}: its `pattern` isn't a strict id's (anchored ^…$, of {ID_CHARS} and \\d "
+                           "alone: no `.`, `\\S`, `\\w`, space or `[^…]`)")
+            elif not (isinstance(s.get("maxLength"), int) and 0 <= s["maxLength"] <= ID_MAX):
+                out.append(f"{path}: an id string needs a `maxLength` of at most {ID_MAX}")
+        elif one == "array":
+            if not isinstance(s.get("maxItems"), int):
+                out.append(f"{path}: an array needs a `maxItems`")
+            if not isinstance(s.get("items"), dict):
+                out.append(f"{path}: an array needs its `items` schema")
+            else:
+                _free(s["items"], f"{path}[]", out)
+        elif one == "object":
+            if s.get("additionalProperties") is not False:
+                out.append(f"{path}: an object needs `additionalProperties: false` (else any key and value)")
+            props = s.get("properties") if isinstance(s.get("properties"), dict) else {}
+            for k, sub in props.items():
+                _free(sub, f"{path}.{k}", out)
+        else:
+            out.append(f"{path}: type {json.dumps(one)[:40]}")
 
 
 def last_object(text: str | None) -> dict | None:
@@ -159,7 +311,7 @@ def last_object(text: str | None) -> dict | None:
 def load(path) -> dict:
     """A schema file, checked (`valid`); RuntimeError with what is wrong."""
     try:
-        doc = json.loads(open(path, encoding="utf-8").read())
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except OSError as e:
         raise RuntimeError(f"{path}: {e.strerror}") from None
     except ValueError as e:

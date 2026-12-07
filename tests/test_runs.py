@@ -68,8 +68,11 @@ class Schema(unittest.TestCase):
 
     def test_a_schema_with_a_keyword_it_cannot_check_is_refused_never_half_checked(self):
         self.assertEqual(schema.valid(self.SCH), [])
-        bad = schema.valid({"type": "object", "properties": {"a": {"type": "string", "pattern": "^x"}}})
-        self.assertTrue(any("'pattern' isn't checked here" in e for e in bad), bad)
+        # `pattern` and `format` are checked since the door (2026-12-07): a keyword still outside the subset
+        bad = schema.valid({"type": "object", "properties": {"a": {"type": "string", "contentEncoding": "base64"}}})
+        self.assertTrue(any("'contentEncoding' isn't checked here" in e for e in bad), bad)
+        self.assertIn('$.a: `format` is one of date, date-time, time here, not "email"',  # an unknown one: refused
+                      schema.valid({"type": "object", "properties": {"a": {"type": "string", "format": "email"}}}))
         self.assertTrue(schema.valid({"type": "array"}))  # a result is one object
 
     def test_the_last_object_is_found_after_prose_and_inside_a_fence(self):

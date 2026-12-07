@@ -7235,6 +7235,9 @@ def drive(task: store.Task) -> None:
     CURRENT.pop("successor", None)  # _updated's, for this runner's own drive
     if task.spec.get("via") == "generator":  # an engine, no model or agent (#1652)
         return generate(task)
+    if task.spec.get("door"):  # a sandbox profile asked through a card: its own turn (door.py, 2026-12-07)
+        from . import door
+        return door.drive(task)
     task.set_status(phase="queued", pid=os.getpid(), infra=None, env_skip=None,
                     last="waiting for the GPU" if _gpu_side(task) else "starting",
                     boot=store.boot_id(),  # a later boot reaps it as a restart's (cli.reap)
