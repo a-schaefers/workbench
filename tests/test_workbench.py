@@ -55693,7 +55693,10 @@ class RoleResolution(Base):
         mine = Path(self.tmp.name) / "roles"
         mine.mkdir()
         self.enterContext(mock.patch.dict(os.environ, {"WB_ROLES": str(mine)}))
-        self.assertEqual(set(routes.WORKFLOW), set(cards.names()))      # every shipped card is one
+        # every shipped card is one, but the door's (2026-12-07): a card naming a profile runs on the profile's role
+        door = {n for n in cards.names() if cards.parse((cards.SHIPPED / f"{n}.md").read_text())[0].get("profile")}
+        self.assertEqual(door, {"browse-report", "mail-triage"})
+        self.assertEqual(set(routes.WORKFLOW), set(cards.names()) - door)
         self.assertFalse(any("\nrole: " in p.read_text() for p in cards.SHIPPED.glob("*.md")))  # the key is gone
         # following: no row, run as the role the card named, listed in wb route
         self.assertEqual(routes.roles_of(routes.read()), routes.ROLES)

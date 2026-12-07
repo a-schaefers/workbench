@@ -30,7 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from . import (__version__, ask_mcp, audio, bench, cards, chat, completion, console, context, driver, gitops, hardware, images,
+from . import (__version__, ask_mcp, audio, bench, cards, chat, completion, console, context, door, driver, gitops, hardware, images,
                lane, lessons, media, models, ocplugin, optimize, patches, progress, results, roster, router, routes, runs,
                savings, scan, skills, stats, store, story, studio, transcript, tuning, upstream, verify, videos,
                webpush)
@@ -2351,6 +2351,10 @@ def _headless_fire() -> dict:
 
 
 def cmd_start(a):
+    # a card naming a sandbox profile (the orchestrator's door, 2026-12-07): its own lean start,
+    # before a repo, a model or a grant is looked at, none of which its task has
+    if getattr(a, "card", None) and (door_card := door.card_of(a.card)) is not None:
+        return door.start(a, door_card)
     if getattr(a, "after", None):  # held until then: the GPU's or a slot's room now says nothing
         a.queue = True
     # a role whose model is a generator (#1652, 2026-11-28): no agent, no OpenCode, its own start
@@ -2801,7 +2805,10 @@ def _no_agent(task: store.Task, what: str, why: str = "has no one to reach") -> 
     role's task: it has no agent to tell or take over from, nor code to run (#1652), so the line
     says what its phase takes instead. A failed or stopped one's is wb resume: the wake of a
     failed engine (cause `model`, outside the step) says `wb feedback --text "carry on"`, and its
-    refusal named only --pick, of candidates that were never made (the review, 2026-11-28)."""
+    refusal named only --pick, of candidates that were never made (the review, 2026-11-28). A door
+    task (2026-12-07) has an agent, in a profile's sandbox, which none of these may reach."""
+    if door.is_door(task):
+        door.refuse(task, what)
     if gen := generator_task(task.spec):
         name, phase = task.name, task.status.get("phase")
         then = (f"wb resume {name} {runner.resume_words(task)}; wb discard {name} drops it"
@@ -3794,9 +3801,12 @@ def cmd_watch(a):
     """The live conversation between Claude and the agent: for a person, in a terminal."""
     if a.name:
         task = need(a.name)
+        if door.is_door(task):  # its agent's words are its sandbox's (2026-12-07)
+            door.refuse(task, "wb watch")
     else:
-        # not a wb bench replay, as wb status leaves them out: a bare watch followed one (#555)
-        tasks = sorted((t for t in store.all_tasks() if not t.spec.get("bench")),
+        # not a wb bench replay, as wb status leaves them out: a bare watch followed one (#555);
+        # nor a door task, whose agent's words are its sandbox's (2026-12-07)
+        tasks = sorted((t for t in store.all_tasks() if not t.spec.get("bench") and not door.is_door(t)),
                        key=lambda t: t.status.get("updated_at") or 0)
         live = [t for t in tasks if t.status.get("phase") not in store.CLOSED]
         if not tasks:
@@ -4564,6 +4574,8 @@ def _resume(task: store.Task) -> None:
         die(why)
     if runner_alive(task):
         die(f"{name}'s runner is still running")
+    if door.is_door(task):  # 2026-12-07: its question asked again in its sandbox, a new session
+        return door.resume(task)
     if generator_task(task.spec):  # #1652: its engine makes the candidates from the brief
         handled = store.now()
         # the candidates made before are kept, only the rest made (#1801, 2026-12-04), and said so
@@ -4788,6 +4800,8 @@ def cmd_allow(a):
     request is answered, and a running agent is restarted on its session at
     once so the new rule applies (OpenCode reads it at start, the lane is drawn at start)."""
     task = need(a.name)
+    if door.is_door(task):  # its lane is the profile's, which takes no grant (2026-12-07)
+        door.refuse(task, "wb allow")
     pats = [p.strip() for p in a.pattern if p.strip()]
     # an API task's lane never reads what local_only marks: the grant went to the provider, and
     # the skill leans towards yes on a PERMISSION ask (#1268, the bar loop, 2026-11-24). Before
@@ -7271,6 +7285,8 @@ def cmd_accept(a):
         die(f"{a.name} is already {st.get('phase')}")
     if st.get("phase") != "review" and not a.force:
         die(f"{a.name} is {st.get('phase')}, not waiting for review (--force accepts anyway)")
+    if door.is_door(task):  # the orchestrator's door (2026-12-07): no repo, no branch, no results row
+        return door.accept(task, a)
     if spec.get("report"):  # #1278: its result kept, nothing committed
         return _accept_report(task, a)
     # a generator role's task (#1652): the candidate chosen is copied in, then committed as any is
@@ -8253,6 +8269,8 @@ def _held(repo: Path, branch: str) -> str:
 @one_at_a_time
 def cmd_discard(a):
     task = need(a.name)
+    if door.is_door(task):  # the orchestrator's door (2026-12-07): no worktree, branch or results row
+        return door.discard(task, a)
     spec = task.spec
     if task.status.get("phase") in store.CLOSED:
         if _finish_record(task):
@@ -14452,7 +14470,7 @@ READS = {
     "optimize": lambda a: a.action in ("report", "estimate"),
     "run": lambda a: a.run_cmd in ("status", "report", "flows") or a.run_cmd == "start" and a.dry_run,
     "flow": lambda a: a.flow_cmd == "diff",
-    "card": lambda a: a.card_cmd in ("list", "diff"),
+    "card": lambda a: a.card_cmd in ("list", "check", "diff"),
     "bench": lambda a: a.bench_cmd in ("list", "report"),
     "schedule": lambda a: a.action == "list",
     "patch": lambda a: a.action == "list",
@@ -15494,6 +15512,8 @@ def parser() -> argparse.ArgumentParser:
                        "reset yours; --schema for the schemas")
     cs = s.add_subparsers(dest="card_cmd", required=True)
     for verb, what in (("list", "every card: yours, shipped, and yours that shadow a shipped one"),
+                       ("check", "load a card as wb start would (its keys, its schema; a door card's profile "
+                                 "and its no-free-text rule) and say whether it can be used"),
                        ("copy", "a shipped card to $WB_ROLES as yours, to edit (its `from` records the shipped one)"),
                        ("diff", "what yours changed from the shipped card (#1463 P6)"),
                        ("reset", "use the shipped card again: yours moved aside to <file>.bak")):
