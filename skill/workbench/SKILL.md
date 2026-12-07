@@ -635,6 +635,8 @@ heading the wrong way, act on it. Notes are instructions, like feedback: concret
   `wb resume <a> <b> …`, as it says.
 - A `PERMISSION` question (a command, a directory or a TCP port): lean to yes for what the task
   needs (`wb allow <name> "<pattern>"`, `--path <dir>`, `--port <N>`), no to what reaches outside it.
+  What the user wants no agent to read (a personal file, a mail store): `wb hide <path>`; only
+  they take one off the list (`wb hide --remove <path>`, their own terminal).
 Before acting on one of these the first time in a session, read `reference/driving.md` beside
 this file: what each does exactly, the think and explore nudges, undelivered notes, a report
 that the session filled its window reading, the permissions' traps, the web chat, a backlog left

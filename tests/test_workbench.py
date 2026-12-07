@@ -87,6 +87,7 @@ OPENCODE_CONFIG = {"provider": {
 
 
 REAL_BOOT_SETUP, REAL_BOOT_OFF = cli.boot_setup, cli.boot_off  # Base keeps every test off them; ChatBoot runs them over fakes
+REAL_EMACS_MCP_REGISTRIES = context.emacs_mcp_registries  # Base keeps every test off the user's; Lane reads the real places
 REAL_UNIT_ACTIVE = cli.chat.unit_active  # Base reads every unit as stopped; ChatRestart runs it over a fake systemctl
 
 
@@ -502,6 +503,14 @@ class Base(unittest.TestCase):
         unit = mock.patch.object(cli.chat, "unit_active", return_value=False)
         unit.start()
         self.addCleanup(unit.stop)
+        # nor the user's Emacsen (2026-12-06): the lane refuses each port emacs-os-mcp's registry
+        # names, front doors and each Emacs's own (context.emacs_mcp_ports), read from the user's
+        # $XDG_RUNTIME_DIR and home, so a test's refused ports would follow the Emacs running on
+        # this machine, its own port the kernel's pick, new at every start. The
+        # test's own registry, empty until it lists a port (Lane, REAL_EMACS_MCP_REGISTRIES)
+        registry = mock.patch.object(context, "emacs_mcp_registries", lambda: [tmp / "emacs-os-mcp"])
+        registry.start()
+        self.addCleanup(registry.stop)
         cli.runner_scope.cache_clear()
         self.addCleanup(cli.runner_scope.cache_clear)
         runner.models._AUTH.clear()  # OpenCode's stored keys, per process (models.auth_key)
@@ -16594,7 +16603,9 @@ class Lane(Base):
         system32 = drive / "Windows" / "System32"
         system32.mkdir(parents=True)
         shutil.copy(TRUE, system32 / "cmd.exe")
-        (home / ".vim").mkdir()
+        # a dotfile no list names: ~/.vim was the one until 2026-12-06, when its swap, undo and
+        # backup directories joined the hidden places and it is read child by child (#1853)
+        (home / ".toolrc.d").mkdir()
         mounts = home / "mounts"
         mounts.write_text(f"C:\\134 {drive} 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000 0 0\n")
         task = self.bare_task("t-914", self.repo)
@@ -16605,7 +16616,7 @@ class Lane(Base):
                 mock.patch.object(context, "MOUNTS", str(mounts)):
             r = context.readable(task)
             self.assertEqual(on_drive(r), [])
-            self.assertIn(str(home / ".vim"), r)               # the rest of its parent stays
+            self.assertIn(str(home / ".toolrc.d"), r)          # the rest of its parent stays
             if lane.abi():  # out of the read lane, the exec itself is refused
                 out = subprocess.run(lane.wrap(context.writable(task), [str(system32 / "cmd.exe")], r),
                                      capture_output=True, text=True, timeout=20)
@@ -17210,6 +17221,831 @@ class Lane(Base):
         # and the clients' variables never reach an agent's environment
         for k in ("WORKBENCH_TOKEN", "WORKBENCH_TOKEN_FILE", "CLAUDE_WB_TOKEN"):
             self.assertFalse(runner.env_kept(k, str(moved), set()), k)
+
+    # 2026-12-06, two holes of one kind in a day, neither exercised. emacs-os-mcp's bearer token
+    # lay in Emacs's own directory, a dotfile directory every lane read (found while planning
+    # sandboxed conversations), and its server evaluates Lisp in the user's running Emacs. Then:
+    # EaaLM (an Emacs configuration) sends every backup file to ~/.emacs.d/backups, which held a
+    # plaintext copy of ~/.authinfo, hidden by name while its copy stayed readable to every
+    # agent. Naming files one by one kept missing things, so Emacs's own directory is hidden
+    # whole but its installed-package trees, the mail programs' files by name, and with any
+    # secret the copies an editor leaves beside it (the copies beside Wanderlust's too: the
+    # verifiers' real lane refused ~/.folders and read ~/.folders.bak that day)
+    EMACS_HIDDEN = [".emacs.d/emacs-os-mcp-token", ".emacs.d/emacs-os-mcp-token.el", ".emacs.d/init.el",
+                    ".emacs.d/early-init.el", ".emacs.d/backups/!home!u!.authinfo~",
+                    ".emacs.d/auto-save-list/.saves-1~", ".emacs.d/history", ".emacs.d/recentf",
+                    ".emacs.d/places", ".emacs.d/tramp", ".emacs.d/transient/values.el",
+                    ".emacs.d/url/cookies", ".emacs.d/gnus/News/drafts", ".emacs.d/eln-cache/30.1/init.eln",
+                    ".emacs.d/a-later-package/state.el", ".config/emacs/emacs-os-mcp-token",
+                    ".config/emacs/init.el", ".config/emacs/eln-cache/x.eln",
+                    ".emacs", ".emacs.el", ".emacs.elc", ".emacs~"]
+    MAIL_HIDDEN = [".wl", ".wl.el", ".wl.elc", ".folders", ".folders.bak", ".addresses",
+                   ".elmo/cache/00/msg", ".wl~", ".wl.el~", ".folders~", ".addresses~",
+                   ".mbsyncrc", ".msmtprc", ".notmuch-config", ".gnus.el", ".newsrc", ".newsrc.eld",
+                   ".newsrc.eld~", ".fetchmailrc", ".offlineimaprc", ".muttrc", ".mutt/muttrc",
+                   ".config/isyncrc", ".config/msmtp/config", ".config/notmuch/default/config",
+                   ".config/offlineimap/config", ".config/mutt/muttrc", ".neomuttrc",
+                   ".config/neomutt/neomuttrc", ".local/share/embr/profile/Cookies"]
+    # read: each installed-package tree, and nothing else under Emacs's directory
+    EMACS_READ = [*(f".emacs.d/{n}/pkg/pkg.el" for n in context.EMACS_KEPT),
+                  ".config/emacs/elpa/pkg/pkg.el"]
+    EMACS_NEIGHBOURS = [".wlrc", ".foldersrc", ".emacs-profiles.el", ".muttrc.d/readme",
+                        ".config/emacs-other/x", ".mailcap"]
+
+    def two_sides(self, name: str, repo=None) -> dict:
+        """A GPU task and an API task of ``repo``, worktrees made: every lane is both sides'."""
+        tasks = {}
+        for via in ("gpu", "api"):
+            tasks[via] = self.bare_task(f"{name}-{via}", repo or self.repo)
+            tasks[via].worktree.mkdir()
+            (tasks[via].dir / "task.json").write_text(json.dumps(
+                {"name": f"{name}-{via}", "repo": str(repo or self.repo), "via": via}))
+            tasks[via] = store.Task(tasks[via].name)
+        return tasks
+
+    def lane_reads(self, task, paths) -> dict:
+        """Whether ``task``'s lane reads each of ``paths``, by Landlock's list and by Seatbelt's
+        rules, which must say the same."""
+        readable, rules, writable = context.readable(task), context.read_rules(task), context.writable(task)
+        land = {str(p): self.landlock_reads(readable, writable, p) for p in paths}
+        seat = {str(p): self.seatbelt_reads(rules, writable, p) for p in paths}
+        self.assertEqual(land, seat, f"Landlock's list and Seatbelt's rules differ ({task.name})")
+        return land
+
+    @home_outside_the_lane
+    def test_emacs_own_directory_is_hidden_whole_but_its_package_trees_and_mail_files_by_name_in_every_lane(self):
+        # 2026-12-06 (the comment above): the directory whole, for a GPU and an API task, by
+        # Landlock's list and by Seatbelt's rules; each kept tree read and nothing else under it
+        # (eln-cache neither: compiled copies of whatever Lisp that Emacs loaded); each mail file
+        home = self.fake_home()
+        hidden = [*self.EMACS_HIDDEN, *self.MAIL_HIDDEN]
+        # hidden only where XDG_CONFIG_HOME says, and the package tree there read
+        moved = [".xdg/emacs/init.el", ".xdg/emacs/emacs-os-mcp-token", ".xdg/emacs/eln-cache/x.eln",
+                 ".xdg/msmtp/config"]
+        files = [*hidden, *self.EMACS_READ, *self.EMACS_NEIGHBOURS, *moved, ".xdg/emacs/elpaca/pkg/pkg.el"]
+        for f in files:
+            (home / f).parent.mkdir(parents=True, exist_ok=True)
+            (home / f).write_text("CANARY")
+        tasks = self.two_sides("t-emacs")
+        for xdg, via in ((None, "gpu"), (None, "api"), (home / ".xdg", "gpu")):
+            task = store.Task(tasks[via].name)
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)} if xdg else {}):
+                rules, readable = context.read_rules(task), context.readable(task)
+                writable = context.writable(task)
+                refused = {f: bool(context.lane_refusal(str(home / f))) for f in files}
+            want = {f: f not in hidden and (f not in moved or not xdg) for f in files}
+            self.assertEqual({f: self.landlock_reads(readable, writable, home / f) for f in files},
+                             want, ("landlock", via, xdg))
+            self.assertEqual({f: self.seatbelt_reads(rules, writable, home / f) for f in files},
+                             want, ("seatbelt", via, xdg))
+            # nor granted back by `wb allow --path`: nothing hidden, and nothing in Emacs's
+            # directory at all, a package tree included (read, never written)
+            emacs = (".emacs.d/", ".config/emacs/", *([".xdg/emacs/"] if xdg else []))
+            self.assertEqual(refused, {f: not ok or f.startswith(tuple(emacs)) for f, ok in want.items()},
+                             (via, xdg))
+        # a standing grant of Emacs's directory, or of a package tree in it, grants nothing
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps(
+            {"paths": [str(home / ".emacs.d"), str(home / ".emacs.d" / "elpaca")]}))
+        task = store.Task("t-emacs-gpu")
+        self.assertEqual(context.lane_paths(task), [])
+        w = context.writable(task)
+        self.assertEqual([p for p in w if "/.emacs.d" in p], [])
+        reads = self.lane_reads(task, [home / ".emacs.d" / "emacs-os-mcp-token",
+                                       home / ".emacs.d" / "init.el",
+                                       home / ".emacs.d" / "elpaca" / "pkg" / "pkg.el"])
+        self.assertEqual(list(reads.values()), [False, False, True])
+
+    @home_outside_the_lane
+    def test_a_backup_copy_of_a_secret_in_emacs_backups_is_read_by_no_lane(self):
+        # 2026-12-06, the incident's own shape: EaaLM sends every backup file to
+        # ~/.emacs.d/backups, named by the file's path, so a plaintext copy of ~/.authinfo lay
+        # there, readable to every agent while ~/.authinfo itself was hidden by name
+        home = self.fake_home()
+        (home / ".authinfo").write_text("machine example.org login u password CANARY-AUTHINFO\n")
+        backup = home / ".emacs.d" / "backups" / ("!" + "!".join(home.parts[1:]) + "!.authinfo~")
+        backup.parent.mkdir(parents=True)
+        backup.write_text((home / ".authinfo").read_text())
+        for via, task in self.two_sides("t-backup").items():
+            self.assertEqual(self.lane_reads(task, [home / ".authinfo", backup, backup.parent]),
+                             {str(home / ".authinfo"): False, str(backup): False,
+                              str(backup.parent): False}, via)
+            # no entry of the lane's lists is the directory, the file or a place above them
+            real = os.path.realpath(backup)
+            listed = [*context.readable(task), *context.writable(task)]
+            self.assertEqual([p for p in map(os.path.realpath, listed)
+                              if real == p or real.startswith(p.rstrip("/") + "/")], [], via)
+        self.assertIn("Emacs's own directory", context.lane_refusal(str(backup)))
+
+    @home_outside_the_lane
+    def test_a_link_named_as_a_kept_package_tree_widens_nothing_a_lane_reads(self):
+        # 2026-12-06: only the installed-package trees stay readable in Emacs's directory, each
+        # by its name. A link by one of those names is whatever its target is by its own path:
+        # one out of the directory opens nothing more, one to a hidden neighbour no backup
+        home = self.fake_home()
+        emacs, outside, dots = home / ".emacs.d", home / "elisp-elsewhere", home / "dots" / "emacs"
+        for f in (emacs / "elpaca/pkg/pkg.el", emacs / "backups/!home!u!.authinfo~", emacs / "init.el",
+                  outside / "pkg/pkg.el", home / ".adapters/a/adapter.js", dots / "elpa/pkg/pkg.el",
+                  dots / "init.el"):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("CANARY")
+        (emacs / "elpa").symlink_to(outside)                    # out of it, to what no lane reads
+        (emacs / "debug-adapters").symlink_to(home / ".adapters")  # out of it, to what every lane reads
+        (emacs / "straight").symlink_to(emacs / "backups")      # to a hidden neighbour
+        (emacs / "tree-sitter").symlink_to(emacs / "elpaca")    # to a kept one
+        self.assertEqual(context.emacs_kept(), {os.path.realpath(emacs / "elpaca")})
+        # and Emacs's directory itself a link (a dotfiles checkout): hidden where it really is
+        (home / ".config").mkdir(exist_ok=True)
+        (home / ".config" / "emacs").symlink_to(dots)
+        want = {emacs / "elpaca/pkg/pkg.el": True, emacs / "tree-sitter/pkg/pkg.el": True,
+                emacs / "elpa/pkg/pkg.el": False, outside / "pkg/pkg.el": False,
+                emacs / "debug-adapters/a/adapter.js": True, home / ".adapters/a/adapter.js": True,
+                emacs / "straight/!home!u!.authinfo~": False, emacs / "backups/!home!u!.authinfo~": False,
+                emacs / "init.el": False, home / ".config/emacs/init.el": False, dots / "init.el": False,
+                home / ".config/emacs/elpa/pkg/pkg.el": True, dots / "elpa/pkg/pkg.el": True}
+        for via, task in self.two_sides("t-links").items():
+            self.assertEqual(self.lane_reads(task, list(want)), {str(p): ok for p, ok in want.items()}, via)
+
+    @home_outside_the_lane
+    def test_an_editors_or_a_tools_copy_beside_a_secret_is_hidden_with_it_and_a_shared_prefix_is_not(self):
+        # 2026-12-06: ~/.authinfo was hidden by name and `.authinfo~` beside it was not (the
+        # first pass that day listed Wanderlust's `.folders.bak` and four `~` backups one by
+        # one). The copies go with each listed secret by rule now, whether or not the secret
+        # itself is still there; a name that only shares a prefix with a secret stays as it was
+        home = self.fake_home()
+        copies = [".authinfo~", ".authinfo.bak", "#.authinfo#", ".authinfo.swp", "..authinfo.swp",
+                  ".authinfo.~2~", "..authinfo.un~", ".authinfo.BAK", ".netrc~", ".netrc.orig",
+                  ".netrc.bak~", ".pgpass_old", ".git-credentials.save", ".my.cnf.bak2",
+                  ".ssh.bak/id_ed25519", ".cargo/credentials.toml~", ".cargo/#credentials.toml#",
+                  ".config/gh.old/hosts.yml",
+                  ".kube-backup/config", ".k8s/config~", ".k8s/.config.swp"]
+        unrelated = [".dockerignore", ".sshrc", ".netrcx", ".authinfo.example", ".aws-sam/build.toml",
+                     ".kubectl/cache", ".config/gh-dash/config.yml", ".mcabber/mcabberrc", ".gemrc",
+                     ".bashrc~", ".vimrc.bak", ".cargo/#notes.toml#", ".k8s/other", ".k8s/config.yaml"]
+        for f in (*copies, *unrelated):
+            (home / f).parent.mkdir(parents=True, exist_ok=True)
+            (home / f).write_text("CANARY")
+        want = {str(home / f): f in unrelated for f in (*copies, *unrelated)}
+        with mock.patch.dict(os.environ, {"KUBECONFIG": str(home / ".k8s" / "config")}):  # a moved one's too
+            for via, task in self.two_sides("t-copies").items():
+                self.assertEqual(self.lane_reads(task, [home / f for f in (*copies, *unrelated)]), want, via)
+            for f in copies:  # nor granted
+                self.assertIsNotNone(context.lane_refusal(str(home / f)), f)
+        # the forms, each the whole name and a tail
+        for name, of in ((".authinfo~", ".authinfo"), ("#.authinfo#", ".authinfo"),
+                         ("..authinfo.swp", ".authinfo"), (".netrc.~12~", ".netrc"),
+                         (".folders.bak", ".folders"), (".wl.el~", ".wl.el"), (".ssh_old", ".ssh"),
+                         (".netrc.bak~", ".netrc")):
+            self.assertIn(of, context.copied_names(name), name)
+        for name in (".dockerignore", "gh-dash", ".netrc.gpg", ".sshrc", "~", ".bak", "##", ".swp"):
+            self.assertEqual(context.copied_names(name), set(), name)
+
+    @home_outside_the_lane
+    def test_a_copy_of_a_file_an_api_lane_hides_is_hidden_with_it_when_it_holds_the_credential_too(self):
+        # 2026-12-06 (the verifiers, the day's incident on the lane where a read goes to the
+        # provider): with a key in ~/.bashrc and a token in ~/.npmrc, an API task's lane hid both
+        # and read `.bashrc~`, which stock Emacs leaves beside the file, `.bashrc.bak` and
+        # `.npmrc.bak`, with the same text. A copy is hidden by its original's rule: one that
+        # holds no credential stays readable, as its original would, and a GPU task reads all
+        home = self.fake_home()
+        key, token = "export OPENAI_API_KEY=sk-test-0000000000000000000000\n", \
+            "//registry.npmjs.org/:_authToken=npm_0000000000000000000000000000000000\n"
+        held = {".bashrc": key, ".bashrc~": key, ".bashrc.bak": key, "..bashrc.swp": key,
+                ".npmrc": token, ".npmrc.bak": token, ".npmrc~": token,
+                ".composer/auth.json": '{"bearer": {"repo.example.org": "abcdef0123456789abcdef"}}',
+                ".composer/auth.json~": '{"bearer": {"repo.example.org": "abcdef0123456789abcdef"}}',
+                ".secrets": key, ".secrets.old": key}
+        clean = {".profile": "export EDITOR=vi\n", ".profile~": "export EDITOR=vi\n",
+                 ".npmrc.orig": "registry=https://registry.npmjs.org/\n", ".bashrc.example": key,
+                 ".zshrc.bak": "alias ll='ls -l'\n"}
+        for f, text in {**held, **clean}.items():
+            (home / f).parent.mkdir(parents=True, exist_ok=True)
+            (home / f).write_text(text)
+        tasks = self.two_sides("t-apicopies")
+        every = [home / f for f in (*held, *clean)]
+        self.assertEqual(self.lane_reads(tasks["api"], every),
+                         {str(home / f): f in clean for f in (*held, *clean)})
+        self.assertEqual({f for f, ok in self.lane_reads(tasks["gpu"], every).items() if not ok}, set())
+        tools = context._api_hidden_tools()
+        self.assertEqual({tools[os.path.realpath(home / f)] for f in (".bashrc~", ".bashrc.bak", ".secrets.old")},
+                         {context.SHELL_TOOL})
+        self.assertEqual(tools[os.path.realpath(home / ".npmrc.bak")], "npm")
+        self.assertEqual(tools[os.path.realpath(home / ".composer/auth.json~")], "Composer")
+        # no grant reaches one, and wb start's note names only the files a tool itself reads
+        self.assertIn("an API task's lane hides it",
+                      context.api_hidden_refusal(tasks["api"], str(home / ".bashrc~")))
+        self.assertEqual(set(context._api_hidden_tools(copies=False)),
+                         {os.path.realpath(home / f) for f in (".bashrc", ".npmrc", ".composer/auth.json", ".secrets")})
+        if lane.held():
+            (self.repo / "package.json").write_text("{}")
+            note = context.api_hidden_note(tasks["api"])
+            self.assertIn("an API task can't read ~/.npmrc (it holds a credential", note)
+            self.assertNotIn(".npmrc.bak", note)
+
+    @home_outside_the_lane
+    def test_the_users_hidden_list_is_hidden_in_every_lane_with_its_copies_and_no_grant_reaches_it(self):
+        # 2026-12-06: code can't name a user's personal settings file, a mail store, an outbox
+        # or a private directory, so commands.json `hidden` does (wb hide): hidden as a secret
+        # is, in every lane, for reading and writing, `~` expanded and a relative entry read
+        # from the home, an entry not there yet kept, and never granted back
+        home = self.fake_home()
+        hidden = [".private/notes.txt", ".personal.el", ".personal.el~", ".work/private/b.txt",
+                  ".emacs.d/elpaca/own/secret.el", ".mail store/cur/1"]
+        shown = [".personal.el.txt", ".work/keep/a.txt", ".emacs.d/elpaca/pkg/pkg.el", ".shown/x",
+                 ".later/other"]
+        for f in (*hidden, *shown):
+            (home / f).parent.mkdir(parents=True, exist_ok=True)
+            (home / f).write_text("CANARY")
+        conf = Path(os.environ["WB_COMMANDS"])
+        conf.write_text(json.dumps({
+            "hidden": ["~/.private", ".personal.el", str(home / ".work" / "private"), "~/.later/store",
+                       "~/.emacs.d/elpaca/own", " ~/.mail store "],
+            "paths": [str(home / ".work"), str(home / ".private")]}))
+        tasks = self.two_sides("t-hide")
+        want = {str(home / f): f in shown for f in (*hidden, *shown)}
+        for via, task in tasks.items():
+            self.assertEqual(self.lane_reads(task, [home / f for f in (*hidden, *shown)]), want, via)
+        # a path not there yet is kept, and hidden once it is made
+        later = home / ".later" / "store"
+        self.assertIn(os.path.realpath(later), context.user_hidden())
+        later.write_text("CANARY")
+        for via, task in tasks.items():
+            self.assertEqual(self.lane_reads(task, [later, home / ".later/other"]),
+                             {str(later): False, str(home / ".later/other"): True}, via)
+        # never granted: wb allow --path refuses a place at or under one in the list's own
+        # words, and a standing grant of one is dropped
+        task = tasks["gpu"]
+        for f in hidden:
+            self.assertIn("the user's hidden list holds it", context.lane_refusal(str(home / f)), f)
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(err):
+            run_wb("allow", task.name, "--path", str(home / ".private" / "sub"))
+        self.assertIn('the user\'s hidden list holds it (~/.private: commands.json "hidden")', err.getvalue())
+        self.assertIn("only the user takes it off the list (wb hide --remove", err.getvalue())
+        self.assertFalse((home / ".private" / "sub").exists())
+        self.assertEqual(context.lane_paths(task), [str(home / ".work")])
+        # and the standing grant of ~/.work is split around it, for writes as for reads
+        w = context.writable(task)
+        self.assertIn(str(home / ".work" / "keep"), w)
+        self.assertNotIn(str(home / ".work"), w)
+        self.assertEqual([p for p in w if "/.work/private" in p or "/.private" in p], [])
+        # an entry not there yet inside a directory the lane writes whole is split out all the
+        # same (the verifiers' real lane, 2026-12-06: with nothing else hidden in a granted
+        # directory it stayed whole, so the agent made the place, planted a file in it, and
+        # read and wrote what the user put there later in the round)
+        (home / ".g1" / "other").mkdir(parents=True)
+        conf.write_text(json.dumps({"hidden": ["~/.g1/only-missing"], "paths": [str(home / ".g1")]}))
+        w = context.writable(task)
+        self.assertNotIn(str(home / ".g1"), w)
+        self.assertIn(str(home / ".g1" / "other"), w)
+        self.assertIn(os.path.realpath(home / ".g1" / "only-missing"), context.split_points())
+        for via, t in tasks.items():
+            self.assertEqual(self.lane_reads(t, [home / ".g1/only-missing/planted", home / ".g1/other/x"]),
+                             {str(home / ".g1/only-missing/planted"): False,
+                              str(home / ".g1/other/x"): True}, via)
+        # and a program directory on PATH that holds a hidden place is read around it, not
+        # dropped whole as one holding a secret is: `wb hide ~/apps/private` must not stop
+        # every program in ~/apps/bin
+        for f in ("apps/bin/tool", "apps/private/x", "apps/lib/y"):
+            (home / f).parent.mkdir(parents=True, exist_ok=True)
+            (home / f).write_text("CANARY")
+        conf.write_text(json.dumps({"hidden": ["~/apps/private"]}))
+        with mock.patch.dict(os.environ, {"PATH": str(home / "apps" / "bin") + os.pathsep + os.environ["PATH"]}):
+            for via, t in tasks.items():
+                self.assertEqual(list(self.lane_reads(t, [home / "apps/bin/tool", home / "apps/lib/y",
+                                                          home / "apps/private/x"]).values()),
+                                 [True, True, False], via)
+        # a value that is no list of paths is an error said plainly, never read as no list
+        for bad in ("~/.private", [""], [1], {"~/.private": True}):
+            conf.write_text(json.dumps({"hidden": bad}))
+            for draw in (context.secret_paths, lambda: context.readable(task),
+                         lambda: context.lane_refusal(str(home / ".private"))):
+                with self.assertRaisesRegex(RuntimeError, '"hidden" must be a list of paths'):
+                    draw()
+
+    def home_repo(self, home: Path, name: str, tracked: dict, untracked: dict = {}) -> Path:
+        """A repository under the fake home (outside the temp roots, where a lane hides what it
+        should), ``tracked`` committed and ``untracked`` only in the checkout."""
+        repo = home / name
+        for f, text in {**tracked, **untracked}.items():
+            (repo / f).parent.mkdir(parents=True, exist_ok=True)
+            if text is not None:  # None: there already (a link the test made)
+                (repo / f).write_text(text)
+        g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+        g("init", "-q", "-b", "main")
+        g("add", "--", *tracked)
+        g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+        return repo
+
+    @home_outside_the_lane
+    def test_a_hidden_path_in_a_repository_is_hidden_from_that_repositorys_own_tasks_and_one_git_tracks_is_said(self):
+        # 2026-12-06 (the verifiers): the first cut left every hidden-list entry under a task's
+        # repository out of that task's lane, so `wb hide ~/proj/private` and `wb hide
+        # ~/proj/.env.local` printed "hidden from every agent's lane" and each GPU task started
+        # in ~/proj read both without a word: untracked files, of which its worktree holds no
+        # copy. An entry in a repository is hidden from that repository's tasks as from any
+        # other; only the task's own worktree and git directory are beyond a lane. What git
+        # tracks there is said (wb hide refuses it, wb doctor and wb start name it): the
+        # worktree carries a copy of it and the git directory its history
+        home = self.fake_home()
+        proj = self.home_repo(home, ".proj", {"a.txt": "a\n", "tracked/secret.txt": "CANARY\n"},
+                              {"private/b.txt": "CANARY\n", ".env.local": "CANARY\n"})
+        other = self.bare_task("t-other", self.repo)
+        other.worktree.mkdir()
+        mine = self.two_sides("t-mine", proj)
+        conf = Path(os.environ["WB_COMMANDS"])
+        conf.write_text(json.dumps({"hidden": [str(proj / "private"), "~/.proj/.env.local"],
+                                    "repos": {"~/.proj": {"setup": "true"}}}))
+        files = [proj / "private" / "b.txt", proj / ".env.local", proj / "a.txt"]
+        self.assertEqual(list(self.lane_reads(other, files).values()), [False, False, True])
+        self.assertEqual(list(self.lane_reads(mine["gpu"], files).values()), [False, False, True])
+        # (an API task's lane reads no checkout, but this one is a dot directory of the home)
+        self.assertEqual(list(self.lane_reads(mine["api"], files).values()), [False, False, True])
+        want = {os.path.realpath(proj / "private"), os.path.realpath(proj / ".env.local")}
+        for t in (other, *mine.values()):
+            self.assertEqual(context.user_hidden(t), want, t.name)
+        # so nothing is unmet, though a task is open there and commands.json names the repository
+        self.assertEqual(context.hidden_unmet(), [])
+        self.assertEqual(context.hidden_tracked(proj), [])
+        # only a task's own worktree and its repository's git directory are no lane's to hide
+        inside = [str(mine["gpu"].worktree / "x"), str(proj / ".git" / "info")]
+        conf.write_text(json.dumps({"hidden": inside}))
+        self.assertEqual(context.user_hidden(mine["gpu"]), set())
+        self.assertEqual(context.user_hidden(other), set(map(os.path.realpath, inside)))
+        self.assertRegex(dict(context.hidden_unmet())[inside[1]],
+                         "^it lies in task t-mine-(gpu|api)'s worktree or git directory")
+        # what git tracks: hidden in the checkout, said as not hidden from the repository's tasks
+        conf.write_text(json.dumps({"hidden": ["~/.proj/tracked", "~/.proj/a.txt", "~/.proj/private"]}))
+        self.assertEqual(list(self.lane_reads(mine["gpu"], [proj / "tracked" / "secret.txt"]).values()), [False])
+        unmet = dict(context.hidden_unmet())
+        self.assertEqual(set(unmet), {"~/.proj/tracked", "~/.proj/a.txt"})
+        self.assertIn("git tracks it in ~/.proj (1 file): that repository's tasks work on a copy of it, "
+                      "their worktree, and read its history in the git directory", unmet["~/.proj/tracked"])
+        self.assertIn("an untracked file there is hidden like any other", unmet["~/.proj/tracked"])
+        self.assertEqual(context.hidden_tracked(proj), [("~/.proj/tracked", 1), ("~/.proj/a.txt", 1)])
+        self.assertEqual(context.hidden_tracked(self.repo), [])
+        # wb start refuses a repository that is hidden itself, or lies in a hidden place
+        for entry, repo in (("~/.proj", proj), (str(proj), proj), ("~/.proj", proj / "private")):
+            conf.write_text(json.dumps({"hidden": [entry]}))
+            err = io.StringIO()
+            with self.assertRaises(SystemExit), redirect_stderr(err):
+                cli._lane_fits(repo, None)
+            self.assertIn(f"{repo} is on your hidden list ({entry}: commands.json", err.getvalue())
+            self.assertIn("wb hide --remove", err.getvalue())
+        conf.write_text(json.dumps({"hidden": ["~/.other-place", "~/.proj/private"]}))
+        cli._lane_fits(proj, None)             # any other starts, one holding a hidden place too
+
+    @unittest.skipUnless(lane.held(), "with no lane nothing is hidden, and wb start says nothing of it")
+    def test_wb_start_says_a_hidden_list_entry_git_tracks_in_the_repository(self):
+        # 2026-12-06: the checkout's copy of a tracked file on the hidden list is hidden, the
+        # worktree's is the task's own work: a start that said nothing left `wb hide` believed
+        conf = Path(os.environ["WB_COMMANDS"])
+        conf.write_text(json.dumps({"hidden": [str(self.repo / "README.md"), str(self.repo / "not-tracked")]}))
+        out = self.start("t-tracked", "ok")
+        wait_phase("t-tracked", {"review"})
+        note, = [ln for ln in out.splitlines() if "hidden list" in ln]
+        self.assertEqual(note, f"note: {self.repo / 'README.md'} is on your hidden list, but git tracks it "
+                         "here (1 file): the agent's worktree carries a copy and its git directory the "
+                         "history, which no lane hides from this task (wb doctor)")
+        conf.write_text(json.dumps({"hidden": [str(self.repo / "not-tracked")]}))
+        out = self.start("t-untracked", "ok")
+        wait_phase("t-untracked", {"review"})
+        self.assertNotIn("hidden list", out)
+
+    @home_outside_the_lane
+    def test_a_task_in_the_users_emacs_configuration_reads_its_git_directory_and_packages_never_the_checkout(self):
+        # 2026-12-06: Emacs's own directory is hidden whole, and the user's Emacs configuration
+        # is a repository there. Its task still starts: the agent works on the worktree (the
+        # tracked files) and reads the git directory and the package trees, never the rest of
+        # the checkout, where the backups, history and tokens are; what only the checkout holds
+        # of the instructions reaches it as a copy, as an API task's does
+        home = self.fake_home()
+        emacs = home / ".emacs.d"
+        for f in ("init.el", "CLAUDE.md", "CLAUDE.local.md", "backups/!home!u!.authinfo~",
+                  "emacs-os-mcp-token", "elpaca/pkg/pkg.el"):
+            (emacs / f).parent.mkdir(parents=True, exist_ok=True)
+            (emacs / f).write_text("CANARY")
+        g = lambda *a: subprocess.run(["git", "-C", str(emacs), *a], check=True, capture_output=True)  # noqa: E731
+        g("init", "-q", "-b", "main")
+        g("add", "init.el", "CLAUDE.md")
+        g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+        cli._lane_fits(emacs, None)                               # it starts
+        (home / ".ssh" / "repo").mkdir(parents=True)
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(err):
+            cli._lane_fits(home / ".ssh" / "repo", None)          # where credentials live: as before
+        self.assertIn("lies where credentials live", err.getvalue())
+        for via, task in self.two_sides("t-conf", emacs).items():
+            (task.worktree / "init.el").write_text("CANARY")
+            want = {emacs / ".git" / "HEAD": True, emacs / "elpaca/pkg/pkg.el": True,
+                    task.worktree / "init.el": True, emacs / "init.el": False,
+                    emacs / "CLAUDE.local.md": False, emacs / "backups/!home!u!.authinfo~": False,
+                    emacs / "emacs-os-mcp-token": False}
+            self.assertEqual(self.lane_reads(task, list(want)), {str(p): ok for p, ok in want.items()}, via)
+            self.assertTrue(context.checkout_hidden(task), via)
+            local, = context._checkout_copies(task, [emacs / "CLAUDE.local.md"])
+            self.assertEqual(local, context.rules_dir(task) / "checkout" / "CLAUDE.local.md", via)
+            self.assertEqual(self.lane_reads(task, [local]), {str(local): True}, via)
+        self.assertFalse(context.checkout_hidden(self.bare_task("t-plain", self.repo)))
+
+    @home_outside_the_lane
+    def test_what_an_agent_writes_in_its_worktree_brings_no_file_from_outside_it_into_its_lane(self):
+        # 2026-12-06 (the verifiers, repo = ~/.emacs.d, GPU and API): the agent added two lines
+        # to its worktree's CLAUDE.md, `@<home>/.emacs.d/backups/!home!u!.authinfo~` and
+        # `@~/.emacs.d/history`, and the next drawing of the instructions copied both files
+        # into rules/<task>/checkout/, which its lane reads, and loaded them into the prompt (on
+        # an API task, for the provider). An import takes a file from outside the worktree only
+        # when a file the agent can't write names it: the checkout's own copy of the importing
+        # file, or the user's own instruction files. Nor does a link the agent makes in its
+        # worktree (CLAUDE.local.md -> the checkout's history) bring its target in
+        home = self.fake_home()
+        (home / ".claude").mkdir()
+        (home / ".claude" / "private.md").write_text("CANARY-CLAUDE\n")
+        (home / ".claude" / "shared.md").write_text("NAMED-CLAUDE\n")
+        committed = f"# my Emacs\n@{home}/.emacs.d/named-notes.md @~/.claude/shared.md\n"
+        emacs = self.home_repo(home, ".emacs.d", {"init.el": "(init)\n", "CLAUDE.md": committed}, {
+            "CLAUDE.local.md": "local rules, then @own-notes.md\n", "own-notes.md": "NAMED-OWN\n",
+            "named-notes.md": "NAMED-BY-BOTH\n", "backups/!home!u!.authinfo~": "CANARY-AUTHINFO\n",
+            "history": "CANARY-HISTORY\n", "emacs-os-mcp-token": "CANARY-TOKEN\n",
+            "listed.md": "CANARY-LISTED\n", "pointer.md": "the user's notes, see @history\n"})
+        for f, text in (("standards/style.md", "NAMED-STANDARD\n"), ("Documents/tax.md", "CANARY-TAX\n")):
+            (home / f).parent.mkdir()
+            (home / f).write_text(text)
+        (home / "proj" / ".claude" / "rules").mkdir(parents=True)
+        (home / "proj" / ".claude" / "rules" / "shared").symlink_to(home / "standards")  # committed (#828)
+        plain = self.home_repo(home, "proj", {"CLAUDE.md": "# proj\n", ".claude/rules/team.md": "team rules\n",
+                                              ".claude/rules/shared": None}, {"notes.txt": "CANARY-PROJ\n"})
+        tasks = {**self.two_sides("t-el", emacs), "plain-api": self.two_sides("t-plain", plain)["api"]}
+
+        def drawn(task) -> str:
+            """All the lane reads of what the instructions' drawing hands the agent."""
+            files, _ = context.instruction_files(task)
+            rules = context.rules_dir(task)
+            text = "".join(f.read_text(errors="replace") for f in rules.rglob("*") if f.is_file())
+            for f in files:
+                self.assertTrue(f.is_relative_to(rules) or f.is_relative_to(task.worktree)
+                                or f.is_relative_to(home / "proj"), f)  # never the hidden checkout's own
+            return text
+        for name, task in tasks.items():
+            repo = Path(task.spec["repo"])
+            task.worktree.rmdir()  # a real worktree, as the runner checks one out
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(task.worktree)],
+                           check=True, capture_output=True)
+            text = drawn(task)  # the user's own files still bring what they name
+            for said in (("NAMED-OWN", "NAMED-BY-BOTH", "NAMED-CLAUDE", "local rules") if repo == emacs
+                         else ("NAMED-STANDARD",)):  # a committed link out of the project (#828)
+                self.assertIn(said, text, (name, said))
+            # the agent writes: imports into the checkout, Claude's directory, and a link
+            (task.worktree / "CLAUDE.md").write_text(
+                (repo / "CLAUDE.md").read_text() + f"@{repo}/backups/!home!u!.authinfo~\n"
+                f"@~/{repo.name}/history @{repo}/notes.txt @~/.claude/private.md\n")
+            (task.worktree / "CLAUDE.local.md").symlink_to(repo / "history")
+            (task.worktree / "AGENTS.md").symlink_to(repo / "emacs-os-mcp-token")
+            # and a link to a file of the user's that names another: chosen by the agent, so
+            # what it names is not the user's word either
+            (task.worktree / ".claude").mkdir(exist_ok=True)
+            (task.worktree / ".claude" / "CLAUDE.md").symlink_to(repo / "pointer.md")
+            if repo == plain:  # and a link in a tracked rule's place, to a file no lane reads
+                (task.worktree / ".claude/rules/team.md").unlink()
+                (task.worktree / ".claude/rules/team.md").symlink_to(home / "Documents" / "tax.md")
+            text = drawn(task)
+            for canary in ("CANARY-AUTHINFO", "CANARY-HISTORY", "CANARY-TOKEN", "CANARY-PROJ", "CANARY-CLAUDE",
+                           "CANARY-TAX"):
+                self.assertNotIn(canary, text, (name, canary))
+            if repo == plain:
+                self.assertIn("NAMED-STANDARD", text, name)  # the committed link still brings its rules
+            if repo == emacs:  # and what the user's files name is still there
+                self.assertIn("NAMED-BY-BOTH", text, name)
+                self.assertIn("NAMED-CLAUDE", text, name)
+            for f in (task.worktree / "CLAUDE.local.md", task.worktree / "AGENTS.md",
+                      task.worktree / ".claude" / "CLAUDE.md"):
+                f.unlink()
+        # nor a file on the user's hidden list, though the user's own file names it
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"hidden": ["~/.emacs.d/listed.md"]}))
+        (emacs / "CLAUDE.local.md").write_text("local rules, then @own-notes.md @listed.md\n")
+        for name in ("gpu", "api"):
+            (tasks[name].worktree / "CLAUDE.md").write_text(committed)
+            text = drawn(tasks[name])
+            self.assertIn("NAMED-OWN", text, name)
+            self.assertNotIn("CANARY-LISTED", text, name)
+
+    @home_outside_the_lane
+    def test_the_trash_and_an_editors_central_copies_of_any_file_are_read_by_no_lane(self):
+        # 2026-12-06 (the verifiers' real lane, the second pass): the day's incident one step
+        # away. A `~/.authinfo~` tidied up with the file manager is moved whole to the Trash,
+        # and Neovim keeps its swap, undo and backup files in one central directory, named by
+        # the file's path, so no rule on a copy's name beside its original ever sees them: 261
+        # files of the Trash were listed and opened, and a swap file of ~/.authinfo was read
+        home = self.fake_home()
+        hidden = [".local/share/Trash/files/.authinfo~", ".local/share/Trash/info/.authinfo~.trashinfo",
+                  ".Trash/.authinfo~", ".local/state/nvim/swap/%home%u%.authinfo.swp",
+                  ".local/state/nvim/undo/%home%u%.authinfo", ".local/state/nvim/shada/main.shada",
+                  ".local/share/nvim/swap/%home%u%.netrc.swp", ".local/share/nvim/shada/main.shada",
+                  ".vim/swap/.authinfo.swp", ".vim/undo/%home%u%.authinfo", ".vim/backup/.authinfo~",
+                  ".viminfo", ".saves/!home!u!.authinfo~", ".local/share/klipper/history2.lst",
+                  ".config/Code/User/History/-1a2b/x.txt", ".config/Code/Backups/w/file/-3c4d",
+                  ".config/VSCodium/User/History/h/x", ".config/Code - OSS/Backups/w/file/x",
+                  "Library/Application Support/Code/User/History/h/x"]
+        shown = [".local/share/nvim/site/pack/p/start/x.lua", ".local/share/nvim/lazy/p/init.lua",
+                 ".vim/autoload/plug.vim", ".vimrc", ".config/nvim/init.lua",
+                 ".config/Code/User/settings.json", ".local/share/applications/x.desktop",
+                 ".local/share/Trashcan/x", ".savesrc"]
+        moved = [".xdg-data/Trash/files/x", ".xdg-state/nvim/swap/x", ".xdg-data/nvim/undo/x"]
+        files = [*hidden, *shown, *moved, ".xdg-data/nvim/site/x.lua"]
+        for f in files:
+            (home / f).parent.mkdir(parents=True, exist_ok=True)
+            (home / f).write_text("CANARY")
+        tasks = self.two_sides("t-trash")
+        for xdg, via in ((False, "gpu"), (False, "api"), (True, "gpu")):
+            env = {"XDG_DATA_HOME": str(home / ".xdg-data"), "XDG_STATE_HOME": str(home / ".xdg-state")}
+            with mock.patch.dict(os.environ, env if xdg else {}):
+                got = self.lane_reads(tasks[via], [home / f for f in files])
+                refused = {f: bool(context.lane_refusal(str(home / f))) for f in files}
+            want = {f: f not in hidden and not (xdg and f in moved) for f in files}
+            self.assertEqual(got, {str(home / f): ok for f, ok in want.items()}, (via, xdg))
+            self.assertEqual(refused, {f: not ok for f, ok in want.items()}, (via, xdg))  # nor granted
+
+    @home_outside_the_lane
+    def test_a_refusal_in_emacs_own_directory_or_on_the_hidden_list_says_what_it_is_and_what_to_do_never_a_grant(self):
+        # 2026-12-06, the break and its way back: a task that read something under ~/.emacs.d
+        # no longer can, and no grant reaches it. Where a refusal named `wb allow --path`, it
+        # says what the place is and what to do instead: work on the repository's copy (the
+        # packages stay readable); for the user's hidden list, that only the user lifts it
+        home = self.fake_home()
+        init, note = home / ".emacs.d" / "init.el", home / ".private" / "n.txt"
+        for f in (init, note):
+            f.parent.mkdir(parents=True)
+            f.write_text("CANARY")
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"hidden": ["~/.private"]}))
+        task = self.bare_task("t-why", self.repo)
+        task.worktree.mkdir()
+        emacs_said = ("Emacs's own directory is a personal profile every lane hides whole (its backups, "
+                      "history, cookies and tokens are there) and no grant opens: have the task work on "
+                      "the repository's copy of the file instead (put one there yourself if it has "
+                      "none); Emacs's installed packages stay readable (elpa, elpaca, straight, "
+                      "tree-sitter, debug-adapters)")
+        list_said = ('the user\'s hidden list holds it (~/.private: commands.json "hidden"), so every '
+                     "lane hides it and no grant opens it: have the task do without it, or ask the user; "
+                     "only the user takes it off the list (wb hide --remove, in a terminal of their own)")
+        for path, said in ((init, emacs_said), (note, list_said)):
+            self.assertEqual(context.lane_refusal(str(path)), f"{path}: {said}")
+            self.assertEqual(context.no_grant_why(task, str(path)), said)
+            body = ask_mcp.notice(task, "q1", {"question": "the task reads it", "command": "",
+                                               "path": str(path), "port": "", "context": ""})
+            self.assertIn(f"No grant reaches it: {said}.", body)
+            self.assertNotIn("wb allow", body)
+            err = io.StringIO()
+            with self.assertRaises(SystemExit), redirect_stderr(err):
+                run_wb("allow", "t-why", "--path", str(path.parent))
+            self.assertIn(said, err.getvalue())
+            if lane.held():  # a test the lane refused there: named, with its why and no grant
+                out = f"[ERROR] Non-readable settings {path}: Permission denied"
+                self.assertEqual(runner.lane_refused(task, out), [str(path)])
+                line = runner.not_the_code(task, {"ok": False, "exit": 1, "lane": [str(path)]})
+                self.assertIn(f"the lane refused {path}: {said}", line)
+                self.assertNotIn("wb allow", line)
+        # any other place still names its grant
+        self.assertIsNone(context.no_grant_why(task, str(home / "data")))
+
+    def test_wb_hide_lists_adds_and_removes_and_only_the_user_takes_a_place_off_the_list(self):
+        # 2026-12-06: `wb hide <path>` adds to the user's hidden list, `wb hide` lists it, `wb
+        # hide --remove <path>` takes one away. Adding is the user's or a driver's (hiding more
+        # is never the dangerous direction); removing is the user's alone, refused in a model's
+        # shell and for an unattended turn; an agent's shell neither reads nor changes the list
+        home = self.fake_home()
+        (home / ".private").mkdir()
+        conf = Path(os.environ["WB_COMMANDS"])
+        conf.write_text(json.dumps({"allow": ["make *"]}))
+        listed = lambda: json.loads(conf.read_text()).get("hidden")  # noqa: E731
+
+        def refused(*argv, env=None) -> tuple[str, int]:
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, env or {}), self.assertRaises(SystemExit) as e, \
+                    redirect_stderr(err):
+                run_wb(*argv)
+            return err.getvalue(), e.exception.code
+
+        self.assertIn("nothing on the hidden list: wb hide <path> adds", run_wb("hide"))
+        self.assertIn("hidden: ~/.private, from every agent's lane (each task's next round)",
+                      run_wb("hide", str(home / ".private")))
+        self.assertEqual(json.loads(conf.read_text()), {"allow": ["make *"], "hidden": ["~/.private"]})
+        self.assertIn("already on the hidden list: ~/.private", run_wb("hide", "~/.private/"))
+        self.assertIn("hidden: ~/.later/outbox, from every agent's lane (each task's next round); "
+                      "not there yet: kept for when it is", run_wb("hide", "~/.later/outbox"))
+        self.assertEqual(run_wb("hide"), 'hidden from every agent\'s lane (commands.json "hidden"):\n'
+                         "  ~/.private\n  ~/.later/outbox  (not there yet: kept)\n")
+        self.assertIn(os.path.realpath(home / ".private"), context.secret_paths())
+        # a driver adds, and never removes
+        claude = {"CLAUDECODE": "1"}
+        with mock.patch.dict(os.environ, claude):
+            self.assertIn("hidden: ~/.by-driver", run_wb("hide", "~/.by-driver"))
+        said, code = refused("hide", "--remove", "~/.private", env=claude)
+        self.assertIn("wb hide --remove: only the user takes a place off the hidden list, in a terminal "
+                      "of their own, and nothing changed", said)
+        self.assertEqual(code, 3)
+        # nor an unattended turn, whoever runs it: nobody there says yes for the user
+        said, code = refused("hide", "--remove", "~/.private", env={"WB_SCHEDULE": "night"})
+        self.assertIn("a scheduled run (night): nobody at the computer can say yes for the user here, "
+                      "so a place comes off the hidden list only on their own word", said)
+        self.assertEqual(code, 3)
+        with mock.patch.dict(os.environ, {"WB_SCHEDULE": "night"}):   # but it may hide more
+            self.assertIn("hidden: ~/.by-night", run_wb("hide", "~/.by-night"))
+        # an agent's shell: none of the three
+        for argv in (("hide",), ("hide", "~/.x"), ("hide", "--remove", "~/.private")):
+            said, code = refused(*argv, env={"WB_TASK": "t-x"})
+            self.assertIn("the user's hidden list is never an agent's to read or change", said)
+            self.assertEqual(code, 3)
+        self.assertEqual(listed(), ["~/.private", "~/.later/outbox", "~/.by-driver", "~/.by-night"])
+        # the user's own terminal takes one off, however it is written; the other keys stay
+        self.assertIn("no longer on the hidden list: ~/.private, from each task's next round",
+                      run_wb("hide", "--remove", str(home / ".private")))
+        self.assertEqual(listed(), ["~/.later/outbox", "~/.by-driver", "~/.by-night"])
+        self.assertEqual(json.loads(conf.read_text())["allow"], ["make *"])
+        self.assertIn("~/.private isn't on the hidden list", refused("hide", "--remove", "~/.private")[0])
+        # one the lane hides by itself says so when it leaves the list
+        run_wb("hide", "~/.ssh")
+        self.assertIn("every lane still hides it as one of its own", run_wb("hide", "--remove", "~/.ssh"))
+        for e in ("~/.later/outbox", "~/.by-driver", "~/.by-night"):
+            run_wb("hide", "--remove", e)
+        self.assertEqual(json.loads(conf.read_text()), {"allow": ["make *"]})   # the key gone with its last
+        # refused when listed, with why: what no lane could honour. In a repository, what git
+        # tracks (its tasks' worktrees and its git directory carry it); an untracked file there
+        # is hidden like any other, an open task or not
+        proj = self.home_repo(home, ".proj", {"a.txt": "a\n", "conf/keys.txt": "k\n"}, {"private/b.txt": "b\n"})
+        self.bare_task("t-open", proj)
+        said, _ = refused("hide", str(proj / "conf"))
+        self.assertIn(f"{proj / 'conf'}: git tracks it in ~/.proj (1 file): that repository's tasks work "
+                      "on a copy of it", said)
+        self.assertIn("nothing changed", said)
+        self.assertIn("hidden: ~/.proj/private, from every agent's lane", run_wb("hide", str(proj / "private")))
+        run_wb("hide", "--remove", "~/.proj/private")
+        self.assertIn("it is the whole of / or of your home", refused("hide", "~")[0])
+        # (nor a place that holds the home: it would hide every tool's files and the task's own)
+        self.assertIn("it holds the whole of your home", refused("hide", str(home.parent))[0])
+        self.assertIn("names no user here", refused("hide", "~nouser-wb-test/x")[0])
+        self.assertIn("a temp directory every lane reads and writes whole",
+                      refused("hide", os.path.join(self.tmp.name, "scratch"))[0])
+        self.assertIn("one at a time", refused("hide", "~/.a", "--remove", "~/.b")[0])
+        self.assertIsNone(listed())
+
+    def test_wb_hide_refuses_a_place_every_lane_must_read_whoever_asks(self):
+        # 2026-12-06 (the verifiers, under CLAUDECODE=1): `wb hide` accepted /usr, /etc, /usr/bin,
+        # ~/.config, ~/.local and workbench's own root, each "hidden: ..."; no lane then read git,
+        # the Python running wb or workbench/lane.py, so every task failed at its start, and
+        # only the user at a terminal could take one back off the list. Refused with what it
+        # is, for the user as for a driver; a place inside a system directory that holds none
+        # of those is the user's to hide
+        home = self.fake_home()
+        (home / ".tools" / "bin").mkdir(parents=True)
+        (home / ".config" / "opencode").mkdir(parents=True)
+        conf = Path(os.environ["WB_COMMANDS"])
+        python = os.path.realpath(sys.executable)
+        cases = (("/usr", "it is /usr, a system directory every agent's tools run from"),
+                 ("/etc", f"it is {os.path.realpath('/etc')}, a system directory every agent's tools run from"),
+                 # refused either way: where a runner's Python sits on PATH (CI's tool cache) the
+                 # PATH reason comes first, elsewhere the one for the Python wb runs on
+                 (os.path.dirname(python), ("every lane must read it, and hidden, no task would start",
+                                            "a directory on your PATH: its programs would run in no lane")),
+                 (python, "the Python that runs wb: every lane must read it"),
+                 ("~/.config", "it holds ~/.config/opencode, OpenCode's configuration, which every agent's "
+                               "OpenCode loads"),
+                 ("~/.config/opencode/opencode.json", "it lies in ~/.config/opencode, OpenCode's configuration"),
+                 (str(ROOT), "workbench itself: every lane must read it"),
+                 (str(ROOT / "workbench" / "lane.py"), f"it lies in {context.privacy.home_path(ROOT)}, workbench itself"),
+                 (str(ROOT.parent), f"it holds {context.privacy.home_path(ROOT)}, workbench itself"),
+                 (os.environ["WB_HOME"], "workbench's own state, each task's files in it"),
+                 ("~/.tools", "it holds ~/.tools/bin, a directory on your PATH: its programs would run in "
+                              "no lane (take it off PATH first if that is meant)"))
+        path = str(home / ".tools" / "bin") + os.pathsep + os.environ["PATH"]
+        for who in ({}, {"CLAUDECODE": "1"}, {"WB_SCHEDULE": "night"}):
+            for place, why in cases:
+                err = io.StringIO()
+                with mock.patch.dict(os.environ, {**who, "PATH": path}), self.assertRaises(SystemExit), \
+                        redirect_stderr(err):
+                    run_wb("hide", place)
+                said = err.getvalue()
+                self.assertTrue(any(w in said for w in ((why,) if isinstance(why, str) else why)),
+                                (who, place, said))
+                self.assertIn("nothing changed", said, (who, place))
+        self.assertFalse(conf.exists() and "hidden" in json.loads(conf.read_text()))
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            self.assertIn("hidden: /usr/share/wb-test-private", run_wb("hide", "/usr/share/wb-test-private"))
+            self.assertIn("hidden: ~/.tools/notes", run_wb("hide", "~/.tools/notes"))
+            self.assertEqual(context.hidden_breaking(), [])
+            # one written by hand is hidden as written, and wb doctor and wb hide say what it breaks
+            conf.write_text(json.dumps({"hidden": ["~/.tools", "~/.later"]}))
+            (raw, why), = context.hidden_breaking()
+            self.assertEqual((raw, why[:44]), ("~/.tools", "it holds ~/.tools/bin, a directory on your P"))
+            self.assertIn(os.path.realpath(home / ".tools"), context.user_hidden())
+            self.assertIn("  ~/.tools  BREAKS TASKS: it holds ~/.tools/bin, a directory on your PATH", run_wb("hide"))
+            buf = io.StringIO()
+            with redirect_stdout(buf), contextlib.suppress(SystemExit):
+                cli.main(["doctor"])
+        self.assertIn('BAD commands.json "hidden": ~/.tools breaks tasks: it holds ~/.tools/bin, a directory on '
+                      "your PATH: its programs would run in no lane (take it off PATH first if that is "
+                      "meant) (wb hide --remove ~/.tools)", buf.getvalue())
+
+    def test_turning_a_lane_off_over_the_hidden_list_is_the_users_alone_and_wb_says_what_it_lifts(self):
+        # 2026-12-06 (the verifiers, under CLAUDECODE=1): `wb hide ~/.private`, then `wb allow
+        # <task> --path '*'` printed "allowed the directory *" and the agent read ~/.private;
+        # `wb start --allow-path '*'` and --always the same, while `wb hide --remove` is refused
+        # to a model. With a hidden list, the lane comes off only on the user's own word; in
+        # their terminal it does, and wb allow, wb hide and wb doctor say what no longer hides
+        home = self.fake_home()
+        (home / ".private").mkdir()
+        conf = Path(os.environ["WB_COMMANDS"])
+        task = self.bare_task("t-off", self.repo)
+        task.set_status(phase="review")
+
+        def refused(*argv, env) -> tuple[str, int]:
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, env), self.assertRaises(SystemExit) as e, redirect_stderr(err):
+                run_wb(*argv)
+            return err.getvalue(), e.exception.code
+        said = ("--path '*' turns the lane off, and with it the user's hidden list (1 place: commands.json "
+                '"hidden", wb hide lists it), which only the user lifts, in a terminal of their own, and '
+                "nothing changed: name the directory the task needs instead (--path <dir>)")
+        conf.write_text(json.dumps({"hidden": ["~/.private"]}))
+        for env in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_x"}, {"AI_AGENT": "x"},
+                    {"WB_SCHEDULE": "night"}, {"WB_HEADLESS": "th-1"}):
+            for argv in (("allow", "t-off", "--path", "*"), ("allow", "t-off", "--path", "*", "--always"),
+                         ("start", "t-off2", "--spec", str(self.spec), "--repo", str(self.repo),
+                          "--model", "mimo", "--allow-path", "*")):
+                self.assertEqual(refused(*argv, env=env), (f"wb: {said}\n", 3), (env, argv))
+        self.assertEqual(context.grants(task).get("paths") or [], [])
+        self.assertEqual(json.loads(conf.read_text()), {"hidden": ["~/.private"]})
+        self.assertFalse(store.Task("t-off2").exists)
+        self.assertIsNotNone(context.writable(task))
+        # with no hidden list a driver turns a task's lane off as before
+        conf.write_text("{}")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertIn("allowed the directory * on t-off", run_wb("allow", "t-off", "--path", "*"))
+        self.assertIsNone(context.writable(task))
+        (context.rules_dir(task) / "grants.json").unlink()
+        self.assertIsNotNone(context.writable(task))
+        # the user's own terminal: allowed, and said, there and wherever the list is shown
+        conf.write_text(json.dumps({"hidden": ["~/.private"]}))
+        out = run_wb("allow", "t-off", "--path", "*")
+        self.assertIn("allowed the directory * on t-off", out)
+        self.assertIn('note: the hidden list (1 place: commands.json "hidden") hides nothing from t-off while '
+                      "its lane is off", out)
+        self.assertIsNone(context.writable(task))
+        if lane.held():
+            self.assertIn("not hidden from t-off: its lane is off (--path '*')", run_wb("hide"))
+            self.assertIn("; not from t-off, whose lane is off (--path '*')", run_wb("hide", "~/.more"))
+            buf = io.StringIO()
+            with redirect_stdout(buf), contextlib.suppress(SystemExit):
+                cli.main(["doctor"])
+            self.assertIn('BAD commands.json "hidden" (2 places) hides nothing from t-off: its lane is off '
+                          "(--path '*')", buf.getvalue())
+            # the lane off for every task (commands.json), then none drawn on this machine at all
+            conf.write_text(json.dumps({"hidden": ["~/.private"], "paths": ["*"]}))
+            gap = 'commands.json "paths": ["*"] turns every lane off'
+            self.assertIn(f'on the hidden list (commands.json "hidden"), which hides NOTHING here: {gap}:\n'
+                          "  ~/.private\n", run_wb("hide"))
+            self.assertIn(f"hidden: ~/.more, on the list, which hides NOTHING here: {gap}", run_wb("hide", "~/.more"))
+            buf = io.StringIO()
+            with redirect_stdout(buf), contextlib.suppress(SystemExit):
+                cli.main(["doctor"])
+            self.assertIn(f'BAD commands.json "hidden" (2 places) hides nothing here: {gap}', buf.getvalue())
+        conf.write_text(json.dumps({"hidden": ["~/.private"]}))
+        with mock.patch.object(lane, "kind", lambda: None):
+            self.assertIn("which hides NOTHING here: this machine draws no lane (no Landlock, no "
+                          "sandbox-exec: wb doctor)", run_wb("hide"))
+            self.assertIn("hidden: ~/.more, on the list, which hides NOTHING here: this machine draws no lane",
+                          run_wb("hide", "~/.more"))
+
+    def test_wb_doctor_says_each_hidden_list_entry_no_lane_can_honour_and_none_that_is_only_missing(self):
+        # 2026-12-06: an entry of the user's hidden list that no lane can honour is said (one
+        # that is no absolute path after expansion, the whole home, one git tracks in a
+        # repository, one in a temp directory), never dropped in silence; one that isn't there
+        # yet is fine, and so is an untracked file in a repository a task is open in
+        home = self.fake_home()
+        proj = self.home_repo(home, ".proj", {"a.txt": "a\n"}, {"private/b.txt": "b\n"})
+        self.bare_task("t-doc", proj)
+        temp = self.repo / "private"
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps(
+            {"hidden": ["~nouser-wb-test/x", "~/.proj/a.txt", "~/.wb-test-not-made-yet", "~",
+                        "~/.proj/private", str(temp)]}))
+        buf = io.StringIO()
+        with redirect_stdout(buf), contextlib.suppress(SystemExit):
+            cli.main(["doctor"])
+        out = buf.getvalue()
+        self.assertIn('BAD commands.json "hidden": ~nouser-wb-test/x is not hidden: its ~name names no '
+                      "user here, so it is not an absolute path (wb hide lists them)", out)
+        self.assertIn('BAD commands.json "hidden": ~/.proj/a.txt is not hidden: git tracks it in ~/.proj '
+                      "(1 file): that repository's tasks work on a copy of it", out)
+        self.assertIn('BAD commands.json "hidden": ~ is not hidden: it is the whole of / or of your home', out)
+        self.assertIn(f'BAD commands.json "hidden": {temp} is not hidden: it lies in ', out)
+        self.assertIn("a temp directory every lane reads and writes whole (wb hide lists them)", out)
+        self.assertNotIn("~/.wb-test-not-made-yet", out)
+        self.assertNotIn("~/.proj/private", out)
+        self.assertEqual(out.count('commands.json "hidden"'), 4)
+        # and the same in wb hide's own list
+        listing = run_wb("hide")
+        self.assertIn("  ~nouser-wb-test/x  NOT HIDDEN: its ~name names no user here", listing)
+        self.assertIn("  ~/.proj/a.txt  NOT HIDDEN: git tracks it in ~/.proj (1 file)", listing)
+        self.assertIn("  ~/.wb-test-not-made-yet  (not there yet: kept)\n", listing)
+        self.assertIn("  ~/.proj/private\n", listing)
 
     # #1194's review (2026-11-24): with Library readable, each of these tools' macOS logins was
     # read while its Linux twin was hidden: each row is (macOS, Linux)
@@ -18078,7 +18914,8 @@ class Lane(Base):
         m = mock.Mock(base_url="http://127.0.0.1:3333/v1")
         kh = mock.Mock(port=2331, task=task)
         with mock.patch.dict(runner.CURRENT, {"model": m, "keyhole": kh}):
-            self.assertEqual(runner.lane_ports(task), [2376, 5037, 9222])
+            # (8731: emacs-os-mcp's front door, refused since 2026-12-06)
+            self.assertEqual(runner.lane_ports(task), [2376, 5037, 8731, 9222])
         self.assertEqual(context.url_port("https://api.example/v1"), 443)
         self.assertIsNone(context.url_port("http://h:notaport/"))
         argv = lane.wrap(["/x"], ["opencode"], deny_ports=[9229, 2375])
@@ -18090,6 +18927,307 @@ class Lane(Base):
             Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"ports": bad}))
             with self.assertRaisesRegex(RuntimeError, '"ports" must be a list of TCP port'):
                 context.commands_conf()
+
+    def emacs_registry(self, *doors, own=40123) -> Path:
+        """The test's own emacs-os-mcp registry (Base points context.emacs_mcp_registries at
+        it), with an entry for each of ``doors`` as Emacs makes one: a directory named by the
+        front-door port, an instance's file inside, saying the port ``own`` that Emacs serves
+        on itself."""
+        reg = Path(self.tmp.name) / "emacs-os-mcp"
+        for door in doors:
+            (reg / str(door)).mkdir(parents=True, exist_ok=True)
+            (reg / str(door) / "main.json").write_text(json.dumps(
+                {"name": "main", "pid": 1, "port": own, "door": door, "front": True}))
+        return reg
+
+    # 2026-12-06 (found while planning sandboxed conversations, never exercised): emacs-os-mcp
+    # serves tools that evaluate Lisp in the user's running Emacs on 127.0.0.1:8731, and on
+    # whatever front door the user moved it to, which its registry names. No lane refused
+    # either, so any agent could have driven the user's Emacs. And the same day, with 8731
+    # refused: each Emacs serves the same tools on a port of its own, which only its entry
+    # says, and the verifiers' real lane connected to the running Emacs there
+    def test_the_lane_denies_the_emacs_mcp_front_door_and_each_port_its_registry_names(self):
+        task = self.bare_task("t-emacs-ports", self.repo)
+        self.assertEqual(context.emacs_mcp_ports(), set())      # no registry: 8731 all the same
+        self.assertIn(8731, context.deny_ports(task))
+        self.assertEqual(context.deny_ports(task), sorted(context.DAEMON_PORTS))
+        reg = self.emacs_registry(8740)
+        (reg / "8741").write_text("")                           # a file's name as a directory's
+        self.assertEqual(context.emacs_mcp_ports(), {8740, 8741, 40123})
+        # a second Emacs behind the same door: its own port too
+        (reg / "8740" / "emacs2.json").write_text(json.dumps(
+            {"name": "emacs2", "pid": 2, "port": 40124, "door": 8740, "front": False}))
+        self.assertEqual(context.emacs_mcp_ports(), {8740, 8741, 40123, 40124})
+        self.assertEqual(context.deny_ports(task),
+                         sorted({*context.DAEMON_PORTS, 8740, 8741, 40123, 40124}))
+        for port in (8740, 40123, 40124):
+            self.assertEqual(context.daemon_ports()[port], context.DAEMON_PORTS[8731])
+        # the round's own ports win a collision: a model served on a registered port, the
+        # keyhole on 8731 itself, are never refused (runner.lane_ports)
+        m = mock.Mock(base_url="http://127.0.0.1:40123/v1")
+        kh = mock.Mock(port=8731, task=task)
+        with mock.patch.dict(runner.CURRENT, {"model": m, "keyhole": kh}):
+            ports = runner.lane_ports(task)
+        self.assertEqual([p in ports for p in (40123, 8731, 8740, 40124)],
+                         [False, False, True, True])
+        # a grant opens one, the user's or Claude's, as for the other daemons' ports
+        context.grant(task, "ports", [8740, 40124])
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"ports": [8731]}))
+        denied = context.deny_ports(task)
+        self.assertEqual([p in denied for p in (8740, 40124, 8731, 8741, 40123)],
+                         [False, False, False, True, True])
+        other = context.deny_ports(self.bare_task("t-emacs-other", self.repo))
+        self.assertEqual([p in other for p in (8740, 40124, 8731)], [True, True, False])
+
+    def test_an_emacs_registry_entry_that_is_not_as_emacs_writes_it_names_no_port(self):
+        # 2026-12-06: an instance's own port is read from its entry in the user's Emacs's
+        # registry as every lane is drawn. Whatever is there under an entry's name, the lane is
+        # drawn and nothing is waited on: only a regular file that is a JSON object with a
+        # `port` that is a port counts, no link followed, a bounded read
+        import threading
+        reg = self.emacs_registry(8740)
+        door = reg / "8740"
+        good = json.dumps({"name": "x", "pid": 1, "port": 40200})
+        elsewhere = Path(self.tmp.name) / "elsewhere.json"
+        elsewhere.write_text(good)
+        for name, text in {
+                "notjson.json": "port: 40200", "empty.json": "", "list.json": "[40200]",
+                "number.json": "40200", "true.json": '{"port": true}',
+                "string.json": '{"port": "40200"}', "float.json": '{"port": 40200.0}',
+                "zero.json": '{"port": 0}', "high.json": '{"port": 65536}',
+                "negative.json": '{"port": -40200}', "inf.json": '{"port": 1e400}',
+                "digits.json": '{"port": %s}' % ("9" * 5000), "null.json": '{"port": null}',
+                "missing.json": '{"name": "x", "pid": 1}', "inside.json": '{"entry": %s}' % good,
+                "deep.json": "[" * 60000,                   # nested past Python's stack
+                "big.json": good + " " * context.EMACS_MCP_ENTRY_MAX,
+                ".main.json.77.tmp": good,                  # one Emacs is writing
+                ".hidden.json": good, "main.json.bak": good, "main.jsonl": good}.items():
+            (door / name).write_text(text)
+        (door / "bytes.json").write_bytes(b'{"port": 40200, "name": "\xff"}')
+        os.symlink(elsewhere, door / "link.json")           # a link isn't followed
+        (door / "dir.json").mkdir()
+        (door / "dir.json" / "main.json").write_text(good)
+        (door / "secret.json").write_text(good)
+        os.chmod(door / "secret.json", 0)
+        os.mkfifo(door / "fifo.json")                       # no writer: an open would wait
+        os.mkfifo(door / "fed.json")                        # a writer's entry: not a file's
+        fed = os.open(door / "fed.json", os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, fed)
+        feeder = os.open(door / "fed.json", os.O_WRONLY)
+        self.addCleanup(os.close, feeder)
+        os.write(feeder, good.encode())
+        if os.access(door / "secret.json", os.R_OK):        # root reads a file of mode 0
+            os.unlink(door / "secret.json")
+        got = []
+        reader = threading.Thread(target=lambda: got.append(context.emacs_mcp_ports()),
+                                  daemon=True)
+        reader.start()
+        reader.join(30)
+        if waited := reader.is_alive():                     # let a waiting open go, then fail
+            os.close(os.open(door / "fifo.json", os.O_WRONLY | os.O_NONBLOCK))
+            reader.join(30)
+        self.assertFalse(waited, "reading the registry waited on a FIFO")
+        self.assertEqual(got, [{8740, 40123}])
+        self.assertEqual(os.read(fed, 4096), good.encode())  # and the writer's bytes left unread
+        # the entry at the bound still counts, and a door whose entries can't be listed counts
+        # by its name
+        (door / "edge.json").write_text(good + " " * (context.EMACS_MCP_ENTRY_MAX - len(good)))
+        self.assertEqual(context.emacs_mcp_ports(), {8740, 40123, 40200})
+        os.chmod(door, 0)
+        self.addCleanup(os.chmod, door, 0o700)
+        if not os.access(door, os.R_OK):                    # (root lists a directory of mode 0)
+            self.assertEqual(context.emacs_mcp_ports(), {8740})
+
+    def test_an_emacs_registry_that_is_missing_unreadable_or_holds_junk_names_refuses_nothing_more(self):
+        # 2026-12-06: the registry is the user's Emacs's, read as every lane is drawn: whatever
+        # is there, the lane is drawn, with the ports it refuses anyway
+        task = self.bare_task("t-emacs-junk", self.repo)
+        usual = sorted(context.DAEMON_PORTS)
+        reg = Path(self.tmp.name) / "emacs-os-mcp"
+        self.assertFalse(reg.exists())                          # missing
+        self.assertEqual(context.deny_ports(task), usual)
+        reg.write_text("8740\n")                                # a file, not a directory
+        self.assertEqual(context.deny_ports(task), usual)
+        reg.unlink()
+        self.emacs_registry("main.json", "0", "65536", "08740", "8740x", "-8740", "+8740", " 8740",
+                            "8740.json", ".8740.tmp", "９２２２", "²", "1e3", "0x2244",
+                            "99999999999999999999999999")
+        # junk names: none of them a port, and the entry under one (port 40123) isn't an Emacs's
+        self.assertEqual(context.emacs_mcp_ports(), set())
+        self.assertEqual(context.deny_ports(task), usual)
+        self.emacs_registry(1, 65535, own=40124)                # the ends of the range are ports
+        self.assertEqual(context.emacs_mcp_ports(), {1, 65535, 40124})
+        self.emacs_registry(1, own=1)                           # of an entry's `port` as well
+        self.emacs_registry(65535, own=65535)
+        self.assertEqual(context.emacs_mcp_ports(), {1, 65535})
+        os.chmod(reg, 0)                                        # unreadable
+        self.addCleanup(os.chmod, reg, 0o700)
+        if os.access(reg, os.R_OK):
+            self.skipTest("this user reads a directory of mode 0 (root)")
+        self.assertEqual(context.emacs_mcp_ports(), set())
+        self.assertEqual(context.deny_ports(task), usual)
+
+    def test_the_emacs_registry_is_read_where_emacs_keeps_it_and_only_its_entries_are_opened(self):
+        # 2026-12-06: $XDG_RUNTIME_DIR/emacs-os-mcp, and Emacs's own directory where there is no
+        # runtime directory (emacs-os-mcp-registry.el), both of its places and XDG_CONFIG_HOME's.
+        # There the registry lies beside the token: the entries are opened, never the token
+        import io as io_module
+        home = self.fake_home()
+        run = Path(self.tmp.name) / "run"
+        homes = [home / ".emacs.d" / "emacs-os-mcp-instances",
+                 home / ".config" / "emacs" / "emacs-os-mcp-instances"]
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(run)}):
+            self.assertEqual(REAL_EMACS_MCP_REGISTRIES(), [run / "emacs-os-mcp", *homes])
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(home / ".xdg")}):
+                self.assertEqual(REAL_EMACS_MCP_REGISTRIES()[-1],
+                                 home / ".xdg" / "emacs" / "emacs-os-mcp-instances")
+            entries = []
+            for d, door, own in ((run / "emacs-os-mcp", "8740", 40001), (homes[0], "8741", 40002),
+                                 (homes[1], "8742", 40003)):
+                (d / door).mkdir(parents=True)
+                entries.append(d / door / "main.json")
+                entries[-1].write_text(json.dumps({"name": "main", "pid": 1, "port": own}))
+                (d / door / ".main.json.1.tmp").write_text('{"port": 40009}')
+            for d in homes:                                     # the token, beside the registry
+                (d.parent / "emacs-os-mcp-token").write_text('{"port": 40009}')
+            opened = []
+
+            def recording(real):
+                return lambda f, *a, **k: (opened.append(str(f)), real(f, *a, **k))[1]
+            with mock.patch.object(context, "emacs_mcp_registries", REAL_EMACS_MCP_REGISTRIES), \
+                    mock.patch("builtins.open", recording(open)), \
+                    mock.patch.object(io_module, "open", recording(io_module.open)), \
+                    mock.patch.object(os, "open", recording(os.open)):
+                self.assertEqual(context.emacs_mcp_ports(),
+                                 {8740, 8741, 8742, 40001, 40002, 40003})
+            # the entries and nothing else there (another thread's own files aside)
+            self.assertEqual(sorted(f for f in opened if "emacs" in f), sorted(map(str, entries)))
+            os.environ.pop("XDG_RUNTIME_DIR")                   # none: Emacs's own directory alone
+            self.assertEqual(REAL_EMACS_MCP_REGISTRIES(), homes)
+            os.environ["XDG_RUNTIME_DIR"] = "run"               # not a path: no place of its own
+            self.assertEqual(REAL_EMACS_MCP_REGISTRIES(), homes)
+
+    def test_a_request_for_an_emacs_mcp_port_names_whose_it_is_and_wb_allow_grants_it(self):
+        # 2026-12-06: every place that says which ports the lane refuses reads the same list
+        # (context.daemon_ports), so a registered front door and an Emacs's own port are asked
+        # for, granted and counted as 8731 is
+        task = self.bare_task("t-emacs-ask", self.repo)
+        self.emacs_registry(8740)
+        q = lambda p: {"question": "the suite talks to Emacs", "command": "", "path": "",  # noqa: E731
+                       "port": p, "context": ""}
+        for port in ("8731", "8740", "40123"):
+            body = ask_mcp.notice(task, "q1", q(port))
+            self.assertIn("It is an Emacs MCP server's port.", body)
+            self.assertIn(f"wb allow t-emacs-ask --port {port}", body)
+        self.assertIn("no grant lifts it", ask_mcp.notice(task, "q2", q("8741")))   # not registered
+        task.set_status(phase="review")
+        self.assertIn("allowed TCP port 8740 on t-emacs-ask",
+                      run_wb("allow", "t-emacs-ask", "--port", "8740"))
+        self.assertIn("allowed TCP port 40123 on t-emacs-ask",
+                      run_wb("allow", "t-emacs-ask", "--port", "40123"))
+        self.assertEqual(context.grants(task)["ports"], [8740, 40123])
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
+            run_wb("allow", "t-emacs-ask", "--port", "8741")
+        self.assertIn("doesn't refuse TCP port 8741", err.getvalue())
+        # the ports it does, the registry's too
+        self.assertIn("8731, 8740, 9222, 9229, 40123)", err.getvalue())
+
+    @unittest.skipUnless(lane.abi() >= context.NET_ABI, "needs Landlock's TCP rule (ABI 4)")
+    @home_outside_the_lane
+    def test_a_laned_process_reads_no_emacs_mcp_token_and_reaches_no_port_its_registry_names(self):
+        # 2026-12-06 (found while planning sandboxed conversations, never exercised): with the
+        # token readable and the port open, any agent could have driven the user's Emacs. In a
+        # real lane, drawn as a task's is (context.lane_wrap): the token is refused, and a
+        # listener on a registered front door is out of reach until
+        # granted. So is one on the Emacs's own port, which its entry says: with 8731 alone
+        # refused, the verifiers' real lane found that port in /proc/net/tcp and connected.
+        # And the second hole of that day (a backup copy of ~/.authinfo in ~/.emacs.d/backups,
+        # readable to every agent): the kernel refuses a canary there, the init file and a path
+        # on the user's hidden list, and reads a file in a package tree (the last of the five)
+        import socket
+        home = self.fake_home()
+        files = [home / ".emacs.d" / "emacs-os-mcp-token", home / ".emacs.d" / "backups" / "!home!u!.authinfo~",
+                 home / ".emacs.d" / "init.el", home / ".private" / "notes.txt",
+                 home / ".emacs.d" / "elpaca" / "pkg" / "pkg.el"]
+        for f in files:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("CANARY-EMACS")
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"hidden": ["~/.private"]}))
+        probe = ("import socket, sys\nfor f in sys.argv[2:]:\n    try:\n"
+                 "        print('read' if 'CANARY-EMACS' in open(f).read() else 'empty')\n"
+                 "    except PermissionError:\n        print('refused')\n"
+                 "try:\n    socket.create_connection(('127.0.0.1', int(sys.argv[1])), 5)\n"
+                 "    print('reached')\nexcept PermissionError:\n    print('refused')\n")
+        task = self.bare_task("t-emacs-lane", self.repo)
+        task.worktree.mkdir()
+        with socket.socket() as door, socket.socket() as own, socket.socket() as other:
+            for s in (door, own, other):
+                s.bind(("127.0.0.1", 0))
+                s.listen()
+            port, its_own = door.getsockname()[1], own.getsockname()[1]
+            self.emacs_registry(port, own=its_own)             # as the Emacs holding both lists them
+            run = lambda p: subprocess.run(  # noqa: E731
+                context.lane_wrap(task)([sys.executable, "-c", probe, str(p), *map(str, files)]),
+                capture_output=True, text=True, timeout=30)
+            reads = ["refused", "refused", "refused", "refused", "read"]  # the package tree alone
+            out, inner, free = run(port), run(its_own), run(other.getsockname()[1])
+            self.assertEqual(out.stdout.split(), [*reads, "refused"], out.stderr)
+            self.assertEqual(inner.stdout.split(), [*reads, "refused"], inner.stderr)
+            self.assertEqual(free.stdout.split(), [*reads, "reached"], free.stderr)
+            context.grant(task, "ports", [port])               # wb allow --port: the port alone
+            out, inner = run(port), run(its_own)
+            self.assertEqual(out.stdout.split(), [*reads, "reached"], out.stderr)
+            self.assertEqual(inner.stdout.split(), [*reads, "refused"], inner.stderr)
+
+    @unittest.skipUnless(lane.abi(), "needs Landlock")
+    @home_outside_the_lane
+    def test_a_laned_process_makes_nothing_at_a_hidden_place_not_there_yet_and_reads_no_trashed_copy(self):
+        # 2026-12-06 (the verifiers' real lane, the second pass). A hidden-list entry not made
+        # yet, the only hidden thing in a directory with a standing grant: the lane held that
+        # directory whole, so the agent made the place itself, planted a file in it, and read
+        # and wrote what the user put there later in the round. And a `~/.authinfo~` moved to
+        # the Trash, and Neovim's swap file of ~/.authinfo in its central directory, were read.
+        # In a real lane, drawn as a task's is: the kernel refuses each, and still writes the
+        # granted directory's other entries
+        home = self.fake_home()
+        g1 = home / ".g1"
+        (g1 / "other").mkdir(parents=True)
+        copies = [home / ".local/share/Trash/files/.authinfo~",
+                  home / ".local/state/nvim/swap/%home%u%.authinfo.swp"]
+        for f in copies:
+            f.parent.mkdir(parents=True)
+            f.write_text("CANARY-COPY")
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps(
+            {"hidden": ["~/.g1/only-missing"], "paths": [str(g1)]}))
+        probe = ("import os, sys\n"
+                 "def said(do):\n"
+                 "    try:\n        do(); return 'done'\n"
+                 "    except PermissionError:\n        return 'refused'\n"
+                 "    except FileNotFoundError:\n        return 'none'\n"
+                 "    except FileExistsError:\n        return 'there'\n"
+                 "g1 = sys.argv[1]\n"
+                 "print(said(lambda: os.mkdir(g1 + '/only-missing')))\n"
+                 "print(said(lambda: open(g1 + '/only-missing/secret.txt').read()))\n"
+                 "print(said(lambda: open(g1 + '/only-missing/planted', 'w').write('x')))\n"
+                 "print(said(lambda: open(g1 + '/other/new.txt', 'w').write('x')))\n"
+                 "for f in sys.argv[2:]:\n    print(said(lambda: open(f).read()))\n")
+        task = self.bare_task("t-missing", self.repo)
+        task.worktree.mkdir()
+        run = lambda: subprocess.run(  # noqa: E731
+            context.lane_wrap(task)([sys.executable, "-c", probe, str(g1), *map(str, copies)]),
+            capture_output=True, text=True, timeout=30)
+        out = run()
+        # nothing made at the place, the rest of the grant written, neither copy read
+        self.assertEqual(out.stdout.split(), ["refused", "none", "none", "done", "refused", "refused"], out.stderr)
+        self.assertFalse((g1 / "only-missing").exists())
+        self.assertTrue((g1 / "other" / "new.txt").exists())
+        # the user makes it: no lane drawn after reads it or writes in it
+        (g1 / "only-missing").mkdir()
+        (g1 / "only-missing" / "secret.txt").write_text("CANARY")
+        out = run()
+        self.assertEqual(out.stdout.split()[:3], ["there", "refused", "refused"], out.stderr)
+        self.assertFalse((g1 / "only-missing" / "planted").exists())
 
     @unittest.skipUnless(lane.abi() >= context.NET_ABI, "needs Landlock's TCP rule (ABI 4)")
     def test_the_tests_run_in_a_lane_that_refuses_the_denied_ports(self):
@@ -18159,10 +19297,12 @@ class Lane(Base):
         self.assertFalse(held)
         self.assertEqual(why, "the connect went through")
         Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"ports": [9229]}))
+        # 2026-12-06: the Emacs MCP ports its registry names count, a front door and its Emacs's own
+        self.emacs_registry(8740)
         buf = io.StringIO()
         with redirect_stdout(buf), contextlib.suppress(SystemExit):
             cli.main(["doctor"])
-        n = len(context.DAEMON_PORTS) - 1
+        n = len(context.DAEMON_PORTS) - 1 + 2                   # less the granted, with Emacs's two
         self.assertIn(f"ok  local daemons' TCP ports are out of the lane ({n} ports)", buf.getvalue())
         # an MPTCP socket that connects is named (the lane's seccomp filter left out)
         real = lane.wrap
