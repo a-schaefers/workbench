@@ -9756,7 +9756,10 @@ OpenCode claim's `tool`), with none listening by the newest reply or waiting lin
 `/api/latest`'s `listener`, else `Workbench`. The thread follows the newest line (`follow`) until a wheel, a finger or a scroll up
 releases it, and `#jump` brings it back, smoothly unless the reader prefers less motion (`reduced`: at once,
 #1339, the one motion the stylesheet's reduce block can't reach); a scroll that came with the thread's height changing is the layout's (`lastHeight`: images loading
-after a reload had read as the reader going up, and the server's thread was drawn mid-thread, #1223). A screen reader
+after a reload had read as the reader going up, and the server's thread was drawn mid-thread, #1223). `fit` puts it at
+its end only when it left the thread's box shorter (`fitBox`: the keyboard stood over its newest lines); at every fit, a
+thread under 60 px short of its end moved under a button being pressed in it, as the press takes the focus from the box
+and the page fits again at once, and the click was lost (CI's browsers, 2026-12-07). A screen reader
 hears the thread through `#say` (`role=log`, `.sr-only`), outside it: each new message from Claude and each waiting line once,
 whole (`say`, after the reveal), and "Claude is on it" (the driver's name) once; the thread was the live region, and every update read
 each row's time and `Copy` out again, a reply in its reveal's fragments (#1408). A row's `.meta` is made anew only
@@ -18589,7 +18592,7 @@ outages, reloads and a SIGSTOP past the 40 s watchdog; settings (no away setting
 `Can't reach the computer: messages wait` while the server is down, `listening` once it is back (#1415), the thread
 in no live region (a presence change re-adds no row's line, and a focused `Copy` keeps the focus; a reply said once,
 whole, in `#say`, #1408, #1409; *send again* pressable again once its copy landed), the message box's focus ring at 3:1 on the page (#1411), text in the green, amber and accent, and secondary text, at 4.5:1 or more on what is under it in each theme, OpenCode dark, Claude light and Claude dark (`textContrast`, #1556, #1560, #1719), the page opening in OpenCode dark (its `data-theme`, background and one theme-color meta, as served) and Settings' Theme row worn at once on the click, before wb answers, chat.json written and the next page served in it (#1719), a lead-in line and its bullets as a paragraph and a list
-(#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist (a take kept reads `Kept` after a reload too), the image shortlist (numbered tiles, 2 across on a phone, pixel art at a whole-number scale, a 200 px sprite a whole row at 1x, Keep, Reply about these), the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
+(#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist (a take kept reads `Kept` after a reload too), the image shortlist (numbered tiles, 2 across on a phone, pixel art at a whole-number scale, a 200 px sprite a whole row at 1x, Keep, Reply about these), a button pressed in the thread while the box has the focus (the thread 40 px short of its end stays there through the page's timers until the release, and the click lands), the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
 shown with its name and its reply through `/api/wait`, that reply named `Claude to <agent>` and
 never counted unread (#1128), its state without the user's, a 25-task backlog's strip at most three lines on a phone, the queued counted apart
 (#1097), the task sheet's summary, diff and log of a real worktree drawn as text (a report's and a diff's markup never
@@ -18840,7 +18843,12 @@ status line, the bar's order, text-only lines, Follow, the scroll and the focus 
 key, a press with its answer and `detail`, a refusal in the Console's words, a lost press, which status keys read the
 rows again, `reset` and the 2,000-line cap with a reader kept on their line, the computer away said once, leaving and
 coming back from the cursor, a refused read, paging while an answer holds 500 lines, a refused stream with the status
-kept, and the redial backoff; not the silent-line watchdog (`CON_SILENT_MS`: it needs a mocked clock).
+kept, and the redial backoff; not the silent-line watchdog (`CON_SILENT_MS`: it needs a mocked clock). A second check
+has no stand-in: the page against the run's own server (its status line, a line another process writes coming down the
+open stream, Stop and Start as the switch). Stop empties the listening session's claim (`chat.set_on`) and Start writes
+none, so the check writes `listener.json` again as it stood and waits for the header to say what it said: the chat's
+checks after it read that claim (left gone, the phones' backlog strip and WebKit's image shortlist failed, CI's browsers,
+2026-12-07).
 One of them locally, by name, in a PID namespace with scratch on disk: `TMPDIR=$HOME/.cache/wb-scratch timeout -s KILL
 600 unshare --user --map-current-user --pid --fork --mount-proc --kill-child python3 -m unittest tests.test_console -k
 <name>` (python is pid 1 there and ignores SIGTERM, so a plain `timeout` cannot stop a hung run; node must not be pid 1

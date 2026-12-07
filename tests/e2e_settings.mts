@@ -1577,6 +1577,16 @@ export async function check(page: any, ctx: E2eCtx) {
       }
       const press = (row: string) => page.locator(`#settings-rows .con-acts button[data-row="${row}"]`).click()
       const word = `e2e-${Date.now().toString(36)}`
+      // Stop empties the listening session's claim (chat.set_on: nobody listens while the web app is off)
+      // and Start writes none, as its host claims again by itself. Here the host is the chat's checks, which
+      // claimed long before this one and read that claim long after it: left gone, the phones' strip said
+      // "1 need Claude or OpenCode" where the backlog's check waits for "1 need Claude", and the thread, shorter
+      // under what a page with no listener says over it, sent Playwright scrolling for the image shortlist's Keep
+      // in WebKit (CI's browsers, run 47781489042, 2026-12-07: 3 failures, none a Console check). So the claim
+      // is written again as it stood, and the header seen to say what it said
+      const claim = join(home, 'state/chat/listener.json')
+      const claimed = existsSync(claim) ? readFileSync(claim, 'utf8') : null
+      const presence = await page.textContent('#presence-text')
       await goTo('chat')                                   // the feed ended, whatever the checks before left it dialling
       unmock()
       say(`${word}-read`)                                  // written before the page looks: the read has it
@@ -1615,9 +1625,12 @@ export async function check(page: any, ctx: E2eCtx) {
         if ((await status()).state !== 'running' || text.includes(token) || text.includes('#token=')) throw new Error('Start left the switch off, or the link is in the pane')
         await fits(page.viewportSize().width)
       } finally {
-        // the switch on again for the checks that follow, whatever failed here
+        // the switch on again for the checks that follow, whatever failed here, and the claim Stop emptied
         if ((await status().catch(() => ({ state: '' }))).state === 'stopped') ctx.wb('server', 'on')
+        if (claimed !== null && !(existsSync(claim) && readFileSync(claim, 'utf8') === claimed)) writeFileSync(claim, claimed)
       }
+      await until(async () => (await page.textContent('#presence-text')) === presence)
+        .catch(async () => { throw new Error(`the header said "${presence}" before Stop and "${await page.textContent('#presence-text')}" after Start`) })
     })
 
     await ctx.check('the toast hides by its look, never display:none, lasts 60 ms a character (3.5 s at least), and waits while hovered', async () => {

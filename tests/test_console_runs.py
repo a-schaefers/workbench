@@ -305,7 +305,9 @@ class Runs(Log):
         self.verbose()
         for _ in range(3):
             runs._write_status(r, runs.state(r))  # passes that changed nothing
-        self.assertEqual(self.said("V", "run"), [])
+        # the counts' lines alone: `card used`, said once a process for each role card read, is
+        # here or not by which test ran first (CI's shard 5, 2026-12-07)
+        self.assertEqual([ln for ln in self.said("V", "run") if ln.startswith("counts ")], [])
         r.log(kind="item", stage="find", key="1", n=1, task="r1-find-1")
         r.log(kind="null", stage="find", key="1", why=WHY, task="r1-find-1")
         for _ in range(3):

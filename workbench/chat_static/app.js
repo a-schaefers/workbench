@@ -2380,6 +2380,7 @@
     // visual viewport, so their difference never said it was up and the nav stayed over it (#1414,
     // 2026-11-25). Only while typing on a touch screen: a desktop window made shorter isn't a keyboard
     let full = innerHeight, fullW = innerWidth;
+    let fitBox = 0; // the thread's box at the last fit that saw it (another view shown: no box)
     function fit() {
         if (!vv)
             return;
@@ -2406,7 +2407,19 @@
             document.body.classList.toggle('kb-open', kbOpen);
             drawTasks();
         }
-        toEnd();
+        // The thread is put at its end again only when this fit left its box shorter (the keyboard stood
+        // over its newest lines): one as tall or taller hides nothing. Put there at every fit, a thread
+        // a little short of its end (under 60 px: still following) moved under a button being pressed in
+        // it: the press takes the focus from the box, the page fits again at once, and the release
+        // landed on what had been under the button, so its click was lost. Playwright scrolls a thread
+        // so to reach a shortlist's Keep where its top row is cut: WebKit's iPhone, the thread 56 px
+        // shorter with no session listening (CI's browsers, 2026-12-07)
+        const box = scroller.clientHeight;
+        if (box) {
+            if (box < fitBox)
+                toEnd();
+            fitBox = box;
+        }
     }
     // the keyboard takes ~300 ms to stand or fall, and iOS scrolls the page after it has: fit again
     // on a ladder, and once more when it all settles
