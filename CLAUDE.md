@@ -74,7 +74,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `API_HIDDEN`, the token files an API task's lane hides too when they hold a credential; grants). `lane.py`: the Landlock lane, Seatbelt's on macOS. `gitguard.py`: the agent's read-only `git`.
   Neither imports the rest of the package: the lane runs as a file, the shim on every git call.
   `profiles.py`: sandbox profiles (`wb profiles`; their empty lane and layer, `context.profile_*`);
-  `mcp_shim.py`: a profile's one MCP server, stdio to its socket, a file as `lane.py` is.
+  `mcp_shim.py`: a profile's one MCP server, stdio to its socket; `netns.py`: its agent's own network namespace (3b); files as `lane.py` is.
 - `keyhole.py`: the per-task key proxy, outside the lane: only the task's model, the key swapped
   in, errors redacted (ARCHITECTURE.md, *The keyhole*); `runner.drive` starts it for an API task,
   and `keyhole_overlay` goes in both the layer and `rules_env`'s restatement.

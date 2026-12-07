@@ -168,7 +168,7 @@ one connection, `{type: "env", name}`, while that variable is set (and drops it 
 2.3.2 does, `api model.list` and `models` list its models only while it is set, as 2.4.1 does
 (#1496), and `auth export` prints no row of it; its runs play `ok`.
 `api model.list` prints `{location, data}`; `serve --stdio` (how wb reads the catalog: models.model_list)
-prints `{"url": ...}`, a server on 127.0.0.1 asking Basic `opencode:<OPENCODE_PASSWORD>` (401
+prints `{"url": ...}`, a server on 127.0.0.1 (on `--port`'s port, 0 one the kernel picks) asking Basic `opencode:<OPENCODE_PASSWORD>` (401
 otherwise), until its stdin closes: GET /api/plugin `{location, data: [plugins]}`, GET /api/model
 the same `{location, data}`. FAKE_COLD (a number) plays OpenCode 2.4's cold server (2026-11-24): its
 first FAKE_COLD plugin.list reads list no plugin, and model.list until then lists only the
@@ -181,7 +181,7 @@ the client and ends with its status; `/api/session/<id>/interrupt` ends that ses
 error, exit 1), `/api/session/<id>/compact` answers a compaction; the server's stdin closed ends its runs, their
 streams cut with no status, so the client prints 2.4.1's ECONNRESET `error` line and exits 1.
 FAKE_SERVE_LOG, a file: each POST (`kind` run, interrupt, compact) and the stdin's end (`eof`), with the server's
-pid, environment's names and directory, and a run's argv before the prompt and its client's environment's names. `models` prints `<provider>/<id>` lines and, like
+pid, environment's names, directory and network namespace (`netns`, /proc/self/ns/net's link), and a run's argv before the prompt and its client's environment's names. `models` prints `<provider>/<id>` lines and, like
 2.3.2, takes no provider argument; `auth list --format json` prints `[{id, name, connections:
 [{type: "credential", id, label, method: "key"}]}]` per provider. FAKE_CALLS, a file: each `api`,
 `models`, `serve` and `auth` call appends its argv (how often wb read the catalog); FAKE_CATALOG_FAIL:
@@ -577,7 +577,8 @@ if args[:2] == ["serve", "--stdio"]:
         if os.environ.get("FAKE_SERVE_LOG"):
             with open(os.environ["FAKE_SERVE_LOG"], "a") as fh:
                 fh.write(json.dumps({**row, "server": os.getpid(), "env_names": sorted(os.environ),
-                                     "cwd": os.getcwd()}) + "\n")
+                                     "cwd": os.getcwd(), "netns": os.readlink("/proc/self/ns/net")
+                                     if os.path.exists("/proc/self/ns/net") else None}) + "\n")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -685,7 +686,9 @@ if args[:2] == ["serve", "--stdio"]:
         while os.read(hold, 4096):
             pass
         os.close(hold)
-    server = Listens(("127.0.0.1", 0), Handler)
+    # `--port` as 2.4.1 takes it: 0 a port the kernel picks; a sandboxed turn's server in its own
+    # network namespace is given a fixed one (Phase 3b, 2026-12-07: the relay there dials it)
+    server = Listens(("127.0.0.1", int(args[args.index("--port") + 1]) if "--port" in args else 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(json.dumps({"url": f"http://127.0.0.1:{server.server_address[1]}"}), flush=True)
     if spam := int(os.environ.get("FAKE_SERVE_SPAM") or 0):  # more on stdout: blocks here unless it is read

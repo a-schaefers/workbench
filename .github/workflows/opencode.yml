@@ -58,6 +58,15 @@ jobs:
       - name: Landlock
         run: |
           python3 -c 'from workbench import lane; print("Landlock ABI", lane.abi() or "none here: the Lane tests skip")'
+      # the sandboxed agent's own network namespace (Phase 3b, 2026-12-07): Ubuntu 24.04's AppArmor
+      # gives an unprivileged user namespace no capability, so lo stays down and its tests skip;
+      # lifted for the run, as a user does on their own machine (wb profiles names the switch)
+      - name: User namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          python3 -c 'from workbench import netns; print("network namespace:", netns.probe() or "ok")'
       - run: exec scripts/suite.sh "$WB_TEST_SHARD" 4
       # The kernel's goldens under this OpenCode's Bun (#1356): check.yml runs them on the pinned one
       - if: matrix.shard == 1

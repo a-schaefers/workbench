@@ -4724,12 +4724,9 @@ def new_chat(body, via: str | None = None) -> tuple[int, dict]:
         if driver != SANDBOX_DRIVER:
             return 400, {"error": f"a sandboxed conversation runs on {SANDBOX_DRIVER}", "code": "bad_request"}
         p = profiles.load(name)
+        # a "local" profile runs where the agent's own network namespace holds (Phase 3b,
+        # 2026-12-07): ready() refuses it elsewhere with `profile_local_net` (context.profile_refused)
         ok, why = profiles.ready(p)
-        if ok and p.model != "any":
-            # Phase 4 runs "any" profiles alone (the integrator, 2026-12-07): a "local" one waits for
-            # the agent's own network namespace (Phase 3b), which context.profile_refused says too
-            ok, why, p.code = False, ('model "local" needs the agent\'s network closed whole, which this '
-                                      'Workbench does not build yet'), "profile_local_net"
         if not ok:
             return 409, {"error": f"{name}: cannot run: {why}", "code": p.code or profiles.STEP_CODES["file"]}
         t = headless.open_thread(repo, "user", {"driver": SANDBOX_DRIVER, "profile": name, "via": via,

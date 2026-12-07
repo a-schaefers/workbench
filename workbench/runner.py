@@ -3135,21 +3135,32 @@ def lane_ports(task: store.Task) -> list[int]:
                                           kh.port if kh else None])
 
 
-def profile_ports(task: store.Task) -> list[int]:
-    """The only TCP ports a sandboxed conversation's lane connects to (context.profile_lane's
-    ``ports``, 2026-12-07): the keyhole's when the turn has one, since the agent's OpenCode then
-    talks to the keyhole alone and the provider's own port (443, on every host) stays refused;
-    else its model server's, only where that server is on this machine's loopback. The lane's
-    TCP rule sees the port alone, so an API model's port without its keyhole would open 443 to
-    every server there is (the 3a review, 2026-12-07): none then, and the turn fails, as it
-    does while neither is known. No port at all, never every port."""
+def profile_endpoint(task: store.Task) -> tuple[str, int] | None:
+    """Where a sandboxed conversation's OpenCode reaches its model, (host, port), or None: the
+    keyhole's when the turn has one, since the agent's OpenCode then talks to the keyhole alone
+    and the provider's own port (443, on every host) stays refused; else its model server's,
+    only where that server is on this machine's loopback. The lane's TCP rule sees the port
+    alone, so an API model's port without its keyhole would open 443 to every server there is
+    (the 3a review, 2026-12-07): none then, and the turn fails, as it does while neither is
+    known. In the agent's network namespace (netns.py, Phase 3b) the host is where the bridge's
+    end on this side dials, the one address it carries a connection to."""
     kh = keyhole_of(task)
     if kh:
-        return [kh.port] if kh.port else []
+        return ("127.0.0.1", kh.port) if kh.port else None
     m = CURRENT.get("model")
     url = getattr(m, "base_url", None) or ""
     port = context.url_port(url)
-    return [port] if port and _loopback(url) else []
+    if not (port and _loopback(url)):
+        return None
+    host = urllib.parse.urlsplit(url).hostname or "127.0.0.1"
+    return (host, port)
+
+
+def profile_ports(task: store.Task) -> list[int]:
+    """The only TCP ports a sandboxed conversation's lane connects to (context.profile_lane's
+    ``ports``, 2026-12-07): profile_endpoint's port, or none at all, never every port."""
+    at = profile_endpoint(task)
+    return [at[1]] if at else []
 
 
 def _loopback(url: str) -> bool:

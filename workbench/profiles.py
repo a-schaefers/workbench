@@ -981,15 +981,27 @@ def lines(found: list | None = None) -> list[str]:
     return out
 
 
+def net_line() -> tuple[bool | None, str]:
+    """wb doctor's line on the agents' own network (context.profile_net_why, Phase 3b,
+    2026-12-07): (True, …) where a namespace of its own holds each sandboxed agent; else (None,
+    …) with why not and its fix, since "any" profiles still run on the lane's port rule alone
+    and only "local" ones wait (their own lines say so)."""
+    why = context.profile_net_why()
+    if not why:
+        return True, "the agents' network: a namespace of its own, nothing but its loopback and its model"
+    return None, f"the agents' network: no namespace of its own here: {why}; \"any\" profiles run on the lane's port rule"
+
+
 def doctor_lines() -> list[tuple[bool | None, str]]:
-    """wb doctor's lines, only when a profile file exists: a heading, then `wb profiles`'s own.
+    """wb doctor's lines, only when a profile file exists: a heading, the agents' network
+    (net_line), then `wb profiles`'s own.
     (True, …) a profile that can run; (False, …) a file wb cannot follow, which is a mistake to
     fix; (None, …) the heading, a description, and a profile that cannot run now: its Emacs not
     being started is the everyday state (a profile runs only while the user wants it). None in
     an agent's shell: the profiles are the user's."""
     if store.caller_kind() == "agent" or not (found := verdicts()):
         return []
-    out: list[tuple[bool | None, str]] = [(None, "sandbox profiles (wb profiles):")]
+    out: list[tuple[bool | None, str]] = [(None, "sandbox profiles (wb profiles):"), net_line()]
     for p, ok, why in found:
         out.append((True if ok else None if p.ok else False, _line(p, ok, why)))
         if p.ok and p.description:
