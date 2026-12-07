@@ -65,6 +65,12 @@ def parse_smi(line: str) -> dict | None:
     return row
 
 
+# A sandboxed conversation's backing task (Phase 4, 2026-12-07) holds the GPU as a task does, under
+# sb_<16 hex of its thread id> (sandbox.backing): shown by what it is, never by that name, so wb top
+# (and its --json) names neither its thread nor its profile (store.holder_name).
+_holder = store.holder_name
+
+
 class SmiStream:
     """One `nvidia-smi --query-gpu=… -lms <ms>` for the life of wb top: it prints a line per GPU
     every interval, read as it comes (never one nvidia-smi per tick)."""
@@ -530,7 +536,7 @@ class Top:
                 for h in held.values() if h.get("waiting")]
         out = []
         for since, pool, h in sorted(rows, key=lambda x: x[0]):  # in line by the task's start
-            q = {"task": h.get("task"), "model": h.get("model")}
+            q = {"task": _holder(h.get("task")), "model": h.get("model")}
             if since:
                 q["since"] = since
             # the wait's own length, not the task's age (#573); an entry from before has none
@@ -539,7 +545,7 @@ class Top:
             if pool != "gpu":
                 q["pool"] = pool
             if h.get("uid") is not None and h["uid"] != os.getuid():  # another account's (#393)
-                q["task"] = f"{h.get('task')} ({h.get('user') or h['uid']})"
+                q["task"] = f"{_holder(h.get('task'))} ({h.get('user') or h['uid']})"
             out.append(q)
         return out
 
@@ -627,7 +633,7 @@ class Top:
         held: dict[str, list] = {}
         for h in (h for p in pools.values() for h in p.values() if not h.get("waiting")):
             if h.get("model") and h.get("task"):
-                held.setdefault(h["model"], []).append(h["task"])
+                held.setdefault(h["model"], []).append(_holder(h["task"]))
         loads = self._loads()
         # a busy server whose rate no task row claimed (two running there, or a request from outside
         # workbench) shows it once, on its first model's row, the resident one first (#548)

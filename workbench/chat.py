@@ -561,6 +561,8 @@ def token_lend(name: str, tid: str, on: bool = True) -> bool:
     if on and not (isinstance(tid, str) and store.THREAD_RE.fullmatch(tid)
                    and tid in {r["thread"] for r in store.thread_rows()}):
         raise ValueError(f"no conversation {str(tid)[:80]}: wb chat thread list names them")
+    if on and sandboxed(thread_record(tid)):  # 4.1: no token is ever lent one (2026-12-07)
+        raise ValueError("a sandboxed conversation is never lent: only you and the client that started it reach it")
     with store.locked(agents_path().with_name("chat-agents.lock")):
         agents = agent_tokens()
         if name not in agents:
@@ -1010,6 +1012,7 @@ def send(text: str, frm: str, cid: str | None = None, **extra) -> dict:
     ``re`` and ``to`` (#1042). ``held``: a message to a headless conversation wb runs (#1710),
     kept out of open.json, so no host delivers it: its turn takes it (headless.waiting)."""
     held = bool(extra.pop("held", False))
+    own = bool(extra.pop("own", False))
     with _send_lock:
         if cid and (r := _by_cid(cid)) and r.get("from") != frm:
             # an agent can read the user's cids in the state: one sent again as its own got the
@@ -1032,6 +1035,11 @@ def send(text: str, frm: str, cid: str | None = None, **extra) -> dict:
             extra.setdefault("driver", by)  # which driver wrote it, for the agent it answers (#1366)
         if frm in NEWS:  # the conversation it is news from (#1702): a host's --thread, else the writer's
             extra.update(stamp(extra.pop("thread", None)))
+            if not own and sandboxed(thread_record(extra.get("thread"))):
+                # a sandboxed conversation's replies are its agent's alone, posted by wb's own turn
+                # (``own``): a driver's `wb chat reply --thread`, a mirror or a notice there read
+                # as the sandboxed agent's, and the user trusts what it says (2026-12-07)
+                raise ValueError(SANDBOX_OWN)
         row = {"id": f"{int(time.time() * 1000)}-{secrets.token_hex(3)}", "ts": store.now(),
                "from": frm, "text": text, **({"cid": cid} if cid else {}),
                **{k: v for k, v in extra.items() if v}}
@@ -1116,6 +1124,8 @@ def claim(msg_id: str, by: str, thread: str | None = None) -> bool:
         to = row.get("thread") if isinstance(row.get("thread"), str) else ""
         if to and to != thread:
             raise ClaimRefused(f"{msg_id} was sent to conversation {to}: only that conversation takes it")
+        if to and sandboxed(thread_record(to)):  # its sandbox's turn takes it, never a host (2026-12-07)
+            raise ClaimRefused(f"{msg_id} was sent to a sandboxed conversation: only its sandbox takes it")
         now = store.now()
         claims = {k: v for k, v in (store.read_json(path, {}) or {}).items()
                   if isinstance(v, dict) and now - v.get("ts", 0) < 86400}  # a day's
@@ -1633,6 +1643,12 @@ def mirror(text: str, after: int, turn: str = "", thread: str | None = None, **w
                 **({"thread": tid} if tid else {}), **writer)
 
 
+SANDBOX_OWN = "a sandboxed conversation's replies are its agent's alone: nothing else writes into it"
+# a host's report of a sandboxed conversation (chat.driver_report, host_report): wb's turn runs it,
+# never a host, so none reports its model, effort, usage, mode or activity (2026-12-07)
+SANDBOX_NO_HOST = "a sandboxed conversation runs only in its sandbox: no host reports for it"
+
+
 def reply(text: str, to: list[str] | None = None, **extra) -> dict:
     """Claude's reply (`wb chat reply`), with `re` (``to``, else `taken`, for the listening
     session's own calls: `caller_listens`; another's goes to the user) and `to` (whose those
@@ -1651,6 +1667,10 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
         rows.update({i: r for i in ids if i not in rows and (r := inbound_at(i))})
         if missing := [i for i in ids if i not in rows]:
             raise ValueError(f"no message {missing[0][:64]} in the thread")
+        # nor an answer to a sandboxed conversation's message from elsewhere (2026-12-07): it
+        # settled that message, as a reply of its own conversation's would
+        if not extra.get("own") and (boxes := sandbox_ids()) and any(row_thread(rows[i]) in boxes for i in ids):
+            raise ValueError(SANDBOX_OWN)
     elif head:
         ids = [i for i in taken(head["session"]) if i in rows]
     else:
@@ -1742,17 +1762,29 @@ def addressed(row: dict, caller: str) -> bool:
         and caller in (row.get("to") or ["user"])
 
 
-def wait_state(after: str, caller: str) -> dict | None:
+def wait_state(after: str, caller: str, delegate: str | None = None, flag: bool = False) -> dict | None:
     """What GET /api/wait answers for message ``after``: {replies (Claude's rows after it for the
     caller), done (a turn has ended since the newest of those, the listener's that wrote it when
     the row says `turn_by`, else since ``after``: one that took it, for a message to Claude), and
     expired: True for a message to Claude unread past MESSAGE_EXPIRE with no reply}; None when
-    ``after`` is in no recent part of the thread."""
+    ``after`` is in no recent part of the thread. ``caller`` "user" (``delegate`` naming a
+    delegate's token) or an agent's name; ``flag`` the request's `profiles=1`.
+
+    Replies never cross into or out of a sandboxed conversation (2026-12-07): a wait on a message
+    of one is None unless sandbox_may lets the caller see it, and then answers only that
+    conversation's rows; a wait on any other message never answers a sandboxed one's, with the
+    flag or without. Before it a commander waiting with its delegate token on an orchestrator
+    message was handed every reply to the user after it, a sandboxed agent's words among them."""
     rows = store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
     at = next((n for n, r in enumerate(rows) if isinstance(r, dict) and r.get("id") == after), None)
     if at is None or (caller != "user" and not in_view(rows[at], caller)):  # another's is no message to it
         return None
-    replies = [r for r in rows[at + 1:] if isinstance(r, dict) and addressed(r, caller)]
+    boxes = sandbox_ids()
+    ta = row_thread(rows[at])
+    if ta in boxes and not sandbox_may(boxes[ta], None if caller == "user" else caller, delegate, flag):
+        return None
+    ours = (lambda r: row_thread(r) == ta) if ta in boxes else (lambda r: row_thread(r) not in boxes)
+    replies = [r for r in rows[at + 1:] if isinstance(r, dict) and addressed(r, caller) and ours(r)]
     replies = replies if not replies or threads_shown() else [unstamped(r) for r in replies]  # #1702
     if not replies and _inbound(rows[at]) and _expired(rows[at], store.now()) and expired(after):
         # never passed on: a wait on it held to its timeout, again and again, and the agent's
@@ -1808,8 +1840,12 @@ def in_view(row: dict, agent: str) -> bool:
 
 
 def agent_snapshot(agent: str, drv: dict | None = None) -> dict:
-    """What GET /api/state (and the stream) carries for an agent's token; ``drv`` as listener_view's."""
-    return {"api": API_VERSION, "messages": thread(keep=lambda r: in_view(r, agent)), "listener": listener_view(listener(), drv),
+    """What GET /api/state (and the stream) carries for an agent's token; ``drv`` as listener_view's.
+    Never a row of a sandboxed conversation (2026-12-07): none is ever addressed to an agent, and
+    the filter says so anyway."""
+    boxes = sandbox_ids()
+    return {"api": API_VERSION, "messages": thread(keep=lambda r: in_view(r, agent) and row_thread(r) not in boxes),
+            "listener": listener_view(listener(), drv),
             "uploads": upload_limits(), "expire": MESSAGE_EXPIRE, "now": store.now()}
 
 
@@ -1820,7 +1856,9 @@ def agent_may_read(uid: str, agent: str) -> bool:
         return False
     if m.get("by") == agent:
         return True
-    return any(in_view(r, agent) and any(isinstance(f, dict) and f.get("id") == uid for f in r.get("files") or [])
+    boxes = sandbox_ids()  # never one on a sandboxed conversation's row (2026-12-07): none is in its view anyway
+    return any(in_view(r, agent) and row_thread(r) not in boxes
+               and any(isinstance(f, dict) and f.get("id") == uid for f in r.get("files") or [])
                for r in store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES))
 
 
@@ -1840,13 +1878,24 @@ def _push_key_or_none() -> str | None:
 _no_key: set[str] = set()
 
 
-def snapshot(drv: dict | None = None) -> dict:
-    """The state for the user's page and a delegate; ``drv`` as listener_view's."""
+def snapshot(drv: dict | None = None, delegate: str | None = None, flag: bool = False) -> dict:
+    """The state for the user's page and a delegate; ``drv`` as listener_view's. A sandboxed
+    conversation (sandboxed) and its rows only for a caller sandbox_may lets see it, ``delegate``
+    None for the user's own token or page, ``flag`` the request's `profiles=1` (2026-12-07): a
+    client from before profiles is shown none, and the threads read as if it were not there."""
     roster = threads()
+    hidden = sandbox_hidden(roster, None, delegate, flag)
+    roster = [t for t in roster if t["thread"] not in hidden]  # before the stamps: an unstamped row can't be told
     # the threads' stamps and list, only with two that can take a message (#1702, #1703), or a
-    # headless one (#1713)
-    shown = _shown([t for t in roster if t["live"]])
-    rows, lst = thread(stamps=shown), listener()
+    # headless one (#1713); and always while a sandboxed conversation's rows are in it (2026-12-07,
+    # lane D's finding): the page tells one only by the `thread` stamp and the `threads` list, so a
+    # sandboxed conversation no longer live, alone on the roster, went out unstamped and unlisted,
+    # and its rows were drawn as an ordinary conversation's, with live links
+    rows, lst = thread(stamps=True, keep=(lambda r: row_thread(r) not in hidden) if hidden else None), listener()
+    boxes = sandbox_ids(roster)  # the ones this caller sees
+    shown = _shown([t for t in roster if t["live"]]) or (bool(boxes) and any(row_thread(r) in boxes for r in rows))
+    if not shown:
+        rows = [unstamped(r) for r in rows]  # thread(stamps=False)'s rows, as before threads
     tasks = open_tasks(shown)
     return {"api": API_VERSION, "messages": rows, "listener": listener_view(lst, drv), "driver": driver_state(lst, rows),
             "push": {"key": _push_key_or_none(), "test": (store.read_json(chat_dir() / "push-test.json", None)
@@ -2139,13 +2188,19 @@ LATEST_BYTES = 1 << 20  # the messages' tail `latest` reads for Claude's last wo
 # the messages that are news for the user: Claude's, and a notice that a dialog waits in the
 # terminal (`notice`, #959)
 NEWS = ("claude", "notice")
+SANDBOX_PUSH = "a reply from sandbox: {profile}"  # the emacs-os-commander's fixed line, word for word (4.3)
+SANDBOX_LATEST = ("id", "ts", "from", "to", "thread", "driver", "auto")  # what latest() keeps of such a row
 
 
-def latest() -> dict:
+def latest(agent: str | None = None, delegate: str | None = None) -> dict:
     """What a push shows, for the service worker (GET /api/latest): Claude's last message, or a
     notice still open, in the snapshot's shape. It fetched the whole /api/state, up to a
     megabyte, within the time iOS gives a push handler (#755). With the `listener` (its
-    `driver`), which names a push whose row says no driver (#1319)."""
+    `driver`), which names a push whose row says no driver (#1319). A sandboxed conversation's
+    row (its fixed line) only to a caller that reaches it, ``agent`` and ``delegate`` the
+    request's tokens (sandbox_may, with or without `profiles=1`: the line holds no text, and the
+    service worker asks without it); for any other caller such a row is no news (the reach review,
+    2026-12-07: any delegate learned the id, profile and time of another's sandboxed reply)."""
     rows = store.read_jsonl_tail(chat_dir() / "messages.jsonl", LATEST_BYTES)
     # a notice whose dialog settled in the terminal is no news (#959)
     answered = {r.get("id") for r in store.read_jsonl_tail(chat_dir() / "receipts.jsonl", LATEST_BYTES)
@@ -2153,8 +2208,10 @@ def latest() -> dict:
     shown = threads_shown()
     # a muted conversation's news is no push's (#1703), only while the page lists conversations
     quiet = muted_threads() if shown else set()
+    boxes = sandbox_ids()
+    hidden = {tid for tid, t in boxes.items() if not sandbox_may(t, agent, delegate)}
     news_rows = (r for r in reversed(rows) if r.get("from") in NEWS and _for_user(r) and r.get("id") not in answered
-                 and r.get("thread") not in quiet)
+                 and r.get("thread") not in quiet and row_thread(r) not in hidden)
     if shown:
         # the newest row no page showed: a page open on one conversation reports only that one's
         # rows seen, so the newest row may be another's already read while the push is for one not
@@ -2164,6 +2221,11 @@ def latest() -> dict:
         last = next((r for r in news_rows if r.get("id") not in done), news_rows[0] if news_rows else None)
     else:
         last = next(news_rows, None)
+    if last and (profile := sandboxed(boxes.get(row_thread(last)))):
+        # a push of a sandboxed reply is a fixed line, never the reply (the plan's 4.1, the
+        # commander's own words, 2026-12-07): the service worker shows this route's text, and a
+        # delegate may read it too; nothing else of the row that could carry the agent's words
+        last = {**{k: last[k] for k in SANDBOX_LATEST if k in last}, "text": SANDBOX_PUSH.format(profile=profile)}
     last = last if not last or shown else unstamped(last)  # #1702
     return {"now": store.now(), "messages": [last] if last else [], "listener": listener_view(listener()),
             "push": {"test": (store.read_json(chat_dir() / "push-test.json", None) or {}).get("ts")}}
@@ -3739,8 +3801,10 @@ def owed_note(task) -> str:
 # A row written without a thread (before 2.6.3, or by no registered session) is the default
 # conversation's.
 THREADS = "threads.jsonl"
+# `profile`, `opened_via` and `opened_key`: a sandboxed conversation's (the plan's 4.1, 2026-12-07), the
+# conversation's own and never a process's, so a fold over any later row keeps them (sandboxed, sandbox_may)
 THREAD_FIELDS = ("session", "pid", "start", "events", "events_start", "machine", "cwd", "repo", "follows",
-                 "title", "headless", "by", "dispatch", "created")
+                 "title", "headless", "by", "dispatch", "created", "profile", "opened_via", "opened_key")
 PROCESS_FIELDS = ("events", "events_start", "headless", "by")  # the process's, not the conversation's
 # A host gone from a thread wb runs again (#1748): a `dispatch` row drops the last process's pid
 HOST_FIELDS = ("pid", "start", "events", "events_start")
@@ -3950,6 +4014,11 @@ def _thread_register(driver: str, session: str, pid: int, events: int | None, cw
         mine = [session]
     tid = store.thread_of(session, rows)
     t = recs.get(tid)
+    # a sandboxed conversation is never a terminal's (4.1, 2026-12-07): one that registered its
+    # session (`opencode -s`) was its live host, so its messages went to that host's open.json and
+    # ran unsandboxed; one following it (`/new` there) would read as its successor
+    if sandboxed(t) or (follows and sandboxed(recs.get(store.thread_of(follows, rows)))):
+        raise ValueError("a sandboxed conversation runs only in its sandbox: no terminal registers or follows it")
     same = t is not None and t.get("pid") == pid and t.get("start") == start and t.get("machine") == store.machine()
     if t is None:
         # an earlier session of this process's (its ledger) is a thread this process runs: /clear.
@@ -4066,7 +4135,11 @@ def _listens_in(t: dict, lst: dict | None) -> bool:
 
 def thread_title(t: dict) -> str:
     """A thread's name on the page: the title it registered, else OpenCode's own session title
-    (its server's beat), else the repository's name (or the directory's) and a short id."""
+    (its server's beat), else the repository's name (or the directory's) and a short id. A
+    sandboxed conversation's is the fixed "sandbox: <profile>", never cut from anyone's words nor
+    OpenCode's own title (4.1, 2026-12-07)."""
+    if name := sandboxed(t):
+        return f"sandbox: {name}"
     title = t.get("title") or ""
     if not title and t["driver"] == "opencode":
         row = ((store.beat_of(t.get("pid")) or {}).get("sessions") or {}).get(t.get("session"))
@@ -4109,7 +4182,8 @@ def thread_list(roster: list[dict], lst: dict | None, rows: list[dict], tasks: l
         out.append({"thread": t["thread"], "title": thread_title(t), "repo": str(t.get("repo") or ""),
                     "driver": t["driver"], "status": status, "live": bool(t.get("live")),
                     **({"listens": True} if listens else {}), **({"muted": True} if t["thread"] in quiet else {}),
-                    **({"resume": back} if back else {}), **head})
+                    **({"resume": back} if back else {}), **head,
+                    **({"profile": p} if (p := sandboxed(t)) else {})})  # only to a caller that may see it (snapshot)
     order = {t["thread"]: (not t.get("live"), t.get("opened") or 0) for t in roster}
     return sorted(out, key=lambda x: order[x["thread"]])
 
@@ -4240,7 +4314,7 @@ def _active_at(t: dict, idx: dict) -> tuple:
 def resume_command(t: dict | None) -> str | None:
     """The command that opens thread ``t`` in a terminal: `cd <its project> && claude --resume
     <its newest session>`, or `opencode -s <its root session>`; None for none."""
-    if not t:
+    if not t or sandboxed(t):  # a terminal would run a sandboxed conversation unsandboxed (4.1, 2026-12-07)
         return None
     sid = t.get("session") if t["driver"] == "claude" else t["thread"].partition(":")[2]
     if not (isinstance(sid, str) and store.SESSION_RE.fullmatch(sid)):
@@ -4255,6 +4329,8 @@ def attach_command(t: dict | None) -> str | None:
     (#1748): `cd <its project> && wb attach` for one wb opened for an agent (`dispatch`), which
     stands wb's turns by and waits for the running one first (two `claude --resume` writers fork a
     conversation without a word, E15); else resume_command's."""
+    if sandboxed(t):  # never opened in a terminal: no `attach` text anywhere (4.1, 2026-12-07)
+        return None
     if isinstance(t, dict) and t.get("dispatch") and (where := _where(t)):
         return f"cd {shlex.quote(where)} && wb attach"
     return resume_command(t)
@@ -4271,6 +4347,13 @@ SAY = {"running": "Working on it in {where}{tasks}. At your computer: {attach}",
        "terminal": "Taken over at the computer in {where}: your messages go to that terminal.",
        "done": "Done for now in {where}{tasks}. Send more to carry on, or at your computer: {attach}"}
 SAY_NEW = "New project {where}. "
+# A sandboxed conversation's (4.1, 2026-12-07): no way in at the computer (attaching would run it
+# unsandboxed), and no project path: its agent runs in an empty scratch directory, never the origin
+SAY_SANDBOX = {"running": "Working on it in sandbox: {profile}.",
+               "waiting": "Working on it in sandbox: {profile}.",
+               "interrupted": "Cut off by a restart in sandbox: {profile}: send anything to carry on.",
+               "terminal": "Working on it in sandbox: {profile}.",
+               "done": "Done for now in sandbox: {profile}. Send more to carry on."}
 
 
 def thread_state(t: dict) -> dict:
@@ -4328,6 +4411,12 @@ def thread_state(t: dict) -> dict:
                                                                                        attach=quick)
     ends = [float(r["end"]) for r in ran if isinstance(r.get("end"), (int, float))]
     since = began if began is not None else max(ends) if ends else float(t.get("ts") or t.get("opened") or now)
+    if profile := sandboxed(t):
+        # C3's words (2026-12-06): `profile` at the top level and no `attach`; a terminal never
+        # hosts one (registration is refused), so `terminal` and `tmux` can't be
+        return {"thread": tid, "state": state, "profile": profile, "host": "wb", "live": _thread_live(t, listener()),
+                "say": SAY_SANDBOX[state].format(profile=profile), "since": round(since, 3), "tasks": tasks,
+                "spend_usd": headless.spend(tid)}
     return {"thread": tid, "state": state, "host": "terminal" if hosted else "wb",
             "live": _thread_live(t, listener()), **({"tmux": name} if name else {}),
             **({"created": True} if t.get("created") else {}),
@@ -4335,12 +4424,13 @@ def thread_state(t: dict) -> dict:
             "spend_usd": headless.spend(tid)}
 
 
-def thread_state_for(tid: str, agent: str | None) -> dict | None:
+def thread_state_for(tid: str, agent: str | None, delegate: str | None = None, flag: bool = False) -> dict | None:
     """GET /api/thread/state's answer: thread ``tid``'s state, for the user any thread the roster
     knows, for an agent only one wb opened for it or the user lent it; None otherwise, as for none
-    (an id another's conversation has never leaks)."""
+    (an id another's conversation has never leaks). A sandboxed one only as sandbox_may lets
+    ``agent``, ``delegate`` and a request with ``flag`` (`profiles=1`) see it."""
     t = thread_record(tid) if isinstance(tid, str) and store.THREAD_RE.fullmatch(tid) else None
-    if t is None:
+    if t is None or not sandbox_may(t, agent, delegate, flag):
         return None
     if agent is not None and not (_created(t, agent) or tid in ((agent_tokens().get(agent) or {}).get("threads") or [])):
         return None
@@ -4389,6 +4479,60 @@ def dispatched(t: dict | None) -> bool:
     exited, wb runs it again, so the agent's next message carries the same conversation on."""
     return isinstance(t, dict) and t.get("state", "on") != "closed" \
         and (bool(t.get("dispatch")) or (bool(t.get("headless")) and not t.get("pid"))) and not live_host(t)
+
+
+# ---- sandboxed conversations (the plan's 4.1 and C3, Phase 4, 2026-12-07) ----
+# A headless OpenCode conversation whose roster rows carry `profile` (a sandbox profile's name: its
+# agent runs in an empty lane with one MCP server) and `opened_via` (the delegate token that started
+# it; none for the user's own token or page). Nothing reads "sandboxed" from its id: `profile` alone.
+# Who reaches it: the user's own token or page, and the ONE delegate that started it; never an agent
+# token, never another delegate (another program speaking as the user is an unsandboxed model with
+# a shell, reading the sandboxed agent's words: the plan's 1.1). A GET that shows its rows or text
+# does so only when the request says it knows profiles (`profiles=1`): a client from before them
+# would print a sandboxed reply with none of the commander's care. Every refusal is the answer for
+# an id that is no conversation at all, so an agent can't tell a sandboxed thread from none.
+def sandboxed(t: dict | None) -> str:
+    """Thread ``t``'s profile when it is a sandboxed conversation (its roster `profile`, a profile's
+    name), else ""."""
+    from . import profiles
+    p = t.get("profile") if isinstance(t, dict) else None
+    return p if isinstance(p, str) and profiles.NAME_RE.fullmatch(p) else ""
+
+
+def delegate_key(name: str | None) -> str | None:
+    """A fingerprint of delegate ``name``'s token as chat-agents.json holds it now: 16 hex of the
+    sha256 of its entry's `sha256` (the token's own hash, never kept in the roster), else None.
+    A sandboxed conversation's `opened_key`: the token that opened it, not its name, so a delegate
+    revoked and added again under the same name (another program, after a lost laptop) reaches
+    none of the old one's (the reach review, 2026-12-07)."""
+    rec = agent_tokens().get(name) if isinstance(name, str) and name else None
+    h = rec.get("sha256") if isinstance(rec, dict) else None
+    return hashlib.sha256(h.encode()).hexdigest()[:16] if isinstance(h, str) and h else None
+
+
+def sandbox_may(t: dict | None, agent: str | None, delegate: str | None, flag: bool = True) -> bool:
+    """Whether a caller reaches thread ``t``: always for one not sandboxed; a sandboxed one only
+    with no ``agent`` token, ``delegate`` None (the user's own token or page) or the delegate token
+    that opened it (`opened_via` its name, `opened_key` its fingerprint: delegate_key), and
+    ``flag`` (`profiles=1`, for a GET that shows rows or text; a POST that names the thread by id
+    passes True)."""
+    if not sandboxed(t):
+        return True
+    if agent is not None or not flag:
+        return False
+    return delegate is None or (delegate == t.get("opened_via") and isinstance(t.get("opened_key"), str)
+                                and hmac.compare_digest(t["opened_key"], delegate_key(delegate) or ""))
+
+
+def sandbox_ids(roster: list[dict] | None = None) -> dict[str, dict]:
+    """The sandboxed conversations of ``roster`` (threads()'s fold; read here when None), by id."""
+    return {t["thread"]: t for t in (threads(live=False) if roster is None else roster) if sandboxed(t)}
+
+
+def sandbox_hidden(roster: list[dict] | None, agent: str | None, delegate: str | None, flag: bool) -> set[str]:
+    """The sandboxed conversations of ``roster`` this caller may not see: their rows and their
+    entries are left out of what it reads."""
+    return {tid for tid, t in sandbox_ids(roster).items() if not sandbox_may(t, agent, delegate, flag)}
 
 
 def _wbs(t: dict | None) -> bool:
@@ -4471,7 +4615,8 @@ def _rehost(t: dict) -> dict:
 # the GPU: a driver headless.unavailable refuses (OpenCode's orchestrator model local) is listed
 # with its reason and refused.
 NEW_CHAT = "new_chat"        # chat.json's key: true, the page draws New chat
-NEW_CHAT_KEYS = {"repo", "driver", "text", "cid"}
+NEW_CHAT_KEYS = {"repo", "driver", "text", "cid", "profile"}  # `profile`: a sandboxed conversation (4.1)
+SANDBOX_DRIVER = "opencode"  # the one driver a sandboxed conversation runs on (C3)
 PROJECTS_MAX = 50            # the projects New chat offers, the most recently used first
 NEW_TITLE_MAX = 60           # a web-started conversation's title: its first message's words, cut here
 
@@ -4514,40 +4659,58 @@ def new_chat_options() -> dict:
     """GET /api/thread/new: what the page's New chat offers. `{on, projects: [{repo, name}],
     drivers: [{driver, ok, why?}], driver}`: each driver installed here, `ok` when a headless turn
     can run on it (else `why`, headless.unavailable's: OpenCode's orchestrator model local), and
-    `driver` the one picked first (Claude Code when both can)."""
-    from . import headless
+    `driver` the one picked first (Claude Code when both can). `profiles`: every sandbox profile,
+    `{profile, ok, why?, code?, description?}` (profiles.report: whether it can run here now),
+    ALWAYS, an empty list when there are none (the plan's 4.1; the integrator's call, 2026-12-07:
+    with or without `profiles=1`, which hides nothing here: the list carries no thread and no
+    text, and a client tells an old Workbench by the key's absence). Each profile's socket is
+    pinged in this request (profiles.PING_SECS at most)."""
+    from . import headless, profiles
     drivers = [{"driver": d, "ok": not why, **({"why": why} if why else {})}
                for d in headless.DRIVERS if headless.installed(d) for why in [headless.unavailable(d)]]
     return {"on": new_chat_on(), "projects": [{"repo": r, "name": os.path.basename(r) or r} for r in known_projects()],
-            "drivers": drivers, "driver": next((d["driver"] for d in drivers if d["ok"]), None)}
+            "drivers": drivers, "driver": next((d["driver"] for d in drivers if d["ok"]), None),
+            "profiles": profiles.report()}
 
 
 def new_chat(body, via: str | None = None) -> tuple[int, dict]:
-    """POST /api/thread/new `{repo, driver, text, cid?}`: a headless conversation in ``repo`` (one
-    known_projects names) on ``driver``, opened with ``text`` as the user's first message (a
-    delegate's: ``via``), and its first turn started. (status, body): 200 `{message, thread,
-    routed: "headless", resume}`; a cid sent before with the same repo, driver and text answers its
-    first conversation, opening none, and with another one is 409 `cid_reused` (#1796).
-    403 `new_chat_off` while chat.json says off; 400 for a bad body or a project it doesn't know
-    (`unknown_project`); 409 `driver_unavailable` for a driver that can't run here, with why."""
-    from . import headless
+    """POST /api/thread/new `{repo, driver, text, cid?, profile?}`: a headless conversation in
+    ``repo`` (one known_projects names) on ``driver``, opened with ``text`` as the user's first
+    message (a delegate's: ``via``), and its first turn started. (status, body): 200 `{message,
+    thread, routed: "headless", resume}`; a cid sent before with the same repo, driver, profile and
+    text answers its first conversation, opening none, and with another one is 409 `cid_reused`
+    (#1796). 403 `new_chat_off` while chat.json says off; 400 for a bad body or a project it
+    doesn't know (`unknown_project`); 409 `driver_unavailable` for a driver that can't run here,
+    with why. With `profile` (the plan's 4.1, 2026-12-07): a sandboxed conversation, on opencode
+    only, its origin ``repo`` (the agent never sees it), opened only when the profile can run now
+    (profiles.ready), else 409 with that refusal's own code (profiles.CODES) and nothing opened; its
+    `opened_via` the delegate ``via``, the one token besides the user's own that reaches it."""
+    from . import headless, profiles
     if not new_chat_on():
         return 403, {"error": "New chat is off: turn it on in Settings, under Web app", "code": "new_chat_off"}
     if not isinstance(body, dict) or set(body) - NEW_CHAT_KEYS:
-        return 400, {"error": "new is {repo, driver, text, cid?}", "code": "bad_request"}
+        return 400, {"error": "new is {repo, driver, text, cid?, profile?}", "code": "bad_request"}
     text, cid = str(body.get("text") or "").strip(), body.get("cid")
     if not text or len(text) > MAX_TEXT:
         return 400, {"error": f"a message is 1 to {MAX_TEXT} characters", "code": "bad_request"}
     if cid is not None and not (isinstance(cid, str) and 0 < len(cid) <= 64):
         return 400, {"error": "bad cid", "code": "bad_request"}
+    name = body.get("profile")
+    if name is not None and not profiles.valid_name(name):
+        return 400, {"error": f"profile is a profile's name: {profiles.NAME_SAID}", "code": "bad_request"}
     if cid and (had := _by_cid(cid)):  # a retry: the conversation its first try opened, never a second
         if had.get("from") != "user":
             return 409, {"error": "that cid is another sender's", "code": "conflict"}
-        # only the same request again: an edited one (another project, driver or message) under the
-        # first one's cid was answered with the first conversation, never opening its own (#1796,
-        # 2026-12-04)
-        if (had.get("text"), had.get("repo"), str(had.get("thread") or "").partition(":")[0]) != \
-                (text, named_repo_or_none(body.get("repo")), body.get("driver")):
+        if not sandbox_may(thread_record(row_thread(had)) if row_thread(had) else None, None, via):
+            # a sandboxed conversation's message, to a caller that may not reach it: nothing of the
+            # row (the reach review, 2026-12-07: another delegate's retry got it back whole)
+            return 409, {"error": "that cid was another request's: a new one takes a new cid", "code": "cid_reused"}
+        # only the same request again: an edited one (another project, driver, profile or message)
+        # under the first one's cid was answered with the first conversation, never opening its own
+        # (#1796, 2026-12-04; the profile, 2026-12-07)
+        if (had.get("text"), had.get("repo"), str(had.get("thread") or "").partition(":")[0],
+                sandboxed(thread_record(had.get("thread"))) or None) != \
+                (text, named_repo_or_none(body.get("repo")), body.get("driver"), name):
             return 409, {"error": "that cid was another request's: a new one takes a new cid", "code": "cid_reused"}
         return 200, {"message": had, **route_view(had)}
     repo = named_repo_or_none(body.get("repo"))
@@ -4557,9 +4720,30 @@ def new_chat(body, via: str | None = None) -> tuple[int, dict]:
     driver = body.get("driver")
     if driver not in headless.DRIVERS:
         return 400, {"error": f"the driver is {' or '.join(headless.DRIVERS)}", "code": "bad_request"}
-    title = " ".join(text.split())
-    t = headless.open_thread(repo, "user", {"driver": driver},
-                             title=title if len(title) <= NEW_TITLE_MAX else title[:NEW_TITLE_MAX - 1].rstrip() + "…")
+    if name is not None:
+        if driver != SANDBOX_DRIVER:
+            return 400, {"error": f"a sandboxed conversation runs on {SANDBOX_DRIVER}", "code": "bad_request"}
+        p = profiles.load(name)
+        ok, why = profiles.ready(p)
+        if ok and p.model != "any":
+            # Phase 4 runs "any" profiles alone (the integrator, 2026-12-07): a "local" one waits for
+            # the agent's own network namespace (Phase 3b), which context.profile_refused says too
+            ok, why, p.code = False, ('model "local" needs the agent\'s network closed whole, which this '
+                                      'Workbench does not build yet'), "profile_local_net"
+        if not ok:
+            return 409, {"error": f"{name}: cannot run: {why}", "code": p.code or profiles.STEP_CODES["file"]}
+        t = headless.open_thread(repo, "user", {"driver": SANDBOX_DRIVER, "profile": name, "via": via,
+                                                "via_key": delegate_key(via) if via else None},
+                                 title=f"sandbox: {name}")
+        if t and sandboxed(t) != name:
+            # a headless.open_thread that wrote no `profile` (one from before the turn runner) opened
+            # an ordinary conversation: closed before any word reaches it, never run unsandboxed
+            _thread_row("close", t["thread"], {k: t.get(k) for k in THREAD_FIELDS if k != "follows"} | {"driver": t["driver"]})
+            return 409, {"error": f"{name}: this Workbench can't run a sandboxed conversation", "code": "driver_unavailable"}
+    else:
+        title = " ".join(text.split())
+        t = headless.open_thread(repo, "user", {"driver": driver},
+                                 title=title if len(title) <= NEW_TITLE_MAX else title[:NEW_TITLE_MAX - 1].rstrip() + "…")
     if not t:  # its driver can't run here (OpenCode's orchestrator model local: no second one on the GPU)
         return 409, {"error": headless.unavailable(driver) or f"{driver} can't run here", "code": "driver_unavailable"}
     msg = send(text, "user", cid, via=via, thread=t["thread"], repo=repo, held=True)
@@ -4569,13 +4753,14 @@ def new_chat(body, via: str | None = None) -> tuple[int, dict]:
         print(f"headless {t['thread']}: {e}", file=sys.stderr, flush=True)
         console.say(SRC, "a headless turn didn't start", thread=t["thread"], why=console.err(e))
     # a turn at the user's spend, started from the page or by a delegate: which conversation, on
-    # which driver, in which project and for whom; never its first message nor its title
+    # which driver, in which project and for whom; never its first message nor its title (a
+    # profile's name is the user's file's name: an id, as the plan's 4.1 allows)
     console.say(SRC, "conversation started", thread=_said(t["thread"]), driver=driver, repo=console.where(repo),
-                by=_said(f"via:{via}") if via else "user")
+                by=_said(f"via:{via}") if via else "user", profile=name)
     return 200, {"message": msg, **route_view(msg)}
 
 
-def route(repo=None, thread=None, name: str | None = None, rec: dict | None = None) -> dict:
+def route(repo=None, thread=None, name: str | None = None, rec: dict | None = None, flag: bool = True) -> dict:
     """Where a send that names ``repo`` or ``thread`` goes (#1709): `{thread, routed, resume,
     repo}`, `thread` and `repo` what its row carries (None: nothing). ``name`` and ``rec``: the
     token's name and its chat-agents.json entry; None for the user's own token (the page's).
@@ -4590,9 +4775,13 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
       (409 `no_thread`) rather than queued for a session in another project.
     - Neither, from a token with no scope: the queue as before.
     RouteRefused for a malformed field, an unknown conversation (404), one not the agent's (403
-    `not_yours`) or a project outside its scope (403 `out_of_scope`)."""
+    `not_yours`) or a project outside its scope (403 `out_of_scope`). A sandboxed conversation
+    (sandboxed) is reached only by name and only as sandbox_may lets the caller (``flag`` False:
+    a door with no `profiles=1`, A2A's), else answered as an unknown one; a send by project never
+    lands in one (2026-12-07)."""
     scopes = token_scopes(rec)
     agent = rec is not None and token_tier(rec) == "agent"
+    who = (name if agent else None), (name if rec is not None and not agent else None)  # (agent, delegate)
     queue = {"thread": None, "routed": "listener", "resume": None, "repo": None}
     if repo is not None and thread is not None:
         raise RouteRefused(400, "a send names repo or thread, not both")
@@ -4600,7 +4789,7 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
         if not (isinstance(thread, str) and store.THREAD_RE.fullmatch(thread)):
             raise RouteRefused(400, "thread is a conversation's id (claude:… or opencode:…)")
         t = next((x for x in threads() if x["thread"] == thread), None)
-        if t is None:
+        if t is None or not sandbox_may(t, *who, flag):  # a sandboxed one it may not reach: as none
             raise RouteRefused(404, f"no conversation {thread[:80]}")
         if agent and not (_created(t, name) or thread in (rec.get("threads") or [])):
             raise RouteRefused(403, f"conversation {thread[:80]} isn't this token's: the user lends one with "
@@ -4624,7 +4813,9 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
         raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
     # a headless conversation another token's request opened is never an agent's to join: each
     # turn is the user's spend, and that conversation holds the other agent's words (#1710)
-    live = [t for t in threads() if t.get("live") and _where(t) == want
+    # nor a sandboxed one, whoever sends (2026-12-07): the most recently active conversation in its
+    # origin project, it took a send meant for the orchestrator there
+    live = [t for t in threads() if t.get("live") and _where(t) == want and not sandboxed(t)
             and not (agent and _wbs(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
     if live:
         idx = _offsets()
@@ -4634,7 +4825,7 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
     # the token's own conversation there, however long ago it last ran (#1748): IDLE_HOURS ends
     # only what other senders join; one a terminal still hosts waits for that terminal
     own = [t for t in threads(live=False) if agent and name and t.get("dispatch") == name
-           and _where(t) == want and t.get("state") != "closed"]
+           and _where(t) == want and t.get("state") != "closed" and not sandboxed(t)]
     if own and rec.get("dispatch") is True:
         t = _rehost(max(own, key=lambda x: (float(x.get("ts") or 0), x["thread"])))
         return {"thread": t["thread"], "routed": "headless" if _said_headless(t) else "thread",
@@ -4767,7 +4958,10 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
         # a closed one, or one whose host is gone: no host would answer (its review: a 5 s wait,
         # then "no answer")
         from . import headless
-        if t is None or not (_stoppable(t) or dispatched(t) or headless.running(thread)):
+        # a sandboxed one the caller may not reach reads as none (2026-12-07): an interrupt, a
+        # driver, compact, mode, usage and activity all choose through here
+        if t is None or not (_stoppable(t) or dispatched(t) or headless.running(thread)) \
+                or not sandbox_may(t, name if agent else None, name if rec is not None and not agent else None):
             raise RouteRefused(404, f"no live conversation {thread[:80]}", "no_thread")
         if agent and not (_created(t, name) or thread in (rec.get("threads") or [])):
             raise RouteRefused(403, f"conversation {thread[:80]} isn't this token's: the user lends one with "
@@ -4784,7 +4978,7 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
             raise RouteRefused(404, "no conversation listens now", "no_thread")
         # its live conversation, the newest: one it ran before a /resume is stood by, never stopped
         # in its place (its review)
-        mine = [x for x in threads() if x.get("live") and _listens_in(x, lst) and not others(x)]
+        mine = [x for x in threads() if x.get("live") and _listens_in(x, lst) and not others(x) and not sandboxed(x)]
         if not mine:
             if theirs_listens():
                 raise RouteRefused(404, "no conversation of this token's listens now", "no_thread")
@@ -4805,8 +4999,9 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
     # OpenCode session no TUI shows (`_stoppable`, the fifteenth review), after every live one
     # (the sixteenth review: an idle background session's newer row won the Stop, and an agent
     # stopped a conversation none of its sends could reach)
+    # never a sandboxed one by project (2026-12-07): a Stop or a model set there by repo reached it
     live = [t for t in threads() if (t.get("live") or not agent and _stoppable(t))
-            and _where(t) == want and not others(t)]
+            and _where(t) == want and not others(t) and not sandboxed(t)]
     if live:
         # the one whose turn has the caller's message, before the most recently active: a later row
         # in the user's own conversation there made that one the newest, and the commander's Stop
@@ -5100,7 +5295,11 @@ DRIVER_RAN = "driver-ran.json"  # {<thread>: {model, effort, set_ts?, refused?, 
 def driver_report(tid: str, model: str | None, effort: str | None, set_ts=None, refused: str | None = None) -> dict:
     """A host's report of what conversation ``tid`` ran on (`wb chat thread --model M --effort E
     [--set-ts TS] [--refused SET]`, 2026-12-05): kept in DRIVER_RAN under driver.lock, for a conversation that isn't
-    the listener (whose claim says it) on a host with no heartbeat. "" or None: none."""
+    the listener (whose claim says it) on a host with no heartbeat. "" or None: none. ValueError
+    for a sandboxed conversation (SANDBOX_NO_HOST): no host runs one, and a shell that knew its
+    session made the page show a false model (the reach review, 2026-12-07)."""
+    if sandboxed(thread_record(tid)):
+        raise ValueError(SANDBOX_NO_HOST)
     row = {**_ran({"model": model, "effort": effort}, set_ts, refused), "ts": store.now()}
     with store.locked(chat_dir() / "driver.lock"):
         doc = store.read_json(chat_dir() / DRIVER_RAN, None)
@@ -5259,7 +5458,12 @@ def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> st
     OpenCode conversation off its service's opencode_model() where that's its own. An effort alone
     after a refusal was checked on the model the host ran instead, while the next turn tried the set
     model again at it, and one after a clear off the service was refused `no_effort` (the driver's
-    eleventh review, 2026-12-05; a clear's, its tenth). GET's `efforts` are this model's."""
+    eleventh review, 2026-12-05; a clear's, its tenth). GET's `efforts` are this model's. A
+    sandboxed conversation's: the setting's model where its profile's rule takes it, else its
+    profile's role's model (sandbox._choose's), never the orchestrator's (the turn review,
+    2026-12-07: an effort was checked against the orchestrator's model before its first turn)."""
+    if box := sandboxed(thread_record(target.get("thread")) if target.get("thread") else None):
+        return _sandbox_next_model(target["thread"], box, model)
     tool = driver_tool(target, lst)
     read = _driver_read(target, tool, lst)  # a mod's `wb events` restarting: its own thread's row (driver_view)
     s, ran = driver_setting(read, None, lst), driver_ran(target, lst)
@@ -5275,6 +5479,21 @@ def driver_effort_model(target: dict, lst: dict, model: str | None = None) -> st
         from . import headless
         on = headless.opencode_model() or None
     return on
+
+
+def _sandbox_next_model(tid: str, box: str, model: str | None) -> str | None:
+    """The model sandboxed conversation ``tid`` (profile ``box``) runs next with setting model
+    ``model`` (None: as set now; "": cleared), as sandbox._choose picks it; None when its role
+    resolves to none."""
+    from . import profiles, sandbox
+    p = profiles.load(box)
+    want = model if model is not None else (driver_setting({"thread": tid}).get("model") or "")
+    if isinstance(want, str) and want and not profiles.model_refusal(p, want):
+        return want.split("#", 1)[0]
+    try:
+        return sandbox.role_model(p)[0].id
+    except sandbox.Refused:
+        return None
 
 
 def _driver_next(s: dict, ran: dict, reverts: bool) -> tuple[str | None, str | None]:
@@ -5432,6 +5651,12 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
             if parsed[2]:  # provider/id#variant: the variant is the effort, unless the call names one
                 model = f"{parsed[0]}/{parsed[1]}"
                 effort = parsed[2] if effort is None else effort
+        if model and (box := sandboxed(thread_record(target.get("thread")) if target.get("thread") else None)):
+            # 4.1: a sandboxed conversation's model only within its profile's rule, the sentence to
+            # show (2026-12-07); "" clears the setting back to the role's model, always allowed
+            from . import profiles
+            if why := profiles.model_refusal(profiles.load(box), model):
+                raise RouteRefused(409, f"sandbox: {box}: {why}", "profile_model")
     if effort is not None and not isinstance(effort, str):
         raise RouteRefused(400, "an effort is a level's name", "bad_effort")
     tid = target.get("thread")
@@ -5495,7 +5720,8 @@ def driver_set(target: dict, model: str | None = None, effort: str | None = None
     with contextlib.suppress(ValueError, OSError):
         # a note of the host's kind (`auto`: never an answer to anyone's message), from no process
         # of Claude's (a `wb driver` in its Bash stamped its pid, and the mod's owed count read it)
-        row = send(text, "claude", auto=True, note="driver", to=["user"], claude_pid=None, driver=None, thread=tid)
+        row = send(text, "claude", auto=True, note="driver", to=["user"], claude_pid=None, driver=None, thread=tid,
+                   own=True)  # wb's own words, a sandboxed conversation's too (send's guard, 2026-12-07)
         mark_seen([row["id"]], "driver")
     # that it changed and who changed it. Never the model's name: on Claude Code it is free text,
     # and an agent's token may set it (AGENT_MAY). An effort is one of the levels its host lists
@@ -5606,9 +5832,12 @@ def host_report(tid: str | None, key: str | None, **fields) -> dict:
     written only on a change (every write wakes the streams); `since`, when `busy` last changed.
     `chat_mode`: the agent the chat itself switched an OpenCode conversation to, "" removing it: the
     plugin's chatAgent, read back after a restart, which forgot it and cut the conversation off
-    (the batch's eighth review, 2026-12-05). The row after it. ValueError for a field of another shape."""
+    (the batch's eighth review, 2026-12-05). The row after it. ValueError for a field of another shape,
+    and for a sandboxed conversation, by its thread or its session (SANDBOX_NO_HOST)."""
     if not (tid or key):
         raise ValueError("a thread or a session")
+    if sandboxed(thread_record(tid or store.thread_of(key))):
+        raise ValueError(SANDBOX_NO_HOST)
     row: dict = {}
     if fields.get("usage") is not None:
         if (u := usage_of(fields["usage"])) is None:
@@ -5758,6 +5987,10 @@ def activity_view(target: dict, lst: dict | None = None) -> dict:
                 "tool": notice.get("tool") or None, "what": notice.get("what") or None, "since": _num(notice.get("ts"))}
     where = _tilde(_where(t)) or "its directory"
     if (began := headless.turn_began(tid)) is not None or headless.running(tid):
+        if profile := sandboxed(t):
+            # its agent runs in an empty directory, never the origin project, whose path the line
+            # named (the turn review, 2026-12-07): SAY_SANDBOX's words, as thread_state's
+            return {**out, "state": "working", "line": SAY_SANDBOX["running"].format(profile=profile), "since": began}
         return {**out, "state": "working", "line": story.text("state.working", driver, where=where), "since": began}
     # a terminal that hosts it and isn't the listener (#1702's second session; the batch's first
     # review, 2026-12-05: it read idle for its whole turn): its host's report, while that host lives
@@ -5781,6 +6014,8 @@ def mode_view(target: dict, lst: dict | None = None) -> dict:
     out = {"thread": target.get("thread"), "mode": None, "modes": [], "settable": False}
     # `how` while not settable: what POST would answer, for a client to show without asking (the
     # Emacs commander's question, 2026-12-05)
+    if sandboxed(thread_record(out["thread"]) if out["thread"] else None):
+        return {**out, "how": SANDBOX_NO_MODE}
     if _headless_here(target, lst):
         return {**out, "how": NOT_HERE.format(what="switch its mode")}
     row = host_row(target, lst)
@@ -5871,11 +6106,41 @@ def _no_answer(what: str) -> RouteRefused:
                              f"{what} from here, or be gone", "no_answer")
 
 
+# compact.json in a sandboxed conversation's backing task (sandbox_compact_path): `{ts, by}`, its
+# compact asked for its next turn (2026-12-07); the turn runner (sandbox.py) reads it and removes it
+# once its server took it. Never instructions: OpenCode 2.4.1's POST /api/session/<id>/compact takes
+# `{id?, delivery?}` alone (its /openapi.json, `additionalProperties: false`), so they were kept in
+# chat/headless/<thread>/ and never sent (the reach review, 2026-12-07); they are refused instead
+SANDBOX_COMPACT = "compact.json"
+SANDBOX_NO_INSTRUCTIONS = ("a sandboxed conversation compacts without instructions: its OpenCode server's compact "
+                           "takes none (send it again without them)")
+
+
+def sandbox_compact_path(tid: str) -> Path:
+    """Where sandboxed conversation ``tid``'s compact ask waits for its next turn: its backing task."""
+    return store.sandbox_dir() / store.sandbox_name(tid) / SANDBOX_COMPACT
+# a sandboxed conversation's mode (4.1: "Mode: refused whole"), POST's refusal and GET's `how`
+SANDBOX_NO_MODE = "a sandboxed conversation has no permission prompts to set a mode for"
+
+
 def compact(target: dict, instructions: str | None = None, by: str = "user") -> dict:
     """POST /api/compact for ``target``: `{thread, compacted, applies}` from its host's answer:
     `now` (compacting), `next_turn` (mid-turn: at its end), `nothing` (nothing to compact,
     `compacted: false`). RouteRefused 409 `not_here` (headless), `refused` (the host's why),
-    `no_answer`."""
+    `no_answer`. A sandboxed conversation's: asked of its next turn (SANDBOX_COMPACT, which the
+    turn runner carries out through its OpenCode server before the prompt: the plan's 4.1,
+    "compact works", 2026-12-07), `applies: "next_turn"`; with instructions 400
+    `bad_instructions` (its server takes none)."""
+    t = thread_record(target.get("thread")) if target.get("thread") else None
+    if sandboxed(t):
+        if instructions:
+            raise RouteRefused(400, SANDBOX_NO_INSTRUCTIONS, "bad_instructions")
+        at = sandbox_compact_path(t["thread"])
+        at.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        store.write_json(at, {"ts": store.now(), "by": str(by)[:80]})
+        console.say(SRC, "compact asked", thread=_said(t["thread"]), compacted=True, applies="next_turn",
+                    by=_said(str(by)))
+        return {"thread": t["thread"], "compacted": True, "applies": "next_turn"}
     if _headless_here(target):
         raise RouteRefused(409, NOT_HERE.format(what="compact it from here: it compacts by itself when its context "
                                                      "fills"), "not_here")
@@ -5899,6 +6164,8 @@ def mode_set(target: dict, mode, agent: bool = False, by: str = "user") -> dict:
     `bad_mode` (not one of its modes), 403 `user_only` (an agent token, beyond AGENT_MODES), 409
     `refused` or `no_answer`."""
     lst = listener()
+    if sandboxed(thread_record(target.get("thread")) if target.get("thread") else None):
+        raise RouteRefused(409, SANDBOX_NO_MODE, "not_here")  # 4.1: refused whole (2026-12-07)
     if _headless_here(target, lst):
         raise RouteRefused(409, NOT_HERE.format(what="switch its mode"), "not_here")
     if driver_tool(target, lst) == "claude":
@@ -5942,8 +6209,10 @@ def route_view(msg: dict) -> dict:
            **({"created": True} if (t or {}).get("created") else {})}
     if t and t.get("dispatch"):  # what the agent relays (#1748): the way in at the computer, the sentence, the state
         st = thread_state(t)
-        # nested: the send's answer has its own `state`, the chat's snapshot
-        out.update(attach=st["attach"], say=st["say"], thread_state={k: v for k, v in st.items() if k != "tasks"})
+        # nested: the send's answer has its own `state`, the chat's snapshot; a sandboxed one has
+        # no `attach` (2026-12-07)
+        out.update(**({"attach": st["attach"]} if "attach" in st else {}), say=st["say"],
+                   thread_state={k: v for k, v in st.items() if k != "tasks"})
     return out
 
 
@@ -7346,7 +7615,7 @@ def may_name(tid, name: str | None, rec: dict | None) -> bool:
     if not (isinstance(tid, str) and store.THREAD_RE.fullmatch(tid)):
         return False
     t = next((x for x in threads() if x["thread"] == tid), None)
-    if t is None:
+    if t is None or sandboxed(t):  # A2A's: no `profiles=1` there, so a sandboxed one is none (2026-12-07)
         return False
     if rec is not None and token_tier(rec) == "agent" and not (_created(t, name) or tid in (rec.get("threads") or [])):
         return False
@@ -7354,7 +7623,7 @@ def may_name(tid, name: str | None, rec: dict | None) -> bool:
     return not scopes or _within(_where(t), scopes)
 
 
-def a2a_task(rid, caller: str, history: int | None = None) -> dict | None:
+def a2a_task(rid, caller: str, history: int | None = None, delegate: str | None = None) -> dict | None:
     """Request ``rid`` as an A2A 1.0 Task for ``caller`` ("user", a delegate too, or an agent's
     name), or None when it is no request in the caller's view: its state (SUBMITTED unread, WORKING,
     COMPLETED once the turn that took it ended, FAILED expired unread or its turn failed (an error
@@ -7363,10 +7632,11 @@ def a2a_task(rid, caller: str, history: int | None = None) -> dict | None:
     reply (or what it waits on) as the status's message, the request and its replies as the
     history (the newest ``history`` of them), the replies as the `reply` artifact once complete,
     and metadata.workbench `{status (the MCP server's word), listening, thread, routed, resume,
-    error? (the error row's code, retry, resets_at)}`."""
+    error? (the error row's code, retry, resets_at)}`. A2A takes no `profiles=1`, so a sandboxed
+    conversation's request is none here, for any caller (2026-12-07: wait_state's flag False)."""
     if not (isinstance(rid, str) and 0 < len(rid) <= 64):
         return None
-    got = wait_state(rid, caller)
+    got = wait_state(rid, caller, delegate, flag=False)
     req = next(iter(thread(keep=lambda r: isinstance(r, dict) and r.get("id") == rid, stamps=True)), None)
     if got is None or req is None or not _inbound(req):
         return None
@@ -7502,7 +7772,13 @@ ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", 
                # a conversation's controls (2026-12-05): headless, no host's answer, its refusal, a
                # mode it can't take or an agent token can't pick, compact's instructions too long
                "not_here", "no_answer", "refused", "not_settable", "bad_mode", "user_only", "bad_instructions",
-               "not_registered")  # its conversation not on the roster yet (the driver's fourteenth review)
+               "not_registered",  # its conversation not on the roster yet (the driver's fourteenth review)
+               # a sandbox profile that can't run (profiles.CODES, 2026-12-07): POST thread/new's 409s,
+               # GET thread/new's rows, and POST /api/driver's model outside a profile's rule
+               "profile_file", "profile_not_started", "profile_no_answer", "profile_model", "profile_macos",
+               "profile_no_lane", "profile_lane_off", "profile_no_tcp_rule", "profile_old_landlock",
+               "profile_server_name", "profile_socket", "profile_local_net", "profile_lane_unknown",
+               "profile_model_unreachable")
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
 # and a test checks it both ways and that each is a branch of its do_<method>; a route ending in
@@ -7934,6 +8210,9 @@ class Handler(BaseHTTPRequestHandler):
     agent_token = ""  # that token, so a held wait or stream ends once it is revoked (_revoked)
     new_session = ""  # a session cookie this answer sets (_authed: the page's first request with the token)
     capture: list | None = None  # an A2A call's inner route: its answers kept here, not written (_a2a)
+    # this request's `profiles=1` (2026-12-07): set by do_GET for each request (one handler serves a
+    # kept-alive connection's every request), False for every POST, which takes no flag (C3)
+    knows_profiles: bool = False
     a2a_mid: str | None = None  # an A2A send's messageId, kept on its row (a2a_task's ROLE_USER message)
     logfeed: ConsoleFeed  # GET /api/console/stream's follower of the log (2026-12-06)
     quiet: Quiet | None = None  # the refusals said lately (_refusal): one line each REFUSED_EVERY
@@ -8325,7 +8604,7 @@ class Handler(BaseHTTPRequestHandler):
         drv = self._listening(version) if version is not None else None
         if self.agent:
             return agent_snapshot(self.agent, drv)
-        return snapshot(drv)
+        return snapshot(drv, self.delegate, self.knows_profiles)
 
     def _listening(self, version: int) -> dict | None:
         """listening_driver of the listener at hub ``version`` (None with no listener), worked out
@@ -8394,7 +8673,7 @@ class Handler(BaseHTTPRequestHandler):
                     seen = hub.version  # before the look: a change after it wakes the wait
                 if self._revoked():
                     return self._json(401, REVOKED)
-                got = wait_state(after, caller)
+                got = wait_state(after, caller, self.delegate, self.knows_profiles)
                 if got is None:
                     return self._json(404, {"error": "no such message"})
                 if got.get("expired"):
@@ -8446,6 +8725,9 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     def do_GET(self):
+        # `profiles=1` (C3, 2026-12-07): the client knows sandboxed conversations, so thread/new,
+        # state, thread/state, wait and the stream may show it one; read once, before any route
+        self.knows_profiles = parse_qs(urlsplit(self.path).query).get("profiles") == ["1"]
         if not self._allowed():
             return
         self._versioned()
@@ -8503,11 +8785,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._wait()
         if path == "/api/thread/state":  # a conversation's state, what an agent relays (#1748)
             tid = (parse_qs(urlsplit(self.path).query).get("thread") or [""])[0]
-            got = thread_state_for(tid, self.agent)
+            got = thread_state_for(tid, self.agent, self.delegate, self.knows_profiles)
             # 404 `no_thread`, as the routes that name a conversation say it (the commander's question, 2026-12-05)
             return self._json(200, got) if got else self._json(404, {"error": f"no conversation {tid[:80]}", "code": "no_thread"})
         if path == "/api/latest":  # the service worker's, at a push (#755)
-            return self._json(200, latest())
+            return self._json(200, latest(self.agent, self.delegate))
         if path == "/api/stream":
             return self._stream()
         if path == "/api/driver":  # the model and effort a conversation's next turn runs on (2026-12-05)
@@ -8849,6 +9131,7 @@ class Handler(BaseHTTPRequestHandler):
         """PUT /api/upload/<id>: the file's bytes as the body, its name (URI-encoded) in
         X-File-Name, its type in Content-Type. 200 {upload, new}; the same id again stores nothing
         and answers with the first. Refusals say why, for the page's chip (#623)."""
+        self.knows_profiles = False  # no flag here either (C3)
         if not self._allowed():
             return
         self._versioned()
@@ -8924,6 +9207,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):
+        self.knows_profiles = False  # a POST takes no flag (C3): its `state` never carries a sandboxed row
         if not self._allowed():
             return
         self._versioned()
@@ -9266,11 +9550,24 @@ class Handler(BaseHTTPRequestHandler):
             if not pair:
                 return self._json(400, {"error": "no such screenshots"})
             about = {k: pair[k] for k in ("task", "n", "step", "round")}
+        if cid and (had := _by_cid(cid)) and (ht := row_thread(had)) \
+                and not sandbox_may(thread_record(ht), self.agent, self.delegate, self.capture is None):
+            # a sandboxed conversation's message sent again under its cid by a caller that may not
+            # reach it: send() handed the row back, its text, thread and state (the reach review,
+            # 2026-12-07); answered as a cid of another request, nothing of the row
+            return self._json(409, {"error": "that cid was another request's: a new one takes a new cid",
+                                    "code": "cid_reused"})
         name = self.agent or self.delegate
         try:  # where it goes: the project or conversation it names, a scoped token's own (#1709)
-            to = route(body.get("repo"), body.get("thread"), name, agent_tokens().get(name) if name else None)
+            # an A2A send (`capture`) carries no `profiles=1`, so it never reaches a sandboxed one
+            to = route(body.get("repo"), body.get("thread"), name, agent_tokens().get(name) if name else None,
+                       flag=self.capture is None)
         except RouteRefused as e:
             return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
+        if (files or about is not None) and sandboxed(thread_record(to["thread"]) if to["thread"] else None):
+            # text only (2026-12-07): its agent has no file tool and its lane can't read uploads/,
+            # and `about` names a task or a shortlist of the user's, nothing a sandbox may hold
+            return self._json(400, {"error": "a sandboxed conversation takes text only", "code": "bad_request"})
         # a headless conversation wb runs (#1710): its turn takes the message, never a host
         held = to["routed"] == "headless" and dispatched(thread_record(to["thread"]))
         try:
@@ -9380,7 +9677,7 @@ class Handler(BaseHTTPRequestHandler):
             body["thread"] = meta["thread"]
         elif isinstance(meta.get("repo"), str):
             body["repo"] = meta["repo"]
-        elif ctx and (t := thread_record(ctx)):
+        elif ctx and (t := thread_record(ctx)) and not sandboxed(t):  # a sandboxed one: as an unknown id
             # a conversation this token may not name: a stock client continues with the contextId
             # alone, as the task it got back said, and fell to the queue, whichever session listens,
             # maybe in another project (the #1724 review). Its project's live one, as the send that

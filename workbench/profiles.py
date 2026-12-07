@@ -41,6 +41,7 @@ import os
 import re
 import socket as _socket
 import stat
+import threading
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -63,7 +64,8 @@ NAME_SAID = f"a profile's name is 1 to {NAME_MAX} of A-Z a-z 0-9 _ . -, not star
 SOCKET_MAX = 100        # bytes: C1's limit (a unix socket's path must stay under 108)
 DESCRIPTION_MAX = 200   # characters: one sentence
 FILE_MAX = 64 * 1024    # bytes read of a profile file or a descriptor: neither is ever near it
-PING_SECS = 3.0         # the whole ping: connect, send, the answer
+PING_SECS = 3.0         # the whole ping: connect, send, the answer; and the whole listing's (verdicts)
+LIST_CACHE_SECS = 5.0   # a listing's verdict is used again this long (GET thread/new asked again and again)
 PING_MAX = 64 * 1024    # bytes of an answer that are read
 BUSY_PAUSE = 0.05       # seconds between connects to a socket whose queue is full
 PID_SLACK = 2.0         # seconds a descriptor's pid may read as begun after its `started`
@@ -78,6 +80,29 @@ DEFAULT_DESCRIPTIONS = {
 }
 # ready's steps, in order: the word the log says for the one that failed
 STEPS = ("file", "machine", "descriptor", "socket", "model")
+# Each refusal's own `code` (the plan's 4.1, "Each refusal has its own `code`"; C3: thread/new's
+# errors use the same `code` path), 2026-12-07: GET thread/new's `profiles` rows and POST
+# thread/new's 409 say it, so a client can tell "start your Emacs" from "this kernel can't" without
+# reading the sentence. A machine rule is `profile_` and context.profile_refused's rule with `-` as
+# `_`; MODEL_UNREACHABLE is an "any" profile's model the lane can't reach (reach_why).
+STEP_CODES = {"file": "profile_file", "descriptor": "profile_not_started", "socket": "profile_no_answer",
+              "model": "profile_model"}
+MACHINE_RULES = context.PROFILE_RULES  # its own word for each, context.profile_refused's
+LANE_UNKNOWN = "profile_lane_unknown"  # commands.json can't be read: whether the lane is on is unknown
+MODEL_UNREACHABLE = "profile_model_unreachable"
+
+
+def rule_code(rule: str) -> str:
+    """The code (CODES) of a machine rule (context.profile_refused's, a ProfileRefused's `.rule`):
+    the one mapping, for ready(), the API and the turn (sandbox.turn) alike. The lane's `port`
+    rule (the model's port is none, or a daemon's: context.profile_lane) is the model the lane
+    can't reach; a rule none names, whether the lane is on is unknown."""
+    if rule == "port":
+        return MODEL_UNREACHABLE
+    return f"profile_{rule.replace('-', '_')}" if rule in MACHINE_RULES else LANE_UNKNOWN
+
+
+CODES = (*STEP_CODES.values(), *map(rule_code, MACHINE_RULES), LANE_UNKNOWN, MODEL_UNREACHABLE)
 
 
 class Refused(RuntimeError):
@@ -102,6 +127,7 @@ class Profile:
     file: Path | None = None  # the profile's file, None when it has none
     sha256: str | None = None # of the bytes its file was read as: the mark compares these, never a second read
     misnamed: str = ""        # the file's name as shown, when it is no profile name: no mark, no API row
+    code: str = ""            # ready()'s refusal code (CODES), "" when it can run or before ready()
 
 
 def directory() -> Path:
@@ -535,49 +561,124 @@ def model_why(p: Profile) -> str:
     the file names none) must resolve to a model as a task's does (routes.resolve); and for
     "local" that model must be served on THIS machine: a GPU-side model whose server discovery
     found here (models' loopback and own-address test), never an API model nor a server on
-    another box, since what the agent reads goes wherever its model is."""
+    another box, since what the agent reads goes wherever its model is. For "any", the lane must
+    reach that model (reach_why)."""
+    return _model_verdict(p)[1]
+
+
+def _model_verdict(p: Profile) -> tuple[str, str]:
+    """(code, why) of model_why: `profile_model`, or MODEL_UNREACHABLE for an "any" profile whose
+    model its lane can't reach; ("", "") when the rule is met."""
     role = p.role or routes.ROLES[0]
     other = f"or another role: wb profiles add {p.name} … --role <role> --force"
+    code = STEP_CODES["model"]
     try:
         doc = routes.read()
     except routes.RoutesError as e:
-        return f"the roles can't be read ({console.where(routes.path())}: {shown(e)}: fix it, or wb route {role} … sets it again)"
+        return code, f"the roles can't be read ({console.where(routes.path())}: {shown(e)}: fix it, or wb route {role} … sets it again)"
     if role not in routes.roles_of(doc):
-        return f"its role {role} is not one of your roles (wb route lists them; {other})"
+        return code, f"its role {role} is not one of your roles (wb route lists them; {other})"
     try:
         m, _, _, routed = routes.resolve(role, routes.role_and_size(role, None)[1], None)
     except routes.RoutesError as e:  # Refused: the sentence wb start would print
-        return f"its role {role} has no model that can start: {shown(e, 400)} (wb route {role}; {other})"
+        return code, f"its role {role} has no model that can start: {shown(e, 400)} (wb route {role}; {other})"
     if p.model != "local":
-        return ""
+        # "any": the role's model as it is set, but one the lane can reach (2026-12-07): another
+        # box's GPU, an Ollama cloud model or a keyless one without the keyhole passed here and
+        # failed every turn, the lane opening no port for it (runner.profile_ports)
+        why = reach_why(m, routed.get("via") or m.kind)
+        return (MODEL_UNREACHABLE, f"its role {role}'s {why} (wb route {role} sets another, {other})") if why else ("", "")
     goes = 'and a "local" profile runs only on a model server on this machine, since what its agent reads goes where its model is'
     if routed.get("via") != "gpu" or m.kind != "gpu" or m.cloud:
-        return (f"its role {role} runs on an API model ({shown(m.id, 80)}), {goes} "
-                f"(wb route {role} gpu puts the role on this machine's models, {other})")
+        return code, (f"its role {role} runs on an API model ({shown(m.id, 80)}), {goes} "
+                      f"(wb route {role} gpu puts the role on this machine's models, {other})")
     if m.remote:
-        return (f"its role {role}'s model {shown(m.id, 80)} is served from another machine, {goes} "
-                f"(wb route {role} --gpu <a model on this machine>, {other})")
+        return code, (f"its role {role}'s model {shown(m.id, 80)} is served from another machine, {goes} "
+                      f"(wb route {role} --gpu <a model on this machine>, {other})")
+    return "", ""
+
+
+def reach_why(m, via: str | None = None) -> str:
+    """Why a sandboxed agent's lane can't reach model ``m`` (a models.Model; ``via`` its side,
+    "gpu" or "api", default its kind), else "": the lane connects to one TCP port only, the
+    keyhole's or a model server's on this machine's loopback (runner.profile_ports). So an API
+    model must go through the keyhole (runner.needs_keyhole: not an Ollama cloud model, nor a
+    keyless one), and a GPU-side model must be served on loopback. The sentence starts with
+    "model <id>", for the caller to put "its role's" or "the" in front."""
+    from . import runner  # only here: runner imports half of wb
+    said = f"model {shown(getattr(m, 'id', ''), 80)}"
+    lane = "and a sandboxed agent's lane reaches only Workbench's keyhole or a model server on this machine's loopback"
+    if m.kind == "api" or via == "api":
+        if runner.needs_keyhole(m):
+            return ""
+        how = "an Ollama cloud model, sent on by this machine's Ollama" if m.cloud else "a model with no key"
+        return f"{said} is {how}, which Workbench's keyhole doesn't carry, {lane}"
+    if m.cloud:
+        return f"{said} is an Ollama cloud model, sent on by this machine's Ollama, {lane}"
+    if getattr(m, "remote", False) or not runner._loopback(m.base_url):
+        # remote: discovery's word for another host (models._scan), whatever its URL says
+        return f"{said} is served from another machine, {lane}"
     return ""
 
 
-def _verdict(p: Profile) -> tuple[str, str]:
-    """(the step that failed, why), or ("", "")."""
+def known_model(model_id: str):
+    """The model behind ``model_id`` (provider/id, a `#variant` left off), GPU or API
+    (models.lookup, OpenCode's catalog as hosted.json has it, never an OpenCode start), else None."""
+    from . import models
+    try:
+        return models.lookup(str(model_id or "").split("#", 1)[0], cached=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def model_rule(p: Profile, m) -> str:
+    """Why model ``m`` (a models.Model) is outside profile ``p``'s rule, else "": "local", a model
+    served on this machine's loopback (never an API model, a cloud one or another box's); "any",
+    one its lane can reach (reach_why). The rule's one copy: POST /api/driver's (model_refusal) and
+    the turn's for the model it is about to run (sandbox._choose)."""
+    mid = shown(getattr(m, "id", ""), 80)
+    if p.model == "local":
+        if m.kind != "gpu" or m.cloud or m.remote:
+            return (f"{mid} is not served on this machine, and a \"local\" profile runs only on a "
+                    "model server on this machine, since what its agent reads goes where its model is")
+        from . import runner
+        return "" if runner._loopback(m.base_url) else f"{mid} is not served on this machine's loopback"
+    return reach_why(m)
+
+
+def model_refusal(p: Profile, model_id: str) -> str:
+    """Why conversation model ``model_id`` (provider/id, a variant left off) is outside profile
+    ``p``'s rule, the sentence POST /api/driver shows (409 `profile_model`), else "": model_rule.
+    A model Workbench knows neither on the GPU nor in OpenCode's catalog is refused too: nothing
+    can say where it is served."""
+    if (m := known_model(model_id)) is None:
+        return (f"{shown(str(model_id or '').split('#', 1)[0], 80)} is no model Workbench knows (wb models lists "
+                "this machine's, OpenCode's catalog the API's), so nothing says where it is served")
+    return model_rule(p, m)
+
+
+def _verdict(p: Profile) -> tuple[str, str, str]:
+    """(the step that failed, why, its code), or ("", "", "")."""
     if not p.ok:
-        return "file", p.why or "its file can't be followed"
+        return "file", p.why or "its file can't be followed", STEP_CODES["file"]
     try:
         why = context.profile_refusal(p)
+        # the machine's rule kept as a code (context.profile_refused, 2026-12-07): the sentence
+        # alone lost it; asked only once refused, so a listing that passes reads the rules once
+        got = context.profile_refused(p) if why else None
     except RuntimeError as e:  # commands.json that doesn't parse: whether the lane is on is unknown
-        why = (f"wb can't tell whether this machine can hold its agent: {shown(e, 400)} "
-               "(wb doctor names the same; once it is fixed, wb profiles asks again)")
+        return "machine", (f"wb can't tell whether this machine can hold its agent: {shown(e, 400)} "
+                           "(wb doctor names the same; once it is fixed, wb profiles asks again)"), LANE_UNKNOWN
     if why:
-        return "machine", why
+        return "machine", why, rule_code(got[0]) if got else LANE_UNKNOWN
     if why := descriptor_why(p):
-        return "descriptor", why
-    if why := ping(p.socket, PING_SECS, launcher=layout(p) == "own"):  # the constant as it is now: a test shortens it
-        return "socket", why
-    if why := model_why(p):
-        return "model", why
-    return "", ""
+        return "descriptor", why, STEP_CODES["descriptor"]
+    if why := ping(p.socket, _ping_secs(), launcher=layout(p) == "own"):
+        return "socket", why, STEP_CODES["socket"]
+    code, why = _model_verdict(p)
+    if why:
+        return "model", why, code
+    return "", "", ""
 
 
 def ready(p: Profile) -> tuple[bool, str]:
@@ -587,9 +688,11 @@ def ready(p: Profile) -> tuple[bool, str]:
     launcher's descriptor says it is up, for a socket at its own place in C1's layout
     (descriptor_why); its socket answers a ping (ping); its model rule is met (model_why). Each
     reason is "<what is missing> (<the fix>)", never the profile's name in front (the line names
-    it). It starts nothing, and logs its verdict at verbose only: a listing is a read."""
-    step, why = _verdict(p)
+    it). The refusal's code (CODES) is left on ``p.code``. It starts nothing, and logs its verdict
+    at verbose only: a listing is a read."""
+    step, why, code = _verdict(p)
     why = shown(why, 600)
+    p.code = code if why else ""
     console.detail("profiles", "can run" if not why else "cannot run", name=p.name, step=step or None,
                    model=p.model or None)
     return not why, why
@@ -745,21 +848,105 @@ def wrote_line(p: Profile, replaced: bool) -> str:
             + "; wb profiles says whether it can run")
 
 
+def _ping_secs() -> float:
+    """A ping's seconds: PING_SECS as it is now (a test shortens it), or what is left of a
+    listing's one deadline (verdicts), never more."""
+    at = getattr(_LISTING, "deadline", None)
+    if at is None:
+        return PING_SECS
+    return max(0.1, round(min(PING_SECS, at - time.monotonic()), 1))
+
+
 # ---- what wb profiles, GET thread/new and wb doctor say -------------------------------------------
+_LISTING = threading.local()  # a listing's worker: its one deadline (_ping_secs)
+_SEEN: dict = {}              # a profile's verdict as a listing found it: its key -> (when, ok, why, code)
+_SEEN_LOCK = threading.Lock()
+LATE = ("wb couldn't tell within {secs:g} s whether it can run: its socket may be busy (try again in a "
+        "moment, or stop and start the profile)")
+
+
+def _stamp(path) -> tuple | None:
+    """A file's identity now (inode, size, change time), None for none: a launcher's descriptor
+    written, a socket made again, reads as another key at once."""
+    try:
+        st = os.lstat(path)
+    except (OSError, TypeError, ValueError):
+        return None
+    return st.st_ino, st.st_size, st.st_ctime_ns
+
+
+def _seen_key(p: Profile) -> tuple:
+    """What a listing's verdict holds for: the file (its place, its bytes' sha256, what wb made of
+    it), its socket and its launcher's descriptor as they are now: a profile started or stopped
+    since is judged again, never shown as it was (the descriptor and the socket are the files
+    ready() reads; the ping's answer and the model are what the few seconds hold)."""
+    return (str(p.file), p.name, p.sha256, p.ok, p.why, p.server, str(p.socket), p.model, p.role,
+            _stamp(p.socket), _stamp(descriptor_path(p.name)) if valid_name(p.name) else None)
+
+
 def verdicts() -> list[tuple[Profile, bool, str]]:
-    """(the profile, whether it can run here now, why not) for every profile file: ready()'s."""
-    return [(p, *ready(p)) for p in listed()]
+    """(the profile, whether it can run here now, why not) for every profile file: ready()'s, all
+    at once under ONE deadline of PING_SECS for the whole list, each verdict used again for
+    LIST_CACHE_SECS. One after another, three busy profiles took 9 s, past the 5 s the Emacs
+    commander gives GET thread/new, so even a plain /new said the chat wasn't answering (the turn
+    review, 2026-12-07). A profile not judged by the deadline is not ok (LATE). POST thread/new
+    and a turn ask ready() again, fresh: this list only shows."""
+    found = listed()
+    now = time.monotonic()
+    out: list = [None] * len(found)
+    todo = []
+    with _SEEN_LOCK:
+        for k in [k for k, v in _SEEN.items() if now - v[0] > LIST_CACHE_SECS]:
+            del _SEEN[k]
+        for i, p in enumerate(found):
+            if (hit := _SEEN.get(_seen_key(p))) is not None:
+                p.code = hit[3]
+                out[i] = (p, hit[1], hit[2])
+            else:
+                todo.append(i)
+    deadline, got = now + PING_SECS, {}
+
+    def judge(i: int, p: Profile) -> None:  # its own copy of the profile: a late one writes nothing returned
+        _LISTING.deadline = deadline
+        try:
+            got[i] = (p, *ready(p))
+        except Exception as e:  # noqa: BLE001 one profile's fault is that profile's row, never the list's
+            p.code = STEP_CODES["file"]
+            got[i] = (p, False, f"wb couldn't judge it: {shown(type(e).__name__, 60)} (wb profiles again)")
+    workers = [threading.Thread(target=judge, args=(i, _copy(found[i])), name=f"profile-{i}", daemon=True)
+               for i in todo]
+    for w in workers:
+        w.start()
+    for w in workers:  # each waits only for what is left of the one deadline (and a moment past it)
+        w.join(max(0.0, deadline + 0.25 - time.monotonic()))
+    with _SEEN_LOCK:
+        for i in todo:
+            if (v := got.get(i)) is None:  # still judging: its own thread finishes alone, its verdict unused
+                found[i].code = STEP_CODES["socket"]
+                out[i] = (found[i], False, LATE.format(secs=PING_SECS))
+            else:
+                out[i] = v
+                _SEEN[_seen_key(v[0])] = (time.monotonic(), v[1], v[2], v[0].code)
+    return out
+
+
+def _copy(p: Profile) -> Profile:
+    """``p`` again as a new object: a late verdict's row, never written over by its own thread."""
+    from dataclasses import replace
+    return replace(p)
 
 
 def row(p: Profile, ok: bool, why: str) -> dict:
-    """One profile as `wb profiles --json` and GET thread/new's `profiles` say it: `why` and
-    `description` left out when empty, a description only from a file wb can follow."""
+    """One profile as `wb profiles --json` and GET thread/new's `profiles` say it: `why`, `code`
+    (ready()'s, CODES) and `description` left out when empty, a description only from a file wb
+    can follow."""
     return {"profile": p.name, "ok": ok, **({"why": why} if why else {}),
+            **({"code": p.code} if not ok and p.code else {}),
             **({"description": p.description} if p.ok and p.description else {})}
 
 
 def report(found: list | None = None) -> list[dict]:
-    """[{"profile", "ok", "why", "description"}] for every profile file (row): `wb profiles
+    """[{"profile", "ok", "why", "code", "description"}] for every profile file (row): `wb profiles
     --json`, and the list GET /api/v1/thread/new answers as `profiles`. ``ok`` is ready()'s. A
     file whose name is no profile name has no row: no client could address it."""
     return [row(*v) for v in (verdicts() if found is None else found) if not v[0].misnamed]

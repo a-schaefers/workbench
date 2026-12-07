@@ -219,6 +219,12 @@ the files you uploaded or that came with those replies. The user's own messages 
 settings are not yours to read (404 or 403). `about` on a message is the user's alone (400).
 You never answer for the user: a prompt, a form, a consent or a Settings change is 403
 `agent_forbidden` to an agent's token. Ask the user instead.
+A sandboxed conversation (one the user opened on a sandbox profile, its agent locked in a lane
+with their mail or the web) is never yours to reach, nor any token's but the user's own and the
+one client of theirs that opened it: it is in no state or stream of yours, and every route that
+names it answers as for an unknown conversation (404). Why: a program speaking with the user's
+authority, or any agent with a shell, that read its words would be an unsandboxed model reading
+what the sandbox keeps in. Don't ask the user to paste them, and never try another way in.
 
 ## Etiquette
 - One request per message. Name the repository's path (as `--repo`, and in your words) and the goal.

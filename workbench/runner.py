@@ -508,6 +508,33 @@ def write_config_layer(task: store.Task) -> Path:
     return path
 
 
+def profile_config(task: store.Task, m: models.Model) -> dict:
+    """The model half of a sandboxed conversation's config layer (Phase 4, 2026-12-07), which
+    context.profile_layer leaves to the turn: the provider of ``m`` (task.json `model`), its
+    `small_model` and the hidden agents' model (SYSTEM_AGENTS) on it, and the compaction a task's
+    layer gets. Its OpenCode reads none of the user's config (its HOME is its own, in its lane),
+    so a GPU model's provider entry comes whole from the user's OpenCode config, narrowed to the
+    one model, with a local server's stored key (stored_key) and the timeouts (provider_timeouts);
+    an API model's is the keyhole's (keyhole_overlay last, as in write_config_layer), its pins
+    (api_pins) and OpenRouter's routing. Never write_config_layer's whole: that merges the
+    user's permissions, servers and OPENCODE_CONFIG_CONTENT, none of which a sandbox may have."""
+    pid, _, key = m.id.partition("/")
+    if m.kind == "api":
+        base, over = {}, models._merge(models._merge(api_pins(task), openrouter_routing(task)), keyhole_overlay(task))
+        cfg = api_entry(task) or {}
+    else:
+        entry = (models.read_config().get("provider") or {}).get(pid)
+        entry = json.loads(json.dumps(entry)) if isinstance(entry, dict) else {}
+        own = (entry.get("models") or {}).get(key) if isinstance(entry.get("models"), dict) else None
+        base = {"provider": {pid: {**entry, "models": {key: own if isinstance(own, dict) else {}}}}}
+        over, cfg = stored_key(task), m.config
+    buffer = compaction_buffer(cfg)
+    return {**models._merge(models._merge(base, provider_timeouts(task)), over), "small_model": m.id,
+            "agents": system_agents(m.id),
+            "compaction": {"background": False, **({"auto": True, "buffer": buffer,
+                                                     "keep": {"tokens": compaction_keep(cfg)}} if buffer else {})}}
+
+
 def openrouter_routing(task: store.Task) -> dict:
     """An OpenRouter task's routing in the layer, where `wb watch` and the layer's readers see it:
     the role's `order` and `allow_fallbacks: false` under the task's model entry (V1

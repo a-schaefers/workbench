@@ -165,6 +165,9 @@ export type ChatThread = {
   resume?: string
   /** a headless conversation wb runs, and what wb's turns in it cost (#1710) */
   headless?: boolean; spend_usd?: number
+  /** a sandboxed conversation's profile (sandbox phase 4, PLAN 4.1, C3, 2026-12-07): listed only to a
+   * request that says `profiles=1`, never with a `resume`; the page shows its replies as plain text */
+  profile?: string
 }
 /** one of the state's `asks` (chat.asks_view, #1708): an OpenCode permission ask or question form,
  * or a Claude Code permission prompt (`driver: 'claude'`, #1712), the web may answer, only while
@@ -232,6 +235,10 @@ export type ChatState = {
 export type NewChatOptions = {
   on: boolean; projects: { repo: string; name: string }[]
   drivers: { driver: string; ok: boolean; why?: string }[]; driver: string | null
+  /** the sandbox profiles (sandbox phase 4, 2026-12-07), always listed: each one's `ok`, and `why`
+   * and `code` when it cannot run here. The page reads none of them: it starts no sandboxed
+   * conversation (the commander does) */
+  profiles?: { profile: string; ok: boolean; why?: string; description?: string; code?: string }[]
 }
 /** a state as the server sends it, whole or a patch's fields (`now`, its clock; `build`, its files) */
 export type Snapshot = Partial<Omit<ChatState, 'messages'>> & { messages?: ChatMsg[]; now?: number; build?: string }

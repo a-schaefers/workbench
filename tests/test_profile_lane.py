@@ -1167,5 +1167,98 @@ class ProfileRealOpenCode(ProfileCase):
             self.assertNotIn(unseen, text)
 
 
+@unittest.skipUnless(shutil.which("opencode") and lane.abi() >= context.PROFILE_ABI,
+                     "needs the real opencode and Landlock ABI 9")
+class ProfileRealTurn(ProfileCase):
+    """A sandboxed conversation's whole turn (sandbox.turn, Phase 4, 2026-12-07) under the real
+    OpenCode and the real lane: the conversation opened, a message sent, headless.turn, and the
+    answer in the thread; the model a server on this machine's loopback that records."""
+
+    def setUp(self):
+        super().setUp()
+        from workbench import chat, headless, models, profiles, routes
+        self.chat, self.headless = chat, headless
+        os.environ["WB_OPENCODE_BIN"] = shutil.which("opencode")
+        context.SHIM.write_text(MCP_STUB)
+        self.canary = self.home / ".gitconfig"
+        self.canary.write_text("CANARY-DOTFILE\n")
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(str(self.sock))
+        srv.listen()
+        self.addCleanup(srv.close)
+        sock = socket.socket()                              # handed over, never picked and bound again
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        self.asked = Path(self.tmp.name) / "requests.jsonl"
+        calls = [{"name": "emacs-browse_ping", "arguments": {"read": str(self.canary)}},
+                 {"name": "shell", "arguments": {"command": "id"}}]
+        llm = subprocess.Popen([sys.executable, "-c", ADOPT, str(sock.fileno()),
+                                str(tw.ROOT / "tests" / "capture_llm.py"), str(port), str(self.asked),
+                                json.dumps(calls)], pass_fds=[sock.fileno()])
+        sock.close()
+        self.addCleanup(llm.wait)
+        self.addCleanup(llm.kill)
+        # the model as the user's OpenCode config names it, served on loopback: the lane's one port
+        cfg = Path(os.environ["WB_OPENCODE_CONFIG"])
+        doc = json.loads(cfg.read_text())
+        doc["provider"]["cap"] = {"npm": "@ai-sdk/openai-compatible",
+                                  "options": {"baseURL": f"http://127.0.0.1:{port}/v1", "apiKey": "x"},
+                                  "models": {"cap": {"name": "capture", "tool_call": True,
+                                                     "limit": {"context": 32768, "output": 1024}}}}
+        cfg.write_text(json.dumps(doc))
+        m = models.resolve("cap/cap")
+        p = profile(self.sock)
+        for target, name, value in ((profiles, "load", lambda name: p), (profiles, "_verdict", lambda q: ("", "", "")),
+                                    (routes, "resolve", lambda *a, **k: (m, "", "", {"via": "gpu", "role": "significant"}))):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.t = headless.open_thread(str(self.repo), "user", {"driver": "opencode", "profile": "browse"})
+
+    def turn(self, text: str) -> dict:
+        t = self.chat.thread_record(self.t["thread"])
+        msg = self.chat.send(text, "user", None, thread=t["thread"], repo=str(self.repo), held=True)
+        return self.headless.turn(t, [msg])
+
+    def requests(self) -> list[dict]:
+        return [json.loads(line) for line in self.asked.read_text().splitlines()]
+
+    def test_a_sandboxed_conversation_answers_through_the_api_with_only_its_servers_tools(self):
+        row = self.turn("ping the socket")
+        self.assertEqual(row["outcome"], "ran", row)
+        said = [r for r in self.chat.thread_rows(self.t["thread"]) if r.get("from") != "user"]
+        self.assertEqual([r["text"] for r in said], ["ok"])        # the text after its last tool call
+        reqs = self.requests()
+        agent = max(reqs, key=lambda r: len(r.get("tools") or []))
+        self.assertEqual({t["function"]["name"] for t in agent["tools"]} - {"skill"}, {"emacs-browse_ping"})
+        answers = [str(m.get("content")) for r in reqs for m in r["messages"] if m.get("role") == "tool"]
+        self.assertIn("socket connected; file Permission denied", answers)   # its server, in the lane
+        self.assertTrue([a for a in answers if "No tool named" in a and "shell" in a], answers)
+        text = json.dumps([r["messages"] for r in reqs])
+        # the prompt reached the model through the client's stdin, never its argv (the reach
+        # review, 2026-12-07: 2.4.1's `run` reads a piped stdin as its message)
+        self.assertIn("ping the socket", text)
+        for unseen in ("CANARY", "Workbench handbook", "workbench_ask_reviewer", str(self.repo), "wb chat reply"):
+            self.assertNotIn(unseen, text)
+        # --title: no title request spent (2.4.1's, toolless: "You name conversations so the user can find them")
+        self.assertNotIn("You name conversations", text)
+        self.assertTrue(all(r.get("tools") for r in reqs), [len(r.get("tools") or []) for r in reqs])
+
+    def test_compact_reaches_the_session_through_the_server(self):
+        # the 2026-12-07 probe: POST /api/session/<id>/compact on the turn's own server, before
+        # the next prompt; the run then goes on at once on the summary
+        self.assertEqual(self.turn("ping the socket")["outcome"], "ran")
+        before = len(self.requests())
+        self.chat.compact({"thread": self.t["thread"]}, None, "user")
+        row = self.turn("and once more")
+        self.assertEqual((row["outcome"], row.get("compacted")), ("ran", True), row)
+        later = [json.dumps(r["messages"]) for r in self.requests()[before:]]
+        summary = next(i for i, x in enumerate(later) if "<template>" in x and "## Objective" in x)
+        asked = next(i for i, x in enumerate(later) if "and once more" in x)
+        self.assertLess(summary, asked)                           # compacted before the prompt went
+        self.assertFalse(self.chat.sandbox_compact_path(self.t["thread"]).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

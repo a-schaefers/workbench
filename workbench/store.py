@@ -325,6 +325,38 @@ def archive_dir() -> Path:
     return home() / "archive"
 
 
+# A sandboxed conversation's backing task (Phase 4, 2026-12-07): `sandbox/<name>/`, never tasks/, so
+# all_tasks() and every `wb` command that walks tasks never meets it, and named `sb_<16 hex>`, which
+# NAME_RE refuses (no `_`), so no `wb start` can take its name or `wb log`/`watch`/`status` reach it.
+# One per conversation (its OpenCode session lives in its own database); the profile is in its
+# task.json, never in its name
+SANDBOX = "sandbox"
+SANDBOX_PREFIX = "sb_"  # its name's prefix, the one copy (sandbox_task tells one: wb top, busy, the GPU wait)
+SANDBOX_HOLDER = "a sandboxed conversation"  # words for a holder that is one (holder_name)
+
+
+def sandbox_dir() -> Path:
+    return home() / SANDBOX
+
+
+def sandbox_name(thread: str) -> str:
+    """The backing task's name for conversation ``thread``: SANDBOX_PREFIX and 16 hex of its sha256."""
+    return SANDBOX_PREFIX + hashlib.sha256(thread.encode()).hexdigest()[:16]
+
+
+def sandbox_task(name) -> bool:
+    """Whether task name ``name`` (a GPU holder's, a ledger row's) is a sandboxed conversation's
+    backing task (sandbox_name)."""
+    return isinstance(name, str) and name.startswith(SANDBOX_PREFIX)
+
+
+def holder_name(name):
+    """A GPU or slot holder's task as wb shows it to anyone (wb top, a refusal, another task's
+    "waiting for the GPU" line): a sandboxed conversation's backing task by what it is
+    (SANDBOX_HOLDER), never its name, its thread's hash (Phase 4, 2026-12-07); any other as it is."""
+    return SANDBOX_HOLDER if sandbox_task(name) else name
+
+
 def task_dir(name: str) -> Path:
     """tasks/<name>, or archive/<name> for a task archived since it closed (archive)."""
     d = tasks_dir() / name
@@ -1661,6 +1693,19 @@ class Task:
             if d.is_dir() and not was >= row["ts"]:
                 replace_bytes(d / "noticed", str(row["ts"]).encode())
         return row
+
+
+class SandboxTask(Task):
+    """A sandboxed conversation's backing task (SANDBOX, Phase 4): a Task in `sandbox/<name>/`,
+    never looked for in tasks/ or archive/. Its task.json: name, thread, profile, role, created_at,
+    `sandbox: true`, and per turn `via` and `model`; no repo, no worktree. What it holds is the
+    lease's, the keyhole's and the meter's (status.json, events.jsonl, the keyhole's flying/), its
+    rules (context.rules_dir: `rules/` inside it), its OpenCode home with the session's database,
+    and the turn's events (sandbox.py)."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.dir = sandbox_dir() / name
 
 
 # The scratch directories workbench makes in its home, each named <prefix><maker's pid>-…: wb gc

@@ -198,6 +198,31 @@ def thread_dir(tid: str) -> Path:
     return chat.chat_dir() / DIR / tid.replace(":", "-")
 
 
+CUT_FILE = "interrupted.json"  # a turn a restart cut, quoted by the next (recover writes it)
+END_FILE = "end.json"          # a sandboxed turn's journaled end (_close), its backing task's
+
+
+def words_dir(t: dict) -> Path:
+    """Where conversation ``t``'s per-turn files that hold its words go: a cut turn's quoted
+    messages (CUT_FILE), a turn's journaled end and answer (END_FILE), a failed turn's `why`
+    (OpenCode's own error text). thread_dir; for a sandboxed conversation (Phase 4) its backing
+    task's directory, never chat/headless/<thread>/, where those words sat outside the two places
+    the conversation's text may be (the reach review, 2026-12-07)."""
+    if chat.sandboxed(t):
+        d = store.sandbox_dir() / store.sandbox_name(t["thread"])
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return d
+    return thread_dir(t["thread"])
+
+
+def _own(t) -> dict:
+    """What wb's own reply into thread ``t`` passes chat.reply: `own=True` into a sandboxed
+    conversation (Phase 4, 2026-12-07), whose rows chat.send takes from wb's turn alone
+    (chat.SANDBOX_OWN: any other writer is refused, and an unmarked reply raised and was lost);
+    nothing into any other, so a row never carries it as a field."""
+    return {"own": True} if t and chat.sandboxed(t) else {}
+
+
 def pick_driver(given: str | None) -> str:
     """`wb server token add --dispatch`'s driver: --driver, else the one on this PATH (Claude Code
     when both are), as a schedule's (schedule.pick_driver)."""
@@ -265,21 +290,41 @@ def open_thread(repo: str, name: str, rec: dict, title: str | None = None, creat
     ``rec``: `dispatch`, `driver`), or for the user (``name`` "user", reserved: no token's; the web
     app's New chat, #1713, ``title`` its first words), as chat.threads folds it; None when its
     driver can't run here (unavailable). ``created``: wb made the project for it (#1748: chat.route, its first turn
-    writes its CLAUDE.md)."""
-    driver = rec.get("driver") if rec.get("driver") in DRIVERS else "claude"
-    if why := unavailable(driver):
+    writes its CLAUDE.md). ``rec`` `profile` (Phase 4, 2026-12-07: POST thread/new's, the API
+    checked it with profiles.ready): a sandboxed conversation on OpenCode, its title the fixed
+    "sandbox: <profile>" (never anyone's words), `opened_via` the delegate that opened it (``rec``
+    `via`, its token's fingerprint `opened_key` from ``rec`` `via_key`), its backing task made
+    (sandbox.backing), and never in index.json: no shell of its
+    agent ever calls wb. unavailable() judges the orchestrator's model, which a sandbox never
+    runs on (its turns run on its profile's role: sandbox.turn), so only the binary is asked."""
+    profile = rec.get("profile") if isinstance(rec.get("profile"), str) and rec.get("profile") else ""
+    driver = "opencode" if profile else rec.get("driver") if rec.get("driver") in DRIVERS else "claude"
+    if profile and not schedule._opencode_bin():
+        console.say(SRC, "conversation not opened: its driver can't run here", driver=driver, by=_name(name),
+                    why="opencode isn't on this PATH", profile=_name(profile))
+        return None
+    if not profile and (why := unavailable(driver)):
         # wb's own sentence (a binary not found, a model's id): no caller's text in it
         console.say(SRC, "conversation not opened: its driver can't run here", driver=driver, by=_name(name), why=why)
         return None
     session = str(uuid.uuid4()) if driver == "claude" else _opencode_id()
     tid = f"{driver}:{session}"
+    if profile:
+        from . import sandbox
+        title = sandbox.TITLE.format(profile=profile)
+        sandbox.backing({"thread": tid}, profile)  # before its row: a listed sandbox always has one
+    via = rec.get("via") if profile and isinstance(rec.get("via"), str) else None
+    # the delegate TOKEN that opened it (chat.delegate_key), not its name alone: a name revoked and
+    # added again reached the old one's conversations (the reach review, 2026-12-07)
+    key = rec.get("via_key") if via and isinstance(rec.get("via_key"), str) else None
     chat._thread_row("open", tid, {"driver": driver, "session": session, "machine": store.machine(), "cwd": repo,
                                    "repo": chat._repo(repo) or repo, "title": title or TITLE.format(name=name),
-                                   "headless": True, "by": name, "dispatch": name, "created": created})
+                                   "headless": True, "by": name, "dispatch": name, "created": created,
+                                   **({"profile": profile, "opened_via": via, "opened_key": key} if profile else {})})
     t = chat.thread_record(tid)
     index_put(t)
     console.say(SRC, "conversation opened", thread=tid, driver=driver, by=_name(name), repo=console.where(repo),
-                created=created or None)
+                created=created or None, profile=_name(profile), via=_name(via))
     return t
 
 
@@ -295,8 +340,10 @@ INDEX = "index.json"     # chat/headless/index.json: {session: {thread, repo, by
 
 
 def index_put(t: dict | None) -> None:
-    """Thread ``t``'s sessions into index.json (atomically, under its lock)."""
-    if not t:
+    """Thread ``t``'s sessions into index.json (atomically, under its lock). Never a sandboxed
+    conversation's (Phase 4): index.json names a driver session's thread for a shell that calls
+    wb (caller_thread), and its agent has no shell."""
+    if not t or chat.sandboxed(t):
         return
     at = chat.chat_dir() / DIR / INDEX
     at.parent.mkdir(parents=True, exist_ok=True)
@@ -380,9 +427,11 @@ def _live(cur: dict) -> bool:
     next message started a second turn beside it (#1801, 2026-12-04)."""
     if chat._alive(cur.get("pid"), cur.get("start")):
         return True
-    child = cur.get("child")
-    return isinstance(child, int) and cur.get("boot") in (None, store.boot_id()) \
-        and chat._alive(child, cur.get("child_start"))
+    # a sandboxed turn's OpenCode server (`serve`, Phase 4) as its client: a server the driver's
+    # death left running would run the model on (the 2026-12-07 probe: killing the client alone
+    # never stops the server's turn)
+    return cur.get("boot") in (None, store.boot_id()) and any(
+        isinstance(cur.get(k), int) and chat._alive(cur[k], cur.get(f"{k}_start")) for k in ("child", "serve"))
 
 
 def last_active(tid: str) -> float:
@@ -400,9 +449,16 @@ def turns(tid: str) -> list[dict]:
 
 def spend(tid: str) -> float:
     """What thread ``tid``'s turns cost, in USD, as each driver priced them: spend, outside the
-    day cap."""
-    return round(sum(r["usd"] for r in turns(tid) if isinstance(r.get("usd"), (int, float))
-                     and not isinstance(r.get("usd"), bool)), 4)
+    day cap. A sandboxed conversation's API turns (`metered`, Phase 4) are its backing task's
+    meter's, booked in spend-api.jsonl under the day cap: those rows' `usd` (OpenCode's estimate)
+    is left out, and the ledger's figure for the backing task is counted instead, once."""
+    rows = turns(tid)
+    own = sum(r["usd"] for r in rows if isinstance(r.get("usd"), (int, float))
+              and not isinstance(r.get("usd"), bool) and not r.get("metered"))
+    if any(r.get("metered") for r in rows):
+        from . import meter
+        own += meter.task_total(store.sandbox_name(tid))
+    return round(own, 4)
 
 
 def extra(t: dict) -> dict:
@@ -823,15 +879,23 @@ def _events(out: str):
 EVENTS = "turn.events.jsonl"  # a turn's driver output, one event a line, made anew each turn
 
 
-def _run(tid: str, argv: list[str], env: dict, cwd: str) -> subprocess.CompletedProcess:
+def _run(tid: str, argv: list[str], env: dict, cwd: str, events: Path | None = None,
+         stdin: str | None = None) -> subprocess.CompletedProcess:
     """A turn's driver, as media.run_group runs it (a session of its own, its group killed after,
     on TURN_HOURS, or when the driver is ended), its stdout written to EVENTS as it comes (`wb
-    attach` follows it) and its group named in turn.json (`child`), so `wb attach --stop` ends it."""
+    attach` follows it) and its group named in turn.json (`child`), so `wb attach --stop` ends it.
+    ``events``: another file for its stdout, a sandboxed turn's under its backing task (Phase 4:
+    the agent's tool output is the conversation's text, kept nowhere but there and its rows).
+    ``stdin``: what its stdin reads, then its end: a sandboxed turn's prompt, which `opencode run`
+    takes from a pipe as from its argv (2.4.1, run 2026-12-07), and which in argv any process of
+    any user reads in /proc/<pid>/cmdline for the whole turn (the reach review, 2026-12-07)."""
     d = thread_dir(tid)
+    events = events or d / EVENTS
     began = _tick()
-    with open(d / EVENTS, "w") as out:
+    with open(events, "w") as out:
         p = subprocess.Popen(argv, start_new_session=True, cwd=cwd, env=env, stdout=out,
-                             stderr=subprocess.PIPE, text=True)
+                             stderr=subprocess.PIPE, text=True,
+                             stdin=subprocess.PIPE if stdin is not None else None)
         with store.locked(d / "turn.lock"):
             cur = store.read_json(d / "turn.json", None)
             if isinstance(cur, dict) and cur.get("pid") == os.getpid():
@@ -840,7 +904,7 @@ def _run(tid: str, argv: list[str], env: dict, cwd: str) -> subprocess.Completed
             console.detail(SRC, f"turn's driver: {console.argv(_shown(argv))}", thread=_name(tid), pid=p.pid,
                            cwd=console.where(cwd))
         try:
-            _, err = p.communicate(timeout=TURN_HOURS * 3600)
+            _, err = p.communicate(input=stdin, timeout=TURN_HOURS * 3600)
         except BaseException as e:
             _killpg(p.pid, signal.SIGKILL)
             p.wait()
@@ -853,7 +917,7 @@ def _run(tid: str, argv: list[str], env: dict, cwd: str) -> subprocess.Completed
     if console.verbose():
         console.detail(SRC, "turn's driver exited", thread=_name(tid), pid=p.pid, exit=p.returncode, ms=_ms(began),
                        stderr=console.size(err) if err else None)
-    return subprocess.CompletedProcess(argv, p.returncode, (d / EVENTS).read_text(errors="replace"), err)
+    return subprocess.CompletedProcess(argv, p.returncode, events.read_text(errors="replace"), err)
 
 
 def _killpg(pgid, sig) -> bool:
@@ -1838,7 +1902,12 @@ def _owed(tid: str, msgs: list[dict], since: float) -> list[str]:
 def turn(t: dict, msgs: list[dict]) -> dict:
     """One turn of thread ``t`` with messages ``msgs`` (already acknowledged): run, its row in the
     ledger, its answer to what it left unanswered, and its end. A turn a restart cut before it
-    (interrupted.json, recover) is quoted first, once."""
+    (interrupted.json, recover) is quoted first, once. A sandboxed conversation's (Phase 4) is
+    sandbox.turn's, whole: never the orchestrator's model, OpenCode's background service, nor a
+    standalone run outside its profile's lane."""
+    if chat.sandboxed(t):
+        from . import sandbox
+        return sandbox.turn(t, msgs)
     tid, driver, session = t["thread"], t["driver"], t["session"]
     ids = [m["id"] for m in msgs]
     began = store.now()
@@ -1947,14 +2016,15 @@ def turn(t: dict, msgs: list[dict]) -> dict:
 
 
 def _turn_began(tid: str, driver: str, host: str, msgs: list, resumed: bool, cut, row: dict, model: str,
-                why: str | None = None) -> None:
+                why: str | None = None, profile: str | None = None) -> None:
     """A turn's start, for the log: which conversation, on what, how many messages it took (never
     one of them), and the model and effort it runs with, as the names its row keeps. ``why``: an
-    OpenCode turn's reason to run --standalone and not on the service (opencode_host's sentence)."""
+    OpenCode turn's reason to run --standalone and not on the service (opencode_host's sentence).
+    ``profile``: a sandboxed conversation's (its file's name: an id, Phase 4)."""
     console.say(SRC, "turn started", thread=_name(tid), driver=driver, host=host, msgs=len(msgs),
                 session="resumed" if resumed else "new", carries="a cut turn" if isinstance(cut, dict) else None,
                 model=_name(row.get("model") or model), effort=_name(row.get("effort")),
-                refused=_name(row.get("refused")), why=why or None)
+                refused=_name(row.get("refused")), why=why or None, profile=_name(profile))
 
 
 def _turn_ended(tid: str, row: dict, what: str = "turn ended") -> None:
@@ -1970,7 +2040,8 @@ def _turn_ended(tid: str, row: dict, what: str = "turn ended") -> None:
                 outcome=_name(row.get("outcome")), exit=row.get("exit"), s=s, usd=row.get("usd"),
                 error=_name(row.get("error")), unattended=_name(row.get("unattended")),
                 asks=len(asks) if isinstance(asks, list) else None, msgs=len(ids) if isinstance(ids, list) else None,
-                taken_over=row.get("taken_over") or None, refused=_name(row.get("refused")))
+                taken_over=row.get("taken_over") or None, refused=_name(row.get("refused")),
+                profile=_name(row.get("profile")))
 
 
 def _close(t: dict, row: dict, answers: list[dict], began: float, journal: bool = False) -> dict:
@@ -1989,11 +2060,33 @@ def _close(t: dict, row: dict, answers: list[dict], began: float, journal: bool 
         f"Workbench couldn't run the turn: {row.get('why') or 'no answer'}."
     end = {"row": {**row, "end": store.now()}, "said": said, "answers": [m["id"] for m in answers],
            "ended": row["ids"] or [m["id"] for m in answers]}
-    if journal:
+    kept = None
+    if journal and chat.sandboxed(t):
+        # a sandboxed conversation's answer is its words: journaled in its backing task, turn.json
+        # naming only the file and the turn (the reach review, 2026-12-07: `said` sat in
+        # chat/headless/<thread>/turn.json, and for good when the driver died after it)
+        kept = words_dir(t) / END_FILE
+        store.write_json(kept, end)
+        _mark(tid, end={"row": {"ts": row["ts"]}, "kept": END_FILE})
+    elif journal:
         _mark(tid, end=end)
     _turn_ended(tid, end["row"])  # after its journal, before its row and reply: said even if those fail
     _end(t, end)
+    if kept:
+        kept.unlink(missing_ok=True)  # done: a driver killed past here leaves recover its row to find
     return row
+
+
+def _journaled(t: dict, end) -> dict | None:
+    """turn.json's `end` (_close's journal) whole: a sandboxed conversation's from its backing
+    task (END_FILE), only when it is that turn's; None when there is none to replay."""
+    if not (isinstance(end, dict) and isinstance((end.get("row") or {}).get("ts"), (int, float))):
+        return None
+    if end.get("kept") != END_FILE:
+        return end
+    full = store.read_json(words_dir(t) / END_FILE, None)
+    return full if isinstance(full, dict) and isinstance(full.get("row"), dict) \
+        and full["row"].get("ts") == end["row"]["ts"] else None
 
 
 def _end(t: dict, end: dict) -> None:
@@ -2003,7 +2096,11 @@ def _end(t: dict, end: dict) -> None:
     for it again; one after the reply ran the answered message twice)."""
     tid, row, d = t["thread"], end["row"], thread_dir(t["thread"])
     if not _row_since(d, row["ts"], row["ids"]):
-        store.append_jsonl(d / "turns.jsonl", row)
+        if chat.sandboxed(t) and "why" in row:
+            # a failed sandboxed turn's `why` may be OpenCode's error text, or its server's (the
+            # reach review, 2026-12-07): the row whole in its backing task, turns.jsonl its code alone
+            store.append_jsonl(words_dir(t) / "turns.jsonl", row)
+        store.append_jsonl(d / "turns.jsonl", {k: v for k, v in row.items() if k != "why" or not chat.sandboxed(t)})
     msgs = [m for m in (chat.inbound_at(i) for i in end.get("answers") or []) if isinstance(m, dict)]
     if end.get("said") and (owed := _owed(tid, msgs, row["ts"])):
         if row.get("outcome") != "error" or row.get("unattended"):
@@ -2011,10 +2108,10 @@ def _end(t: dict, end: dict) -> None:
             # 2026-12-05): stopped in OpenCode (`interrupted`), or ended by wb's own `unattended:
             # fail` (an ask nobody answered), read as a host's error `unknown`: their plain answer
             chat.reply(chat.turn_answer(end["said"]), to=owed, auto=True, thread=tid, turn_by=t["session"],
-                       driver={"tool": t["driver"]})
+                       driver={"tool": t["driver"]}, **_own(t))
         else:  # a turn that failed on its host is an error row (2026-12-05): its sender's client stops waiting
             chat.failed_reply(end["said"], owed, row.get("error") or "unknown", "manual", row.get("resets_at"),
-                              thread=tid, turn_by=t["session"], driver={"tool": t["driver"]})
+                              thread=tid, turn_by=t["session"], driver={"tool": t["driver"]}, **_own(t))
     ids = end.get("ended") or []
     if ids and not any(r.get("by") == t["session"] and set(ids) <= set(r.get("ids") or [])
                        and float(r.get("ended") or 0) >= row["end"] for r in chat._turns()):
@@ -2138,12 +2235,19 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
             console.detail(SRC, "stop asked: no turn runs", thread=_name(tid))
             return False
         groups = [g for g in (cur.get("pgid"), cur.get("child")) if isinstance(g, int)]
-        for g in groups:
+        # a sandboxed turn's OpenCode server (Phase 4), a group of its own: its driver, on the
+        # SIGTERM, asks it to interrupt the session first and then ends it (sandbox._end_serve),
+        # since a turn the server runs goes on, and pays, without its client (the 2026-12-07
+        # probe). Signalled here only once that driver is gone, or past STOP_GRACE
+        serve = cur.get("serve") if isinstance(cur.get("serve"), int) else None
+        driven = chat._alive(cur.get("pid"), cur.get("start"))
+        for g in groups + ([serve] if serve and not driven else []):
             _killpg(g, signal.SIGTERM)
         deadline = time.monotonic() + STOP_GRACE
         while time.monotonic() < deadline and (chat._alive(cur.get("pid"), cur.get("start"))
-                                               or any(_group_alive(g) for g in groups[1:])):
+                                               or any(_group_alive(g) for g in [*groups[1:], *([serve] if serve else [])])):
             time.sleep(0.1)
+        groups += [serve] if serve else []
         for g in groups:
             _killpg(g, signal.SIGKILL)
         t = chat.thread_record(tid) or {}
@@ -2207,7 +2311,7 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
                 # `handed`: the stop reply answers none of those, so it and this turn's end never
                 # make a wait on one done (chat.wait_state): that is the next turn's answer
                 chat.reply(said, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
-                           driver={"tool": t.get("driver")}, handed=later_ids)
+                           driver={"tool": t.get("driver")}, handed=later_ids, **_own(t))
             if t and why == "interrupted" and chat.dispatched(t):
                 # an interrupt's: the next turn resumes this session, whose transcript holds the
                 # request unfinished (a SIGTERMed -p run records no "[Request interrupted by
@@ -2316,9 +2420,12 @@ def _group_alive(pgid: int) -> bool:
 def pick_here(cwd: str) -> tuple[dict | None, list[dict]]:
     """`wb attach` with no thread (#1748): the conversation of ``cwd``'s project, and the ones it
     chose among. The one wb runs now, else the one wb opened for an agent, else the one there is;
-    of two or more at the first step that finds any, none (the caller lists them)."""
+    of two or more at the first step that finds any, none (the caller lists them). Never a
+    sandboxed conversation (its roster's `profile`, Phase 4, 2026-12-07): the web chat's alone, and
+    its status line would print its title here."""
     repo = chat._repo(cwd) or os.path.realpath(cwd)
-    here = sorted((t for t in chat.threads(live=False) if t.get("state") != "closed"
+    sb = {r["thread"] for r in store.thread_rows() if isinstance(r.get("profile"), str) and r["profile"]}
+    here = sorted((t for t in chat.threads(live=False) if t.get("state") != "closed" and t["thread"] not in sb
                    and chat._where(t) == repo and chat.resume_command(t)),
                   key=lambda t: -float(t.get("ts") or t.get("opened") or 0))
     for pick in (lambda t: chat.dispatched(t) or running(t["thread"]) or bool(tmux_hosted(t)),
@@ -2720,7 +2827,7 @@ def _end_owed(t: dict, since: float, outcome: str, why: str, said, handed: list[
     msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
     if owed := _owed(tid, msgs, began):
         chat.reply(said(began), to=owed, auto=True, thread=tid, turn_by=t.get("session"), driver={"tool": "claude"},
-                   **({"handed": list(handed)} if handed else {}))
+                   **({"handed": list(handed)} if handed else {}), **_own(t))
     chat.turn_ended(ids, by=t.get("session"), thread=tid)
     return ids
 
@@ -2782,7 +2889,7 @@ def drive(tid: str) -> int:
                 msgs = []
             # a turn a restart cut, carried on with nothing new to say (resume_after_restart), once
             carry = not msgs and not carried and carry_on() and chat.dispatched(t) \
-                and (d / "interrupted.json").exists()
+                and (words_dir(t) / CUT_FILE).exists()
             if not msgs and not carry:
                 (d / "turn.json").unlink(missing_ok=True)
                 console.detail(SRC, "driver done: nothing waits", thread=_name(tid))
@@ -2836,6 +2943,7 @@ def _take(d: Path, cur: dict, t: dict, msgs: list[dict]) -> None:
 RECOVER_S = 60  # the chat server looks this often (chat.serve's thread)
 CUT_REPLY = ("Workbench: a {what} cut off the turn that began at {at}{doing}. {next} "
              "At the computer, {attach} continues it.")
+CUT_REPLY_SANDBOX = "Workbench: a {what} cut off the turn that began at {at}{doing}. {next}"
 CARRY_ON = "A new turn carries on now with what it was asked."
 CARRY_LATER = "Send anything to carry on."
 
@@ -2910,7 +3018,10 @@ def _recover_turn(d: Path, cur: dict) -> str:
             # its driver would have, at TURN_HOURS: settled next pass. `killed` only for a signal
             # that was sent, and once: a group wb may not signal stays live, and this pass comes
             # again every RECOVER_S (its review, 2026-12-06: `killed` each minute, of a kill that failed)
-            if _killpg(cur.get("child"), signal.SIGKILL) and _news(("outlived", d.name), cur.get("child")):
+            # a sandboxed turn's server too (`serve`, Phase 4): the turn runs in it; a turn with
+            # none asks no group (CI, 2026-12-07: `_killpg(None)` beside every other turn's own)
+            sent = [_killpg(g, signal.SIGKILL) for g in (cur.get("serve"), cur.get("child")) if isinstance(g, int)]
+            if any(sent) and _news(("outlived", d.name), cur.get("child")):
                 console.say(SRC, "a turn outlived its driver past its hours: killed", thread=_name(_thread_of_dir(d)),
                             hours=TURN_HOURS)
         return ""
@@ -2919,8 +3030,10 @@ def _recover_turn(d: Path, cur: dict) -> str:
     gone = lambda how: ((d / "turn.json").unlink(missing_ok=True), how)[1]  # noqa: E731
     if t is None:
         return gone("ended")
-    if isinstance(cur.get("end"), dict) and isinstance((cur["end"].get("row") or {}).get("ts"), (int, float)):
-        _end(t, cur["end"])  # it answered (or said why not): what's left of its end, once
+    if (end := _journaled(t, cur.get("end"))) is not None:
+        _end(t, end)  # it answered (or said why not): what's left of its end, once
+        if end is not cur.get("end"):
+            (words_dir(t) / END_FILE).unlink(missing_ok=True)
         console.say(SRC, "a dead driver's turn had ended: its answer sent, nothing run again", thread=_name(tid))
         return gone("ended")
     if "turn_ts" not in cur and cur.get("host") != "tmux":
@@ -2965,16 +3078,19 @@ def _recover_turn(d: Path, cur: dict) -> str:
     # `why` is wb's own word (restart, died); the tasks as a count, the messages never
     console.say(SRC, "turn cut", thread=_name(tid), driver=_name(t["driver"]), host=_name(cur.get("host")),
                 outcome="interrupted", why=why, msgs=len(ids), tasks=len(names), usd=spent.get("usd"))
-    store.write_json(d / "interrupted.json", {"why": why, "ts": store.now(), "ids": ids,
-                                              "doing": phrase.removeprefix(" while "), "tasks": names,
-                                              "messages": msgs})
+    # the quoted messages are the conversation's words: a sandboxed one's in its backing task
+    store.write_json(words_dir(t) / CUT_FILE, {"why": why, "ts": store.now(), "ids": ids,
+                                               "doing": phrase.removeprefix(" while "), "tasks": names,
+                                               "messages": msgs})
     if owed := _owed(tid, msgs, began):
         at = time.strftime("%H:%M", time.localtime(began))
         lost = f"{QUESTION_LOST} " if cur.get("asking") else ""  # E6: a restart drops the service's asks
-        chat.reply(CUT_REPLY.format(what="restart" if other else "crash", at=at, doing=phrase,
+        # a sandboxed conversation has no way in at the computer (Phase 4): never `attach` there
+        cut_reply = CUT_REPLY_SANDBOX if chat.sandboxed(t) else CUT_REPLY
+        chat.reply(cut_reply.format(what="restart" if other else "crash", at=at, doing=phrase,
                                     attach=chat.attach_command(t),
                                     next=lost + (CARRY_ON if carry_on() else CARRY_LATER)),
-                   to=owed, auto=True, thread=tid, turn_by=t["session"], driver={"tool": t["driver"]})
+                   to=owed, auto=True, thread=tid, turn_by=t["session"], driver={"tool": t["driver"]}, **_own(t))
     if ids:
         chat.turn_ended(ids, by=t["session"], thread=tid)
     return gone("cut")
@@ -2987,8 +3103,10 @@ def _from_events(d: Path, t: dict, cur: dict) -> dict:
     {} for a turn that never started one."""
     if not isinstance(cur.get("child"), int):
         return {}
+    # a sandboxed turn's events are its backing task's (Phase 4: sandbox.events_path)
+    events = (store.sandbox_dir() / store.sandbox_name(t["thread"]) / EVENTS) if chat.sandboxed(t) else d / EVENTS
     try:
-        out = (d / EVENTS).read_text(errors="replace")
+        out = events.read_text(errors="replace")
     except OSError:
         return {}
     if t["driver"] == "opencode":
@@ -3001,6 +3119,12 @@ def _from_events(d: Path, t: dict, cur: dict) -> dict:
                     last = ev
         if last:
             done = last.get("type") == "error" or (last.get("part") or {}).get("reason") == "stop"
+        if done and chat.sandboxed(t) and got.get("outcome") != "ran":
+            # a sandboxed turn's client is outside the lane and its server in it: the driver's death
+            # closed the server's stdin, so the client printed its own error (2.4.1: ECONNRESET)
+            # before it exited, and that turn was read as one that failed on its host, not a cut
+            # (the turn review, 2026-12-07): only a turn that ran to its end is finished here
+            done = False
         if done and got.get("outcome") == "ran":
             got["session"] = t["session"]
     else:

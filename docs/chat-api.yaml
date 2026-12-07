@@ -59,6 +59,8 @@ paths:
       operationId: state
       tags: [agent, user]
       summary: The whole state the page draws (an agent's token gets its own view).
+      parameters:
+        - $ref: "#/components/parameters/Profiles"
       responses:
         "200":
           description: the state
@@ -84,7 +86,10 @@ paths:
         changes, `event: usage` (GET /usage's answer) and `event: activity` (GET /activity's) when
         that conversation's change (none to a token scoped to several repositories; each also right after the first state, on connect; to agents too;
         once more for that thread with its fields null, activity idle, when it is no longer reached), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
-        way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource.
+        way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource. With
+        profiles=1 as /state.
+      parameters:
+        - $ref: "#/components/parameters/Profiles"
       responses:
         "200":
           description: the event stream
@@ -106,8 +111,13 @@ paths:
       description: >-
         Returns at the first reply, once `done` (with `until=done`), when nobody listens, at the
         timeout, or when the driver comes to wait on the user. A wait cut by the server restarting (a
-        reset, or 502 to 504 from a proxy) is asked again with the same `after`.
+        reset, or 502 to 504 from a proxy) is asked again with the same `after`. Replies never cross
+        into or out of a sandboxed conversation (2026-12-07): a wait on one's message needs profiles=1
+        and the user's own token or the delegate that opened it (else 404) and answers only its
+        replies; a wait on any other message never answers a sandboxed one's.
       parameters:
+        - $ref: "#/components/parameters/Profiles"
+
         - name: after
           in: query
           required: true
@@ -158,8 +168,12 @@ paths:
       description: >-
         An agent's token reads only a conversation its send opened, or one the user lent it: any
         other is 404, as an unknown one (workbench 2.6.3, #1748). The send's answer and the wait's
-        `thread_state` carry the same fields.
+        `thread_state` carry the same fields. A sandboxed conversation's needs profiles=1 and the
+        user's own token or the delegate that opened it, else 404 no_thread; it carries `profile` at
+        the top level and no `attach` (2026-12-07).
       parameters:
+        - $ref: "#/components/parameters/Profiles"
+
         - name: thread
           in: query
           required: true
@@ -336,7 +350,10 @@ paths:
       summary: What a push notification shows.
       responses:
         "200":
-          description: the driver's last message for the user, or an open notice
+          description: >-
+            the driver's last message for the user, or an open notice; a sandboxed conversation's row
+            with its text the fixed line "a reply from sandbox: <profile>" and only id, ts, from, to,
+            thread, driver and auto kept (2026-12-07)
           content:
             application/json:
               schema:
@@ -1102,7 +1119,8 @@ paths:
         repo or by thread, not both" for both (GET's too). 409 not_registered ("that conversation isn't
         on Workbench's roster: one registers when it runs in workbench mode with the web chat on (at its
         first prompt, or a few seconds after it starts): set it then") for one that listens with no
-        thread on the roster: nothing set.
+        thread on the roster: nothing set. 409 profile_model for a sandboxed conversation's model
+        outside its profile's rule ("sandbox: <profile>: <why>"), nothing set (2026-12-07).
       requestBody:
         required: true
         content:
@@ -1163,7 +1181,9 @@ paths:
         next_turn: a turn runs, it compacts at its end. compacted false: nothing to compact yet (Claude
         Code only: OpenCode answers true as it takes the request, before it compacts; nothing to compact,
         or a compaction it then refuses, is seen only in its terminal). 409
-        not_here for a conversation Workbench runs headless (it compacts by itself when full), refused
+        not_here for a conversation Workbench runs headless (it compacts by itself when full; a sandboxed
+        one's is asked of its next turn instead, 200 with applies next_turn, 2026-12-07, and takes no
+        instructions: 400 bad_instructions, its OpenCode server's compaction takes none), refused
         with the host's why (OpenCode: while an undo is staged in its terminal), no_answer when no host answered in 5 seconds (one older than this route,
         or none; the request is withdrawn). A Workbench before this route answers 404 not_found to a
         user's token and 403 agent_forbidden to an agent's.
@@ -1339,7 +1359,7 @@ paths:
       description: >-
         409 not_settable on Claude Code ("press Shift+Tab in its terminal") or a host that listed no
         modes; 400 bad_mode for one not among its modes; 403 user_only when an agent token names one
-        beyond OpenCode's build and plan and the Workbench agent (workbench); 409 not_here (headless), refused (the host's why) or
+        beyond OpenCode's build and plan and the Workbench agent (workbench); 409 not_here (headless; a sandboxed conversation's, refused whole), refused (the host's why) or
         no_answer. The conversation gets an auto row "Mode: <m>, from the next prompt (by <token name
         or you>)". On OpenCode the conversation stays in the chat on the agent this switched it to;
         only a switch made in its terminal to another agent (a prompt typed there on one, after a
@@ -1460,6 +1480,9 @@ paths:
         each event a JSON-RPC answer. JSON-RPC's errors come in a 200 (-32001 TaskNotFound, -32002
         TaskNotCancelable, -32004 UnsupportedOperation, -32005 ContentTypeNotSupported, -32009
         VersionNotSupported, -32602 a refusal of the route under it, with the API's status and code).
+        A2A carries no profiles=1, so it never reaches a sandboxed conversation, for any caller (a
+        contextId naming one is read as unknown, metadata.thread naming one is -32602 with status 404,
+        GetTask of a request to one is -32001).
       parameters:
         - name: A2A-Version
           in: header
@@ -1560,19 +1583,24 @@ paths:
       operationId: newChatOptions
       tags: [user]
       x-user-only: true
-      summary: "What the page's New chat offers (2.6.3, #1713): the projects Workbench knows and the drivers installed here."
+      summary: "What the page's New chat offers (2.6.3, #1713): the projects Workbench knows, the drivers installed here and the sandbox profiles."
+      parameters:
+        - $ref: "#/components/parameters/Profiles"
       responses:
         "200":
           description: >-
-            {on, projects, drivers, driver}: on, Settings' New chat; projects, the most recently used first
+            {on, projects, drivers, driver, profiles}: on, Settings' New chat; projects, the most recently used first
             (the live conversations', the tasks', then commands.json's repos); drivers, each installed here,
             ok when a headless conversation can run on it, else why (OpenCode's orchestrator model local);
-            driver, the one picked first, or null
+            driver, the one picked first, or null; profiles (2026-12-07), every sandbox profile, always (an
+            empty list for none, with or without profiles=1, which changes nothing here), all pinged at once
+            under one 3 s deadline (none answered by then: profile_no_answer), the list used again for 5 s
+            while no profile changed
           content:
             application/json:
               schema:
                 type: object
-                required: [on, projects, drivers, driver]
+                required: [on, projects, drivers, driver, profiles]
                 properties:
                   on:
                     type: boolean
@@ -1601,6 +1629,10 @@ paths:
                           type: string
                   driver:
                     type: [string, "null"]
+                  profiles:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Profile"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1614,8 +1646,13 @@ paths:
         The user's click, never an agent's (403 agent_forbidden); a delegate's goes as the user's. Off
         until Settings' New chat is on (403 new_chat_off). repo must be one GET /api/thread/new lists
         (400 unknown_project); a driver that can't run here is 409 driver_unavailable. A cid sent before
-        with the same repo, driver and text answers with the conversation it opened, opening none; with
-        another repo, driver or text it is 409 cid_reused, opening none (an edited request takes a new cid).
+        with the same repo, driver, profile and text answers with the conversation it opened, opening none; with
+        another repo, driver, profile or text, or by a caller that can't reach the sandboxed conversation it
+        opened, it is 409 cid_reused, opening none (an edited request takes a new cid).
+        With profile (2026-12-07) it opens a sandboxed conversation, its agent in that profile's lane: driver
+        must be opencode (else 400 bad_request), and the profile able to run now, else 409 with the profile's
+        own code (profile_*; a "local" one profile_local_net) and nothing opened. Its answer's state, built
+        without profiles=1, doesn't list it; resume is null. The delegate whose token opens one reaches it too.
       requestBody:
         required: true
         content:
@@ -1639,6 +1676,12 @@ paths:
                   type: string
                   maxLength: 64
                   description: the page's id for this click, so a retry opens no second conversation
+                profile:
+                  type: string
+                  pattern: "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$"
+                  description: >-
+                    a sandbox profile's name, as GET /api/thread/new lists it: a sandboxed conversation
+                    (2026-12-07), on opencode only
       responses:
         "200":
           description: the message, the conversation it opened (headless, its resume command), and the state
@@ -1781,6 +1824,17 @@ components:
       schema:
         type: string
         pattern: "^[!-~]{1,255}$"
+    Profiles:
+      name: profiles
+      in: query
+      required: false
+      description: >-
+        1 says the client knows sandboxed conversations (2026-12-07): only then are one's thread, rows
+        and replies shown, and only to the user's own token or page or the delegate that opened it.
+        Without it they are left out, as if the conversation were not there. The POSTs take none.
+      schema:
+        type: string
+        enum: ["1"]
     UploadId:
       name: id
       in: path
@@ -1850,7 +1904,9 @@ components:
         (with the rows, and for How you work's Save over a newer page its clash), or the GPU busy with a
         task (conflict); a scoped token's project with no conversation that can take its message
         (no_thread); a new project git won't make, nothing made (cannot_create); a driver setting for a
-        conversation not on the roster yet, nothing set (not_registered)
+        conversation not on the roster yet, nothing set (not_registered); a sandbox profile that can't
+        run now, its own code (profile_*: POST /thread/new), or a sandboxed conversation's model outside
+        its profile's rule (profile_model: POST /driver)
       content:
         application/json:
           schema:
@@ -1935,7 +1991,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, bad_model, bad_effort, no_effort, not_here, no_answer, refused, not_settable, bad_mode, user_only, bad_instructions, not_registered, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, bad_model, bad_effort, no_effort, not_here, no_answer, refused, not_settable, bad_mode, user_only, bad_instructions, not_registered, profile_file, profile_not_started, profile_no_answer, profile_model, profile_model_unreachable, profile_lane_unknown, profile_macos, profile_no_lane, profile_lane_off, profile_no_tcp_rule, profile_old_landlock, profile_server_name, profile_socket, profile_local_net, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
@@ -2486,7 +2542,8 @@ components:
           type: array
           description: >-
             the orchestrator conversations, only while two or more can take a message, or one wb runs
-            headless (2.6.3, #1703, #1713); absent otherwise
+            headless (2.6.3, #1703, #1713), or a sandboxed conversation this caller sees has a row in
+            messages (2026-12-07; with profiles=1 only); absent otherwise
           items:
             $ref: "#/components/schemas/Thread"
         asks:
@@ -2544,10 +2601,17 @@ components:
           type: string
           description: >-
             the command that continues it in a terminal (cd <repo> && claude --resume <id>, or
-            opencode -s <id>), every one's (#1711); wb chat thread attach takes a headless one over first
+            opencode -s <id>), every one's (#1711) but a sandboxed one's; wb chat thread attach takes a
+            headless one over first
         spend_usd:
           type: number
           description: what wb's headless turns in it cost, as its driver priced them (spend, outside the day cap)
+        profile:
+          type: string
+          description: >-
+            a sandboxed conversation's profile (2026-12-07), only to a request with profiles=1 from the
+            user's own token or page or the delegate that opened it; its title is sandbox: <profile>,
+            repo the project it was opened from, and it has no resume
       additionalProperties: true
     Wait:
       type: object
@@ -2570,8 +2634,10 @@ components:
           $ref: "#/components/schemas/ThreadState"
     ThreadState:
       type: object
-      description: a conversation Workbench runs for an agent (#1748); relay `say` as written
-      required: [thread, state, host, live, attach, say, since, spend_usd]
+      description: >-
+        a conversation Workbench runs for an agent (#1748); relay `say` as written. A sandboxed
+        conversation's (2026-12-07) has `profile` and no `attach`, `created` or `tmux`
+      required: [thread, state, host, live, say, since, spend_usd]
       properties:
         thread:
           type: string
@@ -2594,9 +2660,12 @@ components:
         tmux:
           type: string
           description: the tmux session Workbench runs it in (wb server live on), which wb attach joins mid-turn
+        profile:
+          type: string
+          description: a sandboxed conversation's profile, at the top level (C3); a client that asked for another refuses to go on
         attach:
           type: string
-          description: how the user opens it at their computer, cd <project> && wb attach
+          description: how the user opens it at their computer, cd <project> && wb attach (never for a sandboxed one)
         say:
           type: string
           description: one sentence for the user, naming that command
@@ -2615,6 +2684,25 @@ components:
         spend_usd:
           type: number
           description: what Workbench's turns in it cost
+    Profile:
+      type: object
+      description: >-
+        a sandbox profile (2026-12-07; GET /api/thread/new's profiles, wb profiles --json): ok when it
+        can run now, else why (what is missing, then the fix) and code (one of the profile_* codes)
+      required: [profile, ok]
+      properties:
+        profile:
+          type: string
+        ok:
+          type: boolean
+        why:
+          type: string
+        code:
+          type: string
+          enum: [profile_file, profile_not_started, profile_no_answer, profile_model, profile_model_unreachable, profile_lane_unknown, profile_macos, profile_no_lane, profile_lane_off, profile_no_tcp_rule, profile_old_landlock, profile_server_name, profile_socket, profile_local_net]
+        description:
+          type: string
+          description: the profile file's own plain sentence; show it as plain text
     SendRequest:
       type: object
       properties:
@@ -2678,7 +2766,7 @@ components:
           $ref: "#/components/schemas/ThreadState"
         attach:
           type: string
-          description: how the user opens it at their computer, cd <project> && wb attach
+          description: how the user opens it at their computer, cd <project> && wb attach (never for a sandboxed one)
         say:
           type: string
           description: one sentence for the user; relay it as written

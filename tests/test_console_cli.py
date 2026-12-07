@@ -238,7 +238,7 @@ class Inside(tc.Log):
         ran = self.said("N", "gc: done")
         self.assertEqual(len(ran), 1, self.bodies())
         self.assertRegex(ran[0], r"^N wb gc: done days=30 by=terminal archived=0 notices=0 runs=0 rules=0 runtime=0 scratch=0 "
-                                 r"starts=1 uploads=0 slimmed=0 old_notices=0 leftovers=0 branches=0 refs=0$")
+                                 r"starts=1 uploads=0 sandboxes=0 slimmed=0 old_notices=0 leftovers=0 branches=0 refs=0$")
         self.assertEqual(json.loads((store.home() / "gc.json").read_text())["starts"], 1)  # as gc.json keeps it
         # a pass that removes nothing (every accept and discard runs one) is a verbose line: its
         # thirteen zeros were the log's most common normal line (the 2026-12-07 merge)

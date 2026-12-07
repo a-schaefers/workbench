@@ -1390,7 +1390,7 @@ def _gpu_note(task: store.Task) -> str:
     if waits:  # feedback's, next's and resume's admission, as wb start's (_log_admission)
         console.say("wb", "queued behind the GPU's holders", task=task.name, model=m.id,
                     holders=", ".join(sorted({str(h.get("task")) for h in held.values()})))
-    return (f"note: the GPU is busy with {', '.join(sorted({h['task'] for h in held.values()}))}; "
+    return (f"note: the GPU is busy with {', '.join(sorted({_holder(h['task']) for h in held.values()}))}; "
             f"{task.name} waits as queued until it's free{_driver_way_out(held)}") if waits else ""
 
 
@@ -2740,7 +2740,7 @@ def cmd_start(a):
         use = skills.usage()
         print(f"library skills that may fit: {', '.join(_elsewhere(n, use.get(n), repo, stack) for n in fits)}"
               f" (wb skill hand {a.name} <name>)")
-    holding = ", ".join(sorted({h["task"] for h in held.values()}))
+    holding = ", ".join(sorted({_holder(h["task"]) for h in held.values()}))
     _log_admission(a.name, m, api, holding if waits else "", slots_full, getattr(a, "after", None), state, held_up)
     if held_up:
         print(f"note: {state['why']}: the round waits for it (held {runner.RATE_WAIT_S // 60} min, "
@@ -4031,7 +4031,11 @@ def _owed(caller, every=None) -> list[dict]:
     tid = _caller_thread(caller[1])
     if not tid and not held:
         return []
-    return chat.owed_list(tid, _scope(held, *caller)[0] if held else [])
+    items = chat.owed_list(tid, _scope(held, *caller)[0] if held else [])
+    # never a sandboxed conversation's message, its text or its id (cmd_chat's SANDBOX_REFUSED)
+    if items and (sb := _sandbox_ids()):
+        items = [o for o in items if not ((m := chat.inbound_at(o["id"])) and chat.row_thread(m) in sb)]
+    return items
 
 
 def cmd_status(a):
@@ -4091,8 +4095,9 @@ def _headless_here_line() -> str | None:
     from . import headless
     mine = {os.environ.get("CLAUDE_CODE_SESSION_ID"), store.opencode_session()} - {None, ""}
     repo = chat._repo(os.getcwd()) or os.path.realpath(os.getcwd())
+    sb = _sandbox_ids()  # the web chat's alone: no terminal takes one over
     for t in chat.threads(live=False):
-        if t.get("dispatch") and t.get("state") != "closed" and chat._where(t) == repo \
+        if t.get("dispatch") and t["thread"] not in sb and t.get("state") != "closed" and chat._where(t) == repo \
                 and not mine & set(t.get("sessions") or [t.get("session")]) \
                 and (chat.dispatched(t) or headless.running(t["thread"]) or headless.tmux_hosted(t)):
             return (f"A conversation from {t['dispatch']} runs here ({chat.thread_state(t)['state']}): "
@@ -6675,6 +6680,7 @@ def driver_setting(a) -> None:
     if store.caller_kind() == "agent":
         die("wb driver: an agent sets no conversation's model")
     if a.thread is not None:
+        _sandbox_refuse("wb driver", (a.thread,))  # its model is set on the page (cmd_chat's SANDBOX_REFUSED)
         try:
             target = chat.interrupt_target(thread=a.thread)
         except chat.RouteRefused as e:
@@ -7881,8 +7887,9 @@ def gc(days: float = store.ARCHIVE_DAYS, branches: bool = False) -> dict:
     """What history leaves behind (the 2026-11-19 audit, finding 18): closed tasks archived after
     ``days`` (store.archive), handled notices older than that moved to notify.old.jsonl, the
     rules of closed or vanished tasks, stale runtime directories, and with ``branches`` the
-    delegate branches of tasks accepted and merged (wb gc), and the web chat's uploads past
-    ``days`` once their message is read. The counts of each."""
+    delegate branches of tasks accepted and merged (wb gc), the web chat's uploads past
+    ``days`` once their message is read, and the backing task of a sandboxed conversation closed
+    ``days`` ago (sandbox.drop_closed). The counts of each."""
     out = {"archived": len(store.archive(days)), "notices": _rotate_notices(days),
            "runs": runs.archive(days)}
     rules = store.home() / "rules"
@@ -7904,6 +7911,8 @@ def gc(days: float = store.ARCHIVE_DAYS, branches: bool = False) -> dict:
             _drop_start(t, half)
             out["starts"] += 1
     out["uploads"] = chat.drop_old_uploads(days)  # the web chat's attachments, once delivered (#623)
+    from . import sandbox  # a sandboxed conversation's backing task, once it is closed that long (2026-12-07)
+    out["sandboxes"] = sandbox.drop_closed(days)
     out["slimmed"] = store.slim_archive()  # the old archive's logs and test outputs (#740)
     out["old_notices"] = _cap_old_notices()
     out["leftovers"] = _drop_leftovers(days)
@@ -11170,11 +11179,51 @@ def _owners_alone(command: str, never: str, what: str, only: str) -> None:
         die(f"{command}: only the user {only}, never a token that speaks for them ({name})")
 
 
+# A sandboxed conversation (Phase 4, 2026-12-07; PLAN 4.1): a headless OpenCode thread whose roster
+# rows carry `profile`, its agent in an empty lane with one Emacs's tools. Its words are the user's
+# and the web chat's alone: an unsandboxed model with a shell (a driver, an agent) that read them
+# would undo the lane. So every `wb` command leaves it out, whoever runs it (a terminal user has the
+# page, and no caller kind is there to get wrong): the chat's log, pending and owed, the thread
+# list, wb status's line; and none writes into it, stops it or takes it over (attach, reply, mirror,
+# notice, claim, ack, interrupt, a turn's end, a host's report or registration, a token's loan):
+# the page and the commander, through the API, are its controls. Its backing task lives under
+# sandbox/, never tasks/, named sb_<hex>, which store.NAME_RE refuses: no task command finds it,
+# and a GPU lease it holds reads store.SANDBOX_HOLDER, never its thread or profile.
+SANDBOX_REFUSED = "{what} is a sandboxed conversation{s}: the web chat's alone, never a terminal's or a driver's"
+
+
+def _sandbox_ids() -> set[str]:
+    """Every sandboxed conversation's id (chat.sandbox_ids: the roster's `profile`, chat.sandboxed)."""
+    return set(chat.sandbox_ids())
+
+
+_holder = store.holder_name  # a GPU holder's task as wb prints it: a sandboxed one by what it is
+
+
+def _sandbox_refuse(cmd: str, threads=(), ids=()) -> None:
+    """Dies when one of ``threads``, or the conversation one of messages ``ids`` went to, is
+    sandboxed (SANDBOX_REFUSED)."""
+    if not (sb := _sandbox_ids()):
+        return
+    for tid in threads:
+        if tid and tid in sb:
+            die(f"{cmd}: {SANDBOX_REFUSED.format(what=tid[:80], s='')}")
+    for i in ids:
+        if isinstance(i, str) and i and (m := chat.inbound_at(i)) and chat.row_thread(m) in sb:
+            die(f"{cmd}: " + SANDBOX_REFUSED.format(what=f"message {i[:64]}", s="'s"))
+
+
 def cmd_chat(a):
     """The web chat: the user's side door to Claude while away from the terminal; `wb server`'s
     verbs (cmd_server) and the old `wb chat <server verb>` forms run here too."""
     if a.more and a.action not in ("listen", "ended"):
         die(f"wb {a.cmd} {a.action}: too many arguments")
+    # the hosts' verbs that write into a conversation or take a message of one, and a loan (above)
+    if a.action in ("reply", "mirror", "notice", "claim", "ack", "ended", "owed", "interrupt") \
+            or (a.action == "token" and a.id == "lend"):
+        _sandbox_refuse(f"wb chat {a.action}", (getattr(a, "thread", None),),
+                        [*(getattr(a, "to", None) or ()),
+                         *((a.id, a.verdict, *a.more) if a.action in ("claim", "ack", "ended") else ())])
     if a.action == "lang":  # the web app's language: Settings' Language row runs this
         if a.verdict is not None:
             die("wb server lang: one language at most")
@@ -11465,8 +11514,10 @@ def cmd_chat(a):
         except chat.ClaimRefused as e:
             die(str(e))
     elif a.action == "pending":
+        sb = _sandbox_ids()  # a sandboxed conversation's message is never a host's to take
         for r in chat.pending():
-            print(json.dumps(r))
+            if chat.row_thread(r) not in sb:
+                print(json.dumps(r))
     elif a.action == "owed":  # what the caller's conversation still owes an answer (#1705)
         chat_owed(a)
     elif a.action == "interrupt":  # stop a conversation's running turn; a host's answer (2026-12-05)
@@ -11485,13 +11536,15 @@ def cmd_chat(a):
         row = chat.notice(a.tool, a.text or "", a.kind,
                           "opencode" if store.caller_kind() == "opencode" else "", a.thread)
         print(row["id"] if row else "skipped: no chat page in use in a day, and no device with push on")
-    else:  # log
-        for r in chat.thread()[-a.n:]:
+    else:  # log: never a sandboxed conversation's rows (its words are the page's alone)
+        sb = _sandbox_ids()
+        rows = chat.thread(keep=(lambda r: chat.row_thread(r) not in sb) if sb else None)
+        for r in rows[-a.n:]:
             who = (f"agent {r['from']}" if r.get("role") == "agent"
                    else {"user": "you", "notice": "notice"}.get(r["from"], _row_writer(r)))
             files = "".join(f" [attached: {f.get('path')}]" for f in r.get("files") or [] if isinstance(f, dict))
             print(f"{time.strftime('%H:%M', time.localtime(r['ts']))} {who}: {r['text']}{files}")
-        print(chat.driver_state()["line"])  # the page's state line, word for word (#1355)
+        print(chat.driver_state(rows=rows)["line"])  # the page's state line, word for word (#1355)
 
 
 def chat_owed(a) -> None:
@@ -11563,12 +11616,19 @@ def chat_thread(a) -> None:
     registers another's conversation."""
     if a.id == "list":
         from . import headless
+        sb = _sandbox_ids()  # never a sandboxed conversation, its title or its spend
         for t in chat.threads():
+            if t["thread"] in sb:
+                continue
             # every one's way back into it (#1711); a headless one's spend (#1710)
             print(json.dumps({**t, "resume": chat.attach_command(t), **headless.extra(t)}))
         return
     if store.caller_kind() == "agent":
         die("wb chat thread: an agent has no conversation of the chat's")
+    # no host registers, follows or reports for a sandboxed conversation, nor attaches to one: a
+    # terminal that held it would run its turns unsandboxed (cmd_chat's SANDBOX_REFUSED)
+    _sandbox_refuse("wb chat thread" + (" attach" if a.id == "attach" else ""),
+                    (getattr(a, "thread", None), getattr(a, "follows", None), a.verdict if a.id == "attach" else None))
     if a.id == "attach":
         try:
             wait = float(a.wait) if a.wait is not None else None
@@ -11580,12 +11640,19 @@ def chat_thread(a) -> None:
     driver = "opencode" if oc and not a.session else "claude"
     session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     pid = a.pid or (int(os.environ["CLAUDE_PID"]) if os.environ.get("CLAUDE_PID", "").isdigit() else 0)
+    # the conversation the session names, for every verb, before any of them (the reach review,
+    # 2026-12-07): `--session <a sandbox's> --model …` reported a model, an effort, usage or a
+    # turn for a sandboxed conversation, read back by the page as what runs its agent
+    _sandbox_refuse("wb chat thread", (store.thread_of(session), store.thread_of(
+        store.opencode_root(session) if store.SESSION_RE.fullmatch(session or "") else "")))
     if (a.usage is not None or a.mode is not None or a.modes is not None or a.working is not None
             or a.chat_mode is not None):
         return chat_thread_report(a, session, pid)
     if a.model is not None or a.effort is not None or a.set_ts is not None or a.refused is not None:
         return chat_thread_ran(a, session, pid)
     if a.standby or a.close:
+        # nor stands one by or closes it (2026-12-07): the page's to end, as its turns are wb's
+        # (refused above, by the thread its session names, as thread_mark finds it)
         tid = chat.thread_mark("close" if a.close else "standby", driver, session, pid or None)
         print(f"{tid} {'close' if a.close else 'standby'}" if tid else "none")
         return
@@ -11618,7 +11685,10 @@ def chat_thread_ran(a, session: str, pid: int) -> None:
     for v in (a.model, a.effort, a.refused):
         if v is not None and (len(v) > chat.DRIVER_MODEL_MAX or not v.isprintable()):
             die(f"wb chat thread: a model or effort is a name of up to {chat.DRIVER_MODEL_MAX} printable characters")
-    chat.driver_report(tid, a.model or None, a.effort or None, a.set_ts, a.refused or None)
+    try:
+        chat.driver_report(tid, a.model or None, a.effort or None, a.set_ts, a.refused or None)
+    except ValueError as e:  # a sandboxed conversation's (chat.SANDBOX_NO_HOST)
+        die(f"wb chat thread: {e}")
     print(f"{tid} reported")
 
 
@@ -11799,6 +11869,7 @@ def cmd_attach(a):
         t = chat.thread_record(a.thread) if store.THREAD_RE.fullmatch(a.thread) else None
         if t is None:
             die(f"wb attach: no conversation {a.thread[:80]} (wb chat thread list)")
+        _sandbox_refuse("wb attach", (t["thread"],))  # the web chat's alone (cmd_chat's SANDBOX_REFUSED)
     else:
         t, among = headless.pick_here(os.getcwd())
         if t is None:

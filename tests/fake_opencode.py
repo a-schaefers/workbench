@@ -72,6 +72,8 @@
   devserver  writes "42", starts `npm run dev` in the background, ends its turn (reason stop),
          then `background_wait` on that job for an hour (a server never ends: #658)
   toolhang  one tool call, then silent (a command that prints nothing for long)
+  canary  a tool call whose output, then a reply that quotes the prompt, carry canaries (the reach
+         review, 2026-12-07); canaryhang: a tool call and a partial reply with canaries, then silent
   fgcmd  runs `$SHELL -c 'sleep FAKE_FG'` (12) in the foreground, silent until it ends, as
          OpenCode prints a shell call only then (a long `timeout`, #1386); then writes "42"
   bgthink  one shell call whose `$SHELL -c 'sleep 300'` it leaves running, as OpenCode moves a
@@ -170,8 +172,16 @@ prints `{"url": ...}`, a server on 127.0.0.1 asking Basic `opencode:<OPENCODE_PA
 otherwise), until its stdin closes: GET /api/plugin `{location, data: [plugins]}`, GET /api/model
 the same `{location, data}`. FAKE_COLD (a number) plays OpenCode 2.4's cold server (2026-11-24): its
 first FAKE_COLD plugin.list reads list no plugin, and model.list until then lists only the
-catalog's first entry; FAKE_SERVE_PID, a file: the server writes its pid there; FAKE_SERVE_HOLD, a FIFO: the server
-reads it to EOF before it prints its URL, so the catalog read lives until the test closes its end. `models` prints `<provider>/<id>` lines and, like
+catalog's first entry; FAKE_SERVE_PID, a file: the server writes its pid there; FAKE_SERVE_SPAM, a number: the
+server prints that many bytes on stdout after its url line, before it waits on its stdin; FAKE_SERVE_HOLD, a FIFO: the server
+reads it to EOF before it prints its URL, so the catalog read lives until the test closes its end. The server also
+takes POSTs (a sandboxed conversation's turn, Phase 4, 2026-12-07): `run --server <url>` posts its other flags (its
+message after `--`, else its piped stdin, as 2.4.1 reads it) to /fake/run, which runs this fake's `run` with them in the server's environment and directory, streams its lines to
+the client and ends with its status; `/api/session/<id>/interrupt` ends that session's run (its stream an `aborted`
+error, exit 1), `/api/session/<id>/compact` answers a compaction; the server's stdin closed ends its runs, their
+streams cut with no status, so the client prints 2.4.1's ECONNRESET `error` line and exits 1.
+FAKE_SERVE_LOG, a file: each POST (`kind` run, interrupt, compact) and the stdin's end (`eof`), with the server's
+pid, environment's names and directory, and a run's argv before the prompt and its client's environment's names. `models` prints `<provider>/<id>` lines and, like
 2.3.2, takes no provider argument; `auth list --format json` prints `[{id, name, connections:
 [{type: "credential", id, label, method: "key"}]}]` per provider. FAKE_CALLS, a file: each `api`,
 `models`, `serve` and `auth` call appends its argv (how often wb read the catalog); FAKE_CATALOG_FAIL:
@@ -496,18 +506,136 @@ if args[:1] == ["api"] and args[1:2] in (["POST"], ["DELETE"]) and SVC and "--st
     with open(os.path.join(SVC, "replies.jsonl"), "a") as fh:
         fh.write(json.dumps({"session": sid, "kind": kind, "id": rid, "method": args[1], "data": body}) + "\n")
     sys.exit(0)
+if args[:1] == ["run"] and "--server" in args:
+    # `run --server <url>`: a client of a running `serve --stdio`, as a sandboxed conversation's
+    # turn runs, the server in the profile's lane and this outside it (Phase 4, 2026-12-07). The
+    # turn is the server's: it runs this fake's own `run` (the rest of these flags) in its own
+    # environment and directory, and this prints what that prints, then exits with its status.
+    # A wrong password is the server's 401, an `error` line and exit 1; a server gone mid-turn,
+    # 2.4.1's ECONNRESET `error` line and exit 1. FAKE_SERVE_LOG (the server's) records this client's environment's names.
+    import base64
+    import urllib.error
+    import urllib.request
+    i = args.index("--server")
+    url, rest = args[i + 1], args[:i] + args[i + 2:]
+    sid = rest[rest.index("--session") + 1] if "--session" in rest else ""
+    if "--" not in rest:  # no message in argv: a piped stdin is the message, as 2.4.1's `run` reads it
+        rest += ["--", "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()]
+
+    def said(message):
+        print(json.dumps({"type": "error", "timestamp": int(time.time() * 1000), "sessionID": sid,
+                          "error": {"type": "unknown", "message": message}}), flush=True)
+        sys.exit(1)
+
+    auth = base64.b64encode(f"opencode:{os.environ.get('OPENCODE_PASSWORD', '')}".encode()).decode()
+    req = urllib.request.Request(url.rstrip("/") + "/fake/run", method="POST", headers={
+        "Authorization": f"Basic {auth}", "Content-Type": "application/json"}, data=json.dumps(
+        {"argv": rest, "env_names": sorted(os.environ), "pwd": os.environ.get("PWD"), "pid": os.getpid()}).encode())
+    try:
+        resp = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=7200)
+    except urllib.error.HTTPError as e:
+        said(f"Unauthorized: the server said {e.code}")
+    except OSError as e:
+        said(f"Unable to connect to {url}: {e}")
+    code = None  # a stream that ends without the server's word: the server went away
+    try:
+        for line in resp:
+            doc = None
+            try:
+                doc = json.loads(line)
+            except ValueError:
+                pass
+            if isinstance(doc, dict) and "fake_exit" in doc:
+                code = int(doc["fake_exit"])
+                break
+            sys.stdout.write(line.decode(errors="replace"))
+            sys.stdout.flush()
+    except OSError:
+        pass
+    if code is None:
+        # as 2.4.1's client says a server gone mid-turn (the turn review, 2026-12-07: a driver
+        # killed outright closes the server's stdin), an error event, then exit 1
+        said("Transport: ECONNRESET: The socket connection was closed unexpectedly. For more information, "
+             "pass `verbose: true` in the second argument to fetch()")
+    sys.exit(1 if code is None else code)
 if args[:2] == ["serve", "--stdio"]:
     import base64
+    import signal
+    import subprocess
     import threading
     import urllib.parse
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     password = os.environ.get("OPENCODE_PASSWORD") or os.environ.get("OPENCODE_SERVER_PASSWORD") or ""
     cold = [int(os.environ.get("FAKE_COLD") or 0)]
+    # the turns this server runs (`run --server`'s POST /fake/run), by session: the run's process,
+    # and whether an interrupt stopped it (Phase 4, 2026-12-07)
+    turns, stopped = {}, set()
+    closing = threading.Event()  # its stdin closed: its runs' streams are cut, never ended
+
+    def serve_log(**row):  # FAKE_SERVE_LOG: what this server was asked, one JSON line each
+        if os.environ.get("FAKE_SERVE_LOG"):
+            with open(os.environ["FAKE_SERVE_LOG"], "a") as fh:
+                fh.write(json.dumps({**row, "server": os.getpid(), "env_names": sorted(os.environ),
+                                     "cwd": os.getcwd()}) + "\n")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
+
+        def do_POST(self):
+            # the server's POSTs, as 2.4.1's answers them (the 2026-12-07 probe): a session's
+            # interrupt (`{"interrupted": true}`: its turn ends, the client's stream an aborted
+            # error and exit 1) and compact; and this fake's own turn, /fake/run (`run --server`)
+            want = "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()
+            if self.headers.get("Authorization") != want:
+                return self.reply(401, {"_tag": "Unauthorized"})
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            path = urllib.parse.urlsplit(self.path).path
+            parts = path.strip("/").split("/")
+            if parts[:2] == ["api", "session"] and len(parts) == 4 and parts[3] in ("interrupt", "compact"):
+                sid, what = parts[2], parts[3]
+                serve_log(kind=what, session=sid)
+                if what == "compact":
+                    return self.reply(200, {"data": {"type": "compaction", "sessionID": sid}})
+                p = turns.get(sid)
+                if p is not None and p.poll() is None:
+                    stopped.add(sid)
+                    p.terminate()
+                return self.reply(200, {"interrupted": True})
+            if path != "/fake/run":
+                return self.reply(404, {"_tag": "NotFound"})
+            doc = json.loads(body or b"{}")
+            argv = doc.get("argv") or []
+            sid = argv[argv.index("--session") + 1] if "--session" in argv else ""
+            serve_log(kind="run", session=sid, argv=argv[:-1], client_env=doc.get("env_names"),
+                      client_pwd=doc.get("pwd"), client=doc.get("pid"))
+            p = subprocess.Popen([sys.executable, os.path.abspath(__file__), *argv], stdout=subprocess.PIPE)
+            turns[sid] = p
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                for line in p.stdout:
+                    self.wfile.write(line)
+                    self.wfile.flush()
+                code = p.wait()
+                if sid in stopped:
+                    stopped.discard(sid)
+                    self.wfile.write((json.dumps({"type": "error", "timestamp": int(time.time() * 1000),
+                                                  "sessionID": sid, "error": {"type": "aborted",
+                                                                              "message": "Aborted"}})
+                                      + "\n").encode())
+                    code = 1
+                if closing.is_set():
+                    # a server whose stdin closed ends mid-stream, as 2.4.1's does: its client sees
+                    # the connection go (ECONNRESET), never a status (the turn review, 2026-12-07)
+                    return
+                self.wfile.write((json.dumps({"fake_exit": code}) + "\n").encode())
+                self.wfile.flush()
+            except OSError:  # the client went away: the turn runs on, as the server's does (the probe)
+                p.wait()
 
         def do_GET(self):
             want = "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()
@@ -560,7 +688,15 @@ if args[:2] == ["serve", "--stdio"]:
     server = Listens(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(json.dumps({"url": f"http://127.0.0.1:{server.server_address[1]}"}), flush=True)
+    if spam := int(os.environ.get("FAKE_SERVE_SPAM") or 0):  # more on stdout: blocks here unless it is read
+        sys.stdout.write("x" * spam)
+        sys.stdout.flush()
     sys.stdin.read()  # until the client closes it, as `serve --stdio` waits
+    serve_log(kind="eof")
+    closing.set()
+    for p in turns.values():  # its turns end with it (Phase 4: a server whose stdin closed)
+        if p.poll() is None:
+            p.send_signal(signal.SIGTERM)
     server.shutdown()
     sys.exit(0)
 if args[:2] == ["api", "model.list"]:  # with or without --standalone, as the real one takes
@@ -1353,6 +1489,15 @@ elif scenario in ("auth", "quota"):  # no retry: the error at once
 elif scenario == "say":
     emit("text", text="I will inspect the files.")
     finish()
+elif scenario == "canary":  # the reach review (2026-12-07): the agent's tool output and reply carry canaries
+    tool("emacs-mail_read", {"id": "4"}, output="MAIL BODY canary-TOOL-out-9q")
+    emit("step_finish", reason="tool-calls", tokens={"input": 100, "output": 10})
+    emit("text", text="canary-REPLY-9q and you said: " + (args[-1] if args else "")[-300:])
+    finish()
+elif scenario == "canaryhang":  # a tool's output, then a hang: cut mid-turn
+    tool("emacs-mail_read", {"id": "4", "q": "canary-TOOLIN-9q"}, output="MAIL BODY canary-TOOL-out-9q")
+    emit("text", text="partial canary-PARTIAL-9q")
+    time.sleep(3600)
 elif scenario == "toolhang":
     tool("bash", {"command": "make check"})
     time.sleep(3600)

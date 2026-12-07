@@ -4457,7 +4457,10 @@ class GpuLease:
                            and not (h.get("tests") and (h.get("since") or 0, h.get("task") or "") > mine)})
         if not (others := ahead()):
             return
-        self.say(f"waiting for the GPU (held by {', '.join(others)}): the tests use it alone")
+        # a sandboxed conversation by what it is, never its backing task's name (store.holder_name,
+        # 2026-12-07): this line is the waiting task's status and events, which wb watch shows
+        self.say(f"waiting for the GPU (held by {', '.join(sorted(set(map(store.holder_name, others))))}): "
+                 "the tests use it alone")
         self._said("the tests wait for the GPU alone", held_by=", ".join(others))
         t0 = _tick()
         with Watcher(self.home) as w:
@@ -4486,7 +4489,8 @@ class GpuLease:
         meanwhile), saying who holds it: the runner's status.last, the pane's line."""
         others = sorted({h["task"] for p, h in held.items() if p != self.me})
         if others:  # a queued task used to wait in silence, its holder unnamed (the 2026-11-16 audit)
-            self.say(f"waiting for the GPU (held by {', '.join(others)})")
+            # by what a sandboxed holder is, never its name (store.holder_name, 2026-12-07)
+            self.say(f"waiting for the GPU (held by {', '.join(sorted(set(map(store.holder_name, others))))})")
         self.took = "waiting"
         self._said("lease waits for the GPU alone", held_by=", ".join(map(str, others)) or None)
         t0, seen = _tick(), None
@@ -4913,6 +4917,10 @@ def busy(held: dict, why: str) -> str:
             return h["task"]
         if h.get("uid") is not None and h["uid"] != os.getuid():  # a shared lease (#393)
             return f"{h.get('user') or 'another account'}'s task {h.get('task') or '?'} ({h.get('model') or 'no model'})"
+        if store.sandbox_task(h.get("task")):
+            # a sandboxed conversation's backing task (sb_<hex>, Phase 4, 2026-12-07): by what it is,
+            # never its thread or profile (store.holder_name)
+            return store.SANDBOX_HOLDER
         task = store.Task(h.get("task") or "")
         if not h.get("task") or not task.exists:
             return h.get("task") or "something"
