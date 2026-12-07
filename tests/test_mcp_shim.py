@@ -887,8 +887,11 @@ class TheFileItself(ShimCase):
         attrs = {(n.value.id, n.attr) for n in ast.walk(tree)
                  if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
         # one socket, stdin's lines, stdout's bytes, one line on stderr: no file, no process, no log
+        # (fsdecode and os.path: macOS's peer check names its socket's directory by its real path,
+        # Phase 3m, 2026-12-07: realpath reads links, never a file)
         self.assertEqual({a for m, a in attrs if m == "os"},
-                         {"write", "open", "fstat", "close", "O_NOFOLLOW", "O_CLOEXEC", "lstat", "fsencode", "_exit"})
+                         {"write", "open", "fstat", "close", "O_NOFOLLOW", "O_CLOEXEC", "lstat", "fsencode",
+                          "fsdecode", "path", "_exit"})
         self.assertEqual({a for m, a in attrs if m == "sys"}, {"stdin", "argv"})
 
 
