@@ -803,7 +803,10 @@ class Tools(Lines):
         # a word of its command line with no shape a scrubber knows, and the whole line pinned: a
         # line that named the words stayed green while its only canaries were a key by shape and
         # an environment pair (the review of 2026-12-06)
-        argv = [sys.executable, "-c", "raise SystemExit(2)", tc.ONE_WORD, "--api-key", tc.PROVIDER_KEY]
+        # its stdout closed a moment before it exits: the exit is waited for, never polled once
+        # (CI, 2026-12-07: "exited (None)", as the end of its output beat the kernel's reaping)
+        argv = [sys.executable, "-c", "import os, time; os.close(1); time.sleep(0.3); raise SystemExit(2)",
+                tc.ONE_WORD, "--api-key", tc.PROVIDER_KEY]
         ok, said = toolupdates._mcp_probe(argv, {"PAINT_TOKEN": tc.PAIR}, 30)
         self.assertEqual((ok, said), (False, "initialize: it exited (2) before answering"))
         self.assertRegex(self.one("N", "tools", ""),

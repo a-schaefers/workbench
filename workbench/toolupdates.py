@@ -2002,6 +2002,14 @@ def _mcp_asked(argv: list[str], env: dict[str, str], timeout: float | None = Non
         p.stdin.write((json.dumps(msg) + "\n").encode())
         p.stdin.flush()
 
+    def code():
+        # its stdout's end comes before the kernel reaps it: polled at once, an exit of 2 read
+        # "exited (None)" (CI, 2026-12-07, a test pinned to the code flaked); waited for briefly
+        try:
+            return p.wait(max(0.1, min(2.0, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            return None
+
     def answer(i):
         while True:
             left = deadline - time.monotonic()
@@ -2012,7 +2020,7 @@ def _mcp_asked(argv: list[str], env: dict[str, str], timeout: float | None = Non
             except queue.Empty:
                 return None, f"no answer in {timeout:g} s"
             if raw is None:
-                return None, f"it exited ({p.poll()}) before answering"
+                return None, f"it exited ({code()}) before answering"
             try:
                 msg = json.loads(raw)
             except ValueError:
@@ -2037,7 +2045,7 @@ def _mcp_asked(argv: list[str], env: dict[str, str], timeout: float | None = Non
             return False, "tools/list: no list of tools"
         return True, f"{_many(len(tools), 'tool')} in {time.monotonic() - t0:.1f} s"
     except (BrokenPipeError, OSError):
-        return False, f"it exited ({p.poll()}) before answering"
+        return False, f"it exited ({code()}) before answering"
     finally:
         try:
             store.killpg(p.pid, 9)

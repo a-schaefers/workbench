@@ -3018,9 +3018,10 @@ def _recover_turn(d: Path, cur: dict) -> str:
             # its driver would have, at TURN_HOURS: settled next pass. `killed` only for a signal
             # that was sent, and once: a group wb may not signal stays live, and this pass comes
             # again every RECOVER_S (its review, 2026-12-06: `killed` each minute, of a kill that failed)
-            # a sandboxed turn's server too (`serve`, Phase 4): the turn runs in it
-            if (_killpg(cur.get("serve"), signal.SIGKILL) | _killpg(cur.get("child"), signal.SIGKILL)) \
-                    and _news(("outlived", d.name), cur.get("child")):
+            # a sandboxed turn's server too (`serve`, Phase 4): the turn runs in it; a turn with
+            # none asks no group (CI, 2026-12-07: `_killpg(None)` beside every other turn's own)
+            sent = [_killpg(g, signal.SIGKILL) for g in (cur.get("serve"), cur.get("child")) if isinstance(g, int)]
+            if any(sent) and _news(("outlived", d.name), cur.get("child")):
                 console.say(SRC, "a turn outlived its driver past its hours: killed", thread=_name(_thread_of_dir(d)),
                             hours=TURN_HOURS)
         return ""
