@@ -15,14 +15,15 @@ the ones that moved; the page reads the view on screen again (app.ts, `liveView`
 file the chat's state itself reads (the theme, the runs strip, the week's spend): a wake for the
 state's own patch, never a view's event.
 
-Standard library and store only at import: the server imports this before anything else is
-loaded, and each module's path function is the one place its file is named.
+Standard library, store and console (the operator's log, which imports store alone) only at
+import: the server imports this before anything else is loaded, and each module's path function
+is the one place its file is named.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from . import store
+from . import console, store
 
 VIEWS = ("settings", "studio", "stats", "connect")
 STATE = "state"
@@ -57,10 +58,36 @@ def _junk(name: str) -> bool:
     return name.startswith(".") or name.endswith((".tmp", ".lock", "~", ".swp", ".part"))
 
 
+_FAILED: list = [None]  # sources' last failure said: the hub starts its watcher again every second
+_WATCHED: list = [None]  # the count of directories last said at verbose: said when it changes
+
+
 def sources() -> dict[Path, tuple[frozenset, dict[str, frozenset]]]:
     """Each directory to watch: (the topics of any entry in it, the topics of named entries,
     over those). The user's config directories count whole: a file added there later (a new
-    command's) is news without a line here."""
+    command's) is news without a line here. A failure (a module's path function raising: an
+    unreadable config) is the caller's, as before, and one line in the operator's log (src `live`,
+    2026-12-06) until it changes or passes: the hub's watcher dies of it and no page hears a change."""
+    try:
+        out = _sources()
+    except Exception as e:
+        said = console.err(e)
+        if _FAILED[0] != said:
+            _FAILED[0] = said
+            console.say("live", "the views' sources couldn't be listed: no watcher starts", err=said)
+        _WATCHED[0] = None
+        raise
+    _FAILED[0] = None
+    # when it changes, or after a failure of its own: a watcher that dies of anything else (its
+    # select, listener.json) is started again every second, and each start asks (its review,
+    # 2026-12-06: a line a second for as long as that lasted)
+    if console.verbose() and _WATCHED[0] != len(out):
+        _WATCHED[0] = len(out)
+        console.detail("live", "watching the views' sources", dirs=len(out))
+    return out
+
+
+def _sources() -> dict[Path, tuple[frozenset, dict[str, frozenset]]]:
     from . import audio, cards, chat, context, images, models, routes, runs, savings, skills, studio, videos
     out: dict[Path, tuple[frozenset, dict[str, frozenset]]] = {}
 

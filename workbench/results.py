@@ -2,7 +2,49 @@
 from collections import defaultdict
 from statistics import median
 
-from . import context, gitops, meter, routes, skills, spend, store
+from . import console, context, gitops, meter, routes, skills, spend, store
+
+# The operator's log (console.py, the 2026-12-06 design), src `results`: a task closed, with what
+# the row says of it in names and numbers; never a spec gap's or a discard's words, which the row
+# keeps. The price and plan lookups are asked at every poll of the pane, so a config they can't
+# read is said once a process (_once).
+_SAID: set = set()
+
+
+def _once(*key) -> bool:
+    if key in _SAID:
+        return False
+    if len(_SAID) > 256:
+        _SAID.clear()
+    _SAID.add(key)
+    return True
+
+
+def _why(e) -> str:
+    """An exception for a line: git's own answer for a failed git call, never a GitError's
+    message (it joins the arguments); any other through console.err."""
+    if isinstance(e, gitops.GitError):
+        return console.foreign(e.err) or type(e).__name__
+    return console.err(e)
+
+
+def _closed(task: store.Task, row: dict) -> dict:
+    """The row written to results.jsonl, and the log's line on it: the one place a task's close is
+    recorded, whoever closed it (wb accept, discard, a report's end, a retried record)."""
+    try:
+        store.append_jsonl(store.home() / "results.jsonl", row)
+    except OSError as e:  # the router, the slices and wb spend learn from this file
+        console.say("results", "a closed task's row could not be written", task=task.name,
+                    outcome=row.get("outcome"), err=console.err(e))
+        raise
+    api = row.get("api") if isinstance(row.get("api"), dict) else {}
+    console.say("results", "task closed", task=task.name, outcome=row.get("outcome"),
+                kind="generator" if row.get("generator") else row.get("kind"), role=row.get("role"),
+                provider=row.get("provider"), model=row.get("model"), rounds=row.get("rounds"),
+                minutes=row.get("minutes"), reviews=row.get("reviews"), commit=row.get("commit"),
+                merged=row.get("merged"), usd=api.get("cost"), ran=None if row.get("ran") else 0,
+                trial=1 if row.get("trial") else None, fallback=1 if row.get("fallback") else None)
+    return row
 
 
 def step(task: store.Task, landed: bool, gaps=None) -> dict:
@@ -21,7 +63,8 @@ def step(task: store.Task, landed: bool, gaps=None) -> dict:
     first = st.get("step_round") or 1
     try:
         size = gitops.footprint(task.worktree, gitops.step_base(task))
-    except (gitops.GitError, OSError):
+    except (gitops.GitError, OSError) as e:  # the row then has no size, and the step no slice
+        console.say("results", "a step's size could not be measured", task=task.name, err=_why(e))
         size = {}
     # A `fresh` event at a later step's first round replaced the session the step before left
     # (compacted or full when wb next ran: a mid-round handover's is at the round after), and it judges
@@ -35,7 +78,9 @@ def step(task: store.Task, landed: bool, gaps=None) -> dict:
     from .runner import context_state  # the runner imports what this module does
     try:
         compacted = bool(context_state(task).get("compactions"))
-    except Exception:  # no session to export: nothing was compacted
+    except Exception as e:  # no session to export: nothing was compacted
+        console.detail("results", "a step's session state could not be read: counted as not compacted",
+                       task=task.name, err=console.err(e))
         compacted = False
     compacted |= any(e.get("kind") == "fresh" and e.get("compacted") for e in evs)  # an earlier session
     reviews = st.get("reviews", 0)  # wb next starts each step's count afresh
@@ -92,8 +137,7 @@ def record(task: store.Task, outcome: str, last_step: dict | None = None, **extr
                "model": spec.get("generator"), "generator": True, "n": spec.get("n"), "ran": True,
                **({"trial": True} if spec.get("trial") else {}),
                **{k: v for k, v in extra.items() if k in ("commit", "merged", "reason")}}
-        store.append_jsonl(store.home() / "results.jsonl", row)
-        return row
+        return _closed(task, row)
     earlier = st.get("step_sizes") or []
     reviews = sum(s.get("reviews") or 0 for s in earlier) + st.get("reviews", 0)  # every step's
     steps = earlier + ([last_step] if last_step else [])
@@ -169,9 +213,7 @@ def record(task: store.Task, outcome: str, last_step: dict | None = None, **extr
            # the levels (the owner, 2026-11-22, #857: off and on, on is large files only)
            **({"probe_long": bool(spec.get("probe_files"))} if context.experiment(task, "probe") else {}),
            "long_reads": st.get("long_reads", 0), **for_stats(task), **extra}
-    row = _with_route(task, row)
-    store.append_jsonl(store.home() / "results.jsonl", row)
-    return row
+    return _closed(task, _with_route(task, row))
 
 
 # --- API tasks (#1022): what the row says of the route, and the money -------------------------
@@ -245,7 +287,10 @@ def catalog_price(model_id: str) -> float | None:
     from . import models
     try:
         m = models.lookup(model_id, cached=True)
-    except Exception:  # a config it can't read: the price is unknown, never 0
+    except Exception as e:  # a config it can't read: the price is unknown, never 0
+        if _once("price", model_id, type(e).__name__):
+            console.detail("results", "a model's price could not be looked up: unknown", model=model_id,
+                           err=console.err(e))
         return None
     if m is None:
         return None
@@ -279,7 +324,10 @@ def _plan(model_id: str) -> str | None:
         return pid
     try:
         m = models.lookup(model_id, cached=True)
-    except Exception:  # a config it can't read: no plan known, so the dollars are looked for
+    except Exception as e:  # a config it can't read: no plan known, so the dollars are looked for
+        if _once("plan", model_id, type(e).__name__):
+            console.detail("results", "a model's plan could not be looked up: none assumed", model=model_id,
+                           err=console.err(e))
         return None
     return pid if m is not None and m.cloud else None
 
@@ -447,7 +495,10 @@ def _api_usage(task: store.Task) -> dict | None:
     for sid in sids:
         try:
             data = transcript.export(sid, task=task) if sid == cur else transcript.finished_export(task, sid)
-        except Exception:  # an export that can't be read: this session's cost is unknown
+        except Exception as e:  # an export that can't be read: this session's cost is unknown
+            if _once("export", task.name, sid):
+                console.detail("results", "a session's export could not be read: its cost is unknown",
+                               task=task.name, session=sid, err=console.err(e))
             data = {}
         costs.append(_session_cost(data) if isinstance(data, dict) else None)
     said = [c for c in costs if c is not None]

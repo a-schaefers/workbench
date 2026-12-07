@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from . import scan, store, tuning
@@ -45,31 +46,60 @@ def library() -> Path:
     return Path(os.environ.get("WB_SKILLS") or Path.home() / ".local/share/workbench/skills")
 
 
-def _run_git(*args: str) -> str:
+# The operator's log (console.py, the 2026-12-06 design), src `skills`: the library's git children
+# at their choke point (_child: verbose each, normal the one that failed), a skill added, patched,
+# retired or restored, and a scan's refusal by its rules' names and counts. Never a skill's text:
+# a finding quotes the line it found, which is why it is not in the line. console.py is imported
+# where a line is written, never at the top: `wb complete skills` (a TAB, completion.live) imports
+# this module, and that path loads no log.
+_clock = time.monotonic  # as it was at import (console's own reason)
+
+
+def _child(argv: list[str], r=None, t0: float | None = None, e=None, what: str = "failed",
+           quiet: bool = False) -> None:
+    """One git child's line: VERBOSE when it ran (``t0``: when it began), NORMAL when it failed
+    (its answer as foreign text), never answered or could not start (``e``). ``quiet``: a failure
+    that is its caller's answer (rev and history of a library with no commit yet), so verbose
+    with its exit, as one that ran. ``argv`` begins after `git -C <library>`; a URL in it loses
+    its login, its query and its fragment, and a commit's -m text is a size (console.argv)."""
+    from . import console
+    if e is not None:
+        console.say("skills", what, cmd=console.argv(["git", *argv]), err=console.err(e))
+    elif r is not None and r.returncode and not quiet:
+        console.say("skills", what, cmd=console.argv(["git", *argv]), exit=r.returncode,
+                    said=console.foreign(r.stderr or r.stdout) or None)
+    elif r is not None and t0 is not None and console.verbose():
+        console.detail("skills", console.argv(["git", *argv]), exit=r.returncode,
+                       ms=int((_clock() - t0) * 1000))
+
+
+def _run_git(*args: str, quiet: bool = False) -> str:
+    t0 = _clock()
     r = subprocess.run(["git", "-C", str(library()), "-c", "log.showSignature=false", *args],  # its
                        capture_output=True, text=True, encoding="utf-8",  # log lines are parsed
                        errors="replace")  # (the 2026-11-16 audit); never a crash on a byte (#664)
+    _child(list(args), r, t0, quiet=quiet)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip())
     return r.stdout
 
 
-def _git(*args: str) -> str:
+def _git(*args: str, quiet: bool = False) -> str:
     """git in the library, made on first use. Its branch is master, set after a plain init: git
     before 2.28 has no `init -b`, and the library was never made, every skill command ending in
-    a traceback (#527)."""
+    a traceback (#527). ``quiet``: _child's, for a call whose failure is its caller's answer."""
     lib = library()
     if not (lib / ".git").exists():
         lib.mkdir(parents=True, exist_ok=True)
         _run_git("init", "-q")
         _run_git("symbolic-ref", "HEAD", "refs/heads/master")
-    return _run_git(*args)
+    return _run_git(*args, quiet=quiet)
 
 
 def rev(name: str) -> str:
     """The skill's version: the library commit that last changed it ("" before the first)."""
-    try:
-        return _git("log", "-1", "--format=%h", "--", name).strip()
+    try:  # quiet: a library with no commit yet fails here, once per skill of every wb start
+        return _git("log", "-1", "--format=%h", "--", name, quiet=True).strip()
     except RuntimeError:
         return ""
 
@@ -111,13 +141,21 @@ def _commit(message: str, *paths: str) -> None:
     signing prompt or a global hook made `wb skill add` fail from Claude's Bash (the 2026-11-16
     audit). gitops' commits land in the user's projects: they stay signed but run no hooks
     either (gitops.NO_HOOKS)."""
-    who = [] if subprocess.run(["git", "-C", str(library()), "config", "user.email"],
-                               capture_output=True).stdout.strip() else \
+    from . import console
+    t0 = _clock()
+    asked = subprocess.run(["git", "-C", str(library()), "config", "user.email"], capture_output=True)
+    if console.verbose():  # its exit is its answer (1: no identity set), its output never in a line
+        console.detail("skills", "git config user.email", exit=asked.returncode,
+                       ms=int((_clock() - t0) * 1000))
+    who = [] if asked.stdout.strip() else \
         ["-c", "user.name=workbench", "-c", "user.email=workbench@localhost"]
+    t0 = _clock()
     r = subprocess.run(["git", "-C", str(library()), *who, "-c", "commit.gpgsign=false",
                         "-c", f"core.hooksPath={os.devnull}", "commit", "-q", "--no-verify", "-m", message,
                         *(["--", *paths] if paths else [])],  # its own skill's paths alone (#822)
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    _child(["commit", "-q", "--no-verify", "-m", message, *(["--", *paths] if paths else [])], r, t0,
+           what="the library's commit failed")
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip())
 
@@ -282,7 +320,11 @@ def resolve(names: list[str]) -> list[Path]:
 def add(src: Path, name: str, message: str, source: str = "",
         reviewed: tuple[str, ...] = ()) -> tuple[str, list[str]]:
     with _library_lock():  # from reading the old copy to the commit (#822)
-        return _add(src, name, message, source, reviewed)
+        verb, warnings = _add(src, name, message, source, reviewed)
+    from . import console  # the lock let go first (a patch holds its own through this)
+    console.say("skills", "skill " + verb, name=name, warnings=len(warnings) or None,
+                reviewed=", ".join(sorted(set(reviewed))) or None, imported=1 if source else None)
+    return verb, warnings
 
 
 def _add(src: Path, name: str, message: str, source: str,
@@ -305,7 +347,10 @@ def _add(src: Path, name: str, message: str, source: str,
     if dest.exists():
         found = scan.new_findings(found, scan.scan(dest))
     bad = set(reviewed) & scan.UNREVIEWABLE
+    from . import console
     if bad:
+        console.say("skills", "skill refused: --reviewed names a rule no reading can pass", name=name,
+                    rules=", ".join(sorted(bad)))
         raise ValueError(f"--reviewed can't pass {', '.join(sorted(bad))}: what it finds can't "
                          "be judged by reading the skill")
     passed = lambda f: f["severity"] == "critical" and f["rule"] in reviewed  # noqa: E731
@@ -319,6 +364,10 @@ def _add(src: Path, name: str, message: str, source: str,
     warnings += [f"--reviewed {r}: no such finding" for r in sorted(set(reviewed))
                  if not any(f["rule"] == r for f in found)]
     if problems:
+        # the rules' names and how many: a finding's line quotes the skill's text
+        console.say("skills", "skill refused", name=name, problems=len(problems) - len(stopped) or None,
+                    scan=len(stopped) or None,
+                    rules=", ".join(sorted({str(f["rule"]) for _, f in stopped})) or None)
         if any(f["rule"] not in scan.UNREVIEWABLE for _, f in stopped):
             problems.append("read each; if it is safe as written, --reviewed <rule> lets it in "
                             "and records that in the library")
@@ -336,7 +385,9 @@ def _add(src: Path, name: str, message: str, source: str,
         _git("add", "-A", "--", name)
         if _git("status", "--porcelain", "--", name).strip():
             _commit(f"{name}: {message}" + (f"\n\nSource: {source}" if source else ""), name)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError) as e:  # a failed git child is _child's line: this is its effect
+        console.say("skills", "skill not " + verb + ": the library's copy is put back", name=name,
+                    err=console.err(e) if isinstance(e, OSError) else "the library's git failed")
         _undo_put(name, dest, verb == "updated")  # never live but uncommitted (#604, #822)
         raise
     return verb, warnings
@@ -424,17 +475,36 @@ def fetch(src: str, subdir: str | None = None) -> tuple[Path, dict, list[Path]]:
         root, url = local.resolve(), str(local.resolve())
     else:
         url = src if "://" in src or src.startswith("git@") else f"https://github.com/{src}"
-        slug = re.sub(r"[^\w.-]+", "-", url.split("://")[-1]).strip("-")[-60:]
+        # named from the URL without its login or its query: named from it whole, a short URL's
+        # password or token was the directory's name, which the log's clone line, `wb skill
+        # import`'s "read it all: <dir>" and $WB_HOME/imports all showed (the 2026-12-06 review)
+        slug = re.sub(r"[^\w.-]+", "-", _place(url).split("://")[-1]).strip("-")[-60:]
         root = store.home() / "imports" / slug
         shutil.rmtree(root, ignore_errors=True)
         root.parent.mkdir(parents=True, exist_ok=True)
-        r = subprocess.run(["git", "clone", "-q", "--depth", "1", "--", url, str(root)],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=300, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        # the URL before `--`, where the log's line keeps it (without its login or its query):
+        # after it, console.argv shows a size, since what follows `--` is a prompt elsewhere
+        from . import console
+        shown, t0 = ["clone", "-q", "--depth", "1", url, console.where(root)], _clock()
+        try:
+            r = subprocess.run(["git", "clone", "-q", "--depth", "1", "--", url, str(root)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=300, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        except (OSError, subprocess.TimeoutExpired) as e:
+            _child(shown, e=e, what="a skill's clone could not run or never answered")
+            raise
+        _child(shown, r, t0, what="a skill's clone failed")
         if r.returncode:
-            raise RuntimeError(f"git clone {url}: {(r.stderr or r.stdout).strip()}")
+            # the URL as a line may show it: one with a login in it (https://<token>@host, the
+            # owner's private repository) went whole into this error, and from it to the caller's
+            # terminal, the driver's transcript and the import's recorded source (2026-12-06)
+            raise RuntimeError(f"git clone {no_login(url)}: {no_login((r.stderr or r.stdout).strip())}")
+        url = no_login(url)
+    t0 = _clock()
     head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
+    if not head.returncode:  # a local path that is no repository has no rev: its answer, not a failure
+        _child(["rev-parse", "HEAD"], head, t0)
     meta = {"source": url, "rev": head.stdout.strip() if head.returncode == 0 else ""}
     if subdir:
         found = [root / subdir] if (root / subdir / "SKILL.md").is_file() else []
@@ -442,6 +512,31 @@ def fetch(src: str, subdir: str | None = None) -> tuple[Path, dict, list[Path]]:
         found = sorted(md.parent for md in root.rglob("SKILL.md")
                        if ".git" not in md.relative_to(root).parts)
     return root, meta, found
+
+
+# A URL's login, whole: everything before the last @ of its host part. ACCOUNT: the one kind
+# that stays where a URL is shown or recorded, a short plain account name with no password
+# (ssh://git@host, https://<org>@dev.azure.com). Anything else is a credential or can't be told
+# from one: a password, a token by its prefix, a long name, one with a dot or an underscore (a
+# JWT, `oauth2-<token>`); the first rule here, by token shapes alone, let those through (the
+# 2026-12-06 review). URL_QUERY: a URL's query or fragment (`?private_token=…`), dropped too.
+URL_LOGIN = re.compile(r"(?<=://)[^\s/?#'\"]*@")
+ACCOUNT = re.compile(r"(?!glpat-)[A-Za-z][A-Za-z0-9-]{0,18}", re.A)
+URL_QUERY = re.compile(r"(\w+://[^\s?#'\"]*)[?#][^\s'\"]*")
+
+
+def no_login(text: str) -> str:
+    """``text`` with each URL's login taken out, unless it is a plain account name (ACCOUNT), and
+    each URL's query and fragment: what fetch says and records of a clone's URL, in git's own
+    quoted words too."""
+    text = URL_LOGIN.sub(lambda m: m.group() if ACCOUNT.fullmatch(m.group()[:-1]) else "", text or "")
+    return URL_QUERY.sub(r"\1", text)
+
+
+def _place(url: str) -> str:
+    """A clone URL as the place it names: no login at all (an account name neither), no query,
+    no fragment. What its directory under imports/ is named from."""
+    return URL_QUERY.sub(r"\1", URL_LOGIN.sub("", url))
 
 
 def license_of(skill: Path, root: Path) -> str:
@@ -469,6 +564,8 @@ def retire(name: str, message: str) -> None:
         _git("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", f"retired/{name}")  # only that
         _git("mv", name, f"retired/{name}")
         _commit(f"{name}: retired: {message}", name, f"retired/{name}")
+    from . import console
+    console.say("skills", "skill retired", name=name)
 
 
 def restore(name: str) -> None:
@@ -479,12 +576,14 @@ def restore(name: str) -> None:
             raise ValueError(f"{name} is in the library already: retire it first")
         _git("mv", f"retired/{name}", name)
         _commit(f"{name}: restored", name, f"retired/{name}")
+    from . import console
+    console.say("skills", "skill restored", name=name)
 
 
 def history(name: str, n: int = 5) -> list[str]:
-    try:
+    try:  # quiet: no commit yet is no history, its answer
         return [l for l in _git("log", f"-{n}", "--format=%ad %s", "--date=short", "--",
-                                 name, f"retired/{name}").splitlines() if l]
+                                 name, f"retired/{name}", quiet=True).splitlines() if l]
     except RuntimeError:
         return []
 

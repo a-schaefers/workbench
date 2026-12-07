@@ -68,6 +68,116 @@ OLLAMA_PORT = hardware.OLLAMA_PORT  # Ollama's default: the guess while its serv
 START_TIMEOUT = 20 * 60  # a big model server's first start can take minutes
 START_GRACE = 10  # after a start command fails: another process may be bringing the server up
 
+# ---- the operator's log (console.py; the owner, 2026-12-06: two levels, normal and verbose) -----
+# console is imported where a line is said, never at this module's top: completion.live reads
+# OpenCode's config through this module at every TAB, and must not load the log. A line says ids,
+# hosts, exit codes and times: never a Model (its repr holds start and stop commands and the
+# entry), a config, a key, a request's or a child's words.
+_tick = time.monotonic  # as it was at import: the tests patch this module's clock for the code's sake
+
+
+def _console():
+    from . import console
+    return console
+
+
+def _verbose():
+    """console.py while the log's level is verbose, else None: what a path taken on every poll
+    asks before it builds a line."""
+    from . import console
+    return console if console.verbose() else None
+
+
+def _shown(url) -> str:
+    """A URL as a line says it: scheme://host[:port]/path, never its userinfo, query or fragment."""
+    try:
+        u = urlparse(str(url))
+        host = u.hostname or ""
+        if not u.scheme or not host:
+            # no scheme://host in it: all of it is then the "path", a `password@host/v1` too, which
+            # this gave back whole under an empty scheme, a shape no scrubber knows (2026-12-07)
+            return "a URL"
+        return f"{u.scheme}://{f'[{host}]' if ':' in host else host}{f':{u.port}' if u.port else ''}{u.path}"
+    except ValueError:
+        return "a URL"
+
+
+def _ms(t0: float) -> int:
+    return int((_tick() - t0) * 1000)
+
+
+# What wb's own lines call an engine or this machine: a key that is one of these is a placeholder
+# (`"apiKey": "ollama"`, as the servers' own examples write it for a server that wants none),
+# never told to the scrubber.
+OWN_WORDS = frozenset({"ollama", "lmstudio", "lm-studio", "localhost"})
+
+
+def _secret(key, *own) -> None:
+    """Tell the log's scrubber of a key this process now holds (console.secret: replaced by value
+    in every line from here on), before the first line that could carry it. A provider's key need
+    have no shape, and a server that refuses one may quote it back: that answer is in _post's
+    error, so in status `last`, the failed notice, runner.log and the log's `unload failed` and
+    `load failed` lines (the review of 2026-12-06: `hunter2-local-key`, echoed by a proxy, was
+    written at normal). ``own``: wb's own words for that server (its provider's id, its host, its
+    models' names: each a word, or a config's dict or list of them). A key that is one of them, or
+    a short plain word (console's own rule for an environment's values: under 8 characters, all
+    letters or all digits), is a placeholder for a server that wants none: by value it would take
+    `ollama` out of every line."""
+    try:
+        k = key.decode("utf-8", "replace") if isinstance(key, (bytes, bytearray)) else key
+        if not isinstance(k, str) or len(k := k.strip()) < 4 or (len(k) < 8 and (k.isalpha() or k.isdigit())):
+            return
+        words = set(OWN_WORDS)
+        for w in own:  # a config is the user's: whatever shape its `models` has, it is no line's to fail on
+            words.update(str(x).lower() for x in (w if isinstance(w, (dict, list, tuple, set, frozenset)) else (w,)) if x)
+        if k.lower() in words:
+            return
+        _console().secret(k)
+    except store.LINE_ERRORS:
+        pass
+
+
+def _child(cmd, t0: float, exit=None, err=None, loud: bool = False, poll: bool = False, **fields) -> None:
+    """One of wb's own children, ended. At verbose: its command line (console.argv: never its
+    environment, never what it printed), its exit and its time. ``loud``: one that failed, timed
+    out or could not start is a normal line instead, once a command and outcome each 10 minutes
+    (the web app's server asks OpenCode again all day). ``poll``: a child a loop runs again and
+    again (ps for a holder's start time) says its line when its exit changes, not every pass."""
+    try:
+        con = _console()
+        said = con.err(err) if err is not None else None
+        if loud and (err is not None or exit not in (0, None)):
+            if store.news(("child failed", tuple(map(str, cmd))), (exit, said), 600) is not None:
+                con.say("models", "child failed", cmd=con.argv(cmd), exit=exit, err=said, ms=_ms(t0), **fields)
+        elif con.verbose() and (not poll or store.news(("child", tuple(map(str, cmd))), (exit, said)) is not None):
+            con.detail("models", con.argv(cmd), exit=exit, err=said, ms=_ms(t0), **fields)
+    except store.LINE_ERRORS:  # a line lost, never a probe or a load failed (never `except Exception`)
+        pass
+
+
+class _Tee:
+    """A say or warn callback (print, the runner's status line, a lease's warn) that tells the
+    operator's log too, a normal line: the callback gets the same words as before. `raw` is the
+    callback alone, for words the log may not hold (a stop command's output)."""
+    __slots__ = ("raw", "src")
+
+    def __init__(self, raw, src: str):
+        self.raw, self.src = raw, src
+
+    def __call__(self, msg, *args, **kw):
+        _console().say(self.src, msg)
+        return self.raw(msg, *args, **kw)
+
+
+def _teed(fn, src: str = "models"):
+    """``fn`` teed to the log (_Tee); one already teed as it is: make_resident hands its own to
+    free_gpu and box_quiet, and each event is one line."""
+    return fn if isinstance(fn, _Tee) else _Tee(fn, src)
+
+
+def _raw(fn):
+    return fn.raw if isinstance(fn, _Tee) else fn
+
 
 @dataclass
 class Model:
@@ -350,7 +460,7 @@ CONTENT = "OPENCODE_CONFIG_CONTENT"  # how a refusal names the session's config 
 
 
 @contextmanager
-def own_config(change: str):
+def own_config(change: str, what: str = ""):
     """(the file, its own parsed contents) of OpenCode's config file wb writes (config_target),
     to change in place: written back when the body ends, under its lock, through a symlink, its
     mode kept (store.edit_config); nothing written when the body raises. Refused for a file with
@@ -359,7 +469,9 @@ def own_config(change: str):
     provider's apiKey included, into Claude's context (the 2026-11-16 audit). Only the file's own
     contents: the merged view (read_config) is for lookups. Written back, it copied an admin's
     system file and a session's OPENCODE_CONFIG_CONTENT, an apiKey with it, into the user's file,
-    where the admin's later changes no longer took effect (#421, the audit of 1.8)."""
+    where the admin's later changes no longer took effect (#421, the audit of 1.8).
+    ``what``: the change in a few words for the operator's log's line (store.edit_config): ids
+    and key names, never ``change``, which holds the entry written."""
     target = config_target(change)
     def read():
         try:
@@ -370,7 +482,7 @@ def own_config(change: str):
         if not isinstance(own, dict):
             raise RuntimeError(f"{target} doesn't hold an object; make this change by hand: {change}")
         return own
-    with store.edit_config(target, read, change) as own:
+    with store.edit_config(target, read, change, what) as own:
         yield target, own
 
 
@@ -410,7 +522,7 @@ def set_default(model_id: str):
     replaces. Refused while a layer loaded later (OPENCODE_CONFIG_CONTENT) sets one, which wins."""
     change = f'set "model": "{model_id}"'
     old = read_config().get("model")
-    with own_config(change) as (target, own):
+    with own_config(change, f"default model {model_id}") as (target, own):
         if where := set_elsewhere(target, "model", later=True):
             raise _not_ours('"model"', where, change)
         own["model"] = model_id
@@ -449,10 +561,14 @@ def _own_addresses() -> frozenset:
     # Every interface's: `ip` on Linux, else `ifconfig` (macOS has no `ip`, so a provider at the
     # Mac's own LAN address counted as remote and its model was left out: the 2026-11-19 audit)
     for argv in (["ip", "-o", "addr"], ["ifconfig", "-a"]):
+        t0 = _tick()
         try:
-            out = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace", timeout=5).stdout  # a localized ifconfig (#664)
-        except (OSError, subprocess.TimeoutExpired):
+            r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=5)  # a localized ifconfig (#664)
+            out = r.stdout
+            _child(argv, t0, exit=getattr(r, "returncode", None))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            _child(argv, t0, err=e)
             continue
         # 10.0.0.5/24 (ip), fe80::1%en0 (ifconfig's scope), addr:10.0.0.5 (old net-tools)
         found |= {w.split("/")[0].split("%")[0].removeprefix("addr:")
@@ -514,10 +630,15 @@ def _named_here(name: str) -> bool:
                 out.append(frozenset(a[4][0].split("%")[0] for a in socket.getaddrinfo(name, None)))
             except (OSError, ValueError, UnicodeError):
                 out.append(None)
+        t0 = _tick()
         t = threading.Thread(target=look, daemon=True)
         t.start()
         t.join(RESOLVE_WAIT)
         hit = _NAMES[name] = (time.monotonic(), out[0] if out else None)
+        if con := _verbose():
+            con.detail("models", "host name looked up", host=name, ms=_ms(t0),
+                       answer="none" if hit[1] is None else "this machine's own name" if hit[1] is True
+                       else f"{len(hit[1])} address(es)", timed_out=not out or None)
     found = hit[1]
     if found is None or found is True:
         return bool(found)
@@ -568,14 +689,18 @@ def _open(target, timeout: float):
         target = urllib.request.Request(url)
     if key and not target.has_header("Authorization"):
         target.add_header("Authorization", f"Bearer {key}")
-    opener = _DIRECT.open if _this_host(urlparse(url).hostname) else urllib.request.urlopen
+    here = _this_host(urlparse(url).hostname)
+    opener = _DIRECT.open if here else urllib.request.urlopen
+    con, t0 = _verbose(), _tick()
     try:
-        return opener(target, timeout=timeout)
+        r = opener(target, timeout=timeout)
     except urllib.error.HTTPError as e:
+        if con:
+            _asked(con, target, url, t0, here, status=e.code)
         # not when the caller sent a key of its own (a provider's options.apiKey): that one is
         # the key the agent sends, and it was refused
         root = None if asked or e.code not in (401, 403) else _under_root(url, _STORED)
-        stored = auth_key(_STORED[root]) if root else ""
+        stored = auth_key(_STORED[root]) if root else ""  # told to the log's scrubber there (_secret)
         if not stored or stored == key:
             raise
         e.close()
@@ -583,7 +708,44 @@ def _open(target, timeout: float):
         if not isinstance(target, urllib.request.Request):
             target = urllib.request.Request(url)
         target.add_header("Authorization", f"Bearer {stored}")
-        return opener(target, timeout=timeout)
+        if not con:
+            return opener(target, timeout=timeout)
+        t0 = _tick()
+        try:
+            r = opener(target, timeout=timeout)
+        except Exception as again:
+            _asked(con, target, url, t0, here, status=getattr(again, "code", None), err=again, again=STORED_AGAIN)
+            raise
+        _asked(con, target, url, t0, here, status=getattr(r, "status", None), again=STORED_AGAIN)
+        return r
+    except Exception as e:
+        if con:
+            _asked(con, target, url, t0, here, err=e)
+        raise
+    if con:
+        _asked(con, target, url, t0, here, status=getattr(r, "status", None))
+    return r
+
+
+STORED_AGAIN = "with what OpenCode stores for it"  # _open's second request, as its line says it
+
+
+def _asked(con, target, url: str, t0: float, direct: bool, status=None, err=None, again: str | None = None) -> None:
+    """_open's line at verbose: the method, where (_shown: never the query), the status or how it
+    failed, and the time. Never a header, a body or the answer. Every probe of a model server
+    passes here, the ones a wait repeats each second too (a server coming up, VRAM being let go):
+    a request whose outcome is what the log was last told of it within store.TOLD_SECS is counted,
+    not said, and the next line carries the count (`same`)."""
+    try:
+        method = target.get_method() if isinstance(target, urllib.request.Request) else "GET"
+        where = _shown(url)
+        failed = con.err(err) if err is not None and status is None else None
+        n = store.news(("http", method, where, again), (status, failed))
+        if n is not None:
+            con.detail("models", f"{method} {where}", status=status, err=failed, ms=_ms(t0),
+                       proxy="none" if direct else None, again=again, same=n or None)
+    except store.LINE_ERRORS:  # a line lost, never a probe failed
+        pass
 
 
 def _engine(url: str, over: dict, pid: str = "") -> str:
@@ -606,9 +768,15 @@ def _engine(url: str, over: dict, pid: str = "") -> str:
             and not emulator(root) else "server"
     except urllib.error.HTTPError:  # it answered, without Ollama's API
         _ENGINES[root] = "server"
-    except Exception:  # down, or not speaking JSON: the port is the best guess
+    except Exception as e:  # down, or not speaking JSON: the port is the best guess
         _DOWN[root] = time.monotonic()
+        if con := _verbose():
+            con.detail("models", "server not answering: its engine guessed", server=_shown(root), provider=pid or None,
+                       guess=guess, asked_again_in=f"{DOWN_SECS}s", err=con.err(e))
         return guess
+    if con := _verbose():
+        con.detail("models", "engine probed", server=_shown(root), provider=pid or None, engine=_ENGINES[root],
+                   emulator=_EMULATORS.get(root.rstrip("/").removesuffix("/v1")) or None)
     return _ENGINES[root]
 
 
@@ -730,7 +898,11 @@ def _scan(cfg: dict, extra: dict, dirs: dict | None = None):
 def _local_providers(cfg: dict, extra: dict, dirs: dict | None = None):
     """(provider id, its config, its baseURL, engine, remote) for each provider on this machine,
     or opted in with models.json "local": true."""
+    con = _verbose()
     for pid, prov, url, why, remote in _scan(cfg, extra, dirs):
+        if why and con and store.news(("provider skipped", pid), why, 600) is not None:
+            # when it changes: discovery runs many times a command. Its first clause: the rest is the fix
+            con.detail("models", "provider skipped", provider=pid, why=why.split(";")[0][:160])
         if not why:
             # the key before the probe: an Ollama that wants one on /api/version answered the
             # keyless probe with an error, was cached as a server, and its Ollama management
@@ -738,6 +910,8 @@ def _local_providers(cfg: dict, extra: dict, dirs: dict | None = None):
             raw = str((prov.get("options") or prov.get("settings") or {}).get("apiKey") or "")
             if raw and (key := _expand(raw, base=(dirs or {}).get(pid))):
                 _KEYS[server_root(url)] = key
+                # every probe sends it from here on, and a refusal can quote it back (_secret)
+                _secret(key, pid, urlparse(url).hostname, prov.get("models"))
             elif not raw:  # OpenCode's stored key, asked only when the server wants one (#336)
                 _STORED.setdefault(server_root(url), pid)
             yield pid, prov, url, _engine(url, extra.get(pid) or {}, pid), remote
@@ -824,6 +998,8 @@ def _auth_failed(why: str) -> None:
     if line not in _AUTH_SAID:
         _AUTH_SAID.add(line)
         print(f"wb: opencode auth export failed: {line}", file=sys.stderr, flush=True)
+        # the line is the child's stderr, which may quote what it read: as foreign text
+        _console().say("models", "opencode auth export failed", why=_console().foreign(line))
 
 
 def _exported_key(pid: str) -> str:
@@ -837,14 +1013,19 @@ def _exported_key(pid: str) -> str:
     removed, #1311's third review); parsed in memory, never printed."""
     from .runner import opencode_bin  # runner imports this module
     where, env = _opencode_env()
+    # the log gets its command line, exit and time (_child), never its stdout: that is the key
+    cmd, t0 = [*opencode_bin(), "auth", "export", pid, "--standalone"], _tick()
     try:
-        r = subprocess.run([*opencode_bin(), "auth", "export", pid, "--standalone"], cwd=where, env=env,
+        r = subprocess.run(cmd, cwd=where, env=env,
                            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        _child(cmd, t0, err=e)
         _auth_failed("timed out")
         return ""
-    except OSError:  # no OpenCode: wb doctor and wb start say so
+    except OSError as e:  # no OpenCode: wb doctor and wb start say so, and the log (once each 10 minutes)
+        _child(cmd, t0, err=e, loud=True)
         return ""
+    _child(cmd, t0, exit=r.returncode)
     if r.returncode:
         if "not found" not in (r.stderr or "").lower():  # an integration OpenCode doesn't know
             _auth_failed(r.stderr or f"exit {r.returncode}")
@@ -859,7 +1040,9 @@ def _exported_key(pid: str) -> str:
             and isinstance(row["value"].get("key"), str) and row["value"]["key"]] \
         if isinstance(rows, list) else []
     keys.sort(key=lambda row: row.get("active") is not True)
-    return keys[0]["value"]["key"] if keys else ""
+    key = keys[0]["value"]["key"] if keys else ""
+    _secret(key, pid)  # this process holds it now: scrubbed by value from the log's next line on
+    return key
 
 
 def auth_key(pid: str) -> str:
@@ -881,6 +1064,7 @@ def auth_key(pid: str) -> str:
             row = None
         key = str(row.get("key") or "") if isinstance(row, dict) and row.get("type") == "api" else ""
     _AUTH[pid] = key
+    _secret(key, pid)  # before _open sends it, stored_key puts it in a layer or providers() hands it on
     return key
 
 
@@ -909,7 +1093,9 @@ def discover() -> dict[str, Model]:
         # the key the agent's OpenCode will send: probed with wb's own, a key the agent never got
         # read as running and every request of the task was refused (the 0.90 review)
         raw_key = str(opts.get("apiKey") or "")
-        key = _expand(raw_key, base=dirs.get(pid))  # else OpenCode's stored one, when asked (_open)
+        # else OpenCode's stored one, when asked (_open). The log's scrubber knows it already:
+        # _local_providers told it of this same expansion (_secret)
+        key = _expand(raw_key, base=dirs.get(pid))
         hidden = [n.strip() for k, n in _TEMPLATE.findall(raw_key)
                   if k == "env" and n.strip() in os.environ and not _agent_sees(n.strip())]
         if hidden and not problem:
@@ -931,6 +1117,10 @@ def discover() -> dict[str, Model]:
                                label=over.get("label") or spec.get("name") or mid,
                                start=over.get("start"), stop=over.get("stop"), extra=over,
                                config=spec, remote=remote, problem=problem, api_key=key)
+    # the ids, when the set changes: never a Model (its repr has the start and stop commands)
+    if (con := _verbose()) and store.news("discovered", tuple(found), 600) is not None:
+        con.detail("models", "discovered", models=len(found), providers=len({m.provider for m in found.values()}),
+                   ids=",".join(list(found)[:16]))
     return found
 
 
@@ -1171,24 +1361,36 @@ def _opencode_json(*args: str):
     from . import runner  # runner imports this module
     where, env = _opencode_env()
     from .media import run_group  # media imports this module
-    cmd = [*runner.opencode_bin(), *args, "--standalone"]
+    cmd, t0 = [*runner.opencode_bin(), *args, "--standalone"], _tick()
     try:
         # its own session, killed whole: subprocess.run's timeout killed only the direct child, so
         # OpenCode behind a wrapper (npm's node launcher) outlived a hung read (#1013's review)
-        r = run_group(cmd, CATALOG_TIMEOUT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        r = run_group(cmd, CATALOG_TIMEOUT, src=None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,  # _child says it
                       text=True, cwd=where, env=env, stdin=subprocess.DEVNULL)
-    except FileNotFoundError:
+    except FileNotFoundError as e:
+        # not installed, or not on this process's PATH (#1342's service): a normal line, once a
+        # command each 10 minutes (_child's memo: a server asks all day). Verbose only, the
+        # operator's log said nothing of a catalog that went stale (the review of 2026-12-06)
+        _child(cmd, t0, err=e, loud=True)
         return None, f"{cmd[0]} not found (OpenCode isn't installed)"
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        _child(cmd, t0, err=e, loud=True)
         return None, f"opencode {' '.join(args)} took over {CATALOG_TIMEOUT} s"
     except OSError as e:
+        _child(cmd, t0, err=e, loud=True)
         return None, f"opencode {' '.join(args)}: {e.strerror or e}"
+    _child(cmd, t0, exit=r.returncode, loud=True)  # exit and time: never what it printed
     first = next((x.strip() for x in (r.stderr or "").splitlines() if x.strip()), "")
     if r.returncode != 0:
         return None, _redact(first or f"opencode {' '.join(args)} exited {r.returncode}")
     try:
         return json.loads(r.stdout or "null"), ""
     except ValueError:
+        # it ended well and what it printed doesn't parse: its size only, never its words (a
+        # child's stdout), once a command each 10 minutes
+        if store.news(("no JSON", tuple(map(str, cmd))), None, 600) is not None:
+            con = _console()
+            con.say("models", "OpenCode printed no JSON", cmd=con.argv(cmd), printed=con.size(r.stdout or ""))
         return None, f"opencode {' '.join(args)} printed no JSON"
 
 
@@ -1218,20 +1420,66 @@ def model_list(env: dict, cwd, timeout: float | None = None,
     ``env`` and ``cwd`` are OpenCode's (the location asked about is ``cwd``); ``cmd`` the OpenCode
     command, runner.opencode_bin() by default; ``timeout`` CATALOG_TIMEOUT by default."""
     from . import runner  # runner imports this module
-    from .media import _kill_group  # media imports this module
     timeout = CATALOG_TIMEOUT if timeout is None else timeout
     argv = [*(cmd or runner.opencode_bin()), "serve", "--stdio", "--port", "0", "--hostname", "127.0.0.1"]
     password = secrets.token_urlsafe(24)
     deadline = time.monotonic() + timeout
     late = f"opencode model.list took over {timeout:g} s"
+    # the log gets the server's command line, exit and time, and why a read failed (its first
+    # stderr line as foreign text): never its environment, which holds the password, nor its answer
+    t0 = _tick()
+    held = _held(password, base64.b64encode(f"opencode:{password}".encode()).decode())
+    try:
+        return _model_list(argv, env, cwd, password, deadline, late, t0)
+    finally:
+        _let_go(held)
+
+
+def _held(*values) -> list:
+    """The log's scrubber told of secrets that live only as long as one child (console.secret): an
+    OpenCode server's password, and it as its Basic credential, which that server's error can
+    quote back. What it did not know already, for _let_go."""
+    try:
+        con = _console()
+        new = [v for v in values if v not in getattr(con, "_SECRETS", ())]
+        for v in new:
+            con.secret(v)
+        return new
+    except store.LINE_ERRORS:
+        return []
+
+
+def _let_go(held: list) -> None:
+    """Out of the scrubber again, once the child that took them is dead and its lines are said. A
+    password is made for every catalog read, a failed read is tried again every DOWN_SECS, and the
+    scrubber tries each known value at every character of every line: kept, a server's day of
+    them (1,440) is that many alternatives a character. console.py has no word for forgetting
+    one, so this reaches into its set (a `console.forget` would be the foundation's to add)."""
+    try:
+        known = getattr(_console(), "_SECRETS", None)
+        for v in held if known is not None else ():
+            known.discard(v)
+    except store.LINE_ERRORS:
+        pass
+
+
+def _model_list(argv: list, env: dict, cwd, password: str, deadline: float, late: str,
+                t0: float) -> tuple[dict | None, str]:
+    """model_list's read, its password known to the log's scrubber meanwhile."""
+    from .media import _kill_group  # media imports this module
     with tempfile.TemporaryFile() as err:
         try:
             p = subprocess.Popen(argv, cwd=cwd, env={**env, "OPENCODE_PASSWORD": password},
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                  start_new_session=True)
-        except FileNotFoundError:
+        except FileNotFoundError as e:
+            # not installed, or not on this process's PATH (the web app's service under its
+            # manager's: #1342): until the log's line the server kept a stale catalog and said
+            # nothing (the review of 2026-12-06). Once a command each 10 minutes (_child's memo)
+            _child(argv, t0, err=e, loud=True)
             return None, f"{argv[0]} not found (OpenCode isn't installed)"
         except OSError as e:
+            _child(argv, t0, err=e, loud=True)
             return None, f"opencode serve: {e.strerror or e}"
         url, doc, why = None, None, ""
         try:
@@ -1255,6 +1503,13 @@ def model_list(env: dict, cwd, timeout: float | None = None,
             first = next((x.strip() for x in err.read().decode(errors="replace").splitlines()
                           if x.strip()), "")
             why = _redact(first or f"opencode serve exited {p.returncode} before it listened")
+    if why:  # once a reason each 10 minutes: a failed read is asked again every DOWN_SECS
+        con = _console()
+        if store.news(("model.list failed", tuple(map(str, argv))), why, 600) is not None:
+            con.say("models", "OpenCode's model list not read", cmd=con.argv(argv), why=con.foreign(why), ms=_ms(t0))
+    else:
+        rows = doc.get("data") if isinstance(doc, dict) else doc
+        _child(argv, t0, exit=p.returncode, listed=len(rows) if isinstance(rows, list) else None)
     return doc, why
 
 
@@ -1297,17 +1552,30 @@ def _ask_catalog(url: str, password: str, where: str, deadline: float,
         # OpenCode's own server, asked with the password wb gave it
         with _DIRECT.open(req, timeout=max(0.5, deadline - time.monotonic())) as r:
             return json.load(r)
+    polls, t0 = 0, _tick()
+
+    def asked(status=None, err=None) -> None:
+        # one line for the whole exchange, at verbose: the plugin wait asks every 25 ms
+        if con := _verbose():
+            con.detail("models", f"GET {_shown(url.rstrip('/') + '/api/model')}", status=status, plugin_polls=polls,
+                       err=con.err(err) if err is not None else None, ms=_ms(t0))
     try:
         while not (get("/api/plugin") or {}).get("data"):
+            polls += 1
             if time.monotonic() + PLUGIN_POLL > deadline:
+                asked(err=TimeoutError("its plugins had not loaded by the deadline"))
                 return None, late
             time.sleep(PLUGIN_POLL)
-        return get("/api/model"), ""
+        doc = get("/api/model")
+        asked(status=200)
+        return doc, ""
     except urllib.error.HTTPError as e:
         body = e.read(2000).decode(errors="replace")
         e.close()
+        asked(status=e.code)
         return None, _redact(f"opencode model.list: HTTP {e.code} {body}")
     except (OSError, ValueError, AttributeError) as e:
+        asked(err=e)
         if time.monotonic() >= deadline:
             return None, late
         return None, _redact(f"opencode model.list: {getattr(e, 'reason', None) or e}")
@@ -1626,17 +1894,29 @@ def hosted_doc(fresh: bool = False) -> dict:
     ttl = DOWN_SECS if doc.get("error") else HOSTED_TTL
     if fresh or not isinstance(ts, (int, float)) or not 0 <= time.time() - ts < ttl \
             or doc.get("stamp") != _stamp():
+        t0 = _tick()
         new = _build_hosted()
         # a process with no OpenCode on its PATH (the web app's service under the manager's PATH)
         # overwrote the terminal's good catalog with "opencode not found", and every read after
         # it, the web Settings' too, failed (#1342): it keeps the good one, unwritten
         if new.get("error") and not new["stamp"]["opencode"] and doc.get("models") and not doc.get("error"):
+            # normal, once each 10 minutes: every read from here on tries again, and what the
+            # server lists may be stale for as long as its PATH has no OpenCode
+            if store.news(("catalog kept",), None, 600) is not None:
+                _console().say("models", "catalog read failed here (no OpenCode found): the good copy kept",
+                               models=len(doc["models"]), ms=_ms(t0))
             return doc
+        if con := _verbose():  # the failed read's own line is its child's (_child, model_list)
+            con.detail("models", "catalog read again", models=len(new["models"]), providers=len(new["providers"]),
+                       failed=bool(new.get("error")) or None, ms=_ms(t0),
+                       because="asked fresh" if fresh else "none cached" if not isinstance(ts, (int, float))
+                       else "its stamp changed or it aged out")
         doc = new
         try:
             store.write_json(hosted_path(), doc)
-        except OSError:  # a read-only state directory: still answer
-            pass
+        except OSError as e:  # a read-only state directory: still answer
+            if con := _verbose():
+                con.detail("models", "hosted.json not written", err=con.err(e))
     return doc
 
 
@@ -1944,6 +2224,8 @@ def note_api(pid: str, state: str, why: str = "", until: float | None = None) ->
     with store.locked(path.with_name(path.name + ".lock")):
         doc = store.read_json(path, {})
         doc = doc if isinstance(doc, dict) else {}
+        was = doc.get(pid)
+        was = was.get("state") if isinstance(was, dict) else None
         if state == "ok":
             if pid not in doc:
                 return
@@ -1951,6 +2233,14 @@ def note_api(pid: str, state: str, why: str = "", until: float | None = None) ->
         else:
             doc[pid] = {"state": state, "until": until, "why": _redact(why), "ts": now}
         store.write_json(path, doc)
+    # the lock let go first. A change of state only: the keyhole calls this at every answer, and a
+    # rate limit's every 429 moves its `until`. Never ``why``: it is the provider's answer's first
+    # line (a response body); its HTTP status, when it leads the line, is what the log keeps
+    if state != (was or "ok"):
+        code = re.match(r"\s*([1-5]\d\d)\b", str(why or ""))
+        _console().say("models", "provider health", provider=pid, state=state, was=was or "ok",
+                       http=code.group(1) if code else None,
+                       held=f"{max(until - now, 0):.0f}s" if isinstance(until, (int, float)) else None)
 
 
 def api_health(pid: str) -> dict | None:
@@ -2008,6 +2298,8 @@ def credit_recheck(pid: str, task: str = "") -> tuple[dict | None, bool]:
             return waits(held), False
         doc[pid] = {**row, "until": time.time() + CREDIT_RECHECK_SECS, "asked_by": task}
         store.write_json(path, doc)
+    _console().say("models", "out-of-credit provider asked again", provider=pid, task=task or None,
+                   others_wait=f"{CREDIT_RECHECK_SECS}s")
     return None, True
 
 
@@ -2025,6 +2317,8 @@ def credit_ask(pid: str, task: str) -> bool:
             return False
         doc[pid] = {**row, "until": time.time() + CREDIT_RECHECK_SECS, "asked_by": task}
         store.write_json(path, doc)
+    _console().say("models", "out-of-credit provider asked again: the user's resume", provider=pid, task=task,
+                   others_wait=f"{CREDIT_RECHECK_SECS}s")
     return True
 
 
@@ -2056,7 +2350,10 @@ def held_told(pid: str, task: str = "", guards: tuple = HELD_STOPS) -> str:
                     continue
                 if float((d / "noticed").read_text() or 0) > 0:
                     return d.name
-            except Exception:
+            except Exception as e:
+                # when it changes: a lease waiting behind a mark looks again every few seconds
+                if (con := _verbose()) and store.news(("held_told", d.name), type(e).__name__, 600) is not None:
+                    con.detail("models", "task skipped: its files don't read", task=d.name, err=con.err(e))
                 continue
     return ""
 
@@ -2081,10 +2378,13 @@ def _fresh_key(m: Model) -> tuple[str, str]:
     if row is not None and key != row.get("key") and not (not key and _env_unseen(row.get("key"))):
         doc = json.loads(json.dumps(doc))
         doc["providers"][m.provider].update(key=key, name=name)
+        if con := _verbose():  # the source's word (stored, oauth, env:<NAME>, …): never a key
+            con.detail("models", "provider's key source changed", provider=m.provider, source=key or "none")
         try:
             store.write_json(hosted_path(), doc)
-        except OSError:
-            pass
+        except OSError as e:
+            if con := _verbose():
+                con.detail("models", "hosted.json not written", err=con.err(e))
     return key or ("none" if m.free else ""), name
 
 
@@ -2251,8 +2551,13 @@ def _post(url: str, body: dict, timeout: float = 600):
             msg = (json.loads(raw) or {}).get("error") or raw
         except (ValueError, AttributeError):
             msg = raw
+        # what the server said, less any secret in it (console.scrub: by value and by shape, every
+        # other byte as it was): an error can echo what it was sent, and this message goes on into
+        # status `last`, a failed notice and runner.log (the design of 2026-12-06). Scrubbed before
+        # the cut: a key cut in two has no shape
+        said = _console().scrub(str(msg).strip()[:4096])[:300]
         raise RuntimeError(f"{url.split('/api/')[0]} answered HTTP {e.code}: "
-                           f"{str(msg).strip()[:300] or e.reason}") from None
+                           f"{said or e.reason}") from None
 
 
 def _fake() -> bool:
@@ -2372,6 +2677,17 @@ def _catalog(m: Model, catalog: dict | None):
 
 
 def status(m: Model, down=frozenset(), catalog: dict | None = None) -> dict:
+    """_status, and at verbose a line when what it says of a model changes: every routing, wait
+    and poll asks. Its why only for a GPU model: an API model's can quote its provider's answer."""
+    st = _status(m, down, catalog)
+    if (con := _verbose()) and store.news(("status", m.id), (st.get("available"), st.get("resident"), st.get("why")),
+                                           600) is not None:
+        con.detail("models", "status", model=m.id, available=st.get("available"), resident=st.get("resident"),
+                   why=str(st.get("why") or "")[:160] if m.kind != "api" else None)
+    return st
+
+
+def _status(m: Model, down=frozenset(), catalog: dict | None = None) -> dict:
     """``{available, resident, why}``: can the runner get this model onto the GPU, is it there.
     What the config alone rules out comes first, so the fake models meet it too. ``down``: Ollama
     roots the caller already found not answering, not asked again; a set the caller keeps for one
@@ -2755,10 +3071,28 @@ def single_loads(st: dict) -> list[float]:
 def make_resident(m: Model, say=print, keep=(), warn=None) -> float:
     """Free the GPU for ``m`` and load it, leaving the models in ``keep`` (ids) loaded. Returns
     the seconds it took (0 if already there). ``warn`` gets what Claude should hear about later
-    (a server wb can't stop, a model partly on the CPU); it defaults to ``say``."""
-    warn = warn or say
+    (a server wb can't stop, a model partly on the CPU); it defaults to ``say``.
+
+    The operator's log hears it too (the design of 2026-12-06): each thing said or warned on the
+    way, as it is said (_teed: the callbacks get the same words), and how the load ended: loaded,
+    with its seconds, or failed, with why."""
     if _fake():
         return 0.0
+    say = _teed(say)
+    warn = _teed(warn) if warn else say
+    try:
+        took = _make_resident(m, say, keep, warn)
+    except Exception as e:
+        con = _console()
+        con.say("models", "load failed", model=m.id, engine=m.engine, err=con.err(e))
+        raise
+    if took:  # 0: it was there already, and nothing was done
+        _console().say("models", "loaded", model=m.id, engine=m.engine, s=f"{took:.1f}",
+                       beside=len(keep) or None)
+    return took
+
+
+def _make_resident(m: Model, say, keep, warn) -> float:
     st = status(m)
     if not st["available"]:  # a --force task for a model that couldn't load emptied the GPU
         # first and failed after (the 2026-11-16 audit): fail before freeing anything
@@ -2821,6 +3155,8 @@ def make_resident(m: Model, say=print, keep=(), warn=None) -> float:
         say(f"starting {m.id}")
         p = subprocess.Popen(m.start, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
+        if con := _verbose():  # the user's own command, as console.argv shows one: it may carry a token
+            con.detail("models", "start command", model=m.id, cmd=con.argv(m.start), pid=getattr(p, "pid", None))
         began, failed_at = time.monotonic(), None
         deadline = began + START_TIMEOUT
         while not (now := status(m))["resident"]:
@@ -2831,8 +3167,12 @@ def make_resident(m: Model, say=print, keep=(), warn=None) -> float:
             if failed_at is None and p.poll():
                 failed_at = time.monotonic()
             if failed_at and time.monotonic() >= failed_at + START_GRACE:
+                # the command as console.argv shows one (a key's or a token's value elided, an
+                # environment's values too): its whole text went into status `last`, the failed
+                # notice and runner.log, and a start command can carry a token (the design of
+                # 2026-12-06; store.write_through's note)
                 raise RuntimeError(f"{m.id}'s start command exited {p.returncode} and nothing "
-                                   f"answers; run it by hand to see why: {m.start}")
+                                   f"answers; run it by hand to see why: {_console().argv(m.start)}")
             if time.monotonic() > deadline:
                 raise RuntimeError(f"{m.id} did not come up within {START_TIMEOUT // 60} min")
             # the next probe on a clock of its own: p.wait returns at once once the command has
@@ -2910,8 +3250,15 @@ def _lmstudio_extra(local: list[Model], ours: list[Model], held: set[str]) -> tu
 def _lmstudio_unload(m: Model, instance: str) -> None:
     try:
         _post(f"{m.root}/api/v1/models/unload", {"instance_id": instance}, timeout=120)
-    except Exception:
-        pass
+    except Exception as e:
+        _unload_failed(instance, m.root, e)
+
+
+def _unload_failed(name, root, e) -> None:
+    """An unload the server refused or never answered: the model may still hold VRAM, and until
+    the log nothing said so (the design of 2026-12-06)."""
+    con = _console()
+    con.say("models", "unload failed: it may still hold GPU memory", model=name, server=_shown(root), err=con.err(e))
 
 
 def _lmstudio_load(m: Model, key: str, say) -> None:
@@ -2982,8 +3329,8 @@ def _respread(m: Model, keep=()) -> tuple | None:
 def _unload(m: Model) -> None:
     try:
         _post(f"{m.root}/api/generate", {"model": m.name, "keep_alive": 0}, timeout=120)
-    except Exception:
-        pass
+    except Exception as e:
+        _unload_failed(m.name, m.root, e)
 
 
 def keep_loaded(drivers: bool = True) -> set[str]:
@@ -3028,10 +3375,12 @@ def free_gpu(keep=(), say=print, warn=None, of: Model | None = None,
     only other cards than its server's (apart) keeps its models: every server's were unloaded,
     so with one Ollama per GPU a task on one card emptied the other (#460, the audit of 1.8).
     ``cards``: the cards an image or audio engine is pinned to (media.cards), likewise: an Ollama
-    known to use none of them keeps its models (#752: a generation emptied every card)."""
-    warn = warn or say
+    known to use none of them keeps its models (#752: a generation emptied every card).
+    What it says and warns goes to the operator's log too (_teed)."""
     if _fake():
         return
+    say = _teed(say)
+    warn = _teed(warn) if warn else say
     seen: dict = {}
     stopped: list[Model] = []
     held = keep_loaded(drivers=of is not None)  # the GPU to itself: a driver's model goes too (#1317)
@@ -3066,15 +3415,26 @@ def free_gpu(keep=(), say=print, warn=None, of: Model | None = None,
         say(f"stopping {other.id}")
         if not took:
             base, took = _vram_used(), True
+        t0 = _tick()
         try:
             r = subprocess.run(other.stop, shell=True, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=300)  # any bytes (#664)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as e:
+            if con := _verbose():
+                con.detail("models", "stop command", model=other.id, cmd=con.argv(other.stop), err=con.err(e), ms=_ms(t0))
             warn(f"{other.id}'s stop command ran past 5 min; it may still hold GPU memory")
             continue
+        if con := _verbose():  # the user's own command as console.argv shows one, never its output
+            con.detail("models", "stop command", model=other.id, cmd=con.argv(other.stop), exit=r.returncode, ms=_ms(t0))
         if r.returncode:
-            warn(f"{other.id}'s stop command failed (exit {r.returncode}): "
-                 f"{(r.stderr or r.stdout).strip()[-200:]}")
+            # what the command printed, less any secret in it, as foreign text (console.scrub,
+            # hard): it went whole into status `last` and, through a lease's warn, events.jsonl,
+            # and a stop command can echo a token (the design of 2026-12-06). The log's own line
+            # holds only its exit: a child's output is never logged
+            con = _console()
+            con.say("models", f"{other.id}'s stop command failed", exit=r.returncode)
+            _raw(warn)(f"{other.id}'s stop command failed (exit {r.returncode}): "
+                       f"{con.scrub((r.stderr or r.stdout).strip()[-4096:], hard=True)[-200:]}")
         else:
             stopped.append(other)
     if stopped:
@@ -3115,8 +3475,8 @@ def free_gpu(keep=(), say=print, warn=None, of: Model | None = None,
             say(f"unloading {name} from ollama")
             try:
                 _post(f"{root}/api/generate", {"model": name, "keep_alive": 0}, timeout=120)
-            except Exception:
-                pass
+            except Exception as e:
+                _unload_failed(name, root, e)
 
 
 STOP_SETTLE = 30  # seconds free_gpu waits at most for a stopped server's VRAM to be released
@@ -3138,15 +3498,24 @@ def released(timeout: float) -> bool:
     FALLING a second): memory let go returns after the call that let it go. True once it has; at
     once where no card says its use (a Mac, a GPU named from Windows)."""
     deadline, last = time.time() + timeout, None
+    t0, first = _tick(), None
+
+    def settled(ok: bool) -> bool:
+        if (con := _verbose()) and first is not None:  # one line for the wait, not one a look
+            con.detail("gpu", "VRAM settled" if ok else "VRAM still falling at the wait's end", ms=_ms(t0),
+                       gb_before=f"{first / 1e9:.1f}", gb_after=f"{last / 1e9:.1f}" if last is not None else None)
+        return ok
     while time.time() < deadline:
         used = _vram_used()
         if used is None:
-            return True
+            return settled(True)
+        first = used if first is None else first
         if last is not None and last - used < FALLING:
-            return True
+            last = used
+            return settled(True)
         last = used
         time.sleep(1)
-    return False
+    return settled(False)
 
 
 # A model free_gpu would unload may be answering someone this account's lease doesn't know:
@@ -3281,6 +3650,7 @@ def box_quiet(m: Model, others: list[str], say, warn, mine=(), act: str | None =
     said in its lines (loading ``m``, else a wb image or wb audio job's unload: #944)."""
     host, root = urlparse(m.root).hostname, m.root
     act = act or f"loading {m.name}"
+    say, warn = _teed(say), _teed(warn)  # the operator's log hears the wait too; make_resident's are teed already
     own = [n for n in others if any(_matches(x, {n}) for x in mine)]
     used = {n for _, n in _in_use({root: own}, remote=True)} if own else set()
     if used:
@@ -3619,7 +3989,12 @@ def budget_devices(root: str | None = None) -> tuple[int | None, list[dict], str
         except (TypeError, ValueError):
             raise RuntimeError(f"{overrides_path()}: gpu_gb is {hand!r}, not a number of GB; "
                                "fix it by hand") from None
-    return _read_devices(root)
+    got = _read_devices(root)
+    # when it changes: every admission and ranking reads it. Sizes, counts and where it is from
+    if (con := _verbose()) and store.news(("budget", root), (got[0], got[2]), 600) is not None:
+        con.detail("gpu", "budget", server=_shown(root) if root else None, devices=len(got[1]),
+                   gb=f"{got[0] / 1e9:.1f}" if got[0] else "unknown", source=got[2][:200] or None)
+    return got
 
 
 def _read_devices(root: str | None = None) -> tuple[int | None, list[dict], str]:
@@ -3926,6 +4301,17 @@ class GpuLease:
         # when this wait began, for how long it has waited: `since` is the task's age, so a task
         # sent back three hours after it started read "waiting 3h00m" ten seconds in (#573)
         self.waiting_since: float | None = None
+        # what the operator's log was last told this lease holds: shared (the GPU beside others),
+        # free (nobody else held it), alone (after waiting), for its tests, waiting (its place in
+        # the queue); "" while it holds nothing, and then its end says nothing either
+        self.took = ""
+
+    def _said(self, text: str, **fields) -> None:
+        """A normal line of the lease's life in the operator's log (the design of 2026-12-06: the
+        lease waited on, taken, freed): the task, the model's id and the pool, never a holder's
+        entry whole. Said with no lease file's lock held."""
+        _console().say("gpu", text, task=self.task or None, model=self.m.id if self.m else None,
+                       pool=self.pool, **fields)
 
     def _holders(self) -> dict:
         return holders(self.home, self.pool)
@@ -3967,27 +4353,44 @@ class GpuLease:
             raise          # 2026-11-16 audit), which made every later task wait alone
 
     def _admit(self) -> None:
-        with _lease_lock(self.home / f"{self.pool}.admit"):
-            held = {p: h for p, h in self._holders().items() if p != self.me}
-            refuse = self.m is None and not self.wait
-            if held and refuse and not admits(None, held, self.cards):
-                raise RuntimeError(busy(held, self._needs()))
-            # a local driver's resident model counts as a holder (#1317), for admission only
-            drivers = driver_holders(self.m)
-            if admits(self.m, {**held, **drivers}, self.cards):
-                try:
-                    fcntl.flock(self.fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    if refuse:  # something has the GPU to itself, with no entry yet
-                        raise RuntimeError(busy(held, self._needs())) from None
-                    # something has the GPU to itself: wait below
-                else:
-                    self._set({**held, self.me: self._entry()})
-                    if held:
-                        self.say("sharing the GPU with " + ", ".join(
-                            sorted({h.get("model") or h.get("task") or "?" for h in held.values()})))
-                    return
-            self._set({**held, self.me: self._entry(waiting=True)})
+        # the log's lines are said once gpu.admit is let go: every admission waits on that lock
+        refused, shared, ok, held, drivers = False, None, None, {}, {}
+        try:
+            with _lease_lock(self.home / f"{self.pool}.admit"):
+                held = {p: h for p, h in self._holders().items() if p != self.me}
+                refuse = self.m is None and not self.wait
+                if held and refuse and not admits(None, held, self.cards):
+                    refused = True
+                    raise RuntimeError(busy(held, self._needs()))
+                # a local driver's resident model counts as a holder (#1317), for admission only
+                drivers = driver_holders(self.m)
+                if ok := admits(self.m, {**held, **drivers}, self.cards):
+                    try:
+                        fcntl.flock(self.fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        if refuse:  # something has the GPU to itself, with no entry yet
+                            refused = True
+                            raise RuntimeError(busy(held, self._needs())) from None
+                        # something has the GPU to itself: wait below
+                    else:
+                        self._set({**held, self.me: self._entry()})
+                        shared = sorted({h.get("model") or h.get("task") or "?" for h in held.values()})
+                        if held:
+                            self.say("sharing the GPU with " + ", ".join(shared))
+                if shared is None:
+                    self._set({**held, self.me: self._entry(waiting=True)})
+        except RuntimeError:
+            if refused:  # no --wait, and the GPU is held: the refusal's words are its caller's to print
+                self._said("lease refused: the GPU is in use", holders=len(held))
+            raise
+        if con := _verbose():  # the decision and what it weighed: counts, never the holders' entries
+            con.detail("gpu", "admission", task=self.task or None, model=self.m.id if self.m else None, pool=self.pool,
+                       holders=len(held), drivers=len(drivers), cards=len(self.cards) if self.cards else None,
+                       fits_beside=bool(ok), admitted=shared is not None)
+        if shared is not None:
+            self.took = "shared" if shared else "free"
+            self._said("lease taken", how=self.took, beside=", ".join(shared) or None)
+            return
         self._take_alone({**held, **drivers})
 
     def _driver_waits(self) -> bool:
@@ -4034,6 +4437,8 @@ class GpuLease:
                 self._set(held)
                 fcntl.flock(self.fh, fcntl.LOCK_UN)
             self.aside = True
+        self.took = "for its tests" if alone else ""
+        self._said("lease stepped aside", unload=bool(unload), held_for_tests=bool(alone))
         if alone:
             self._alone_for_tests()
 
@@ -4053,9 +4458,12 @@ class GpuLease:
         if not (others := ahead()):
             return
         self.say(f"waiting for the GPU (held by {', '.join(others)}): the tests use it alone")
+        self._said("the tests wait for the GPU alone", held_by=", ".join(others))
+        t0 = _tick()
         with Watcher(self.home) as w:
             while ahead():
                 w.wait(QUEUE_POLL)
+        self._said("the tests have the GPU alone", waited=f"{_tick() - t0:.0f}s")
 
     def _unload_unshared(self, held: dict) -> None:
         held_ids = keep_loaded()  # the user's own (#215), and only Ollama unloads on request
@@ -4079,6 +4487,9 @@ class GpuLease:
         others = sorted({h["task"] for p, h in held.items() if p != self.me})
         if others:  # a queued task used to wait in silence, its holder unnamed (the 2026-11-16 audit)
             self.say(f"waiting for the GPU (held by {', '.join(others)})")
+        self.took = "waiting"
+        self._said("lease waits for the GPU alone", held_by=", ".join(map(str, others)) or None)
+        t0, seen = _tick(), None
         # First come, first served: a blocking flock hands the lock to any of its waiters, so three
         # queued tasks started in no particular order (#108). Each waits its turn in gpu.json
         # (oldest `since` first, then task name) and only the first tries the lock.
@@ -4090,7 +4501,14 @@ class GpuLease:
         with Watcher(self.home) as w:
             while True:
                 # a driver holds no lock to wait on: its model is looked for on each poll (#1317)
-                if self._first() and not self._driver_waits():
+                first = self._first()
+                driver = first and self._driver_waits()
+                if (first, driver) != seen:  # its place in the queue, when that changes: never every look
+                    seen = (first, driver)
+                    if con := _verbose():
+                        con.detail("gpu", "queued", task=self.task or None, pool=self.pool, first=first,
+                                   behind_a_driver=driver or None)
+                if first and not driver:
                     try:
                         fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         break
@@ -4101,6 +4519,8 @@ class GpuLease:
             # nobody else can hold gpu.lock now: any other non-waiting entry is stale
             self._set({**{p: h for p, h in self._holders().items() if h.get("waiting")},
                        self.me: self._entry()})
+        self.took = "alone"
+        self._said("lease taken", how="alone", waited=f"{_tick() - t0:.0f}s")
 
     def _first(self) -> bool:
         """Whether this lease is first among the waiting entries (or the only one)."""
@@ -4120,6 +4540,7 @@ class GpuLease:
             # own=True: this task is this machine's one on the box, so what replaced its model
             # was another client's, even one this machine once loaded itself (#893)
             if self.loaded and (others := box_others(self.m, own=True)) and not status(self.m)["resident"]:
+                self._said("the box unloaded the task's model for another client's", theirs=", ".join(others))
                 self.warn(f"{self.m.name} was unloaded from {urlparse(self.m.root).hostname} since "
                           f"the last round, which has {', '.join(others)} loaded for another "
                           f"client: {BOX_SHARED}")
@@ -4142,6 +4563,7 @@ class GpuLease:
             # a load that loaded nothing evicted nothing (the 0.90 review)
             if not (keep or drivers) or not secs or _fits_beside(self.m, keep | drivers, before, kept):
                 return secs
+            self._said("the model did not fit beside the others: back to waiting", beside=", ".join(sorted(keep | kept)))
             self.warn(f"ollama could not fit {self.m.id} beside {', '.join(sorted(keep | kept))}; "
                       "waiting for the GPU to itself")
             found = discover()
@@ -4166,6 +4588,12 @@ class GpuLease:
         finally:
             self.fh.close()  # releases gpu.lock
             self.fh = None
+            # held, or given up while it waited (a stop): one line; none for a lease that held
+            # nothing (refused, which said so, or stepped aside for its tests, which said so too)
+            if self.took:
+                self._said("lease left the queue" if self.took == "waiting" else "lease released",
+                           held=self.took if self.took != "waiting" else None)
+            self.took = ""
 
     def __exit__(self, *exc):
         self._leave()
@@ -4263,6 +4691,11 @@ class NoLease:
         self.fd: int | None = None
         self.path: Path | None = None
 
+    def _said(self, text: str, **fields) -> None:
+        """A normal line of the slot's life in the operator's log, as GpuLease._said: the task, the
+        model's id, its provider."""
+        _console().say("models", text, task=self.task or None, model=self.m.id, provider=api_provider(self.m), **fields)
+
     def _try(self, fds: dict) -> bool:
         for path, fd in fds.items():
             try:
@@ -4273,8 +4706,9 @@ class NoLease:
             try:  # who holds it, for api_holders
                 os.ftruncate(fd, 0)
                 os.pwrite(fd, f"{self.task}\n".encode(), 0)
-            except OSError:
-                pass
+            except OSError as e:
+                if con := _verbose():
+                    con.detail("models", "API slot's holder not written", slot=path.name, err=con.err(e))
             return True
         return False
 
@@ -4283,6 +4717,7 @@ class NoLease:
         # every slot open for the whole wait: a file opened for writing and closed fires the
         # watcher of every other waiter, which would then try and close theirs (a busy loop)
         fds = {p: _slot_fd(p) for p in _slot_paths(provider)}
+        t0, waited = _tick(), False
         try:
             if not self._try(fds):
                 msg = f"waiting for an API slot: {API_PARALLEL} tasks run on {provider}"
@@ -4291,6 +4726,8 @@ class NoLease:
                     task.set_status(phase="queued", last=msg)
                 else:
                     self.say(msg)
+                waited = True
+                self._said("waiting for an API slot", slots=API_PARALLEL)
                 pause = API_WAIT[0]
                 with Watcher(api_dir()) as w:
                     while not self._try(fds):
@@ -4300,6 +4737,8 @@ class NoLease:
             for fd in fds.values():
                 if fd != self.fd:
                     os.close(fd)
+        self._said("API slot taken", slot=self.path.name if self.path else None,
+                   waited=f"{_tick() - t0:.0f}s" if waited else None)
         return self
 
     def load(self) -> float:
@@ -4321,11 +4760,19 @@ class NoLease:
             # notice Claude gets; counted as one, it waited forever untold (the review of #1216,
             # 2026-11-24). Only the turn handed after a wait below is a recheck
             row = self._turn(pid, waited=False)
-        except Exception:  # an unreadable file: the round's keyhole answers instead
+        except Exception as e:  # an unreadable file: the round's keyhole answers instead
+            if con := _verbose():
+                con.detail("models", "provider's marks not read: the round goes on", task=self.task or None,
+                           provider=pid, err=con.err(e))
             return 0.0
+        if con := _verbose():  # the turn's decision before each round: wait behind a mark, or go
+            con.detail("models", "provider turn", task=self.task or None, provider=pid,
+                       waits_on=row.get("state") if row is not None else None, go=row is None,
+                       asks_again=self.recheck or None, behind=self.behind or None, probe=self.probe is not None or None)
         if row is None:
             return 0.0
         held = self.fd is not None
+        t0 = _tick()
         self.__exit__(None, None, None)  # the slot, for the task whose turn it is to ask
         task = store.Task(self.task) if self.task else None
         said = None
@@ -4348,13 +4795,21 @@ class NoLease:
                     else:
                         self.say(msg)
                     said = msg
+                    # when what it waits on changes, as the status line: the mark's state and its
+                    # time, never its `why` (the provider's answer's first line)
+                    self._said("waiting on the provider", state=row["state"], asks_again_at=at,
+                               behind=self.behind or None)
                 left = until - time.time()
                 # past a held mark's `until` while another runner asks: a look every API_WAIT's 2 s
                 w.wait(min(left, API_WAIT[1]) if left > 0 else API_WAIT[0])
                 try:
                     row = self._turn(pid, waited=True)
-                except Exception:
+                except Exception as e:
                     row, self.recheck = None, ""
+                    if con := _verbose():
+                        con.detail("models", "provider's marks not read: the round goes on", task=self.task or None,
+                                   provider=pid, err=con.err(e))
+        self._said("the provider wait is over", waited=f"{_tick() - t0:.0f}s", asks_again=self.recheck or None)
         if held:  # not on a stop (wb stop's signal): that runner sends nothing more
             self.__enter__()
         return 0.0
@@ -4439,8 +4894,10 @@ class NoLease:
         self.fd = None
         try:
             os.utime(self.path)  # a waiter's watcher wakes now, not at its next look
-        except OSError:
-            pass
+        except OSError as e:
+            if con := _verbose():
+                con.detail("models", "API slot's file not touched: a waiter looks at its next turn", err=con.err(e))
+        self._said("API slot released", slot=self.path.name if self.path else None)
 
 
 def lease_for(m: Model, task: str, say=print):
@@ -4534,11 +4991,14 @@ def _ps_start(pid: int, utc: bool = True) -> str | None:
     adopted, no listener on the chat (#848). ``utc=False``: the zone ps inherits, as stamps written
     before #848 were."""
     env = {**os.environ, "LC_ALL": "C", **({"TZ": "UTC0"} if utc else {})}
+    argv, t0 = ["ps", "-o", "lstart=", "-p", str(pid)], _tick()
     try:
-        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+        r = subprocess.run(argv, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=5, env=env)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _child(argv, t0, err=e, poll=True)
         return None
+    _child(argv, t0, exit=r.returncode, poll=True)  # asked of every holder at every poll (macOS)
     return (" ".join(r.stdout.split()) or None) if r.returncode == 0 else None
 
 
@@ -4565,11 +5025,14 @@ def runs(pid: int, *words: str) -> bool:
         if (PROC / "self").exists():
             return False  # /proc works: the pid is gone
         # -ww: BSD ps cuts the column at 79 characters, and a framework Python's path alone is longer
+        argv, t0 = ["ps", "-ww", "-o", "command=", "-p", str(pid)], _tick()
         try:
-            toks = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)],
-                                  capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", timeout=5).stdout.split()
-        except (OSError, subprocess.SubprocessError):
+            r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=5)
+            _child(argv, t0, exit=getattr(r, "returncode", None), poll=True)  # never its output: another process's command line
+            toks = r.stdout.split()
+        except (OSError, subprocess.SubprocessError) as e:
+            _child(argv, t0, err=e, poll=True)
             return True
     n = len(words)
     return any(toks[i:i + n] == list(words) for i in range(len(toks) - n + 1))
@@ -4668,7 +5131,7 @@ def _add_provider(cfg: dict, pid: str, name: str, base: str) -> None:
     key, url = ("providers", "settings") if "providers" in cfg and "provider" not in cfg \
         else ("provider", "options")  # the first: OpenCode 2.x's own shape
     entry = {"npm": "@ai-sdk/openai-compatible", "name": name, url: {"baseURL": base}}
-    with own_config(f'under "{key}" add "{pid}": {json.dumps(entry)}') as (_, own):
+    with own_config(f'under "{key}" add "{pid}": {json.dumps(entry)}', f"provider {pid} added at {_shown(base)}") as (_, own):
         own.setdefault(key, {})[pid] = entry  # the user's file only: never the merge (#421)
 
 
@@ -4798,7 +5261,7 @@ def _repoint(pid: str, root: str, url: str = "") -> None:
     sets it."""
     base = url or f"{root}/v1"
     change = f'set provider "{pid}"\'s baseURL to "{base}"'
-    with own_config(change) as (target, own):
+    with own_config(change, f"provider {pid} repointed to {_shown(base)}") as (target, own):
         if where := set_elsewhere(target, "provider", pid):
             raise _not_ours(f"provider {pid}", where, change)
         entry = (own.get("provider") or {}).get(pid) or (own.get("providers") or {}).get(pid)
@@ -4879,11 +5342,18 @@ def follow_windows_host(extra: dict) -> list[str]:
             if not _moved_to(mark, root, ollama):
                 continue
             _repoint(pid, root) if ollama else _repoint(pid, "", url=root)
-        except (RuntimeError, OSError, ValueError):
+        except (RuntimeError, OSError, ValueError) as e:
+            # skipped unsaid, the provider kept pointing at an address nothing answers at. Once a
+            # reason each 10 minutes: every discover() tries again
+            con = _console()
+            if store.news(("repoint failed", pid), type(e).__name__, 600) is not None:
+                con.say("models", "provider not repointed to Windows' new address", provider=pid, err=con.err(e))
             continue
         said.append(f"wb: Windows' address moved from {was.hostname} to {win} (WSL2's NAT): "
                     f"{pid} now points at {f'{root}/v1' if ollama else root}")
         print(said[-1], file=sys.stderr, flush=True)
+        _console().say("models", "Windows' address moved: provider repointed", provider=pid,
+                       was=was.hostname, now=win)
     return said
 
 
@@ -5038,7 +5508,7 @@ def remove_remote(host: str) -> tuple[str, list[str]]:
                            f"{opencode_config_path()} to another model (or remove it) first")
     names = sorted(prov.get("models") or {})
     change = f'under "{key}" remove "{pid}"'
-    with own_config(change) as (target, own):
+    with own_config(change, f"provider {pid} removed") as (target, own):
         if where := set_elsewhere(target, "provider", pid):  # it would stay in effect (#421)
             raise _not_ours(f"provider {pid}", where, change)
         for k in ("provider", "providers"):
@@ -5267,6 +5737,18 @@ def ollama_pull(root: str, name: str, say=print) -> None:
     if _fake():
         say(f"pulled {name} (fake)")
         return
+    # the log: its start and how it ended, never its progress (a line every 5% is the caller's own)
+    con, t0 = _console(), _tick()
+    con.say("models", "pull started", model=name, server=_shown(root))
+    try:
+        _ollama_pull(root, name, say)
+    except Exception as e:
+        con.say("models", "pull failed", model=name, server=_shown(root), err=con.err(e), s=f"{_tick() - t0:.0f}")
+        raise
+    con.say("models", "pulled", model=name, server=_shown(root), s=f"{_tick() - t0:.0f}")
+
+
+def _ollama_pull(root: str, name: str, say) -> None:
     req = urllib.request.Request(f"{root}/api/pull", data=json.dumps({"model": name}).encode(),
                                  headers={"Content-Type": "application/json"})
     shown, last = -1, ""
@@ -5294,11 +5776,14 @@ def ollama_delete(root: str, name: str) -> None:
     req = urllib.request.Request(f"{root}/api/delete", data=json.dumps({"model": name}).encode(),
                                  headers={"Content-Type": "application/json"}, method="DELETE")
     _open(req, timeout=60).close()
+    _console().say("models", "deleted from ollama", model=name, server=_shown(root))
 
 
 def set_override(model_id: str, key: str, value) -> None:
     """Set (or with None, drop) one key of a model's models.json entry."""
-    with store.edit_config(overrides_path(), _overrides) as data:  # through a link, locked (#495)
+    # the log's words: whose key, never its value (a start or stop command can carry a token)
+    what = f"{model_id}: {key} {'dropped' if value is None else 'set'}"
+    with store.edit_config(overrides_path(), _overrides, what=what) as data:  # through a link, locked (#495)
         entry = data.setdefault(model_id, {})
         if value is None:
             entry.pop(key, None)
@@ -5322,7 +5807,10 @@ def write_entry(provider: str, name: str, entry: dict | None) -> None:
     else:
         change = (f'under provider {provider}\'s "models", merge into "{name}" (keeping keys you '
                   f"added): {json.dumps(entry)}")  # wb's own keys only: never the rest of the config
-    with own_config(change) as (target, own):
+    # the entry's key names for the log, never their values (a window, an option, a variant's settings)
+    what = f"model {provider}/{name} removed" if entry is None else \
+        f"model {provider}/{name} written ({', '.join(sorted(map(str, entry))) or 'no keys'})"
+    with own_config(change, what) as (target, own):
         if where := set_elsewhere(target, "provider", provider, "models", name, later=entry is not None):
             raise _not_ours(f"{provider}/{name}", where, change)
         mine = _provider(own, provider)

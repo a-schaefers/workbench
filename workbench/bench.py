@@ -26,10 +26,13 @@ from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import ask_mcp, context, gitops, media, meter, models, results, router, runner, spend, store, verify
+from . import ask_mcp, console, context, gitops, media, meter, models, results, router, runner, spend, store, verify
 from .runner import PKG_ROOT
 from .watch import Watcher
 
+# The operator's log's stopwatch (console.py, 2026-12-06), bound at import as console's own clocks
+# are: a test that patches time.monotonic or time.time finds none of its answers taken by a log line.
+_CLOCK = time.monotonic
 PREEMPTED = "preempted: a real task needed the GPU"
 REFUSED = ("No reviewer is available in this run, so nothing outside the everyday rules can be "
            "granted. Do the task without it, and say so in your summary.")
@@ -79,6 +82,7 @@ def remove(names: list[str]) -> list[str]:
         raise RuntimeError("a bench run is going: wb bench stop first")
     for n in names:
         shutil.rmtree(case_dir(n))
+    console.say("bench", "cases removed", n=len(names), cases=",".join(names))
     return names
 
 
@@ -93,7 +97,7 @@ def prune_runs(keep: int = RUNS_KEPT) -> int:
     going = driver().get("run")
     old = sorted((d for d in runs.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime,
                  reverse=True)[keep:] if runs.is_dir() else []
-    gone = 0
+    gone, left = 0, 0
     for d in old:
         if d.name == going:
             continue
@@ -101,6 +105,10 @@ def prune_runs(keep: int = RUNS_KEPT) -> int:
             if replay.is_dir() and not replay.is_symlink():
                 shutil.rmtree(replay, ignore_errors=True)
                 gone += 1
+                left += replay.exists()  # ignore_errors: one that can't be removed stayed, unsaid
+    if gone:
+        console.say("bench", "old runs' replay directories removed", n=gone - left, kept_runs=keep,
+                    not_removed=left or None)
     return gone
 
 
@@ -495,6 +503,8 @@ def add(name: str, step: int | None = None, hidden: list[str] | None = None,
                             "replay is graded, in the agent's lane: no replay could pass it")
         store.write_json(tmp / "case.json", case)
         os.replace(tmp, d)
+        console.say("bench", "case added", case=case_name, task=name, step=step, hidden=len(picked),
+                    check="yes" if check else None, base_check=case["base_check"])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return [f"case {case_name}: step {step} of {name}, base {base[:8]}, {spec.get('size')}",
@@ -556,6 +566,9 @@ def sweep() -> list[str]:
                 except SystemExit:
                     pass
             if t.status.get("phase") not in store.CLOSED:
+                # its words went to /dev/null: the replay stays open, with no word of it
+                console.say("bench", "a dead driver's replay could not be discarded: it stays open", task=t.name,
+                            phase=t.status.get("phase"))
                 continue  # the discard refused: its clone is still in use (#876)
             out.append(t.name)
         d = home() / "runs" / str(b.get("run")) / t.name
@@ -563,6 +576,11 @@ def sweep() -> list[str]:
             if left.exists():
                 shutil.rmtree(left, ignore_errors=True)
                 out += [t.name] if t.name not in out else []
+                if left.exists():
+                    console.say("bench", "a replay's clone could not be removed", dir=console.where(left))
+    if out:
+        console.say("bench", "a dead driver's replays discarded and their clones removed", n=len(out),
+                    tasks=",".join(out[:20]))
     return out
 
 
@@ -578,7 +596,10 @@ def stop_driver() -> int | None:
     except ProcessLookupError:
         return None
     from .watch import wait_exit
-    wait_exit(d["pid"], 30)
+    ended = wait_exit(d["pid"], 30)
+    # "stopped" is printed either way: whether it had ended by then is said here alone
+    console.say("bench", "run stopped" if ended else "run sent a stop, its driver still running after 30 s",
+                run=d.get("run"), pid=d["pid"], by=store.caller_kind())
     return d["pid"]
 
 
@@ -622,6 +643,8 @@ def start(model_ids: list[str], case_names: list[str], skills: list[str], label:
     done = done_keys()
     if pairs and all((c, m, label, rep) in done for c, m in pairs for rep in range(1, repeat + 1)):
         # a driver that skips them all said "N replay(s)" and did nothing (#508)
+        console.detail("bench", "nothing to replay: all done already", pairs=len(pairs), repeat=repeat,
+                       labelled="yes" if label else None)  # a label is the user's words: never said
         return None, [f"all {len(pairs) * repeat} replay(s) already done"
                       + (f" under label {label}" if label else " (no --label)")
                       + ": --label <name> runs them again"]
@@ -649,6 +672,9 @@ def start(model_ids: list[str], case_names: list[str], skills: list[str], label:
     store.write_json(home() / "driver.json", {"pid": proc.pid, "run": run,
                                               "start": models._started(proc.pid),
                                               "machine": store.machine(), "host": store.host()})
+    console.say("bench", "run started", run=run, pairs=len(pairs), repeat=repeat, cases=len(chosen),
+                models=len(ms), labelled="yes" if label else None,  # a label is the user's words: never said
+                pid=proc.pid, log=console.where(d / "driver.log"))
     return run, [f"bench run {run}: {len(pairs)} replay(s) × {repeat}"
                  + (f", label {label}" if label else "") + ", one at a time; real tasks go first",
                  f"follow: wb bench report --run {run}   stop: wb bench stop"]
@@ -696,18 +722,43 @@ def drive(run: str) -> None:
     for rep in range(1, reps + 1):
         for case_name, model in p.get("pairs") or []:
             if (case_name, model, label, rep) in done_keys():
+                console.detail("bench", "pair done already: skipped", run=run, case=case_name, model=model, rep=rep)
                 continue
             case = cases().get(case_name)
             if not case:
+                console.say("bench", "a planned case is gone: its pair is skipped", run=run, case=case_name,
+                            model=model, rep=rep)
                 continue
             while True:
                 with Watcher(store.tasks_dir()) as watcher:
+                    waited = None
                     while not _idle():  # a real task runs, or waits for the GPU: after it
+                        if waited is None:  # said when the wait starts, never each pass of it
+                            waited = _CLOCK()
+                            console.say("bench", "waiting for real tasks to finish", run=run, case=case_name,
+                                        model=model)
                         watcher.wait(60.0)
+                    if waited is not None:
+                        console.detail("bench", "no real task runs: going on", run=run, s=f"{_CLOCK() - waited:.0f}")
+                console.say("bench", "replay started", run=run, case=case_name, model=model, rep=rep)
                 row = replay(case, model, rep, run, label, p.get("skills") or [])
                 store.append_jsonl(runs_file(), row)
+                _replayed(row)
                 if row["outcome"] != "preempted":
                     break
+
+
+def _replayed(row: dict) -> None:
+    """A replay's outcome in the operator's log, from its runs.jsonl row: the outcome, the phase it
+    ended in and its numbers. Never the row's `why`: it quotes the task's last status line, a
+    setup's output or git's words, which the agent or a test wrote (where each broke off is its own
+    line, said there)."""
+    paid = row.get("paid") if isinstance(row.get("paid"), dict) else {}
+    console.say("bench", f"replay {row.get('outcome')}", run=row.get("run"), case=row.get("case"),
+                model=row.get("model"), rep=row.get("rep"), task=row.get("task"), phase=row.get("phase"),
+                rounds=row.get("rounds"), min=row.get("minutes"), tok_in=row.get("tok_in"),
+                tok_out=row.get("tok_out"), asks_refused=row.get("asks_refused") or None,
+                paid_usd=paid.get("cost"))
 
 
 def subdir(case: dict) -> str | None:
@@ -764,6 +815,8 @@ def _start_task(case: dict, model: str, name: str, repo: Path, skills: list[str]
         argv += ["--allow-path", path]
     for port in case.get("ports") or []:
         argv += ["--allow-port", str(port)]
+    if console.verbose():  # its flags and paths; the acceptance and setup commands as console.argv cuts them
+        console.detail("bench", f"starts its replay: {console.argv(['wb', *argv])}")
     a = cli.parser().parse_args(argv)
     a.bench = meta
     a.f(a)
@@ -785,12 +838,16 @@ def replay(case: dict, model: str, rep: int, run: str, label: str, skills: list[
     began = time.time()
     log = open(d / "wb.log", "a")
     work = _checkout_at(d, case)
+    t0 = _CLOCK()
     try:
         try:
             checkout(case, work)
         except RuntimeError as e:  # its LFS, submodules (#509), filters (#932): the next run retries
+            console.say("bench", "a replay's checkout failed", case=case["name"], task=name, why=console.err(e))
             return {**row, "outcome": "error", "why": str(e)[:300]}
+        console.detail("bench", "a replay's base checked out", task=name, ms=int((_CLOCK() - t0) * 1000))
         _inputs(case, work)
+        del cli._DIED[:]  # die's last message is this start's own, or none (the line below)
         with redirect_stdout(log):
             try:
                 _start_task(case, model, name, work, skills,
@@ -799,9 +856,15 @@ def replay(case: dict, model: str, rep: int, run: str, label: str, skills: list[
                 pass
         task = store.Task(name)
         if not task.exists:
+            # why: wb start's own refusal (cli.die's last message), which went to driver.log alone
+            # while the row says only "wb start refused"
+            died = cli._DIED[0] if cli._DIED else None
+            console.say("bench", "wb start refused a replay", case=case["name"], model=model, task=name,
+                        why=console.foreign(died, 160) if isinstance(died, str) else None)
             return {**row, "outcome": "error", "why": "wb start refused"}
         CURRENT["task"] = task
         if (task.spec.get("subdir") or "") != sub:  # its package's CLAUDE.md gone from the base
+            console.say("bench", "a replay didn't start in the case's package", case=case["name"], task=name)
             return {**row, "outcome": "error", "why": f"wb start didn't take {sub or 'the top'} as "
                     "the package the case's task ran in"}
         st, asks_refused = _wait(task)
@@ -843,7 +906,13 @@ def replay(case: dict, model: str, rep: int, run: str, label: str, skills: list[
             _grade_alone(task, alone, lambda msg: print(msg, file=log, flush=True))
             for cmd in (case["test_cmd"], case.get("check_cmd")):
                 if cmd and task.status.get("last") != PREEMPTED:
+                    g0 = _CLOCK()
                     code, text = runner.run_in_lane(task, cmd, int(case.get("test_timeout") or 900))
+                    # its exit and its time: never the command's output, which the replay's work wrote
+                    console.detail("bench", "a grade command ran", task=name,
+                                   which="acceptance" if cmd is case["test_cmd"] else "check",
+                                   exit=code if isinstance(code, int) else console.foreign(code, 40),
+                                   ms=int((_CLOCK() - g0) * 1000))
                     out.append(f"$ {cmd}\nexit: {code}\n\n{text}")
                     ok = ok and code == 0
         if task.status.get("last") == PREEMPTED:  # the GPU let go above: the driver replays it
@@ -861,7 +930,12 @@ def replay(case: dict, model: str, rep: int, run: str, label: str, skills: list[
                                                     keep_branch=False))
                 except SystemExit:
                     pass
+            if task.status.get("phase") not in store.CLOSED:  # its words went to /dev/null
+                console.say("bench", "a replay could not be discarded: it stays open", task=task.name,
+                            phase=task.status.get("phase"))
         shutil.rmtree(d / "tree" if work.parent != d else work, ignore_errors=True)
+        if (d / "tree" if work.parent != d else work).exists():  # ignore_errors: it stayed, unsaid
+            console.say("bench", "a replay's clone could not be removed", dir=console.where(d))
 
 
 GRADE_POLL = 5.0  # seconds between a flagged grade's tries for a GPU nothing holds or waits for
@@ -875,11 +949,17 @@ def _grade_alone(task: store.Task, stack: ExitStack, say) -> None:
     (the review of #1098, 2026-11-23). Held, the entry is the replay's, which a real task stops."""
     if not task.spec.get("unload_for_tests"):
         return
+    waited = None
     while task.status.get("last") != PREEMPTED:
         try:
             stack.enter_context(media.gpu(task.name, say, wait=False))
+            if waited is not None:
+                console.detail("bench", "the grade has the GPU", task=task.name, s=f"{_CLOCK() - waited:.0f}")
             return
         except RuntimeError:  # held or waited for: real work first
+            if waited is None:  # said when the wait starts, never each of its tries
+                waited = _CLOCK()
+                console.say("bench", "a replay's grade waits for the GPU: real work first", task=task.name)
             time.sleep(GRADE_POLL)
 
 
@@ -905,15 +985,22 @@ def paid_since(since: float = 0) -> dict:
 def _wait(task: store.Task) -> tuple[dict, int]:
     """Until the replay needs Claude: refuse what it asks for (no one is there to grant it)."""
     from . import cli
-    refused = 0
+    refused, seen = 0, None
     with Watcher(task.dir) as watcher:
         while True:
             st = task.status
             phase = st.get("phase")
+            if phase != seen:  # the wait wakes on every write there: a line when the phase changes
+                seen = phase
+                console.detail("bench", "a replay's phase", task=task.name, phase=phase, round=st.get("round"))
             if phase in cli.LIVE:
                 cli.reap(task)
             if phase == "asking" and (qid := st.get("asking")) and ask_mcp.is_open(task, qid):
-                refused += ask_mcp.answer_once(task, qid, REFUSED)  # not if closed meanwhile (#938)
+                answered = ask_mcp.answer_once(task, qid, REFUSED)  # not if closed meanwhile (#938)
+                refused += answered
+                if answered:  # is_open matched the id against ask_mcp.QID: wb's own, safe to say
+                    console.say("bench", "a replay's question refused: no one is there to grant it", task=task.name,
+                                qid=qid)
             elif phase in ("review", "stuck", "failed") and not cli.runner_alive(task):
                 return st, refused
             watcher.wait(30.0)
@@ -990,11 +1077,21 @@ def self_run(case_name: str, turns: int = SELF_TURNS) -> dict:
            "model": "claude", "arm": "claude", "task": name, "wb_commit": wb_commit()}
     began = time.time()
     work = _checkout_at(d, case)
+    t0 = _CLOCK()
+    console.say("bench", "self run started", run=run, case=case_name, task=name, turns=turns)
+
+    def ended(row: dict, **fields) -> dict:
+        """The run's end in the operator's log: its outcome and numbers, never the row's `why`
+        (a setup's output, claude's own words)."""
+        console.say("bench", f"self run {row.get('outcome')}", run=run, case=case_name, task=name,
+                    **fields, turns=row.get("turns"), s=f"{_CLOCK() - t0:.0f}")
+        return row
     try:
         checkout(case, work)
         code, said = runner.prepare(_At(original.name, work))  # as the replays are (#250)
         if code != 0:
-            return {**row, "outcome": "error", "why": f"the setup failed ({code}): {said.strip()[-200:]}"}
+            return ended({**row, "outcome": "error", "why": f"the setup failed ({code}): {said.strip()[-200:]}"},
+                         at="setup", exit=code if isinstance(code, int) else console.foreign(code, 40))
         prompt = SELF_PROMPT.format(spec=(case_dir(case_name) / "spec.md").read_text(),
                                     test=case["test_cmd"])
         # edits and the acceptance command only: nothing else is allowed without someone to ask.
@@ -1004,16 +1101,20 @@ def self_run(case_name: str, turns: int = SELF_TURNS) -> dict:
                 "--permission-mode", "acceptEdits", "--allowedTools", *allow, "--", prompt]
         try:
             # its own group, killed with wb (#589): a Bash-limit kill left claude -p running
+            # the log's line: its flags, the rules counted and the prompt's size, never the spec
             p = media.run_group(argv, int(case.get("test_timeout") or 900) * 4, cwd=work / (subdir(case) or ""),
+                                src="bench", quiet=True,  # its end is said below
+                                said=f"claude -p --max-turns {turns} --allowedTools <{len(allow)} rules> "
+                                     f"-- {console.elide(prompt)}",
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         except subprocess.TimeoutExpired:
-            return {**row, "outcome": "error", "why": "claude -p timed out"}
+            return ended({**row, "outcome": "error", "why": "claude -p timed out"}, at="claude", timed_out="yes")
         (d / "claude.json").write_text(p.stdout)
         try:
             result = json.loads(p.stdout)
         except ValueError:
-            return {**row, "outcome": "error", "why": f"claude -p exited {p.returncode} without a "
-                    f"JSON result: {(p.stderr or p.stdout).strip()[:200]}"}
+            return ended({**row, "outcome": "error", "why": f"claude -p exited {p.returncode} without a "
+                          f"JSON result: {(p.stderr or p.stdout).strip()[:200]}"}, at="claude", exit=p.returncode)
         result, calls = _self_result(result)
         usage = _self_usage(result, calls)
         row.update(claude=usage, minutes=round((time.time() - began) / 60, 1),
@@ -1029,14 +1130,18 @@ def self_run(case_name: str, turns: int = SELF_TURNS) -> dict:
                     out.append(f"$ {cmd}\nexit: {code}\n\n{text}")
                     ok = ok and code == 0
         (d / "grade.txt").write_text("\n\n".join(out))
-        return {**row, "outcome": "passed" if ok else "failed",
-                **({} if ok else {"why": "the hidden checks failed (grade.txt)"})}
+        return ended({**row, "outcome": "passed" if ok else "failed",
+                      **({} if ok else {"why": "the hidden checks failed (grade.txt)"})})
     except SystemExit:  # ended (Claude's Bash limit): a row says so, not nothing (#589)
         store.append_jsonl(runs_file(), {**row, "outcome": "error",
                                          "why": "stopped before it finished (a signal)"})
+        console.say("bench", "self run stopped before it finished (a signal)", run=run, case=case_name, task=name,
+                    s=f"{_CLOCK() - t0:.0f}")
         raise
     finally:
         shutil.rmtree(d / "tree" if work.parent != d else work, ignore_errors=True)
+        if (d / "tree" if work.parent != d else work).exists():  # ignore_errors: it stayed, unsaid
+            console.say("bench", "a self run's clone could not be removed", dir=console.where(d))
 
 
 def self_lines(rs: list[dict]) -> list[str]:
@@ -1174,12 +1279,25 @@ def main() -> None:
     beat = home() / "driver.lock"  # .lock: no wb events wakes for the touch
     beat.touch()
     runner._beat(beat)  # another machine sharing the state directory sees it alive (#876)
+    # the driver's life in the operator's log (console.py, 2026-12-06): driver.log has a traceback
+    # at most, no start, no end, no time. A SIGTERM is _on_term's SystemExit, raised at any
+    # bytecode: its line is written here, where it is caught, never in the handler
+    t0, how, why = _CLOCK(), "finished", None
+    console.say("bench", "driver started", run=run)
+    console.detail("bench", "the driver's heartbeat started", file=console.where(beat))
     try:
         drive(run)
+    except SystemExit:
+        how = "stopped (a signal: wb bench stop, a logout)"
+        raise
+    except BaseException as e:
+        how, why = "crashed", console.err(e)
+        raise
     finally:
         mine = store.read_json(home() / "driver.json", {}) or {}
         if mine.get("pid") == os.getpid():
             (home() / "driver.json").unlink(missing_ok=True)
+        console.say("bench", f"driver {how}", run=run, why=why, s=f"{_CLOCK() - t0:.0f}")
 
 
 if __name__ == "__main__":

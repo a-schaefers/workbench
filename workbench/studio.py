@@ -58,7 +58,22 @@ import zlib
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import store, story
+from . import console, store, story
+
+# The operator's log (console.py, the design of 2026-12-06), from here as `studio`: How you work
+# saved (its versions and line counts, never a line of it), an Asking or Roles line written or
+# removed (the topic or role, never the user's words), the level, the paid limit and the tools
+# switch changed, a note kept or dropped (its id), what a look found that the last didn't (names
+# and counts), a refusal; at verbose each gate's verdict, each look, each probe skipped and each
+# child of wb studio check. The lines are written past the studio lock, never under it.
+_CLOCK = time.monotonic  # bound at import, as console's own clocks are
+
+
+def _by() -> str:
+    """Who runs this wb, for a `by=` of the log: patches.ran_by (the web app's own child is `web`,
+    a delegate's `web:<name>`, never `terminal`: Settings writes most of what is logged here)."""
+    from .patches import ran_by
+    return ran_by()
 
 PAGE = "how-you-work.md"
 CONFIG = "studio.json"
@@ -226,6 +241,29 @@ def changed_lines(old: str, new: str) -> tuple[int, int]:
 
 
 def write_page(text: str, base: str, allow_empty: bool = False) -> tuple[str, str, int, int, list[str]]:
+    """_write_page, and its line in the operator's log, written past the studio lock: the versions,
+    the line counts and the Settings rows it wrote through, never a line of the page."""
+    try:
+        now, new, added, dropped, settings = _write_page(text, base, allow_empty)
+    except Clash as e:
+        console.say("studio", "How you work not saved: it changed since the version the writer read",
+                    base=(e.args[0] if e.args else "") or "not written",
+                    now=(e.args[1] if len(e.args) > 1 else "") or "not written", by=_by())
+        raise
+    except ValueError:
+        console.say("studio", "How you work not saved: empty, or over its size", size=console.size(text),
+                    most=f"{PAGE_MAX:,} bytes", by=_by())
+        raise
+    if new != now or settings:
+        console.say("studio", "How you work saved", version=new or "not written", was=now or "not written",
+                    lines=line_count(text), added=added, dropped=dropped, by=_by(),
+                    settings="; ".join(settings) or None)
+    else:
+        console.detail("studio", "How you work unchanged", version=new or "not written", by=_by())
+    return now, new, added, dropped, settings
+
+
+def _write_page(text: str, base: str, allow_empty: bool = False) -> tuple[str, str, int, int, list[str]]:
     """Write the user's page if it is still at version ``base`` ("" for never written): (old
     version, new version, lines added, lines dropped, the Settings rows it changed). Clash(base,
     now) when it moved on; ValueError for empty text (unless ``allow_empty``) or more than PAGE_MAX
@@ -290,6 +328,7 @@ def set_limit(v: float | None) -> None:
         doc = store.read_json(config_path(), {}) or {}
         doc = doc if isinstance(doc, dict) else {}
         store.write_json(config_path(), {**doc, "ask_paid_over_usd": v})
+    console.say("studio", "the paid limit", to="off" if v is None else v, by=_by())
 
 
 def money(v: float) -> str:
@@ -331,6 +370,7 @@ def set_updates_mode(v: str) -> None:
         doc = store.read_json(config_path(), {}) or {}
         doc = doc if isinstance(doc, dict) else {}
         store.write_json(config_path(), {**doc, "tool_updates": v})
+    console.say("studio", "keeping the tools up to date", to=v, by=_by())
 
 
 # --- Asking first (#1720, the owner, 2026-12-03): how often the driver stops to ask before it acts.
@@ -444,6 +484,7 @@ def set_ask_level(v: str) -> None:
         doc = store.read_json(config_path(), {}) or {}
         doc = doc if isinstance(doc, dict) else {}
         store.write_json(config_path(), {**doc, "ask_level": new})
+    console.say("studio", "Asking first's level", to=new, by=_by())
 
 
 def choose_level(v: str) -> list[str]:
@@ -459,6 +500,7 @@ def choose_level(v: str) -> list[str]:
             doc = doc if isinstance(doc, dict) else {}
             if doc.get("ask_custom") is not True:
                 store.write_json(config_path(), {**doc, "ask_custom": True})
+        console.say("studio", "Asking first", to=CUSTOM, by=_by())
         return []
     if (new := level_of(v)) is None:
         raise ValueError(f"{v!r}: {'|'.join(CHOICES)}")
@@ -479,6 +521,8 @@ def choose_level(v: str) -> list[str]:
         doc = doc if isinstance(doc, dict) else {}
         doc.pop("ask_custom", None)
         store.write_json(config_path(), {**doc, "ask_level": v})
+    # what the preset dropped as a count: a dropped line is the user's own, a row's choice Settings'
+    console.say("studio", "Asking first", to=v, dropped=len(dropped), by=_by())
     return dropped
 
 
@@ -679,6 +723,8 @@ def settle_line(topic: str, ask: bool) -> str:
         if mode == "default" or (mode == "always") == ask:
             return ""
         _put_page(with_ask_line(text, topic, "default"))
+    console.say("studio", "an Asking line removed from How you work: the newer Settings choice decides", topic=topic,
+                was=mode, by=_by())
     return f"Removed from How you work: {mode} ask about {topic} (the newer Settings choice decides)"
 
 
@@ -728,7 +774,14 @@ def asks(topic: str, usd: float | None = None, *, text: str | None = None, level
     included. KeyError for an unknown topic. Hard rules sit outside this and never move with the
     level (#1720: never is about questions to the user): an agent can't answer for the user at any
     level, the lane, a repo's local_only, the day cap, the one-shot approvals' anti-forgery."""
-    return verdict(topic, usd, text=text, level=level)[:2]
+    ask, why, how = verdict(topic, usd, text=text, level=level)
+    if console.verbose():
+        # a gate's verdict: which of the four decided, never the reason's words (a line's note is
+        # the user's own, quoted)
+        by = ("the user's line" if why.startswith("your line") else "a Settings row" if why.startswith("Settings")
+              else "the paid limit" if why.startswith("over your paid limit") else "the level")
+        console.detail("studio", "ask verdict", topic=topic, ask="yes" if ask else "no", by=by, how=how, usd=usd)
+    return ask, why
 
 
 def ask_inputs() -> list[Path]:
@@ -815,6 +868,27 @@ def _put_page(text: str) -> None:
 
 def set_ask(topic: str, mode: str, said: str | None = None,
             base: str | None = None) -> tuple[str, str, str, bool]:
+    """_set_ask, and its line in the operator's log, written past the studio lock: the topic, the
+    mode and what it wrote through, the user's words as their size."""
+    try:
+        old, new, setting, became = _set_ask(topic, mode, said, base)
+    except Clash as e:
+        console.say("studio", "Asking line not written: How you work changed since the version the writer read",
+                    topic=topic, base=(e.args[0] if e.args else "") or "not written",
+                    now=(e.args[1] if len(e.args) > 1 else "") or "not written", by=_by())
+        raise
+    if old != new or setting or became:
+        console.say("studio", "Asking line " + ("removed" if mode == "default" else "written"), topic=topic, mode=mode,
+                    page="changed" if old != new else "as it was", through=setting or None,
+                    custom="yes" if became else None, said=console.elide(said) if said else None,
+                    by=_by())
+    else:
+        console.detail("studio", "Asking line unchanged", topic=topic, mode=mode, by=_by())
+    return old, new, setting, became
+
+
+def _set_ask(topic: str, mode: str, said: str | None = None,
+             base: str | None = None) -> tuple[str, str, str, bool]:
     """Write ``topic``'s line (never, always) or remove it (default) in How you work's Asking
     section, nothing else on the page touched, and a MAPPED topic's Settings row through
     (_write_through): (old version, new version, what changed in Settings or "", whether Asking
@@ -963,6 +1037,9 @@ def set_role_line(kind: str, name: str, value: str | None, said: str | None = No
         if new == text:
             return ""
         _put_page(new)
+    # the role's name and what was done: never the note (the user's words) nor the model it names
+    console.say("studio", "a Roles line " + ("removed from" if value is None else "written in") + " How you work",
+                kind=kind, role=name or None, by=_by())
     if value is None:
         return ""
     return f"role {name}: {value}" if kind == "role" else f"no role: {name}" if kind == "no-role" else f"GPU busy: {value}"
@@ -1012,6 +1089,7 @@ def move_declined() -> int:
         from .cli import keep_notes
         keep_notes([r["text"] for r in moving])
         _write_notes([r for r in rows if not is_declined(r["text"])])
+    console.say("studio", "declined offers moved from the studio's notes to wb notes", moved=len(moving))
     return len(moving)
 
 
@@ -1054,6 +1132,7 @@ def learn(text: str) -> tuple[dict, bool]:
         note = {"id": nid, "ts": ts, "text": text}
         rows = (rows + [note])[-NOTES_MAX:]
         _write_notes(rows)
+    console.say("studio", "a note kept", id=nid, size=console.size(text), notes=len(rows), by=_by())
     return note, True
 
 
@@ -1069,6 +1148,7 @@ def drop(which: str) -> dict:
         if hit is None:
             raise ValueError(f"no note {which!r}: wb studio learned lists them" if rows else "no notes yet")
         _write_notes([r for r in rows if r is not hit])
+    console.say("studio", "a note dropped", id=hit.get("id"), notes=len(rows) - 1, by=_by())
     return hit
 
 
@@ -1108,6 +1188,7 @@ def choose(lines: list[str]) -> dict:
             raise RuntimeError("nothing found yet: run wb studio first, then wb studio choose")
         doc.update(choose=out, choose_ts=store.now())
         store.write_json(found_path(), doc)
+    console.say("studio", "how the driver will choose, written", lines=len(out), by=_by())
     return doc
 
 
@@ -1144,6 +1225,14 @@ KIND_GROUP = {**dict.fromkeys(("image", "images", "picture", "pictures", "photo"
 # driver reaches through that skill alone (the owner's media API skill was only "Other how-tos: 1",
 # 2026-12-04). The variable's name only: its value is never stored or printed (only checked for
 # being non-empty)
+def _skipped(what: str, e, at=None) -> None:
+    """A probe the look passed over (the module's rule: one that fails is skipped, the look never
+    stops on it), in the operator's log at verbose: what it was, where, and why."""
+    if console.verbose():
+        from .patches import err_said  # never the words of an exception that quotes a URL (a server's, its userinfo in it)
+        console.detail("studio", "a probe was skipped", what=what, at=console.where(at) or None, err=err_said(e))
+
+
 API_KEY_VAR = re.compile(r"\b[A-Z][A-Z0-9_]*_API_KEY\b")
 SERVICE_READ = 64 * 1024  # bytes of a SKILL.md read for its key and description
 
@@ -1156,7 +1245,8 @@ def service_of(skill_md: Path) -> dict | None:
     try:
         with open(skill_md, "rb") as f:
             text = f.read(SERVICE_READ).decode("utf-8", "replace").lstrip("\ufeff")
-    except OSError:
+    except OSError as e:
+        _skipped("a how-to's SKILL.md", e, skill_md)
         return None
     names = API_KEY_VAR.findall(text)
     if not names:
@@ -1234,7 +1324,8 @@ def desktop_apps(dirs: list[Path], page_text: str = "") -> list[dict]:
     for d in dirs:
         try:
             files = [p for p in d.rglob("*.desktop") if len(p.relative_to(d).parts) <= 2]
-        except OSError:
+        except OSError as e:
+            _skipped("a folder of desktop entries", e, d)
             continue
         for f in sorted(files):
             fid = "-".join(f.relative_to(d).parts)
@@ -1289,7 +1380,8 @@ def _desktop_entry(f: Path) -> dict | None:
     parse is skipped."""
     try:
         text = f.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except OSError as e:
+        _skipped("a desktop entry", e, f)
         return None
     out, inside = {}, False
     for line in text.splitlines():
@@ -1318,13 +1410,15 @@ def mac_apps(roots: list[Path], page_text: str = "") -> list[dict]:
     for root in roots:
         try:
             bundles = [*root.glob("*.app"), *root.glob("*/*.app")]
-        except OSError:
+        except OSError as e:
+            _skipped("a folder of app bundles", e, root)
             continue
         for b in sorted(bundles):
             try:
                 with open(b / "Contents" / "Info.plist", "rb") as fh:
                     info = plistlib.load(fh)
-            except (OSError, plistlib.InvalidFileException, ValueError):
+            except (OSError, plistlib.InvalidFileException, ValueError) as e:
+                _skipped("an app bundle's Info.plist", e, b)
                 continue
             if not isinstance(info, dict):
                 continue
@@ -1353,7 +1447,8 @@ def apps(page_text: str = "") -> list[dict]:
         if sys.platform == "darwin":
             return mac_apps(mac_roots(), page_text)
         return desktop_apps(desktop_dirs(), page_text)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        _skipped("the apps", e)
         return []
 
 
@@ -1424,7 +1519,8 @@ def opencode_servers() -> dict[str, dict]:
     from . import context
     try:
         found = context.users_mcp_servers()
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError) as e:
+        _skipped("OpenCode's connected servers", e)
         return {}
     return {str(n): e for n, e in found.items() if isinstance(e, dict) and e.get("enabled") is not False}
 
@@ -1437,20 +1533,22 @@ def drivers_here() -> set[str]:
     try:
         if claude_config().is_file():
             have.add("Claude Code")
-    except OSError:
-        pass
+    except OSError as e:
+        _skipped("whether Claude Code is here", e)
     try:
         if shutil.which("opencode") or any(p.is_file() for p in models.opencode_config_files()):
             have.add("OpenCode")
-    except (OSError, RuntimeError, ValueError):
-        pass
+    except (OSError, RuntimeError, ValueError) as e:
+        _skipped("whether OpenCode is here", e)
     return have
 
 
 def _json_file(f: Path) -> dict:
     try:
         doc = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        if not isinstance(e, FileNotFoundError):  # no such file is no failure: most have none
+            _skipped("a driver's config file", e, f)
         return {}
     return doc if isinstance(doc, dict) else {}
 
@@ -1471,20 +1569,20 @@ def howto_dirs(cwd: Path) -> dict[str, tuple[Path, Path]]:
     root = context.claude_home() / "skills"
     try:
         found += [(p.parent.name, p.parent, root) for p in sorted(root.glob("*/SKILL.md"), key=lambda p: p.parent.name)]
-    except OSError:
-        pass
+    except OSError as e:
+        _skipped("Claude Code's how-tos", e, root)
     try:
         oc = context.opencode_skills()
         found += [(n, Path(oc[n]), Path(oc[n]).parent) for n in sorted(oc)]
-    except (OSError, RuntimeError):
-        pass
+    except (OSError, RuntimeError) as e:
+        _skipped("OpenCode's how-tos", e)
     for d in _ancestors(cwd):
         for sub in context.PROJECT_SKILL_DIRS:
             try:
                 found += [(p.parent.name, p.parent, d / sub)
                           for p in sorted((d / sub).glob("*/SKILL.md"), key=lambda p: p.parent.name)]
-            except OSError:
-                pass
+            except OSError as e:
+                _skipped("a project's how-tos", e, d / sub)
         if (d / ".git").exists() or d == Path.home():
             break
     out: dict[str, tuple[Path, Path]] = {}
@@ -1502,7 +1600,8 @@ def engines() -> list[dict]:
     for kind, mod, group in (("image", images, "pictures"), ("audio", audio, "sound"), ("video", videos, "video")):
         try:
             have = mod.engines()
-        except (RuntimeError, OSError, ValueError):
+        except (RuntimeError, OSError, ValueError) as e:
+            _skipped(f"the {kind} engines", e)
             continue
         for name, e in have.items():
             host = media.online(e) if isinstance(e, dict) else ""
@@ -1517,7 +1616,8 @@ def engines() -> list[dict]:
     try:
         roles = routes.all_roles()
         doc = routes.read()
-    except (routes.RoutesError, OSError):
+    except (routes.RoutesError, OSError) as e:
+        _skipped("the roles' generators", e)
         roles, doc = [], {}
     have_svc = services.load()[0]
     for role in roles:
@@ -1546,7 +1646,8 @@ def service_items() -> list[dict]:
     try:
         doc = routes.read()
         roles = routes.all_roles()
-    except (routes.RoutesError, OSError):
+    except (routes.RoutesError, OSError) as e:
+        _skipped("the roles that use a service", e)
         doc, roles = {}, []
     for role in roles:
         g = routes.generator_of(role, doc)
@@ -1593,7 +1694,8 @@ def sees_images() -> bool | None:
         # waits 5 s, past the look's 2 s (the PR A review, 2026-12-02)
         m = models.lookup(mid, cached=True) if mid else None
         return models.takes_images(m, timeout=1) if m is not None else None
-    except Exception:  # a probe never stops the look
+    except Exception as e:  # a probe never stops the look
+        _skipped("whether the driver's model takes images", e)
         return None
 
 
@@ -1754,11 +1856,13 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
 def look(cwd: Path | None = None) -> tuple[dict, bool]:
     """Discover and, where this shell may (may_write_found), write found.json, keeping the last
     look's How Claude will choose: (the document, whether it was written)."""
+    t0 = _CLOCK()
     text = page()[0]
     before = read_found()
     doc = discover(cwd, text, before)
     doc.update(choose=(before or {}).get("choose") or [], choose_ts=(before or {}).get("choose_ts"))
     if not may_write_found():
+        _looked(doc, before, False, t0)
         return doc, False
     with _lock():
         # How Claude will choose read again under the lock: a `wb studio choose` written while
@@ -1766,7 +1870,37 @@ def look(cwd: Path | None = None) -> tuple[dict, bool]:
         now = read_found() or {}
         doc.update(choose=now.get("choose") or [], choose_ts=now.get("choose_ts"))
         store.write_json(found_path(), doc)
+    _looked(doc, before, True, t0)
     return doc, True
+
+
+LOOK_NAMES = 8  # names on a look's line of the log, then their count says the rest
+
+
+def _looked(doc: dict, before: dict | None, written: bool, t0: float) -> None:
+    """A look's line in the operator's log: at verbose every time (its counts, milliseconds,
+    whether found.json was written); at normal only when it was written and names what the last
+    look didn't, or no longer names what that one did: the names of the tools found here and how
+    many, never How you work (nor a word it has in backticks that no tool answers to), a path of
+    the user's or a key (found.json holds a key's variable name alone). Never raises."""
+    try:
+        def found(d):  # what is here: a name the page has in backticks and nothing answers to is the page's word
+            return [str(it.get("name")) for it in d.get("items") or [] if isinstance(it, dict) and not it.get("missing")]
+        names, was = found(doc), None if before is None else found(before)
+        counts = {k: v for k, v in (doc.get("counts") or {}).items() if isinstance(v, int)}
+        ms = int((_CLOCK() - t0) * 1000)
+        new = [x for x in names if was is not None and x not in was]
+        gone = [x for x in was or [] if x not in names]
+        if written and (was is None or new or gone):
+            console.say("studio", "a look found the tools changed" if was is not None else "the first look",
+                        items=len(names), new=len(new) or None, new_names=", ".join(new[:LOOK_NAMES]) or None,
+                        gone=len(gone) or None, gone_names=", ".join(gone[:LOOK_NAMES]) or None,
+                        by=_by(), ms=ms, **counts)
+        else:
+            console.detail("studio", "a look", items=len(names), written="yes" if written else
+                           "no: not the driver's own shell", by=_by(), ms=ms, **counts)
+    except Exception:  # noqa: BLE001: a log line never stops the look
+        pass
 
 
 # --- the report ------------------------------------------------------------------------------------
@@ -1860,8 +1994,8 @@ def cmd_studio(a) -> None:
     if sub in (None, "learn", "learned"):
         try:
             move_declined()  # the driver's own calls (never an agent's check, whose lane can't write $WB_HOME)
-        except OSError:
-            pass
+        except OSError as e:
+            console.detail("studio", "declined offers weren't moved to wb notes this time", err=console.err(e))
     if sub is None:
         doc, written = look()
         text, ver = page()
@@ -1900,6 +2034,7 @@ def cmd_studio(a) -> None:
             print(f"Keep tools up to date: {UPDATES_WORDS[updates_mode()]}")
             return
         if store.caller_kind() == "agent":
+            console.say("studio", "refused: an agent never changes what the user is asked", what=sub)
             die(AGENT_REFUSED)
         user_decides("Keep tools up to date changes", f"wb studio updates {a.value}")
         if a.value not in UPDATES:
@@ -1919,6 +2054,7 @@ def cmd_studio(a) -> None:
             print("\n".join(page_lines(text, ver)))
             return
         if store.caller_kind() == "agent":
+            console.say("studio", "refused: an agent never changes what the user is asked", what=sub)
             die(AGENT_REFUSED)
         if a.base is None:
             die("--set-file needs --base <version> (wb studio page prints it; '' for not written)", 2)
@@ -1928,6 +2064,8 @@ def cmd_studio(a) -> None:
             # a driver's whole-page write keeps the Asking section's rules as they are: a rule comes
             # only from the user's words, through `wb studio ask --said` (#1720's review, 2026-12-03:
             # the routine end-of-job merge could add `- never ask: github` with nothing said)
+            console.say("studio", "How you work not saved: a model's whole-page write changed the Asking or Roles "
+                        "rules, which change only on the user's words", by=_by())
             die("the Asking section's never/always lines change only through wb studio ask <topic> "
                 "never|always|default --said \"<the user's words>\", and the Roles section's through wb route "
                 "… --said \"<the user's words>\" (#1733): keep them as they are here", 2)
@@ -1952,6 +2090,7 @@ def cmd_studio(a) -> None:
             print(f"Ask before paid media over: {limit_said(limit())}")
             return
         if store.caller_kind() == "agent":
+            console.say("studio", "refused: an agent never changes what the user is asked", what=sub)
             die(AGENT_REFUSED)
         user_decides("the paid limit changes", f"wb studio limit {a.value}")
         try:
@@ -1964,6 +2103,8 @@ def cmd_studio(a) -> None:
         return
     if sub == "choose":
         if not may_write_found():
+            console.say("studio", "refused: only the driver's own shell writes how it will choose",
+                        by=_by())
             die("How Claude will choose is the driver's to write, from its own shell")
         try:
             doc = choose(a.lines)
@@ -2029,6 +2170,8 @@ def user_decides(what: str, command: str) -> None:
     and merging's too; a scheduled fire's backlog text is no more the user's word. Exit 3."""
     from .cli import die, user_decides as refusal
     if why := refusal(what, command):
+        console.say("studio", "refused: nobody at the computer answers for the user here", what=what,
+                    by=_by())
         die(why, 3)
 
 
@@ -2058,6 +2201,7 @@ def _cmd_asking(a, sub: str) -> None:
             print(f"{LEVEL_LABEL}: {level_said()}")
             return
         if store.caller_kind() == "agent":
+            console.say("studio", "refused: an agent never changes what the user is asked", what=sub)
             die(AGENT_REFUSED)
         user_decides("Asking first's level changes", f"wb studio level {a.value}")
         # an old name (low, medium, high) taken as its new one; custom unlocks every topic (#1747)
@@ -2075,6 +2219,7 @@ def _cmd_asking(a, sub: str) -> None:
         return
     # sub == "ask"
     if store.caller_kind() == "agent":
+        console.say("studio", "refused: an agent never changes what the user is asked", what=sub)
         die(AGENT_REFUSED)
     user_decides("an Asking line changes", f"wb studio ask {a.topic} {a.mode}")
     if a.topic not in TOPICS:
@@ -2088,6 +2233,8 @@ def _cmd_asking(a, sub: str) -> None:
         # the line comes only from the user's own words, never a task report or a web page (#1720);
         # a default that removes a line or a Settings choice too: dropping `always ask` loosens an
         # ask as `never` does (the core's review, 2026-12-03)
+        console.say("studio", "Asking line refused: a model's call without the user's words (--said)", topic=a.topic,
+                    mode=a.mode, by=_by())
         die(f'--said "<the user\'s words>": How you work\'s Asking lines change only on what the user said', 2)
     base = None if a.base is None else ("" if a.base.strip().lower() in ("", "none") else a.base.strip())
     try:
@@ -2314,6 +2461,18 @@ def _header_size(f: Path, data: bytes, fmt: str) -> tuple[int, int] | None:
     return None
 
 
+def _child(cmd, t0, code=None, e=None) -> None:
+    """A wb studio check child (magick, ffprobe, ffmpeg) in the operator's log: verbose its command
+    line, exit and milliseconds; normal when it timed out or didn't start. In an agent's lane, where
+    the log can't be written, the line is lost and nothing more."""
+    from . import patches  # its choke-point line; loaded already wherever wb runs
+    if e is None:
+        patches.log_child("studio", cmd, t0, code)
+    else:
+        patches.log_child("studio", cmd, t0, fail="timed out" if isinstance(e, subprocess.TimeoutExpired)
+                          else "did not start", err=getattr(e, "strerror", None))
+
+
 def _image_line(f: Path, data: bytes, palette: set | None) -> str:
     """An image's line: decoded here when a PNG, through magick (to a PNG) otherwise, else only
     its size from the header."""
@@ -2330,11 +2489,15 @@ def _image_line(f: Path, data: bytes, palette: set | None) -> str:
         if shutil.which("magick"):
             with tempfile.TemporaryDirectory(prefix=".wb-check-") as tmp:
                 out = Path(tmp) / "first.png"
+                t0, cmd, ran = _CLOCK(), ["magick", f"{f}[0]", f"png32:{out}"], False
                 try:
-                    r = subprocess.run(["magick", f"{f}[0]", f"png32:{out}"], capture_output=True,
-                                       stdin=subprocess.DEVNULL, timeout=120)
+                    r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+                    ran = True
+                    _child(cmd, t0, r.returncode)
                     png = out.read_bytes() if r.returncode == 0 and out.is_file() else None
-                except (OSError, subprocess.TimeoutExpired):
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    if not ran:  # the child's own failure, not the read of what it wrote
+                        _child(cmd, t0, e=e)
                     png = None
     if png is None:
         size = _header_size(f, data, fmt)
@@ -2362,12 +2525,15 @@ def _ffprobe_audio(f: Path) -> dict:
     exe = shutil.which("ffprobe")
     if not exe:
         return {}
+    t0, cmd = _CLOCK(), [exe, "-v", "error", "-select_streams", "a:0", "-show_entries",
+                         "stream=sample_rate,channels:format=duration", "-of", "json", str(f)]
     try:
-        r = subprocess.run([exe, "-v", "error", "-select_streams", "a:0", "-show_entries",
-                            "stream=sample_rate,channels:format=duration", "-of", "json", str(f)],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        _child(cmd, t0, r.returncode)
         doc = json.loads(r.stdout or "{}")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        if not isinstance(e, ValueError):  # not what it printed: that it didn't run, or didn't end
+            _child(cmd, t0, e=e)
         return {}
     s = (doc.get("streams") or [{}])[0] if isinstance(doc, dict) else {}
     out = {}
@@ -2389,12 +2555,15 @@ def true_peak(f: Path) -> tuple[float | None, float | None]:
     exe = shutil.which("ffmpeg")
     if not exe:
         return None, None
+    t0, cmd = _CLOCK(), [exe, "-hide_banner", "-nostdin", "-nostats", "-i", str(f), "-filter_complex",
+                         "ebur128=peak=true", "-f", "null", "-"]
     try:
-        r = subprocess.run([exe, "-hide_banner", "-nostdin", "-nostats", "-i", str(f), "-filter_complex",
-                            "ebur128=peak=true", "-f", "null", "-"], capture_output=True, text=True,
-                           errors="replace", stdin=subprocess.DEVNULL, timeout=300)
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
+                           timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _child(cmd, t0, e=e)
         return None, None
+    _child(cmd, t0, r.returncode)
     tail = r.stderr[r.stderr.rfind("Summary:"):] if "Summary:" in r.stderr else r.stderr
     lufs = re.findall(r"\bI:\s*(-?[\d.]+|-inf) LUFS", tail)
     peak = re.findall(r"True peak:\s*\n\s*Peak:\s*(-?[\d.]+|-inf) dBFS", tail)
@@ -2447,12 +2616,14 @@ def _has_audio(f: Path) -> bool | None:
     exe = shutil.which("ffprobe")
     if not exe:
         return None
+    t0, cmd = _CLOCK(), [exe, "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type",
+                         "-of", "csv=p=0", str(f)]
     try:
-        r = subprocess.run([exe, "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type",
-                            "-of", "csv=p=0", str(f)], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _child(cmd, t0, e=e)
         return None
+    _child(cmd, t0, r.returncode)
     return "audio" in r.stdout
 
 
@@ -2523,8 +2694,8 @@ def scout_lines() -> list[str]:
                f" · paid limit: {limit_said(limit())}")
     try:
         move_declined()
-    except OSError:
-        pass
+    except OSError as e:
+        console.detail("studio", "declined offers weren't moved to wb notes this time", err=console.err(e))
     if rows := declined():  # wb notes' (#1751)
         out.append(f"  declined before (never suggest again): {'; '.join(rows)[:300]}")
     out.append("  step: run wb studio, research better tools for what How you work says the user makes, and "

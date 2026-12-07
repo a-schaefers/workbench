@@ -1175,8 +1175,11 @@ async function run(engine: string, device?: string) {
       if (!detail.startsWith('run night · flow audit · running')) throw new Error('the summary says: ' + detail)
       await row.locator('button[data-value="stop"]').click()
       await until(() => JSON.parse(readFileSync(join(d, 'status.json'), 'utf8')).phase === 'stopped')
-      const notices = readFileSync(join(home, 'state/notify.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
-      if (!notices.some(n => n.run === 'night' && n.kind === 'run_stopped')) throw new Error('the stop told no one')
+      // waited for: wb run stop writes the phase, stops the driver and the items, and only then the
+      // notice, so the file read at once was not there yet on a slow machine (ENOENT, one core, 2026-12-07)
+      const notices = () => existsSync(join(home, 'state/notify.jsonl'))
+        ? readFileSync(join(home, 'state/notify.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : []
+      await until(() => notices().some(n => n.run === 'night' && n.kind === 'run_stopped')).catch(() => { throw new Error('the stop told no one') })
       await until(async () => (await row.locator('button[data-value="stop"]').count()) === 0)  // stopped: nothing to stop
       await goTo('chat')
       wb('chat', 'reply', '--text', 'Stopped run night.')  // the strip moves with the chat's state, as the tasks' does
@@ -1340,6 +1343,49 @@ async function run(engine: string, device?: string) {
     const boxes = await last((p: Element[]) => [...p.at(-1)!.querySelectorAll('.pick')].map(x => x.getBoundingClientRect().toJSON()))
     if (Math.abs(boxes[1].top - boxes[0].top) < 1) throw new Error('2 across: the sprite\'s tile is ' + Math.round(boxes[0].width) + ' px')
     if (!(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))) throw new Error('the page scrolls sideways')
+  })
+  await check('a button pressed in the thread while the box has the focus is still under the pointer at the release, so its click lands (2026-12-07)', async () => {
+    // The press takes the focus from the box, the page fits again at once (settle's first timer), and
+    // fit put the thread at its end every time: one a little short of it (under 60 px, so still
+    // following) moved between the press and the release, the release landed on what had been under
+    // the button, and the click was lost. Playwright leaves a thread so when it scrolls a button into
+    // view: the image shortlist's Keep above, its tile's top cut on WebKit's iPhone once the thread
+    // was 56 px shorter with no session listening (CI's browsers, run 47781489042, 2026-12-07). Here
+    // the press and the release are apart, the page's timers run between them. Tried until it holds:
+    // a state that arrives between the two draws the thread at its end, which is no fit's doing
+    const mark = `press-${Date.now().toString(36)}`
+    for (const n of ['one', 'two', 'three']) wb('chat', 'reply', '--text', `${mark} ${n}`)
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === `${mark} three`)
+    await until(async () => (await page.locator('.bubble.flowing').count()) === 0)
+    const short = () => page.evaluate(() => { const s = document.getElementById('scroll')!; return s.scrollHeight - s.clientHeight - s.scrollTop })
+    await until(async () => Math.abs(await short()) < 2).catch(async () => { throw new Error(`the thread is ${await short()} px short of its end, the reply drawn`) })
+    let said = 'never tried'
+    try {
+      await until(async () => {
+        // the first of the three's Copy, as drawn now: a redraw may have made its line anew
+        const copy = await page.locator('.row.claude', { hasText: `${mark} one` }).locator('.meta button').elementHandle()
+        await page.focus('#input')
+        // 40 px short of its end by no wheel and no finger, as a scroll into view leaves it
+        const to = await copy.evaluate((b: HTMLElement) => {
+          const s = document.getElementById('scroll')!
+          s.scrollTop = s.scrollHeight - s.clientHeight - 40
+          delete b.dataset.e2e
+          b.addEventListener('click', () => { b.dataset.e2e = 'clicked' }, { once: true })
+          const r = b.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
+          return { top: s.scrollTop, room: s.scrollHeight - s.clientHeight, x, y, on: document.elementFromPoint(x, y) === b, focus: document.activeElement?.id }
+        })
+        if (!to.on || to.focus !== 'input' || to.room < 100) { said = 'before the press: ' + JSON.stringify(to); return false }
+        await page.mouse.move(to.x, to.y)
+        await page.mouse.down()
+        // the page's timers, then the release: the fit a lost focus asks for is the first of them
+        const top = await page.evaluate(() => new Promise<number>(r => requestAnimationFrame(() => setTimeout(() => r(document.getElementById('scroll')!.scrollTop), 0))))
+        await page.mouse.up()
+        const click = await copy.evaluate((b: HTMLElement) => b.dataset.e2e)
+        said = `the thread, at ${to.top} at the press, was at ${top} before the release, and the button's click ${click ? 'landed' : 'was lost'}`
+        return Math.abs(top - to.top) < 2 && click === 'clicked'
+      })
+    } catch { throw new Error(said) }
+    finally { await page.evaluate(() => { const s = document.getElementById('scroll')!; s.scrollTop = s.scrollHeight }) }  // at its end, as found
   })
   // the phone keyboard (2026-11-19): no browser here can raise one, so the touches are made by hand
   const touches = (moves: number[], on = 'main') => page.evaluate(([moves, on]: [number[], string]) => {

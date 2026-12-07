@@ -14,7 +14,7 @@ import shlex
 from datetime import datetime
 from pathlib import Path
 
-from . import context, store
+from . import console, context, store
 
 # The mod's wake opening: the mod reads it from the kernel's Tables (scripts/kernel.py), so the
 # wake it writes and the one matched here are one string (#1356)
@@ -325,6 +325,9 @@ def usage_by_step(task: store.Task) -> tuple[dict | None, list[dict] | None]:
     found = [(s, *transcript_paths(s)) for s in sids]
     found = [(s, main, subs) for s, main, subs in found if main is not None]
     if not found:
+        # counts alone, here and below: a transcript is the user's prompts and tool inputs
+        console.detail("results", "the driver's tokens not measured: no transcript of its sessions",
+                       task=task.name, sessions=len(sids))
         return None, None
     names = {t.name for t in store.all_tasks() if t.spec.get("session") in sids} | {task.name}
     try:
@@ -338,7 +341,9 @@ def usage_by_step(task: store.Task) -> tuple[dict | None, list[dict] | None]:
                 seen.add(c["id"])
                 if task.name in c["names"]:
                     charged.append({**c, "turn": (s, c["turn"])})
-    except OSError:  # unreadable: a measurement never stops an accept
+    except OSError as e:  # unreadable: a measurement never stops an accept
+        console.say("results", "the driver's tokens not measured: a transcript can't be read",
+                    task=task.name, sessions=len(found), err=console.err(e))
         return None, None
     bounds = _step_bounds(task)
     per = None
@@ -348,7 +353,12 @@ def usage_by_step(task: store.Task) -> tuple[dict | None, list[dict] | None]:
             i = sum(b <= c["at"] for b in bounds) + (task.name in c.get("ahead", ()))
             per[min(i, len(bounds))].append(c)  # a `wb next` that failed hands nothing over
     if not charged:  # found, but no call names it: unmeasured, not a measured 0 (#718)
+        console.detail("results", "the driver's tokens not measured: no call names the task",
+                       task=task.name, sessions=len(found))
         return None, None
+    console.detail("results", "the driver's tokens measured", task=task.name, sessions=len(found),
+                   transcripts=len(found) + sum(len(subs) for _, _, subs in found), calls=len(charged),
+                   steps=len(per) if per is not None else None)
     return _sum(charged), None if per is None else [_sum(cs) for cs in per]
 
 

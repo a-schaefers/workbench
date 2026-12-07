@@ -218,7 +218,7 @@ too (an unsupported method, a malformed request line):
 | 403 | `not_yours` | a send naming a conversation the agent's token neither opened nor was lent (*Where a send goes*) |
 | 403 | `out_of_scope` | a send naming a project (or a conversation in one) outside its token's repositories |
 | 403 | `not_allowed_here` | a send naming a project that doesn't exist, where its token may make none (`--new-under`) |
-| 403 | `forbidden` | refused otherwise |
+| 403 | `forbidden` | refused otherwise: a delegate's token on `POST /api/settings` for a Console action that is the owner's (`console-stop`, `console-start`, `console-update`) |
 | 404 | `not_found` | no such path, message, upload, file, screenshot, take, open task, setting's listener or conversation (for an agent, also one not in its view) |
 | 409 | `conflict` | another sender's `cid` or upload id, something else where an upload goes, wb refusing a setting, or the GPU busy with a task (a transcription) |
 | 400 | `bad_name` | a new project's name wb doesn't make: letters, digits, `.`, `_` and `-`, at most 64, not starting with `.` or `-` |
@@ -253,7 +253,7 @@ too (an unsupported method, a malformed request line):
 | 500 | `server_error` | the disk or the server failed (`"final": true`: trying again can't help) |
 | 501 | `not_implemented` | a method the server doesn't serve (only `GET`, `PUT` and `POST`) |
 | 502 | `bad_gateway` | the listener failed a transcription |
-| 503 | `busy` | too many waits or streams open, or a listener not answering: try again in a moment |
+| 503 | `busy` | too many waits, streams, live views or consoles open, or a listener not answering: try again in a moment |
 | 507 | `disk_full` | no room to store an upload |
 
 Nobody listening is not an error: `listener: null` on a 200 (*The agent flow*).
@@ -350,7 +350,7 @@ An agent's token reads only its own conversation:
   someone else stored is `409 {"error": "that upload id is another sender's"}`, and a send can
   attach only its own uploads.
 - **403:** every path outside the allow-list (*Base URL and auth*): `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/task`, the admin endpoints (`/api/settings`, `/api/stats`,
-  `/api/top`), and the user's `POST`s (`/api/transcribe/<id>` among them).
+  `/api/top`, `/api/console` and `/api/console/stream`), and the user's `POST`s (`/api/transcribe/<id>` among them).
 - **`/api/health`** and the `listener` (in `/api/state`, `/api/wait`, `/api/send` and
   `/api/stream`) are as for the user, its `waiting` included (*GET
   /api/state*): an agent sees that the driver waits on a dialog in its terminal, and for what.
@@ -1163,7 +1163,8 @@ sent for it (to every device, or with `endpoint` to that one) → `{}`.
 The web app's Settings: `{"rows": [...], "changes": [...], "ts": <seconds>}`. Each row is `{key, group, label, kind,
 …}`: `group` one of `significant`, `trivial`, `writing` (a card per role, #1553), a role of the user's own by its
 name (its card after those, titled by its role row's `card`, #1625), `shared`, `gpu`, `api`, `setup`, `studio`
-(the Studio view's, below), `workflows`, `web` (the web app's own: its Theme, #1719), `terminal`, `experimental` (in that order); `more: true`, a row shown under its card's More (a role's model
+(the Studio view's, below), `workflows`, `web` (the web app's own: its Theme, #1719), `terminal`, `experimental` (in that order), and `console` (the
+Console's: stop, start, restart, start at boot, update and the log's level; the page draws it first, with *GET /api/console* beside it); `more: true`, a row shown under its card's More (a role's model
 for the side it isn't on, and thinking); `hidden: true`, a row the page doesn't show while it can do nothing; `fixed: true`, a
 choice shown as its `says` alone; `ask`, a row with a problem or a request the page offers to hand to the driver
 (true, or a string: the request); `brief`, what a folded card's summary says of it; `kind` one
@@ -1233,6 +1234,9 @@ page changed since `base`; a `never` or `always` under a level makes it Custom f
   a value neither string, number nor null; nothing runs for any).
 - 409 `{"ok": false, "error": <wb's line>, "page"?: <the refusal in the page's words>, "rows": [...]}` when wb
   refused (`page`: by the row's label, with no `wb:` and no command, where the server has the words).
+- 403 `forbidden` to a delegate's token for `console-stop`, `console-start` and `console-update`: stopping
+  the web app, starting it and updating Workbench are the owner's alone (the page's own session, or the
+  user's token), and nothing runs. A delegate may press the Console's other rows, as any other setting.
 
 How you work's value is one JSON string, `{"text": <the page>, "base": <the version it was edited from>}`
 (`wb studio page --set-file … --base …`; an empty text empties the page). A Save from a base that is no longer
@@ -1300,6 +1304,57 @@ not `EventSource`):
 
 One `wb top` runs per server, whoever watches; it stops 15 s after the last viewer leaves. At most
 4 streams are open: a 5th is `503 {"error": "too many live views open"}`.
+
+### `GET /api/console?after=<cursor>&n=<1 to 500>` (user only)
+Settings' Console: the web app's status and lines of Workbench's log, the one log every `wb`
+process on this machine writes (`wb logs` reads the same file). `{"status": {...}, "lines": [...],
+"next": <cursor>, "reset": <bool>, "level": "normal"|"verbose", "now": <seconds>}`.
+
+- With no `after`: the log's last `n` lines (200 when `n` isn't given; 500 at most).
+- With `after`, the `next` of an earlier answer: the lines written since, `n` at most. An answer
+  that holds `n` lines may not be all of them: ask again from its `next`. A cursor the log no
+  longer has (it was rotated twice since, or is no cursor) answers from the oldest line the log
+  still has, with `reset: true`: drop the lines shown and start from these.
+- Each line is `{"ts": <ISO 8601 local time, with milliseconds and offset>, "level":
+  "normal"|"verbose", "src": <the part that wrote it: server, wb, runner, ...>, "pid": <its
+  process>, "text": <the line>}`. A line never holds a token, a key, a query string, a message
+  or a prompt: it names routes, statuses, ids, counts and exit codes.
+- `level` is the log's level now: at `normal` it holds what an operator expects (starts, stops,
+  changes, refusals, failures), at `verbose` each request and each child process too. `wb logs
+  level normal|verbose` sets it, for every process within 2 seconds.
+- `status`:
+
+  | Field | What it says |
+  |---|---|
+  | `state` | `running` or `stopped`: the switch (`wb server on`, `wb server off`). Stopped, the web app relays nothing to the driver and shows no link in the terminal, but this page still answers, so it can be started again |
+  | `version` | the Workbench this server runs |
+  | `newer_on_disk` | `true` when Workbench's files have changed since it started (an update): it restarts onto them by itself within about 20 seconds |
+  | `pid`, `port` | the server's process and the port it listens on |
+  | `since` | when this code started, in epoch seconds: a restart onto new code is a new start |
+  | `kept_by` | what keeps it up: `systemd` (the `wb-chat` unit), `launchd` (the `workbench.chat` agent), `wb` (a server `wb server on` started itself) or `hand` (`wb server serve` typed in a terminal) |
+  | `boot` | whether it starts with the machine (`wb server boot on`): `true`, `false`, or `null` where no service manager is. Looked up at most every 10 seconds |
+  | `behind` | how many commits the last `wb update --check` found waiting, `0` for none, `null` before any check |
+  | `tasks` | the tasks running now, which an update waits for |
+  | `level` | the log's level, as above |
+  | `log` | `{"path": <the log file, the home as ~>, "bytes": <its size>}` |
+
+400 `bad_request` for an `n` outside 1 to 500 or an `after` that isn't a cursor. 403
+`agent_forbidden` to an agent's token; a delegate's reads it as the user does.
+
+### `GET /api/console/stream?after=<cursor>` (user only)
+The same log as it is written, as server-sent events (`text/event-stream`; send the bearer
+header, so `fetch`, not `EventSource`):
+- `event: lines`, `data: {"lines": [...], "next": <cursor>, "reset": <bool>}`, as `GET
+  /api/console`'s: first what follows `after` (with no `after`, the last 200 lines), always one
+  event even with no line in it, so a client has its cursor; then each burst of lines as it is
+  written, 200 lines an event at most. Keep the newest `next`, and after a dropped connection
+  open the stream again with it as `after`: nothing is lost or repeated. `reset: true` as above.
+- `event: status`, `data: <the status object above>`: once at the start, then each time it
+  changes (the log's size is in it, so at most once a second while lines come).
+- A blank line after each event, as on `/api/stream`, and `: ping` after 15 s with nothing to send.
+
+At most 4 are open: a 5th is `503 {"error": "too many consoles open"}`. 400 `bad_request` for an
+`after` that isn't a cursor. 403 `agent_forbidden` to an agent's token.
 
 ### The page itself (no token)
 `GET /` (or `/index.html`) and the page's files (`/app.js`, `/app.css`, `/sw.js`, icons,
@@ -1449,4 +1504,7 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   not_found`, or an agent's token `403 agent_forbidden`), and `POST /api/active {away}` (an older
   Workbench answers `400 bad_request`, `active is {}`); error rows, `kind:
   "error"` with `code`, `retry` and `resets_at` (2026-12-05: an older Workbench posts nothing for a
-  failed turn, and its waits run to their timeout).
+  failed turn, and its waits run to their timeout); (workbench 2.6.5) `GET /api/console` and `GET
+  /api/console/stream` (2026-12-06: an older Workbench answers `404 not_found`, or an agent's token
+  `403 agent_forbidden`), and `403 forbidden` to a delegate's token for the Console's stop, start
+  and update on `POST /api/settings`.

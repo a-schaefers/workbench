@@ -37,6 +37,38 @@ TOOLS = ("read", "none", "code")
 KEYS = ("description", "tools", "schema", "steps", "skills", "ask", "role", "est", "from", "mcp")
 DROPPED = ("permissions", "permission", "model")  # a card's own: never the task's
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
+# The operator's log (console.py, 2026-12-06). Imported inside the functions that say something,
+# never at the top: completion.live lists the cards on every TAB (names), and it imports no log.
+# src `run`: a card is a deep workflow's part (#1278).
+_SAID: dict = {}  # what this process said of a card or a schema last (_news)
+
+
+def _news(what: str, said: str) -> bool:
+    """Whether ``said`` is news of ``what`` in this process. A card is loaded again and again (a
+    run's driver reads each stage's role every pass, Settings every listing): the log says which
+    file it was, or why it couldn't be read, once, and again only when that changes."""
+    if _SAID.get(what) == said:
+        return False
+    if len(_SAID) >= 512:
+        _SAID.clear()
+    _SAID[what] = said
+    return True
+
+
+def _say_used(kind: str, name: str, path: Path) -> None:
+    """Which file a card or a schema is, VERBOSE: the user's own, or the shipped one."""
+    from . import console
+    if console.verbose() and _news(f"{kind}:{name}", str(path)):
+        console.detail("run", f"{kind} used", name=name, file=console.where(path),
+                       where="shipped" if PKG_ROOT in path.parents else "yours")
+
+
+def _say_unread(kind: str, what, e) -> None:
+    """A card, schema or shipped copy a caller went on without (legacy_role's None, a listing's
+    `(unreadable)`, a mark left off), VERBOSE: `load` says why where the card is to run."""
+    from . import console
+    if console.verbose() and _news(f"unread:{kind}:{what}", said := console.err(e)):
+        console.detail("run", f"{kind} can't be read: gone on without it", name=console.where(what), err=said)
 
 
 @dataclass
@@ -200,6 +232,7 @@ def load(name: str) -> Card:
         raise RuntimeError(f"{path}: a report card (tools {tools}) names its schema")
     if sch is not None and schema_path(str(sch)) is None:
         raise RuntimeError(f"{path}: no schema {sch!r} ({schemas_dirs_said()})")
+    _say_used("card", stem, path)
     return Card(name=stem, path=path, description=str(front.get("description") or ""), tools=tools,
                 schema=str(sch) if sch else None, steps=steps, skills=list(skills),
                 ask=ask, role=role, est=dict(est), mcp=list(mcp) if mcp is not None else None,
@@ -220,7 +253,10 @@ def legacy_role(name: str) -> str | None:
     none or can't be read (load says why where it runs)."""
     try:
         return load(name).role
-    except RuntimeError:
+    except RuntimeError as e:
+        from . import console
+        if console.verbose() and card_path(name) is not None:  # no card by the name is no news: most roles have none
+            _say_unread("card", name, e)
         return None
 
 
@@ -266,6 +302,7 @@ def load_schema(name: str) -> dict:
     path = schema_path(name)
     if path is None:
         raise RuntimeError(f"no schema {name!r} ({schemas_dirs_said()})")
+    _say_used("schema", name, path)
     return schema.load(path)
 
 
@@ -285,7 +322,8 @@ def shadow_mark(mine: Path, shipped: Path, recorded: str | None) -> str:
         return ""
     try:
         now = blob_sha(shipped.read_bytes())
-    except OSError:
+    except OSError as e:
+        _say_unread("shipped copy", shipped, e)
         return "shadows shipped"
     return "shadows shipped" + ("; shipped changed since" if recorded and recorded != now else "")
 
@@ -294,12 +332,14 @@ def recorded_from(path: Path) -> str | None:
     """A user's card's or schema's or flow's `from`, or None."""
     try:
         text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError) as e:
+        _say_unread("copy", path, e)
         return None
     if path.suffix == ".json":
         try:
             v = json.loads(text).get("from")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError) as e:
+            _say_unread("copy", path, e)
             return None
     else:
         v = parse(text)[0].get("from")
@@ -324,8 +364,12 @@ def copy_shipped(shipped: Path, dest: Path, force: bool = False) -> str:
             else f'---\nfrom: "{sha}"\n---\n{text}'
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.tmp")
+    replaced = dest.exists()
     tmp.write_text(out, encoding="utf-8")
     os.replace(tmp, dest)
+    from . import console
+    console.say("run", "shipped copy made yours", name=shipped.stem, file=console.where(dest), sha=sha[:12],
+                replaced=replaced or None)
     return f"copied the shipped {shipped.stem} to {dest}: yours now, edit it there (from {sha[:12]})"
 
 
@@ -373,6 +417,8 @@ def reset_shipped(shipped: Path, mine: Path) -> str:
         n += 1
         bak = mine.with_name(f"{mine.name}.bak.{n}")
     os.replace(mine, bak)
+    from . import console
+    console.say("run", "reset to the shipped one", name=mine.stem, kept=console.where(bak))
     return f"reset {mine.stem}: the shipped one is used again; yours is kept as {bak}"
 
 
@@ -384,8 +430,9 @@ def rows() -> list[dict]:
         p = mine if mine.is_file() else shipped
         try:
             desc = str(parse(p.read_text(encoding="utf-8"))[0].get("description") or "")
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as e:
             desc = "(unreadable)"
+            _say_unread("card", p, e)
         out.append({"name": name, "where": "yours" if p == mine else "shipped",
                     "mark": shadow_mark(mine, shipped, recorded_from(mine)) if p == mine else "",
                     "description": desc})

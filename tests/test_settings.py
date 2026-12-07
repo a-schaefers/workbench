@@ -38,7 +38,11 @@ def expected(key: str, value) -> list[str]:
              "web-boot": ["server", "boot", value], "web-carry-on": ["server", "carry-on", value],  # always on (#1748)
              "web-live": ["server", "live", value],  # Claude live in tmux (#1748's PR 5)
              "lang": ["server", "lang", value],  # its language (docs/translations.md)
-             "web-restart": ["server", "restart"]}  # Restart the web app (2026-12-04)
+             "web-restart": ["server", "restart"],  # Restart the web app (2026-12-04)
+             # the Console's (2026-12-06): Stop and Start are the switch, Check and Update wb update's, the log's level
+             "console-stop": ["server", "off"], "console-start": ["server", "on"],
+             "console-update": ["update", "--check" if value == "check" else "--when-idle"],
+             "log-level": ["logs", "level", value]}
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if head == "undo":  # a learned change's undo (#1733)
@@ -2226,10 +2230,11 @@ class AlwaysOnRows(Rows):
         chat.agent_add("hermes", dispatch="claude")
         settings.drop()
         rows = {r["key"]: r for r in settings.rows(fresh=True)}
-        for key, cmd in (("web-boot", "boot"), ("web-carry-on", "carry-on")):
+        # Start at boot moved to the Console's group under its key (2026-12-06)
+        for key, cmd, group in (("web-boot", "boot", "console"), ("web-carry-on", "carry-on", "web")):
             row = rows[key]
             self.assertEqual((row["group"], row["value"], row.get("hidden"), [c["value"] for c in row["choices"]]),
-                             ("web", "off", None, ["off", "on"]), key)
+                             (group, "off", None, ["off", "on"]), key)
             self.assertEqual(settings._argv(row, "on"), ["server", cmd, "on"])
             self.assertEqual(settings.key_for(["server", cmd, "on"]), (key, "on"))
             self.assertEqual(settings.key_for(["chat", cmd, "on"]), (key, "on"))     # the old form an older driver types
@@ -2263,8 +2268,9 @@ class AlwaysOnRows(Rows):
 
 class RestartRow(Rows):
     """Settings' Restart the web app (2026-12-04, the owner): an action row that runs `wb server restart`
-    as the web's child, which detaches the restart and answers the click before the server goes; with
-    it a note that `wb server off` turns the web app off, and no Off row."""
+    as the web's child, which detaches the restart and answers the click before the server goes. In
+    the Console's group since 2026-12-06, beside its Stop and Start (tests/test_console_settings.py):
+    the note that `wb server off` in a terminal turns the web app off went with them."""
 
     def setUp(self):
         super().setUp()
@@ -2294,23 +2300,20 @@ class RestartRow(Rows):
                 code = e.code if isinstance(e.code, int) else 1
         return code, out.getvalue(), err.getvalue()
 
-    def test_restart_the_web_app_is_an_action_beside_a_note_on_wb_server_off_and_start_at_boot_always_shows(self):
+    def test_restart_the_web_app_is_an_action_in_the_console_and_start_at_boot_always_shows(self):
         settings.drop()
         rows = {r["key"]: r for r in settings.rows(fresh=True)}
         row = rows["web-restart"]
         self.assertEqual((row["group"], row["kind"], row["label"], [c["value"] for c in row["choices"]]),
-                         ("web", "action", "Restart the web app", ["restart"]))
+                         ("console", "action", "Restart the web app", ["restart"]))
         self.assertEqual(settings._argv(row, "restart"), ["server", "restart"])
-        self.assertEqual(rows["web-off"]["kind"], "note")
-        self.assertIn("wb server off in a terminal turns the web app off.", json.dumps(rows["web-off"]))
-        self.assertNotIn("off", [c["value"] for c in row["choices"]])                    # no Off switch
+        self.assertNotIn("web-off", rows)              # the note went: Stop is the Console's own row (2026-12-06)
+        self.assertNotIn("off", [c["value"] for c in row["choices"]])                    # Restart is no Off switch
         boot = rows["web-boot"]
         self.assertIsNone(boot.get("hidden"))
         words = json.dumps(boot)
         self.assertIn("starts when you log in", words)
         self.assertIn("starts with the computer, before anyone logs in", words)
-        keys = list(rows)
-        self.assertLess(keys.index("web-restart"), keys.index("web-off"))
 
     # On macOS launchd starts the agent only at login: "before anyone logs in" was untrue there (the
     # review, 2026-12-04)
@@ -2322,15 +2325,20 @@ class RestartRow(Rows):
         self.assertNotIn("before anyone logs in", words)
         self.assertIn("comes back whenever it stops; turn on automatic login", words)
 
-    def test_a_click_detaches_the_restart_answers_at_once_and_is_logged_once_by_the_web(self):
+    def test_a_click_detaches_the_restart_answers_at_once_and_is_no_row_of_the_change_log(self):
         with mock.patch.object(settings, "_call", self.click), mock.patch.object(cli, "detach") as detached:
             got = settings.apply("web-restart", "restart")
         self.assertTrue(got["ok"], got)
         self.assertIn("the page reconnects by itself", got["said"])
         self.assertEqual(detached.call_args.args[0][-4:], ["server", "restart", "--delay", str(cli.RESTART_DELAY)])
-        from workbench import chat
-        logged = [json.loads(ln) for ln in chat.changes_path().read_text().splitlines()]
-        self.assertEqual([(r["key"], r["to"], r["by"], r["from"]) for r in logged], [("web-restart", "restart", "web", None)])
+        # who pressed it goes ahead of the command (2026-12-06): the detached call ran without WB_ACTOR
+        # and its lines of the operator's log read `by=terminal`, where nobody was
+        self.assertEqual(detached.call_args.args[0][2:4], ["--asked-by", "web"])
+        from workbench import chat, console
+        # a press is no setting (2026-12-06): a line of the operator's log, by the web, and no row
+        # of settings-changes.jsonl, which told the driver "changed Restart the web app from off to restart"
+        self.assertFalse(chat.changes_path().exists())
+        self.assertIn("restart asked by=web", console.path().read_text())
         self.assertEqual(settings.key_for(["server", "restart"]), ("web-restart", "restart"))
         self.assertEqual(settings.key_for(["chat", "restart"]), ("web-restart", "restart"))
         self.assertIsNone(settings.key_for(["server", "restart", "--delay", "3"]))       # the detached call: no row
@@ -2341,4 +2349,4 @@ class RestartRow(Rows):
         self.assertFalse(got["ok"])
         self.assertIn("the web app is off", got["said"])
         detached.assert_not_called()
-        self.assertEqual(len(chat.changes_path().read_text().splitlines()), 1)
+        self.assertFalse(chat.changes_path().exists())

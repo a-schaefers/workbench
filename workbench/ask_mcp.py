@@ -217,6 +217,27 @@ def ask(task: store.Task, question: str, context: str = "", command: str = "",
 
 # --- the runner's side, outside the lane ---------------------------------------------------------
 
+def _said(task: store.Task, text: str, e: Exception | None = None, **fields) -> None:
+    """A line of the operator's log about a question (console.py, 2026-12-06), from the runner's
+    side alone: the question's id and kind, a count, a wait, ``e`` as console.err gives an
+    exception; never the question's words nor the answer's. console is imported here, inside the
+    function that logs, and only relay and close call it: the ask server, which is this module's
+    other half, runs in the agent's lane and never loads the log (its lane can't write it, and
+    its stdout is OpenCode's protocol)."""
+    from . import console
+    console.say("runner", text, task=getattr(task, "name", None),
+                err=console.err(e) if e is not None else None, **fields)
+
+
+_FULL_SAID: set[str] = set()  # the tasks (their directories) whose ASKS_MAX was said, once each
+
+
+# What a refused ask file was refused for, as a line may say it: one of wb's own few words for
+# each of _judge's answers (the answer itself is the agent's to read)
+REFUSED_FOR = {NO_QUESTION: "no question in it", PERMISSIONS_USED: "the permission budget is used",
+               BUDGET_USED: "the question budget is used"}
+
+
 def _names(task: store.Task) -> list[str]:
     try:
         return sorted(n for n in os.listdir(ask_dir(task))
@@ -307,7 +328,7 @@ def is_open(task: store.Task, qid: str) -> bool:
     return bool(QID.match(qid)) and (d / f"{qid}.json").exists() and _read(d / f"{qid}.answer") is None
 
 
-def close(task: store.Task, opened: dict) -> None:
+def close(task: store.Task, opened: dict, why: str = "its round ended") -> None:
     """Answer the questions the runner stops relaying (timed out, or their round ended) with
     NO_ANSWER: nobody reads it, but a question left without an answer looked open for good, so
     the mod woke Claude for it and `wb answer` reported an answer nobody would read (the 0.90
@@ -315,9 +336,10 @@ def close(task: store.Task, opened: dict) -> None:
     for qid in list(opened):
         _WAITS.pop((str(task.dir), qid), None)
         try:
-            answer_once(task, qid, NO_ANSWER)
-        except OSError:
-            pass
+            if answer_once(task, qid, NO_ANSWER):  # it was still open: said, once (``why``)
+                _said(task, "a question was closed with no answer", id=qid, why=why)
+        except OSError as e:
+            _said(task, "a question couldn't be closed: it reads as open", e, id=qid)
         del opened[qid]
 
 
@@ -420,21 +442,30 @@ def relay(task: store.Task, opened: dict) -> None:
     asks = dict(st.get("asks") or {})
     new = [n[:-5] for n in _names(task) if n[:-5] not in asks]
     raised = []
+    if new and len(asks) >= ASKS_MAX and str(task.dir) not in _FULL_SAID:
+        _FULL_SAID.add(str(task.dir))  # once a task: every tick finds them again
+        _said(task, "the task's ask files passed the most the runner counts: no more are looked at",
+              counted=len(asks), new=len(new))
     for qid in new[:NEW_MAX] if len(asks) < ASKS_MAX else []:
         q = read_question(task, qid)
         kind, why = _judge(task, q, asks)
         asks[qid] = kind
         if why:
+            # a refused one left no trace but the agent's own answer: said, with what for
+            _said(task, "an agent's question was refused", id=qid, round=st.get("round"),
+                  why=REFUSED_FOR.get(why, "a bad request"), asked=len(asks))
             try:
                 answer_once(task, qid, why)  # unless a `wb answer` got there first
-            except OSError:
-                pass
+            except OSError as e:
+                _said(task, "the refusal couldn't be written: the agent waits out its timeout", e, id=qid)
             continue
         # when it was seen, and its notice's mark: never one another open question's has, or
         # acknowledging that one acknowledged both (two asked in one tick, the 0.90 review)
         opened[qid] = max(store.now(), round(max(opened.values(), default=0) + 0.001, 3))
         task.event({"ts": store.now(), "round": st.get("round"), "kind": "ask", "id": qid,
                     "text": q["question"][:QUESTION_CHARS]})
+        _said(task, "the agent asked for a permission" if kind == "p" else "the agent asked a question",
+              id=qid, round=st.get("round"), asked=len(asks), open=len(opened))
         raised.append((qid, opened[qid], notice(task, qid, q)))
     timeout = float(task.spec.get("ask_timeout", 1200))
     for qid in list(opened):
@@ -443,10 +474,11 @@ def relay(task: store.Task, opened: dict) -> None:
         if answer is not None:
             task.event({"ts": store.now(), "round": st.get("round"), "kind": "answer",
                         "id": qid, "text": answer.strip()[:QUESTION_CHARS]})
+            _said(task, "a question was answered", id=qid, round=st.get("round"), waited_s=int(waited))
             del opened[qid]
             _WAITS.pop((str(task.dir), qid), None)
         elif waited > timeout:  # the server has given up on it (both leave a suspend out)
-            close(task, {qid: opened.pop(qid)})
+            close(task, {qid: opened.pop(qid)}, "it timed out")
     if asks != (st.get("asks") or {}):
         task.set_status(asks=asks)
     oldest = min(opened, key=lambda k: (opened[k], k)) if opened else None

@@ -53379,7 +53379,7 @@ class Privacy(_KeyholeTest):
             return typed / c.relative_to(real) if c and Path(p).is_relative_to(typed) else c
         folds = store.folds_case(wt)                                  # a real APFS: held as is
         with mock.patch.object(context.gitops, "common_dir", as_on_apfs), \
-                mock.patch.object(context.gitops, "toplevel", lambda p: top(on_disk(p))):
+                mock.patch.object(context.gitops, "toplevel", lambda p, **kw: top(on_disk(p), **kw)):  # quiet=
             # case counts where the FS keeps it (nightly run 45362198509, 2026-11-24: not on macOS)
             self.assertEqual(cli.privacy.local_only(wt), str(typed) if folds else None)
             with mock.patch.object(store, "folds_case", lambda p: True):

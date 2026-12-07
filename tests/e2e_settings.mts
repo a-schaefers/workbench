@@ -12,6 +12,20 @@ import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+// What the Console's check leaves on the page's window (2026-12-06): its two endpoints asked of the test
+// (__wbConsole: [status, json] or null for the server), the streams the page holds open, the test's
+// way to send an event down them, and when the page made each of its console calls (__wbConsoleAt, the
+// page's own clock at the call: the gaps between its dials are read there, never off the test's clock,
+// which a slow run stretches unevenly). Declared here, beside the one check that uses them
+declare global {
+  interface Window {
+    __wbConsole: (path: string) => Promise<[number, unknown] | null>
+    __wbConsoleFeeds?: Set<ReadableStreamDefaultController<Uint8Array>>
+    __wbConsoleSend?: (event: string, data: unknown) => number
+    __wbConsoleAt?: [string, number][]
+  }
+}
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const bound = new WeakSet()                         // pages given __wbSettings (a binding is made once a page)
 const STAND_IN = `
@@ -107,6 +121,14 @@ export async function check(page: any, ctx: E2eCtx) {
   // a handler's answer: [status, json], or nothing for the next
   type Handler = (method: string, body: any) => unknown
   const handlers: Handler[] = []
+  // The Console's calls (GET /api/console, GET /api/console/stream) answered here too, by their own
+  // handlers (the path with its query; the newest first, null from all goes to the server): a Settings
+  // handler answers every GET with rows, which is no answer of the Console's. A stream answered 200 stays
+  // open in the page until the page leaves it, and sendConsole() writes an event down every open one;
+  // a status of 0 is no answer at all, the fetch failing as it does with the computer away (a Settings
+  // handler's too: a POST that is lost at once, not after the page's POST_MS)
+  type ConsoleHandler = (path: string) => unknown
+  const consoles: ConsoleHandler[] = []
   if (!real) handlers.push((method, body) => standIn(env, method === 'POST' ? body : null))
   if (!bound.has(page)) {
     bound.add(page)
@@ -117,12 +139,46 @@ export async function check(page: any, ctx: E2eCtx) {
       }
       return null
     })
+    await page.exposeBinding('__wbConsole', async (_: unknown, path: string) => {
+      for (let i = consoles.length - 1; i >= 0; i--) {
+        try { const out = await consoles[i](path); if (out) return out }
+        catch (e) { return [500, { error: String((e as Error).message || e) }] }
+      }
+      return null
+    })
   }
   await page.evaluate(() => {
     if (window.__wbFetch) return
     const real = window.__wbFetch = window.fetch
+    const enc = new TextEncoder(), feeds = window.__wbConsoleFeeds = new Set<ReadableStreamDefaultController<Uint8Array>>()
+    const calls: [string, number][] = window.__wbConsoleAt = []
+    window.__wbConsoleSend = (event: string, data: unknown) => {
+      for (const c of feeds) c.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+      return feeds.size
+    }
     window.fetch = async (url: RequestInfo | URL, init: RequestInit = {}) => {
-      if (new URL(String(url), location.href).pathname !== '/api/settings') return real(url, init)
+      const at = new URL(String(url), location.href)
+      if (at.pathname === '/api/console' || at.pathname === '/api/console/stream') {
+        calls.push([at.pathname + at.search, performance.now()])
+        const out = await window.__wbConsole(at.pathname + at.search)
+        if (!out) return real(url, init)
+        if (out[0] === 0) throw new TypeError('Failed to fetch')       // no answer at all: the computer away
+        if (at.pathname === '/api/console' || out[0] !== 200) return new Response(JSON.stringify(out[1]), { status: out[0], headers: { 'Content-Type': 'application/json' } })
+        // the stream: open until the page aborts it or cancels its reader, as the server's ends with the line;
+        // pinged as the server's is (chat.PING_EVERY), so a slow run's quiet stretch is never the page's
+        // dead line (45 s unheard, and it dials again: a line in the pane no check here waits for)
+        let mine: ReadableStreamDefaultController<Uint8Array> | null = null, ping: ReturnType<typeof setInterval> | undefined
+        const end = () => { clearInterval(ping); if (mine && feeds.delete(mine)) try { mine.close() } catch {} }
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            mine = c; feeds.add(c); c.enqueue(enc.encode(': open\n\n'))
+            ping = setInterval(() => { try { c.enqueue(enc.encode(': ping\n\n')) } catch { clearInterval(ping) } }, 5000)  // closed by the check: no more
+          },
+          cancel() { clearInterval(ping); if (mine) feeds.delete(mine) } })
+        if (init.signal) init.signal.addEventListener('abort', end, { once: true })
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      if (at.pathname !== '/api/settings') return real(url, init)
       const method = (init.method || 'GET').toUpperCase()
       // a hung answer ends as a real fetch's does, at its signal's abort (#1391)
       const out = await new Promise<[number, unknown] | null>((resolve, reject) => {
@@ -130,17 +186,22 @@ export async function check(page: any, ctx: E2eCtx) {
         window.__wbSettings(method, init.body ? JSON.parse(init.body as string) : null).then(resolve, reject)
       })
       if (!out) return real(url, init)
+      if (out[0] === 0) throw new TypeError('Failed to fetch')         // no answer at all: the change lost
       return new Response(JSON.stringify(out[1]), { status: out[0], headers: { 'Content-Type': 'application/json' } })
     }
   })
   const mocks: Handler[] = []                                        // each check's own handler, taken off after it
   const mock = (fn: Handler) => { mocks.push(fn); handlers.push(fn) }
-  const unmock = () => { for (const fn of mocks.splice(0)) handlers.splice(handlers.indexOf(fn), 1) }
+  const mockConsole = (fn: ConsoleHandler) => { consoles.push(fn) }  // a check's own too: unmock() takes it off
+  const unmock = () => { for (const fn of mocks.splice(0)) handlers.splice(handlers.indexOf(fn), 1); consoles.length = 0 }
   const answer = (status: number, body: unknown) => [status, body]
+  const sendConsole = (event: string, data: unknown): Promise<number> => page.evaluate(([e, d]: [string, unknown]) => window.__wbConsoleSend!(e, d), [event, data])
   const fits = async (width: number) => {
     const got = await page.evaluate(() => {
       const v = document.getElementById('view-settings')!, w = v.getBoundingClientRect()
-      const out = [...document.querySelectorAll('#settings-rows .set-card, #settings-rows .set-row > *, #settings-rows .seg button')]
+      // the Console's card too (2026-12-06), no .set-card: its status line's facts, its buttons and its log
+      const out = [...document.querySelectorAll('#settings-rows .set-card, #settings-rows .set-row > *, #settings-rows .seg button, '
+        + '#settings-rows .set-console, #settings-rows .con-status > *, #settings-rows .con-acts button, #settings-rows .con-box > *')]
         .map(e => ({ e, r: e.getBoundingClientRect() }))
         .filter(({ r }) => r.width && (r.left < w.left - 1 || r.right > w.right + 1))
         .map(({ e, r }) => `${e.className || e.tagName} ${Math.round(r.left)}..${Math.round(r.right)}`)
@@ -163,6 +224,11 @@ export async function check(page: any, ctx: E2eCtx) {
         .catch(async () => { throw new Error('no rows: ' + await view().textContent()) })
       const got = await page.evaluate(() => ({
         groups: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card')].map(c => c.dataset.group + ':' + (c.querySelector('h3')?.textContent ?? '')),
+        // the Console first (2026-12-06), before Roles: its one card no .set-card and in no .cards grid, so the
+        // role cards are still the first three of those and the groups' order below is as it was
+        first: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-section')].slice(0, 2).map(s => s.dataset.section).join(),
+        console: !!document.querySelector('#settings-rows .set-section[data-section="console"] > .card.set-console:not(.set-card)')
+          && !document.querySelector('#settings-rows .cards .set-console'),
         // index.html's device cards right after Web app's section, the last (2026-12-04)
         devices: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-section')].pop()?.dataset.section === 'web'
           && document.getElementById('settings-rows')!.nextElementSibling?.id === 'settings',
@@ -177,9 +243,11 @@ export async function check(page: any, ctx: E2eCtx) {
         lead: !!(document.querySelector('.set-lead')!.compareDocumentPosition(document.getElementById('settings-bar')!) & Node.DOCUMENT_POSITION_FOLLOWING),
         rule: document.querySelectorAll('[data-story="rule.settings"]').length }))
       if (got.groups.slice(0, 3).join() !== 'significant:Complex coding,trivial:Trivial coding,writing:English writing'
+        || got.first !== 'console,roles' || !got.console
         || !got.coding || !got.devices || got.role !== 'Runs on' || !got.named || !got.lead || got.rule
         || !got.more.includes('skills-significant') || got.more.some((k: string) => !/^(think|review|fallback|skills|skillup)-significant$/.test(k))) throw new Error(JSON.stringify(got))
-      // settings.GROUPS, the sections' order (the roles: #1553; web: #1719; the sections: 2026-12-04)
+      // settings.GROUPS, the sections' order (the roles: #1553; web: #1719; the sections: 2026-12-04); the
+      // Console's group is no card of these (2026-12-06): one drawn as a .set-card is out of order here
       const order = ['significant', 'trivial', 'writing', 'addrole', 'setup', 'shared', 'gpu', 'api', 'asking', 'media', 'workflows', 'terminal', 'experimental', 'web']
       const idx = got.groups.map((g: string) => order.indexOf(g.split(':')[0]))
       if (idx.some((v: number, i: number) => v < 0 || (i && v <= idx[i - 1]))) throw new Error('the groups out of order: ' + got.groups.join())
@@ -192,10 +260,10 @@ export async function check(page: any, ctx: E2eCtx) {
           add: sec.querySelector(':scope > .cards + .set-addrole > button.set-add-role')?.textContent ?? null,
           card: !!sec.querySelector('.set-add-role')?.closest('.card'),
           next: (sec.nextElementSibling as HTMLElement | null)?.dataset.section,
-          jumps: [...document.querySelectorAll<HTMLElement>('#settings-bar .set-jump')].map(b => b.textContent).slice(0, 2).join() }
+          jumps: [...document.querySelectorAll<HTMLElement>('#settings-bar .set-jump')].map(b => b.textContent).slice(0, 3).join() }
       })
       if (roles.grid.some((g: string | undefined) => g === 'addrole' || g === 'setup') || roles.grid.slice(0, 3).join() !== 'significant,trivial,writing'
-          || roles.add !== '+Add a role' || roles.card || roles.next !== 'subagents' || roles.jumps !== 'Roles,Every subagent') throw new Error(JSON.stringify(roles))
+          || roles.add !== '+Add a role' || roles.card || roles.next !== 'subagents' || roles.jumps !== 'Console,Roles,Every subagent') throw new Error(JSON.stringify(roles))
       const sub = await page.evaluate(() => {
         const sec = document.querySelector<HTMLElement>('#settings-rows .set-section[data-section="subagents"]')!
         return { cards: [...sec.querySelectorAll<HTMLElement>('.set-card')].map(c => c.dataset.group).join(), h3: sec.querySelectorAll('.set-card h3').length,
@@ -271,21 +339,23 @@ export async function check(page: any, ctx: E2eCtx) {
       const listed = await page.locator('#settings-bar .set-jump').evaluateAll((bs: HTMLElement[]) => bs.map(b => `${b.dataset.section}:${b.textContent}`))
       if (sections.map((x: string) => x.split(':')[0] + ':' + x.split(':')[2]).join() !== listed.join()
           || !listed.length || sections.some((x: string) => !x.split(':')[1].startsWith('settings-'))) throw new Error(JSON.stringify({ sections, listed }))
-      for (const want of ['roles', 'models', 'asking', 'web']) if (!listed.some((x: string) => x.startsWith(want + ':'))) throw new Error(`no ${want}: ${listed.join()}`)
+      for (const want of ['console', 'roles', 'models', 'asking', 'web']) if (!listed.some((x: string) => x.startsWith(want + ':'))) throw new Error(`no ${want}: ${listed.join()}`)
       // each heading with its line saying what the section is for, as the other tabs' (the UX review, 2026-12-04)
       const blurbs = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#settings-rows .set-section')]
         .map(s => (s.querySelector(':scope > .set-h2 + .set-blurb')?.textContent ?? '').trim()))
       if (blurbs.some((b: string) => b.length < 20)) throw new Error('a heading with no line under it: ' + JSON.stringify(blurbs))
       // one line under the bar: the first section's own made two, 13 px apart (the UX review, 2026-12-04)
-      const first = await page.evaluate(() => getComputedStyle(document.querySelector('#settings-rows .set-section')!).borderTopStyle)
-      if (first !== 'none') throw new Error('the first section draws a line under the bar\'s: ' + first)
-      for (const id of [listed[listed.length - 2].split(':')[0], 'models', 'roles']) {
+      // the Console's now (2026-12-06), and Roles, no longer first, has the divider every later section has
+      const first = await page.evaluate(() => { const s = document.querySelector<HTMLElement>('#settings-rows .set-section')!
+        return `${s.dataset.section}:${getComputedStyle(s).borderTopStyle}:${getComputedStyle(document.querySelector('#settings-rows .set-section[data-section="roles"]')!).borderTopStyle}` })
+      if (first !== 'console:none:solid') throw new Error('the first section draws a line under the bar\'s, or Roles none: ' + first)
+      for (const id of [listed[listed.length - 2].split(':')[0], 'models', 'roles', 'console']) {
         await page.locator(`#settings-bar .set-jump[data-section="${id}"]`).click()
         await until(() => page.evaluate((id: string) => {
           const h = document.getElementById(`settings-${id}`)!.getBoundingClientRect(), bar = document.getElementById('settings-bar')!.getBoundingClientRect()
           const v = document.getElementById('view-settings')!.getBoundingClientRect()
-          // stuck to the view's top past Roles, the heading just under it
-          return h.top >= bar.bottom - 1 && h.bottom <= v.bottom && (id === 'roles' || Math.abs(bar.top - v.top) <= 1)
+          // stuck to the view's top past the first section (the Console), the heading just under it
+          return h.top >= bar.bottom - 1 && h.bottom <= v.bottom && (id === 'console' || Math.abs(bar.top - v.top) <= 1)
         }, id)).catch(async () => { throw new Error(`${id} not in view: ` + JSON.stringify(await page.evaluate((id: string) => [
           document.getElementById(`settings-${id}`)!.getBoundingClientRect().top, document.getElementById('settings-bar')!.getBoundingClientRect().bottom], id))) })
         const lit = await page.locator('#settings-bar .set-jump[aria-current="true"]').getAttribute('data-section')
@@ -1140,6 +1210,429 @@ export async function check(page: any, ctx: E2eCtx) {
       unmock()
     })
 
+    await ctx.check('the Console is Settings\' first section: one card the width of the view with the server\'s status, its action rows as one bar in a fixed order, and the log streamed as text into one pane that outlives a redraw; a press and its answer are written into the pane (2026-12-06)', async () => {
+      // the owner, 2026-12-06: Settings gets a first section, before Roles, "like almost any serious dashboard
+      // app for a backend server": stop, start, restart, update, a text console and the console's log.
+      // Its two endpoints are stood in for here (mockConsole): the check holds the page to their shapes
+      const STATUS = { state: 'running', version: '9.8.7-6', newer_on_disk: true, pid: 4242, port: 8090, since: Math.floor(Date.now() / 1000) - 600,
+        kept_by: 'systemd', boot: true, behind: 3, tasks: 0, level: 'normal', log: { path: '~/.local/state/workbench/logs/wb.log', bytes: 2048 } }
+      const line = (sec: number, text: string, level = 'normal', src = 'server') =>
+        ({ ts: `2026-12-06T14:03:${String(sec).padStart(2, '0')}.512-08:00`, level, src, pid: 4242, text })
+      const STOP: SettingRow = { key: 'console-stop', group: 'console', label: 'Stop the web app', kind: 'action',
+        choices: [{ value: 'stop', label: 'Stop', says: 'Turns the web app off; this page stays up.' }] }
+      const START: SettingRow = { key: 'console-start', group: 'console', label: 'Start the web app', kind: 'action',
+        choices: [{ value: 'start', label: 'Start', says: 'Turns the web app on again.' }] }
+      // in no order of the bar's: the page puts Start or Stop first, then Restart, Update, Check for updates
+      let rows: SettingRow[] = [
+        { key: 'console-update', group: 'console', label: 'Update Workbench', kind: 'action', text: '3 commits behind main.',
+          choices: [{ value: 'check', label: 'Check for updates', says: 'Asks whether there is newer code.' },
+            { value: 'update', label: 'Update', says: 'Installs the newest code once no task runs.' }] },
+        { key: 'log-level', group: 'console', label: 'Log level', kind: 'choice', value: 'normal', other: false, says: 'Everything that should be logged.',
+          choices: [{ value: 'normal', label: 'Normal', says: 'Everything that should be logged.' }, { value: 'verbose', label: 'Verbose', says: 'Everything that can be logged.' }] },
+        { key: 'web-restart', group: 'console', label: 'Restart the web app', kind: 'action', text: 'Restarts the web app onto the code installed now.',
+          choices: [{ value: 'restart', label: 'Restart', says: 'Restarts the web app; this page comes back by itself.' }] },
+        { key: 'web-boot', group: 'console', label: 'Start at boot', kind: 'choice', value: 'on', other: false, says: 'Starts with the computer.',
+          choices: [{ value: 'on', label: 'On', says: 'Starts with the computer.' }, { value: 'off', label: 'Off', says: 'Started by hand.' }] },
+        STOP,
+        // a role's row, so Roles is drawn and the Console is seen to come before it
+        { key: 'role-significant', group: 'significant', label: 'Complex coding', kind: 'choice', value: 'gpu', other: false, says: 'Runs on the GPU.',
+          choices: [{ value: 'gpu', label: 'GPU', says: 'Runs on the GPU.' }, { value: 'api', label: 'API', says: 'Runs on an API.' }] },
+        ...MOCK_ROWS]
+      const asked: string[] = [], posts: any[] = []
+      let cursor = 'c1.100', reads = 0
+      // Settings left before its stand-ins are made: hide() ends the feed and its timer. A feed in backoff
+      // (a server with no console yet) dialled in the moment between mockConsole() and reshow(), took the
+      // first read's two lines and was aborted with them (the review of 2026-12-07)
+      await goTo('chat')
+      unmock()
+      mock(async (method: string, body: any) => {
+        if (method !== 'POST') return answer(200, { rows, ts: 1 })
+        posts.push(body)
+        // a refusal as chat.admin_set answers every one: wb's whole line in `error`, and `page`,
+        // settings.page_line's "<label> wasn't changed: <wb's words up to its first command>."
+        if (body.value === 'update') return answer(409, { ok: false, error: 'wb: a task is running: the update waits for it: wb update --when-idle',
+          page: "Update Workbench wasn't changed: a task is running: the update waits for it.", rows })
+        if (body.value === 'check') return answer(0, null)             // no answer at all: the POST lost
+        return answer(200, { ok: true, said: 'restarting the web app', detail: 'the page comes back by itself\n\nasked from this page\n', rows })
+      })
+      mockConsole((path: string) => {
+        asked.push(path)
+        if (path.startsWith('/api/console/stream')) return answer(200, {})
+        // the first read answers as from the log's oldest line (`reset`): the pane outlives every showing of the
+        // view, and this check starts it from these two lines alone, whatever the checks before left in it
+        const first = reads++ === 0
+        return answer(200, { status: STATUS, lines: first ? [line(1, 'started port=8090 kept_by=systemd'), line(2, 'GET /api/state 200 3 ms', 'verbose')] : [],
+          next: cursor, reset: first, level: 'normal', now: Date.now() / 1000 })
+      })
+      const look = () => page.evaluate(() => {
+        const sec = document.querySelector<HTMLElement>('#settings-rows .set-section')!, card = sec.querySelector<HTMLElement>(':scope > .card.set-console')
+        const pre = card?.querySelector<HTMLElement>('pre.con-log[role="log"]'), stat = card?.querySelector<HTMLElement>('.con-status')
+        const lines = [...(pre?.querySelectorAll<HTMLElement>('.con-line') ?? [])]
+        const lit = (key: string) => card?.querySelector(`.con-opts .set-row[data-key="${key}"] .seg [role="radio"][aria-checked="true"]`)?.textContent
+        return { section: sec.dataset.section, next: (sec.nextElementSibling as HTMLElement | null)?.dataset.section,
+          blurb: (sec.querySelector(':scope > .set-blurb')?.textContent ?? '').length,
+          plain: !!card && !card.classList.contains('set-card') && !card.closest('.cards'),
+          width: card ? Math.round(card.getBoundingClientRect().width) : 0, of: Math.round(sec.getBoundingClientRect().width),
+          state: stat?.dataset.state, status: (stat?.textContent ?? '').trim(),
+          buttons: [...(card?.querySelectorAll('.con-acts .set-actions button') ?? [])].map(b => b.textContent).join(),
+          says: card?.querySelector('.con-acts .set-says')?.textContent ?? '', refused: card?.querySelector('.con-acts .set-refused')?.textContent ?? '',
+          boot: lit('web-boot'), level: lit('log-level'),
+          n: lines.length, head: lines[0]?.textContent ?? '', tail: lines.slice(-8).map(l => l.textContent ?? ''),
+          dim: lines.slice(-8).filter(l => l.classList.contains('con-v')).length, title: pre?.querySelector<HTMLElement>('.con-ts')?.title,
+          // the last lines' colours (a refusal's, a break's), and every line of a break the pane holds
+          kinds: lines.slice(-8).map(l => l.classList.contains('con-bad') ? 'bad' : l.classList.contains('con-away') ? 'away' : ''),
+          breaks: lines.filter(l => l.classList.contains('con-away') && !l.classList.contains('con-said')).map(l => l.textContent ?? ''),
+          focus: document.activeElement?.classList.contains('con-follow') ? 'follow'
+            : document.activeElement?.closest('.con-acts') ? (document.activeElement as HTMLElement).dataset.value : '',
+          // the line across the pane's middle: the one a reader up the log is on
+          mid: (() => { if (!pre) return ''; const b = pre.getBoundingClientRect(), y = b.top + b.height / 2
+            return lines.find(l => { const r = l.getBoundingClientRect(); return r.top <= y && r.bottom > y })?.textContent ?? '' })(),
+          // text alone: a line is a span holding its clock's span and a text node, whatever the line says
+          markup: pre ? pre.querySelectorAll(':not(span)').length : -1,
+          follow: card?.querySelector('button.con-follow')?.getAttribute('aria-pressed'),
+          top: pre ? Math.round(pre.scrollTop) : -1, end: pre ? Math.round(pre.scrollHeight - pre.scrollTop - pre.clientHeight) : -1,
+          tall: !!pre && pre.scrollHeight > pre.clientHeight + 100, kept: pre?.dataset.e2e, drawn: card?.dataset.e2e,
+          // nothing that holds the page's reload onto a new build, or a live read: no box, list or form field
+          fields: card ? card.querySelectorAll('input, select, textarea, [data-field]').length : -1 }
+      })
+      const feeds = () => page.evaluate(() => window.__wbConsoleFeeds!.size)
+      // a redraw: the page takes the focus and Settings reads its rows again (#1392), into a new tree
+      const redraw = async () => {
+        await page.evaluate(() => { document.querySelector<HTMLElement>('#settings-rows .set-console')!.dataset.e2e = 'old'; window.dispatchEvent(new Event('focus')) })
+        await until(async () => { const g = await look(); return g.plain && !g.drawn })
+      }
+      const said = async (...want: string[]) => until(async () => JSON.stringify((await look()).tail.slice(-want.length)) === JSON.stringify(want))
+        .catch(async () => { throw new Error(`the pane's last lines: ${JSON.stringify((await look()).tail)}, wanted ${JSON.stringify(want)}`) })
+      try {
+        await page.evaluate(() => { window.pwned = undefined })
+        await reshow()
+        // read once, then the stream from where the read ended
+        await until(async () => { const g = await look(); return g.n >= 2 && g.buttons !== '' && g.state === 'running' && await feeds() === 1 })
+          .catch(async () => { throw new Error('no Console: ' + JSON.stringify(await look())) })
+        if (!/^\/api\/console\?(after=[^&]+&)?n=500$/.test(asked[0]) || asked[1] !== '/api/console/stream?after=c1.100') throw new Error('the first read: ' + asked.join(' '))
+        let g = await look()
+        // a feed the checks before left broken (a server with no console yet) says it is back, once its stream is open
+        const more = g.tail.at(-1) === 'Connected again.\n' ? 1 : 0
+        g.tail = g.tail.slice(0, g.tail.length - more)
+        if (g.n !== 2 + more) throw new Error('the lines read: ' + JSON.stringify(g))
+        if (g.section !== 'console' || g.next !== 'roles' || g.blurb < 20 || !g.plain || Math.abs(g.width - g.of) > 1 || (desktop && g.width < 900))
+          throw new Error('the section: ' + JSON.stringify(g))
+        for (const want of ['Running', 'version 9.8.7-6', 'port 8090', 'pid 4242', 'up since ', 'kept running by systemd', 'starts at boot', 'newer code on disk', '3 commits behind'])
+          if (!g.status.includes(want)) throw new Error(`the status line lacks "${want}": ${g.status}`)
+        if (g.buttons !== 'Stop,Restart,Update,Check for updates' || g.says !== '3 commits behind main.' || g.boot !== 'On' || g.level !== 'Normal' || g.fields)
+          throw new Error('the controls: ' + JSON.stringify(g))
+        if (JSON.stringify(g.tail) !== JSON.stringify(['14:03:01 server started port=8090 kept_by=systemd\n', '14:03:02 server GET /api/state 200 3 ms\n'])
+            || g.dim !== 1 || g.title !== '2026-12-06T14:03:01.512-08:00 server[4242]' || g.markup || g.follow !== 'true') throw new Error('the log: ' + JSON.stringify(g))
+
+        // a line that holds markup is that text, nothing made of it
+        const EVIL = '<img src=x onerror="window.pwned=1"> <b>bold</b> &amp; <script>window.pwned=2</script>'
+        await sendConsole('lines', { lines: [line(3, EVIL, 'normal', 'runner')], next: 'c1.200', reset: false })
+        await said(`14:03:03 runner ${EVIL}\n`)
+        g = await look()
+        if (g.n !== 3 + more || g.markup || await page.evaluate(() => window.pwned) !== undefined) throw new Error('markup in the log: ' + JSON.stringify(g))
+
+        // following: the pane stays at its newest line; the reader scrolling up stops that, and a line that
+        // comes, then a redraw, leave the same pane where they were reading
+        await sendConsole('lines', { lines: Array.from({ length: 120 }, (_, i) => line(4, `filler ${i}`, i % 2 ? 'verbose' : 'normal')), next: 'c1.300', reset: false })
+        await until(async () => { const x = await look(); return x.n === 123 + more && x.tall && x.end < 24 })
+          .catch(async () => { throw new Error('not at its newest line: ' + JSON.stringify(await look())) })
+        // the reader's wheel, then the scroll it makes: done again on each look, each time a scroll that moves
+        // (40, then 41), so a page stalled past the 3 s a scroll stays the reader's is no failure here
+        await until(async () => {
+          await page.evaluate(() => { const pre = document.querySelector<HTMLElement>('#settings-rows pre.con-log')!
+            pre.dataset.e2e = 'kept'; pre.dispatchEvent(new Event('wheel')); pre.scrollTop = Math.round(pre.scrollTop) === 40 ? 41 : 40 })
+          await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))  // the scroll event is the next frame's
+          return (await look()).follow === 'false'
+        }).catch(async () => { throw new Error('scrolled up, still following: ' + JSON.stringify(await look())) })
+        const read = (await look()).top                                // where the reader is: 40 or 41
+        await sendConsole('lines', { lines: [line(5, 'one more while reading')], next: 'c1.400', reset: false })
+        await said('14:03:05 server one more while reading\n')
+        await redraw()
+        g = await look()
+        if (g.kept !== 'kept' || g.n !== 124 + more || Math.abs(g.top - read) > 1 || g.follow !== 'false') throw new Error('the pane after a redraw: ' + JSON.stringify(g))
+        await page.locator('#settings-rows button.con-follow').click()
+        await until(async () => { const x = await look(); return x.follow === 'true' && x.end < 24 })
+        await redraw()
+        g = await look()
+        if (g.kept !== 'kept' || g.end >= 24 || g.follow !== 'true') throw new Error('not at its newest line after a redraw: ' + JSON.stringify(g))
+
+        // a row of the bar asked for by its key (another view's wb-settings-row): its button takes the focus,
+        // once. The focus then put on Follow is Follow's again after a redraw: the ask was spent, and the log's
+        // box, taken out of the page and put back by each draw, is given back the focus it held
+        await page.evaluate(() => document.dispatchEvent(new CustomEvent('wb-settings-row', { detail: 'web-restart' })))
+        await until(async () => (await look()).focus === 'restart').catch(async () => { throw new Error('asked for Restart, the focus: ' + JSON.stringify((await look()).focus)) })
+        await page.locator('#settings-rows button.con-follow').focus()
+        await redraw()
+        g = await look()
+        if (g.focus !== 'follow' || g.follow !== 'true') throw new Error('the focus after a redraw: ' + JSON.stringify(g))
+
+        // a press is written into the pane, then what the computer said; a refusal too, kept under the bar
+        // (an answer's `detail` is the pane's too, a line each, its blank ones left out)
+        await page.locator('#settings-rows .con-acts button[data-value="restart"]').click()
+        await said('> restart\n', 'restarting the web app\n', 'the page comes back by itself\n', 'asked from this page\n')
+        await until(async () => (await toast()).includes('Restart the web app: restarting the web app'))
+        // A refused press: the pane has wb's line as wb said it, the toast and the line under the bar the
+        // Console's words, "<row>: <why>.", the why taken from the server's `page` (no command of wb's, and
+        // never "wasn't changed": a press changes nothing). `page` first, the Console's words were dead
+        // against a real server, which sends one with every refusal (the review of 2026-12-07)
+        await page.locator('#settings-rows .con-acts button[data-value="update"]').click()
+        await said('> update\n', 'a task is running: the update waits for it: wb update --when-idle\n')
+        const REFUSED = 'Update Workbench: a task is running: the update waits for it.'
+        await until(async () => (await look()).refused === REFUSED && (await toast()).includes(REFUSED))
+          .catch(async () => { throw new Error('the refusal: ' + JSON.stringify([(await look()).refused, await toast()])) })
+        if (/wasn't changed|wb update/.test(await toast())) throw new Error('the refusal, in the words of a row that changes: ' + await toast())
+        if ((await look()).kinds.at(-1) !== 'bad') throw new Error('a refusal not in its colour: ' + JSON.stringify(await look()))
+        // A press whose POST is lost is no refusal: Check for updates waits on the network and can outlast the
+        // page's POST_MS, its end a line of the log
+        await page.locator('#settings-rows .con-acts button[data-value="check"]').click()
+        await said('> check\n', 'No answer came back. The log says whether it ran.\n')
+        await until(async () => (await toast()).includes("didn't answer"))
+        g = await look()
+        if (g.kinds.at(-1) !== 'away' || g.refused !== REFUSED) throw new Error('a lost press: ' + JSON.stringify(g))
+        if (JSON.stringify(posts) !== '[{"key":"web-restart","value":"restart"},{"key":"console-update","value":"update"},{"key":"console-update","value":"check"}]')
+          throw new Error('posted: ' + JSON.stringify(posts))
+
+        // the stream's status: stopped elsewhere, the line says so and the rows are read again (Start for Stop);
+        // sent both rows, the status picks; a status with keys missing draws what it has
+        rows = rows.map(r => r.key === 'console-stop' ? START : r)
+        await sendConsole('status', { ...STATUS, state: 'stopped', newer_on_disk: false, behind: 0 })
+        await until(async () => { const x = await look(); return x.state === 'stopped' && x.status.startsWith('Stopped') && !x.status.includes('behind')
+          && !x.status.includes('newer') && x.buttons === 'Start,Restart,Update,Check for updates' })
+          .catch(async () => { throw new Error('stopped: ' + JSON.stringify(await look())) })
+        rows = [...rows, STOP]
+        await sendConsole('status', { state: 'running' })
+        await until(async () => { const x = await look(); return x.status === 'Running' && x.buttons === 'Stop,Restart,Update,Check for updates' })
+          .catch(async () => { throw new Error('a status of one key: ' + JSON.stringify(await look())) })
+        // a status whose version alone moved reads the rows again: the update row's text names the version
+        const says = (text: string) => { rows = rows.map(r => r.key === 'console-update' ? { ...r, text } : r) }
+        says('Workbench 9.8.7-6. Up to date.')
+        await sendConsole('status', { ...STATUS, newer_on_disk: false, behind: 0 })
+        await until(async () => { const x = await look(); return x.status.includes('version 9.8.7-6') && x.says === 'Workbench 9.8.7-6. Up to date.' })
+          .catch(async () => { throw new Error('the whole status again: ' + JSON.stringify(await look())) })
+        says('Workbench 9.8.7-7. Up to date.')
+        await sendConsole('status', { ...STATUS, newer_on_disk: false, behind: 0, version: '9.8.7-7' })
+        await until(async () => { const x = await look(); return x.status.includes('version 9.8.7-7') && x.says === 'Workbench 9.8.7-7. Up to date.' })
+          .catch(async () => { throw new Error('a new version, the rows not read again: ' + JSON.stringify(await look())) })
+
+        // `reset`: the pane cleared and filled again; and it keeps 2,000 lines, the oldest dropped
+        await sendConsole('lines', { lines: [line(6, 'the oldest line of a new file')], next: 'c2.50', reset: true })
+        await until(async () => { const x = await look(); return x.n === 1 && x.head === '14:03:06 server the oldest line of a new file\n' })
+          .catch(async () => { throw new Error('a reset: ' + JSON.stringify(await look())) })
+        cursor = 'c2.900'
+        await sendConsole('lines', { lines: Array.from({ length: 2100 }, (_, i) => line(6, `burst ${i}`)), next: cursor, reset: false })
+        await until(async () => (await look()).n === 2000).catch(async () => { throw new Error('lines kept: ' + (await look()).n) })
+        g = await look()
+        if (g.head !== '14:03:06 server burst 100\n' || g.tail.at(-1) !== '14:03:06 server burst 2099\n' || g.end >= 24) throw new Error('the oldest dropped: ' + JSON.stringify(g))
+        // a reader up the log stays on their line while the oldest lines are dropped above them: the line put
+        // across the pane's middle (the reader's wheel, then its scroll, as above) is there after 300 more
+        await until(async () => {
+          await page.evaluate(() => { const pre = document.querySelector<HTMLElement>('#settings-rows pre.con-log')!, l = pre.children[1000] as HTMLElement
+            const to = Math.round(l.getBoundingClientRect().top - pre.getBoundingClientRect().top + pre.scrollTop + l.offsetHeight / 2 - pre.clientHeight / 2)
+            pre.dispatchEvent(new Event('wheel')); pre.scrollTop = Math.round(pre.scrollTop) === to ? to + 1 : to })
+          await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+          const x = await look()
+          return x.follow === 'false' && x.mid === '14:03:06 server burst 1100\n'
+        }).catch(async () => { throw new Error('up the log: ' + JSON.stringify(await look())) })
+        cursor = 'c2.1200'
+        await sendConsole('lines', { lines: Array.from({ length: 300 }, (_, i) => line(7, `more ${i}`)), next: cursor, reset: false })
+        await until(async () => { const x = await look(); return x.n === 2000 && x.head === '14:03:06 server burst 400\n' && x.tail.at(-1) === '14:03:07 server more 299\n' })
+          .catch(async () => { throw new Error('300 more: ' + JSON.stringify(await look())) })
+        g = await look()
+        if (g.mid !== '14:03:06 server burst 1100\n' || g.follow !== 'false') throw new Error('the reader moved off their line: ' + JSON.stringify(g))
+        await page.locator('#settings-rows button.con-follow').click()
+        await until(async () => { const x = await look(); return x.follow === 'true' && x.end < 24 })
+
+        // the line drops (a restart) and the computer is away for as many dials as this check lets fail: said
+        // ONCE in the pane however many it takes, the status line no longer the old one; back, the log is read
+        // again from the cursor and streamed from it
+        const dialled = asked.length, AWAY = "The computer isn't answering. Waiting for it to come back…\n"
+        let away = true, failed = 0
+        mockConsole((path: string) => { if (!away) return null; asked.push(path); failed++; return answer(0, null) })
+        await page.evaluate(() => { for (const c of [...window.__wbConsoleFeeds!]) { window.__wbConsoleFeeds!.delete(c); try { c.close() } catch {} } })
+        await until(async () => { const x = await look(); return failed >= 2 && x.state === 'away' && x.status === 'Not reachable' })
+          .catch(async () => { throw new Error(`away, ${failed} dials failed: ` + JSON.stringify(await look())) })
+        await said('14:03:07 server more 299\n', AWAY)
+        away = false
+        const READ = () => `/api/console?after=${cursor}&n=500`, STREAM = () => `/api/console/stream?after=${cursor}`
+        await until(() => asked.slice(-2).join(' ') === `${READ()} ${STREAM()}`)
+          .catch(() => { throw new Error('dialled again: ' + asked.slice(dialled).join(' ')) })
+        if (asked.slice(dialled, -1).some(a => a !== READ())) throw new Error('a dial not from the cursor: ' + asked.slice(dialled).join(' '))
+        await said('14:03:07 server more 299\n', AWAY, 'Connected again.\n')
+        await until(async () => (await look()).state === 'running').catch(async () => { throw new Error('back, the status: ' + JSON.stringify(await look())) })
+
+        // leaving Settings ends the stream; coming back opens it from the cursor, the pane as it was
+        await until(async () => await feeds() === 1)
+        await goTo('chat')
+        await until(async () => await feeds() === 0).catch(() => { throw new Error('the stream left open behind a hidden Settings') })
+        const left = asked.length
+        await goTo('settings')
+        await until(() => asked.slice(left).join(' ') === `${READ()} ${STREAM()}`)
+          .catch(() => { throw new Error('shown again: ' + asked.slice(left).join(' ')) })
+        await until(async () => { const x = await look(); return x.n === 2000 && x.kept === 'kept' && x.tail.at(-1) === 'Connected again.\n' })
+          .catch(async () => { throw new Error('the pane after coming back: ' + JSON.stringify(await look())) })
+
+        // The feed's refusals, its backoff and its paging (the review of 2026-12-07: each broken, this check
+        // still passed). Each part starts from a Settings left and shown again, so its dials count from one:
+        // a dial that fails is tried again after 1 s, the next after 2 s. The gaps are read off the page's own
+        // clock at each call (__wbConsoleAt), as the least they may be: a page that dials a down server at
+        // every tick is the failure, and a slow run only widens them. What a part waits on is held as it is
+        // (`deny`, `busy`) until the check has seen it, however many dials that takes
+        const gaps = async (from: number, fails: number[]) => {
+          const at: [string, number][] = (await page.evaluate(() => window.__wbConsoleAt!)).slice(from)
+          return fails.slice(0, 2).map(i => Math.round(at[i + 1]![1] - at[i]![1]))
+        }
+        const calls = () => page.evaluate(() => window.__wbConsoleAt!.length)
+        const slower = async (what: string, from: number, fails: number[]) => {
+          const g = await gaps(from, fails)
+          if (!(g[0]! >= 950 && g[1]! >= 1950)) throw new Error(`${what}: dialled again after ${g.join(' and ')} ms, wanted 1 s then 2 s at least`)
+        }
+        // 1. A read refused (a token revoked: a 401 with the server's reason) is said as that refusal, never as
+        // the computer away, and the status line says it isn't known. Then the read answers a full page of 500
+        // lines: the page asks again from that answer's cursor before it opens the stream, there too. And the
+        // stream refused (its four slots taken: a 503) while the reads answer leaves the status the read's and
+        // adds no second line to a break already said as a refusal
+        const DENIED = "The console can't be read: this token was revoked. Trying again…\n"
+        const BUSY = "The console can't be read: too many consoles open. Trying again…\n"
+        await goTo('chat')
+        await until(async () => await feeds() === 0)
+        let deny = true, busy = true, paged = -1
+        let mark = asked.length, from = await calls()
+        const fails: number[] = []
+        const was = cursor
+        mockConsole((path: string) => {
+          const stream = path.startsWith('/api/console/stream')
+          if (stream ? !busy : !deny && paged >= 0) return null
+          asked.push(path)
+          if (stream || deny) { fails.push(asked.length - 1 - mark); return stream ? answer(503, { error: 'too many consoles open' }) : answer(401, { error: 'this token was revoked' }) }
+          paged = asked.length - 1
+          cursor = 'c2.1700'
+          return answer(200, { status: STATUS, lines: Array.from({ length: 500 }, (_, i) => line(8, `page ${i}`)), next: cursor, reset: false, level: 'normal', now: Date.now() / 1000 })
+        })
+        await goTo('settings')
+        await until(async () => { const x = await look(); return x.state === 'away' && x.status === 'Not known' && x.tail.at(-1) === DENIED })
+          .catch(async () => { throw new Error('a read refused: ' + JSON.stringify(await look())) })
+        deny = false
+        await until(async () => { const x = await look(); return fails.length >= 2 && asked.at(-1) === STREAM() && x.state === 'running' && x.status.startsWith('Running') })
+          .catch(async () => { throw new Error('the stream refused, the reads answered: ' + JSON.stringify([asked.slice(mark), await look()])) })
+        if (asked.slice(mark, paged).some(a => a !== `/api/console?after=${was}&n=500`) || asked[paged] !== `/api/console?after=${was}&n=500`
+            || asked[paged + 1] !== READ() || asked[paged + 2] !== STREAM()) throw new Error('a full page, then: ' + asked.slice(mark).join(' '))
+        await said('14:03:08 server page 498\n', '14:03:08 server page 499\n')
+        busy = false
+        await said('14:03:08 server page 499\n', 'Connected again.\n')
+        g = await look()
+        if (JSON.stringify(g.breaks) !== JSON.stringify([AWAY, DENIED]) || g.n !== 2000) throw new Error('the breaks said: ' + JSON.stringify(g))
+        await slower('a refused feed', from, fails)
+
+        // 2. A break that begins with no answer (the first dial fails) and goes on as a refusal (the reads
+        // answer again, the stream's slots are taken) is said as each, once: "isn't answering" stayed the
+        // pane's last word beside a status line that said Running
+        await goTo('chat')
+        await until(async () => await feeds() === 0)
+        let drop = true
+        busy = true; mark = asked.length; from = await calls(); fails.length = 0
+        mockConsole((path: string) => {
+          if (!drop) return null
+          drop = false; asked.push(path); fails.push(asked.length - 1 - mark)
+          return answer(0, null)
+        })
+        await goTo('settings')
+        await until(async () => { const x = await look(); return fails.length >= 2 && x.state === 'running' && x.status.startsWith('Running') })
+          .catch(async () => { throw new Error('away, then refused: ' + JSON.stringify([asked.slice(mark), await look()])) })
+        await said('Connected again.\n', AWAY, BUSY)
+        busy = false
+        await said('Connected again.\n', AWAY, BUSY, 'Connected again.\n')
+        if (asked.slice(mark).some(a => a !== READ() && a !== STREAM())) throw new Error('a dial not from the cursor: ' + asked.slice(mark).join(' '))
+        await slower('a feed away, then refused', from, fails)
+        await until(async () => await feeds() === 1)
+        await fits(page.viewportSize().width)
+      } finally {
+        await page.evaluate(() => { for (const c of [...(window.__wbConsoleFeeds ?? [])]) { window.__wbConsoleFeeds!.delete(c); try { c.close() } catch {} } })
+        unmock()
+      }
+    })
+
+    await ctx.check('the Console against the real server, no stand-in: its status line is the server\'s own status, a line another process writes reaches the pane down the open stream, and Stop and Start are the switch with the page still up (2026-12-07)', async () => {
+      // The check above holds the page to the endpoints' shapes with stand-ins, and the server's and the rows'
+      // tests hold those apart from the page: built in three lanes, nobody had seen the three meet until
+      // a run by hand on 2026-12-07 (which found a refusal worded by wb's command, in settings.page_line).
+      // Here the page's own calls go to this run's server: GET /api/console, its stream, and the rows
+      // and presses of GET and POST /api/settings. Never Restart, Start at boot or Update: on a developer's
+      // machine those reach the service manager and the clone the test runs from
+      if (!real) return
+      const status = async (): Promise<Record<string, any>> =>
+        (await (await fetch(base + 'api/console?n=1', { headers: { Authorization: 'Bearer ' + token } })).json()).status
+      const say = (word: string) => execFileSync(process.env.PYTHON || 'python3',
+        ['-c', 'import sys; from workbench import console; console.say("e2e", "the three meet", word=sys.argv[1])', word], { cwd: ROOT, env })
+      const see = () => page.evaluate(() => {
+        const card = document.querySelector<HTMLElement>('#settings-rows .set-section[data-section="console"] > .card.set-console')
+        const pre = card?.querySelector<HTMLElement>('pre.con-log[role="log"]'), stat = card?.querySelector<HTMLElement>('.con-status')
+        return { state: stat?.dataset.state, facts: [...(stat?.querySelectorAll('.con-state, .con-fact') ?? [])].map(f => f.textContent ?? ''),
+          buttons: [...(card?.querySelectorAll('.con-acts .set-actions button') ?? [])].map(b => b.textContent).join(),
+          lines: [...(pre?.querySelectorAll<HTMLElement>('.con-line') ?? [])].map(l => l.textContent ?? ''),
+          kept: pre?.dataset.e2e, calls: window.__wbConsoleAt!.length }
+      })
+      const pane = async (...want: (string | RegExp)[]) => {
+        await until(async () => { const l = (await see()).lines; return want.every(w => l.some((x: string) => typeof w === 'string' ? x === w : w.test(x))) })
+          .catch(async () => { throw new Error(`no ${want.join(' | ')} in the pane: ${JSON.stringify((await see()).lines.slice(-12))}`) })
+      }
+      const press = (row: string) => page.locator(`#settings-rows .con-acts button[data-row="${row}"]`).click()
+      const word = `e2e-${Date.now().toString(36)}`
+      // Stop empties the listening session's claim (chat.set_on: nobody listens while the web app is off)
+      // and Start writes none, as its host claims again by itself. Here the host is the chat's checks, which
+      // claimed long before this one and read that claim long after it: left gone, the phones' strip said
+      // "1 need Claude or OpenCode" where the backlog's check waits for "1 need Claude", and the thread, shorter
+      // under what a page with no listener says over it, sent Playwright scrolling for the image shortlist's Keep
+      // in WebKit (CI's browsers, run 47781489042, 2026-12-07: 3 failures, none a Console check). So the claim
+      // is written again as it stood, and the header seen to say what it said
+      const claim = join(home, 'state/chat/listener.json')
+      const claimed = existsSync(claim) ? readFileSync(claim, 'utf8') : null
+      const presence = await page.textContent('#presence-text')
+      await goTo('chat')                                   // the feed ended, whatever the checks before left it dialling
+      unmock()
+      say(`${word}-read`)                                  // written before the page looks: the read has it
+      try {
+        await reshow()
+        // the status line, key by key, from the status the server answers a caller with
+        const st = await status()
+        const KEPT: Record<string, string> = { systemd: 'kept running by systemd', launchd: 'kept running by launchd', wb: 'started by wb', hand: 'started by hand' }
+        const want = ['Running', `version ${st.version}`, `port ${st.port}`, `pid ${st.pid}`, KEPT[st.kept_by],
+          ...(st.boot === true ? ['starts at boot'] : st.boot === false ? ['not started at boot'] : [])]
+        if (st.state !== 'running' || st.port !== Number(new URL(base).port) || !KEPT[st.kept_by]) throw new Error('the server\'s status: ' + JSON.stringify(st))
+        await until(async () => { const g = await see(); return g.state === 'running' && want.every(w => g.facts.includes(w)) })
+          .catch(async () => { throw new Error(`the status line: ${JSON.stringify((await see()).facts)}, the server's: ${JSON.stringify(want)}`) })
+        if ((await see()).buttons !== 'Stop,Restart,Update,Check for updates') throw new Error('the bar from the server\'s rows: ' + (await see()).buttons)
+        // the log: the line written before the look, as `<clock> <src> <text>`
+        await pane(new RegExp(`^\\d\\d:\\d\\d:\\d\\d e2e the three meet word=${word}-read\\n$`))
+        // and one written now, down the stream the page holds open: no call of the page's between, no reload
+        await page.evaluate(() => { document.querySelector<HTMLElement>('#settings-rows pre.con-log')!.dataset.e2e = 'real' })
+        const calls = (await see()).calls
+        say(`${word}-stream`)
+        await pane(new RegExp(`^\\d\\d:\\d\\d:\\d\\d e2e the three meet word=${word}-stream\\n$`))
+        const got = await see()
+        if (got.calls !== calls || got.kept !== 'real') throw new Error(`the line came by a new read, not the stream: ${got.calls - calls} call(s) since, pane ${got.kept}`)
+        // Stop: the switch off, said by the status the stream sends, Start offered in Stop's place, and the page still served
+        await press('console-stop')
+        await until(async () => { const g = await see(); return g.state === 'stopped' && g.facts[0] === 'Stopped' && g.buttons === 'Start,Restart,Update,Check for updates' })
+          .catch(async () => { throw new Error('after Stop: ' + JSON.stringify(await see())) })
+        await pane('> stop\n', /^\d\d:\d\d:\d\d server switch off by=web\n$/, /^web app stopped: .* this page stays up, and Start turns it on again\n$/)
+        if ((await status()).state !== 'stopped' || (await see()).kept !== 'real') throw new Error('Stop left the switch on, or the page was drawn anew')
+        // Start: back on, and its answer never the link (its fragment is the key)
+        await press('console-start')
+        await until(async () => { const g = await see(); return g.state === 'running' && g.facts[0] === 'Running' && g.buttons === 'Stop,Restart,Update,Check for updates' })
+          .catch(async () => { throw new Error('after Start: ' + JSON.stringify(await see())) })
+        await pane('> start\n', /^\d\d:\d\d:\d\d server switch on by=web\n$/, /^web app started: /)
+        const text = (await see()).lines.join('')
+        if ((await status()).state !== 'running' || text.includes(token) || text.includes('#token=')) throw new Error('Start left the switch off, or the link is in the pane')
+        await fits(page.viewportSize().width)
+      } finally {
+        // the switch on again for the checks that follow, whatever failed here, and the claim Stop emptied
+        if ((await status().catch(() => ({ state: '' }))).state === 'stopped') ctx.wb('server', 'on')
+        if (claimed !== null && !(existsSync(claim) && readFileSync(claim, 'utf8') === claimed)) writeFileSync(claim, claimed)
+      }
+      await until(async () => (await page.textContent('#presence-text')) === presence)
+        .catch(async () => { throw new Error(`the header said "${presence}" before Stop and "${await page.textContent('#presence-text')}" after Start`) })
+    })
+
     await ctx.check('the toast hides by its look, never display:none, lasts 60 ms a character (3.5 s at least), and waits while hovered', async () => {
       // the web app's review (2026-11-26): a live region that starts display:none is missed by some
       // screen readers, and a 236-character refusal went in 3.5 s (#1563)
@@ -1202,6 +1695,7 @@ export async function check(page: any, ctx: E2eCtx) {
     })
   } finally {
     handlers.length = 0
+    consoles.length = 0
     await page.evaluate(() => { if (window.__wbFetch) { window.fetch = window.__wbFetch; delete window.__wbFetch } })
   }
 }

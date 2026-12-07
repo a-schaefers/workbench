@@ -22,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import hardware, meter, models, router, runs, stats, store
+from . import console, hardware, meter, models, router, runs, stats, store
 from .transcript import plain
 
 EVERY = 2          # seconds between ticks without stats.json `every`
@@ -214,6 +214,10 @@ class Top:
         self.static: list[dict] = []  # GPUs read once: a Mac's, Windows' seen from WSL
         self.smi_path = smi = hardware.smi_path() if self.where != "macos" else None
         self.smi_wait, self.smi_retry = every, 0.0  # the stream's restart backoff
+        # the operator's log (console.py, 2026-12-06): when this stream started, whether its
+        # trouble has had its NORMAL line, why it last could not start, and which errors the last
+        # reap pass swallowed: each is said when it changes, never at a tick
+        self.smi_since, self.smi_said, self.smi_why, self.reap_said = 0.0, False, "", ""
         if smi:
             for line in hardware._run(smi, "--query-gpu=index,name", "--format=csv,noheader").splitlines():
                 i, _, name = line.partition(",")
@@ -269,18 +273,52 @@ class Top:
 
     def _start_smi(self) -> None:
         """Start the stream, or start it again once it has ended, backing off (every interval,
-        doubling to SMI_RETRY_MAX): a driver reset or an Xid error ended it for the session (#547)."""
+        doubling to SMI_RETRY_MAX): a driver reset or an Xid error ended it for the session (#547).
+        In the operator's log (2026-12-06): each start is a VERBOSE line with the wait before the
+        next; a stream that ended or could not start is _smi_trouble's line. Its stderr is
+        /dev/null and an OSError here left no stream: the GPU rows went stale, or were never
+        there, without a word anywhere."""
         now = time.monotonic()
         if not self.smi_path or (self.smi and self.smi.proc.poll() is None) or now < self.smi_retry:
             return
+        again = self.smi is not None or self.smi_said
         if self.smi:
+            # how long it gave rows, from its start to its last one: never the time since its
+            # start, which for a stream dead at once is the backoff's own wait (SMI_RETRY_MAX
+            # soon enough, and then every restart would read as the end of one that was well)
+            self.smi.drain()
+            gave = max((at for at, _ in self.smi.rows.values()), default=self.smi_since) - self.smi_since
+            code = self.smi.proc.poll()
             self.smi.close()
             self.smi_wait = min(self.smi_wait * 2, SMI_RETRY_MAX)
+            self._smi_trouble("nvidia-smi's stream ended: its GPU rows are stale until it runs again",
+                              gave >= SMI_RETRY_MAX, exit=code, gave_rows_s=max(0, int(gave)),
+                              retry_s=round(self.smi_wait, 1))
         try:
             self.smi = SmiStream(self.smi_path, self.every)
-        except OSError:
+        except OSError as e:
             self.smi = None
+            why = console.err(e)
+            if why != self.smi_why:  # tried again every interval: said when the reason changes
+                self.smi_why = why
+                self._smi_trouble("nvidia-smi could not start: no GPU rows from it", False, why=why,
+                                  retry_s=round(self.smi_wait, 1))
+        else:
+            self.smi_since, self.smi_why = now, ""
+            console.detail("top", "nvidia-smi stream started", every_ms=self.smi.ms, again="yes" if again else None,
+                           retry_s=round(self.smi_wait, 1))
         self.smi_retry = now + self.smi_wait
+
+    def _smi_trouble(self, text: str, was_well: bool, **fields) -> None:
+        """nvidia-smi's stream ended or could not start, in the operator's log: NORMAL the first
+        time in this wb top, and again when the stream that ended had given rows for SMI_RETRY_MAX
+        seconds or more (``was_well``: it had recovered, so this is news); VERBOSE otherwise. So a
+        stream that dies at every start, or an nvidia-smi that prints once and exits, is one normal
+        line and then a verbose one a restart at the backoff's pace: never one a tick (wb top ticks
+        for as long as someone looks, and `wb top --json` is the web app's feed)."""
+        loud = was_well or not self.smi_said
+        self.smi_said = True
+        (console.say if loud else console.detail)("top", text, **fields)
 
     # ---- the GPUs ----
 
@@ -361,12 +399,23 @@ class Top:
             return
         self.reaped = time.monotonic()
         from . import cli  # wb top runs from cli: loaded already
+        failed: list[OSError] = []
         for d, _spec, st in list(self._tasks()):
             if st.get("phase") in LIVE:
                 try:
                     cli.reap(store.Task(d.name))
-                except OSError:
-                    pass  # a task removed mid-tick; a full disk reaps on a later pass
+                except FileNotFoundError:
+                    pass  # a task removed mid-tick
+                except OSError as e:
+                    failed.append(e)  # a full disk reaps on a later pass
+        # the operator's log (2026-12-06): a pass that could not check a task was silent, and a
+        # full disk never reaps. VERBOSE, when what fails changes: never a line a pass
+        kinds = ",".join(sorted({f"{type(e).__name__}:{e.errno}" for e in failed}))
+        if kinds != self.reap_said:
+            self.reap_said = kinds
+            if failed:
+                console.detail("top", "reap: a live task's runner could not be checked; a later pass tries again",
+                               tasks=len(failed), why=console.err(failed[0]))
 
     def _owners(self, found: dict) -> dict[str, int]:
         """How many tasks are in phase running on each local server root."""

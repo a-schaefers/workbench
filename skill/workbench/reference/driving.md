@@ -92,8 +92,10 @@ any URL: allow it for the task, `--always` when the user wants it for every task
 ## The web chat
 While workbench mode is on in a session, the web chat is up: it is on by default, and only the user
 turns it off (`wb server off`; change it only when they ask). `wb server` runs the web app (on, off,
-restart, its link and settings: `wb server restart` after an update that didn't restart it, and Settings
-has a Restart button), `wb chat` its messages. Its link is on the pane's modeline, and
+restart, its link and settings: `wb server restart` after an update that didn't restart it), `wb chat` its messages.
+Settings' Console has the same for the user (Stop, Start, Restart, Update, Start at boot) with the server's status
+and the log; what a press did, and why the web app won't start or restart, is in `wb logs`. A second `wb update`
+while one runs is refused: `wb logs` shows the running one's steps. Its link is on the pane's modeline, and
 nothing else carries it. The terminal stays primary; the chat is a second lane, for while they're
 away, beside the web app's Settings and Stats (settings: SKILL.md, *Settings and the Studio are the user's*). They can reach you from their phone
 (a server on port 8090 (`wb server on <port>` moves it) that listens on localhost only; from another device, through a tunnel or

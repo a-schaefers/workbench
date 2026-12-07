@@ -928,20 +928,33 @@ def install(refresh: bool = False) -> list[str]:
     """Write each of wanted() whose text differs, silently: one `--` line naming what was
     written, and zsh_hint() or bash_hint() when that shell's was and nothing loads it.
     ``refresh`` (wb update's, through the updated code): only the files already there. A file
-    that can't be written is said, never a failure of setup."""
-    from . import store
+    that can't be written is said, never a failure of setup.
+
+    In the operator's log (console.py, 2026-12-06), from `completion`: a VERBOSE line for each
+    file with what became of it, and a NORMAL one for a file that could not be written (wb setup
+    and wb update print that among their `--` lines, and nothing kept it). The log's module is
+    imported here, never at this module's top: `wb complete` (live, bin/wb's fast path at every
+    TAB) loads this module and must load nothing more."""
+    from . import console, store
     wrote, failed = [], []
     for what, path in wanted():
         text = render(what)
         state = _differs(path, text)
         if state is False or (refresh and state is None):
+            console.detail("completion", "file unchanged" if state is False else
+                           "file not there: a refresh writes only the files already there",
+                           what=what, file=console.where(path))
             continue
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             store.replace_bytes(path, text.encode("utf-8"))
             wrote.append(what)
+            console.detail("completion", "file written", what=what, file=console.where(path),
+                           was="missing" if state is None else "other text", refresh="yes" if refresh else None)
         except OSError as e:
             failed.append(f"{path}: {e.strerror or e}")
+            console.say("completion", "a file could not be written", what=what, file=console.where(path),
+                        why=f"{type(e).__name__}: [Errno {e.errno}] {console.foreign(e.strerror or '')}")
     lines = []
     if wrote:
         shells = [w for w in wrote if w != "man"]

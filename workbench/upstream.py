@@ -38,7 +38,22 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
-from . import routes, store
+from . import console, routes, store
+
+# The operator's log (console.py, the design of 2026-12-06), from here as `upstream`: a post queued,
+# sent (its repository and its URL's host and path), failed or dropped, the mode set, a clone
+# tracked or forgotten, a send refused, the daily ask, a drift check that didn't reach GitHub; at
+# verbose each gh call and each request to GitHub's API (host, path without its query, status,
+# milliseconds) and what a gate read. Never a post's title or body, nor a token: ids, kinds,
+# owner/name, counts and sizes.
+_CLOCK = time.monotonic  # bound at import, as console's own clocks are
+
+
+def _by() -> str:
+    """Who runs this wb, for a `by=` of the log: patches.ran_by (the web app's own child is `web`,
+    a delegate's `web:<name>`, never `terminal`). A row's own `by` stays store.caller_kind()."""
+    from .patches import ran_by
+    return ran_by()
 
 MODES = ("auto", "daily", "never")
 # `ask`: the host's dialog per send, as before; no Settings stop, only upstream.json written by hand
@@ -66,7 +81,9 @@ SENT_KEEP = 20  # a clone's sent pull requests kept in its record
 
 
 class UpstreamError(RuntimeError):
-    """A refusal or a failure, one line (cli dies with it)."""
+    """A refusal or a failure, one line (cli dies with it). ``said``, when set (a post gh refused):
+    what a line of the operator's log says of it in the message's place."""
+    said: str | None = None
 
 
 def path() -> Path:
@@ -89,8 +106,11 @@ def set_mode(m: str) -> str:
     if m not in MODES:
         raise UpstreamError(f"{m!r}: the modes are {', '.join(MODES)}")
     if store.caller_kind() == "agent":
+        console.say("upstream", "mode not changed: an agent never answers for the user", mode=m)
         raise UpstreamError(f"not changed: {AGENT}")
+    was = mode()
     store.write_json(path(), {"mode": m, "at": store.now()})
+    console.say("upstream", "posting to GitHub", mode=m, was=was, by=_by())
     return f"Posting to GitHub: {SAID[m]}"
 
 
@@ -164,6 +184,7 @@ def add(kind: str, repo: str, body_file: str, **fields) -> dict:
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo or ""):
         raise UpstreamError(f"{repo!r} isn't owner/name")
     if store.caller_kind() == "agent":  # an agent posts nothing: its reviewer does (#1310)
+        console.say("upstream", "post refused: an agent posts nothing upstream", kind=kind, repo=repo)
         raise UpstreamError(AGENT)
     title = " ".join(str(fields.get("title") or "").split())
     if kind in ("issue", "pr") and not title:
@@ -177,10 +198,22 @@ def add(kind: str, repo: str, body_file: str, **fields) -> dict:
     row = {"id": item_id, "kind": kind, "repo": repo, "at": store.now(), "by": store.caller_kind(),
            **{k: v for k, v in fields.items() if v not in (None, "", False)}, "title": title or None}
     store.write_json(outbox() / f"{item_id}.json", {k: v for k, v in row.items() if v is not None})
+    # never its title or its body: it isn't public until the user's yes sends it
+    console.say("upstream", "queued in the outbox", id=item_id, kind=kind, repo=repo, by=_by(),
+                body=console.size(text))
     return row
 
 
 def drop(ids: list[str]) -> list[str]:
+    gone = _remove(ids)
+    if gone:
+        console.say("upstream", "dropped from the outbox, unsent", ids=",".join(gone), by=_by())
+    return gone
+
+
+def _remove(ids: list[str]) -> list[str]:
+    """The posts ``ids`` (every one when empty) out of the outbox, row and body: drop's, and a sent
+    post's own leaving (which the log says as `sent`, never as a drop)."""
     gone = []
     for row in items():
         if not ids or row["id"] in ids:
@@ -198,14 +231,21 @@ def ask() -> list[dict]:
     """The posts to ask the user about now, marked asked for today: the daily dialog's, once a
     day (the local date), only in daily mode and only when something waits. Under a lock, so two
     hosts (both CLIs open) never both ask."""
-    if effective_mode() != "daily":
+    if (m := effective_mode()) != "daily":
+        console.detail("upstream", "daily ask: not this mode's", mode=m)
         return []
     with store.locked(_asked_path().with_name("upstream-asked.lock")):
         waiting = items()
         today = date.today().isoformat()
-        if not waiting or (store.read_json(_asked_path(), {}) or {}).get("day") == today:
-            return []
-        store.write_json(_asked_path(), {"day": today, "at": store.now()})
+        asked = (store.read_json(_asked_path(), {}) or {}).get("day") == today
+        if not (waiting and not asked):
+            waiting = None
+        else:
+            store.write_json(_asked_path(), {"day": today, "at": store.now()})
+    if waiting is None:  # said past the lock: the other host's ask waits on it
+        console.detail("upstream", "daily ask: nothing to ask", asked_today="yes" if asked else "no")
+        return []
+    console.say("upstream", "daily ask: the user is asked about the outbox", posts=len(waiting))
     return waiting
 
 
@@ -225,14 +265,20 @@ def may_send(ids: list[str]) -> str:
     otherwise only on the host's daily dialog's yes to exactly these posts (upstream-ok.json)."""
     kind = store.caller_kind()
     if kind == "agent":
+        console.say("upstream", "send refused: an agent posts nothing upstream", posts=len(ids))
         return AGENT
     # a scheduled fire whose driver sets no mark reads as a terminal: nobody is there (#1762)
     if (kind == "terminal" and not store.unattended()) or effective_mode() == "auto":
+        console.detail("upstream", "send allowed: the user's own call, or the mode is auto", by=_by(), posts=len(ids))
         return ""
     ok = store.take_approval(OK, OK_SECS)
     if ok is not None and sorted(ok.get("ids") or []) == sorted(ids):
+        console.detail("upstream", "send allowed: the host's yes names these posts", by=_by(), posts=len(ids))
         return ""
-    if mode() == "never":
+    m = mode()
+    console.say("upstream", "send refused: the posts wait for the user's yes", by=_by(), posts=len(ids), mode=m,
+                yes="none" if ok is None else "for other posts")
+    if m == "never":
         return "Posting to GitHub is Never (the user's Settings): the posts stay drafts in the outbox"
     return ("the posts wait for the user: they're asked at their first turn of the day, or send them from "
             "Settings › Posting to GitHub, or with wb upstream send in their own terminal. A post the user "
@@ -241,9 +287,21 @@ def may_send(ids: list[str]) -> str:
 
 
 def gh(*args: str, timeout: float = 120) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout,
-                          stdin=subprocess.DEVNULL, start_new_session=True,
-                          env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+    from . import patches  # its choke-point line (log_child) and gh's words for it
+    t0 = _CLOCK()
+    try:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL, start_new_session=True,
+                           env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
+    except subprocess.TimeoutExpired:
+        patches.log_child("upstream", patches.gh_words(args), t0, fail="timed out")
+        raise
+    except OSError as e:
+        patches.log_child("upstream", patches.gh_words(args), t0, fail="did not start", err=e.strerror)
+        raise
+    # a failed post is said by send, with its id: here the call, at verbose
+    patches.log_child("upstream", patches.gh_words(args), t0, r.returncode, err=r.stderr if r.returncode else None)
+    return r
 
 
 def send_one(row: dict, send_pr) -> str:
@@ -258,8 +316,10 @@ def send_one(row: dict, send_pr) -> str:
         argv = ["issue", "comment", str(int(row["number"])), "-R", row["repo"], "--body-file", body]
     r = gh(*argv)
     if r.returncode:
-        from .patches import scrub
-        raise UpstreamError(scrub(r.stderr or r.stdout) or f"gh exit {r.returncode}")
+        from .patches import child_said, scrub
+        e = UpstreamError(scrub(r.stderr or r.stdout) or f"gh exit {r.returncode}")
+        e.said = child_said(r.stderr or r.stdout) or f"gh exit {r.returncode}"  # the log's: one line of it
+        raise e
     return (r.stdout or "").strip().splitlines()[-1] if (r.stdout or "").strip() else "sent"
 
 
@@ -273,16 +333,26 @@ def send(ids: list[str], send_pr) -> list[str]:
         return ["the outbox is empty"]
     if why := may_send([r["id"] for r in waiting]):
         raise UpstreamError(f"not sent: {why}")
+    from .patches import url_said
     out = []
     for row in waiting:
         try:
             said = send_one(row, send_pr)
         except Exception as e:  # noqa: BLE001: one post's failure leaves the rest to go
+            # why, as the error itself says it for the log (`said`: gh's one line, or the step of
+            # a pull request that stopped), else console.err: never str() of it, which for a gh
+            # that timed out was its argv, the queued post's title in it (the review of 2026-12-06)
+            console.say("upstream", "send failed: the post stays in the outbox", id=row["id"], kind=row["kind"],
+                        repo=row.get("repo"), err=getattr(e, "said", None) or console.err(e))
             row["error"], row["tried"] = str(e)[:300], store.now()
             store.write_json(outbox() / f"{row['id']}.json", row)
             out.append(f"not sent {line(row)}")
             continue
-        drop([row["id"]])
+        _remove([row["id"]])
+        # its repository and the URL gh answered with, host and path: never the title or the body,
+        # nor anything else gh printed
+        console.say("upstream", "sent to GitHub", id=row["id"], kind=row["kind"], repo=row.get("repo"),
+                    url=url_said(said), by=_by())
         out.append(f"sent {row['id']}: {said}")
     return out
 
@@ -376,6 +446,7 @@ def track(d) -> str:
     git's config only: never a branch switched or a file of the clone written."""
     from . import patches
     if store.caller_kind() == "agent":
+        console.say("upstream", "track refused: an agent posts nothing upstream")
         raise UpstreamError(AGENT)
     clone = _clone(d)
     remote, repo, url = patches.github_remote(clone)
@@ -387,6 +458,7 @@ def track(d) -> str:
         rec = repos.get(str(clone)) if isinstance(repos.get(str(clone)), dict) else {}
         repos[str(clone)] = {**rec, "repo": repo, "at": store.now(), "by": store.caller_kind()}
     again = " (again)" if rec.get("repo") == repo else ""
+    console.say("upstream", "tracked a clone" + again, repo=repo, dir=console.where(clone), by=_by())
     return (f"tracked {repo} in {_shown(clone)}{again}: wb upstream shows what its branch local holds; "
             f"a fix goes upstream by wb upstream post pr --dir {_shown(clone)} --branch <branch>")
 
@@ -394,6 +466,7 @@ def track(d) -> str:
 def untrack(d) -> str:
     """Forget a clone: the user's own terminal only."""
     if store.caller_kind() != "terminal":
+        console.say("upstream", "untrack refused: only the user's own terminal forgets a clone", by=_by())
         raise UpstreamError(f"not untracked: {ONLY_USER_UNTRACK}")
     real = os.path.realpath(os.path.expanduser(str(d)))
     try:
@@ -404,6 +477,7 @@ def untrack(d) -> str:
         rec = repos.pop(key, None) or repos.pop(real, None)
     if not isinstance(rec, dict):
         raise UpstreamError(f"{d} isn't tracked (wb upstream lists the tracked clones)")
+    console.say("upstream", "untracked a clone", repo=rec.get("repo"), dir=console.where(key))
     return f"untracked {rec.get('repo')} in {_shown(key)}"
 
 
@@ -430,6 +504,7 @@ def pr_fields(d, branch, repo=None) -> tuple[str, dict, str | None]:
     tracking printed when DIR wasn't tracked yet). ``repo``, --repo, is only a check."""
     from . import patches
     if store.caller_kind() == "agent":
+        console.say("upstream", "post refused: an agent posts nothing upstream", kind="pr")
         raise UpstreamError(AGENT)
     clone = _clone(d)
     said = track(clone) if str(clone) not in tracked() else None
@@ -456,6 +531,7 @@ def note_sent(d, row: dict, url: str) -> None:
     """A tracked clone's sent pull request, newest last: {branch, sha, number, url, at}. Called
     once the pull request is open, so a record it can't write is said, never raised: a raise kept
     the row in the outbox, and the next send opened it twice."""
+    from .patches import url_said
     m = re.search(r"/pull/(\d+)", url or "")
     try:
         with _repos() as repos:
@@ -466,6 +542,9 @@ def note_sent(d, row: dict, url: str) -> None:
                                        "number": int(m.group(1)) if m else None, "url": url or None,
                                        "at": store.now()}][-SENT_KEEP:]
     except (UpstreamError, OSError) as e:
+        # the next send of the branch could open it twice: said in the log too
+        console.say("upstream", "a pull request was sent, but not recorded on its clone", dir=console.where(d),
+                    url=url_said(url), err=console.err(e))
         print(f"sent, but not recorded on the clone: {e}")
 
 
@@ -526,6 +605,7 @@ DRIFT_SECS = 24 * 3600  # a source's check is good for a day
 DRIFT_KEEP_SECS = 30 * 24 * 3600
 DRIFT_BUDGET = 5.0  # seconds for every network call of one wb upstream drift
 DRIFT_FILES = 2000  # files read in one folder, at most
+DRIFT_SAID = 3  # reasons, and repositories, on the log's one line of a check that didn't reach GitHub
 HEADER_LINES = 15
 HEAD_BYTES = 65536
 API = "https://api.github.com/"
@@ -618,23 +698,29 @@ def _api(endpoint: str, deadline: float):
     """(GitHub's JSON for a GET of ``endpoint``, None) or (None, why not). Through gh when it
     answers (its login lifts the rate limit), else urllib unauthenticated; within ``deadline``.
     No token is read or printed: gh holds its own, and urllib sends none."""
-    from .patches import scrub
+    from .patches import err_said, gh_words, log_child, scrub
 
     def left():
         return deadline - time.monotonic()
     late = f"out of time: {DRIFT_BUDGET:g} s for every check"
     if left() < 0.3:
         return None, late
+    route = "/" + endpoint.split("?", 1)[0]  # the log's: a line never holds a query
     if shutil.which("gh"):
+        t0, cmd = _CLOCK(), gh_words(("api", "-H", "Accept: application/vnd.github+json", endpoint))
         try:
             r = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github+json", endpoint],
                                capture_output=True, text=True, timeout=left(), stdin=subprocess.DEVNULL,
                                start_new_session=True,
                                env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"})
         except subprocess.TimeoutExpired:
+            log_child("upstream", cmd, t0, fail="timed out")
             return None, f"offline or slow: no answer in {DRIFT_BUDGET:g} s"
-        except OSError:
+        except OSError as e:  # gh is there and didn't run: GitHub is asked without its login, said so
+            log_child("upstream", cmd, t0, fail="did not start", err=e.strerror, then="asking GitHub without a login")
             r = None
+        if r is not None:
+            log_child("upstream", cmd, t0, r.returncode, err=r.stderr if r.returncode else None)
         if r is not None and not r.returncode:
             try:
                 return json.loads(r.stdout), None
@@ -649,16 +735,25 @@ def _api(endpoint: str, deadline: float):
             return None, late
     req = urllib.request.Request(API + endpoint, headers={
         "Accept": "application/vnd.github+json", "User-Agent": "workbench", "X-GitHub-Api-Version": "2022-11-28"})
+    t0 = _CLOCK()
+
+    def asked(**how):  # the request's own line, verbose: its host and path, never its query or what came back
+        console.detail("upstream", "GET", host="api.github.com", path=route, ms=int((_CLOCK() - t0) * 1000), **how)
     try:
         with urllib.request.urlopen(req, timeout=left()) as resp:
-            return json.loads(resp.read(4_000_000)), None
+            data = resp.read(4_000_000)
+            got = json.loads(data)
+            asked(status=getattr(resp, "status", None), bytes=len(data))
+            return got, None
     except urllib.error.HTTPError as e:
+        asked(status=e.code)
         if e.code == 404:
             return None, "GitHub: not found"
         if e.code == 429 or e.code == 403 and e.headers.get("X-RateLimit-Remaining") == "0":
             return None, "GitHub's rate limit"
         return None, f"GitHub: HTTP {e.code}"
     except (urllib.error.URLError, OSError, ValueError) as e:
+        asked(err=err_said(e))
         why = getattr(e, "reason", None) or e
         return None, f"offline: {scrub(str(why))}"
 
@@ -691,6 +786,12 @@ def _ask_github(repo, sha, path, deadline) -> dict | str:
     top = rows[0]
     return {"commits": n, "more": n == len(rows) == 10 and sha not in shas, "head": top["sha"],
             "date": when(top)[:10], "subject": str((top.get("commit") or {}).get("message") or "").split("\n")[0][:100]}
+
+
+def _some(words, sep: str = ", ") -> str:
+    """The first DRIFT_SAID of ``words`` for a line of the log, and how many more there are."""
+    words = list(words)
+    return sep.join(words[:DRIFT_SAID]) + (f" (+{len(words) - DRIFT_SAID} more)" if len(words) > DRIFT_SAID else "")
 
 
 def _said(repo, sha, path, res: dict) -> str:
@@ -729,33 +830,54 @@ def drift(paths) -> list[str]:
         files = list(files)
         return _shown(files[0]) + (f" (+{len(files) - 1} more)" if len(files) > 1 else "")
     dirty = False
+    missed: dict[str, list[str]] = {}  # the log's: why a source wasn't checked, and whose
     for (repo, sha, path), files in found.items():
         gh_repo = _github(repo)
         if not gh_repo:
+            console.detail("upstream", "drift: a source off GitHub isn't checked", files=len(files))
             out.append(f"{who(files)}: {repo} {path}: not checked (not on GitHub)")
             continue
         key = f"{gh_repo}@{sha} {path}"
         hit = checks.get(key) if isinstance(checks.get(key), dict) else None
-        if hit is None or not isinstance(hit.get("commits"), int) or now - float(hit.get("at") or 0) > DRIFT_SECS:
+        cached = not (hit is None or not isinstance(hit.get("commits"), int)
+                      or now - float(hit.get("at") or 0) > DRIFT_SECS)
+        if not cached:
+            crash = None
             try:
                 res = _ask_github(gh_repo, sha, path, deadline)
             except Exception as e:  # noqa: BLE001: a check informs, and never fails the command
+                from .patches import err_said
+                crash = err_said(e)
                 res = f"failed: {str(e)[:120]}"
             if isinstance(res, str):
+                # GitHub not reached, or it had no answer: the line says "not checked", the log why.
+                # Each source at verbose; at normal the check's one line, past the loop
+                why = crash or console.foreign(res, 120)
+                missed.setdefault(why, []).append(gh_repo)
+                console.detail("upstream", "drift: a source wasn't checked", repo=gh_repo, since=sha[:12], why=why)
                 out.append(f"{who(files)}: {gh_repo} {path}: not checked ({res})")
                 continue
             hit = {**res, "at": now}
+        console.detail("upstream", "drift: a source checked", repo=gh_repo, since=sha[:12],
+                       answer="cached" if cached else "asked", commits=hit.get("commits"), files=len(files))
         hit["files"] = sorted(set(files) | {f for f in hit.get("files") or [] if isinstance(f, str)})
         checks[key], dirty = hit, True
         out.append(f"{who(files)}: {gh_repo} {path}: {_said(gh_repo, sha, path, hit)}")
+    if missed:
+        # ONE normal line a check, however many sources it didn't reach: a failed answer is never
+        # cached, so GitHub down wrote a line a derived skill at every `wb upstream outdated` (the
+        # review of 2026-12-06). The distinct reasons, and the first repositories
+        console.say("upstream", "drift: sources weren't checked", not_checked=sum(len(rs) for rs in missed.values()),
+                    of=len(found), why=_some(missed, "; "),
+                    repos=_some(dict.fromkeys(r for rs in missed.values() for r in rs)))
     for app, files in apps.items():
         out.append(f"{who(files)}: app {app} (compare with the installed app's own version)")
     keep = {k: v for k, v in checks.items() if isinstance(v, dict) and now - float(v.get("at") or 0) < DRIFT_KEEP_SECS}
     if dirty:  # a check that failed is never cached: the next run asks again
         try:
             store.write_json(drift_path(), {"checks": keep})
-        except OSError:
-            pass  # a cache: the next run asks again
+        except OSError as e:  # a cache: the next run asks again
+            console.detail("upstream", "drift: its cache wasn't written, so the next run asks again", err=console.err(e))
     return out
 
 

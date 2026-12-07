@@ -887,6 +887,9 @@ can drop one in Studio too.
   tells models apart (its results stay).
 
 ## When workbench itself has a bug
+To see what wb did, `wb logs` (`-n N`, `-f`): the one log every wb process writes, each command that
+changed state, every refusal and failed child, the web app's server; `wb logs level verbose` adds each
+request, child and decision (set it back to `normal` after). The web app's Settings shows it as the Console.
 When `wb` crashes (it then says `wb crashed: a bug in workbench`), reports something untrue, or its
 docs are wrong, say so in a line and weigh the fix seriously: a bug, a false result or a change
 every user would want on any hardware and model is for everybody; a preference, a path or a taste

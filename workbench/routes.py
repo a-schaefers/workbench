@@ -212,6 +212,75 @@ def unreadable(why) -> str:
     return f"{path()} can't be read ({why}): fix it, or wb route <role> … sets it again"
 
 
+# ---- the operator's log (console.py; the owner, 2026-12-06: two levels, normal and verbose) -----
+# console is imported where a line is said, never at this module's top: completion.live reads the
+# roles through read() at every TAB and must not load the log, so read() itself says nothing (its
+# RoutesError is its caller's to say or to print).
+def defaulted(err) -> None:
+    """A reader took the built-in defaults for a routes.json that can't be read (every label, Used
+    for, skills, follow and handbook reader does, at every draw): a normal line, once a reason
+    each 10 minutes. Until the log nothing said that the roles shown weren't the user's. Which
+    kind of failure and the file, never the error's words: a bad value is quoted in them, and a
+    role's label and Used for are the user's own text."""
+    try:
+        msg = str(err)
+        kind = "not JSON" if msg.startswith("not JSON") else "not UTF-8" if msg == "not UTF-8" else \
+            "unreadable, or a value it can't keep"
+        if store.news("routes unreadable", kind, 600) is not None:
+            from . import console
+            console.say("routes", "routes.json can't be read: the built-in defaults stand in",
+                        file=console.where(path()), why=kind)
+    except store.LINE_ERRORS:  # a line lost, never a label
+        pass
+
+
+TOP_KEYS = ("use", "busy", "day_usd", "no_cap", "driver")
+
+
+def _side_word(row) -> str:
+    """A role's model as a log line says it: ids only."""
+    if not isinstance(row, dict):
+        return "?"
+    if row.get("generator"):
+        return f"generator {row['generator']}"
+    if row.get("via") == "api":
+        return f"API {row.get('api')}"
+    return "GPU" if row.get("gpu") in (None, AUTO) else f"GPU {row.get('gpu')}"
+
+
+def _written(was, now, started_over: bool = False) -> None:
+    """The operator's log's line for a write of routes.json that changed it (editing: wb route,
+    the web's Settings, the first API start's default cap): which roles, which of their keys, each
+    one's side now as ids, who (the rows' stamps), and the Agents switch, the busy rule, the cap
+    and the driver's pin when they moved. Never a label, a Used for or the change's line: those
+    hold the user's own text."""
+    try:
+        was, now = was if isinstance(was, dict) else {}, now if isinstance(now, dict) else {}
+        a, b = was.get("roles") or {}, now.get("roles") or {}
+        added, removed = [r for r in b if r not in a], [r for r in a if r not in b]
+        moved = [r for r in b if r in a and b[r] != a[r]]
+        tops = [k for k in TOP_KEYS if was.get(k) != now.get(k)]
+        if not (added or removed or moved or tops or started_over):
+            return
+        keys = sorted({str(k) for r in moved if isinstance(a[r], dict) and isinstance(b[r], dict)
+                       for k in {*a[r], *b[r]} if a[r].get(k) != b[r].get(k)} - {*STAMPS, "thinks"})
+        by = sorted({str(b[r].get(who)) for r in [*added, *moved] if isinstance(b[r], dict)
+                     for when, who in (("ts", "by"), ("gpu_ts", "gpu_by"))
+                     if b[r].get(who) and b[r].get(when) != (a.get(r) or {}).get(when)})
+        from . import console
+        console.say("routes", "roles changed", roles=",".join(moved) or None, added=",".join(added) or None,
+                    removed=",".join(removed) or None, keys=",".join(keys) or None,
+                    now="; ".join(f"{r}: {_side_word(b[r])}" for r in [*added, *moved][:8]) or None,
+                    by=",".join(by) or None,
+                    agents=now.get("use") if "use" in tops else None,
+                    busy=now.get("busy") if "busy" in tops else None,
+                    cap=_cap_name(_cap_was(now)) if {"day_usd", "no_cap"} & set(tops) else None,
+                    driver=(now.get("driver") or "none") if "driver" in tops else None,
+                    started_over="the file could not be read" if started_over else None)
+    except store.LINE_ERRORS:  # a line lost, never a change
+        pass
+
+
 def default_role() -> dict:
     return {"via": "gpu", "gpu": AUTO, "thinking": "off"}
 
@@ -283,7 +352,8 @@ def used_for(role: str, doc: dict | None = None) -> str:
     own from before #1652 that has none: the orchestrator doesn't pick it)."""
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role) or {}
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         row = {}
     return str(row.get("about") or "").strip() or USED_FOR.get(role, "")
 
@@ -292,7 +362,8 @@ def generator_of(role: str, doc: dict | None = None) -> tuple[str, str] | None:
     """``role``'s generator (#1652): (kind, engine), "image", "audio" or "video", or None for a chat model."""
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role) or {}
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         row = {}
     g = row.get("generator")
     if not isinstance(g, str) or not GENERATOR_RE.match(g):
@@ -305,7 +376,8 @@ def skills_of(role: str, doc: dict | None = None) -> tuple[str, list[str]]:
     """``role``'s Skills: (mode, names), ("auto", []) by default (#1652)."""
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role) or {}
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         row = {}
     names = [n for n in row.get("skills") or [] if isinstance(n, str)]
     return ("mine" if row.get("skills_mode") == "mine" else "auto"), names
@@ -326,7 +398,8 @@ def is_workflow(role: str, doc: dict | None = None) -> bool:
         return False
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role)
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         row = None
     return not (isinstance(row, dict) and row.get("custom"))
 
@@ -337,7 +410,8 @@ def follow_of(role: str, legacy: str | None = None, doc: dict | None = None) -> 
     WORKFLOW's, else significant (a card of the user's own with neither)."""
     try:
         have = roles_of(doc if doc is not None else read())
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         have = ROLES
     if legacy and legacy in have and legacy != role:
         return legacy
@@ -349,7 +423,8 @@ def run_as(role: str, legacy: str | None = None, doc: dict | None = None) -> str
     one it follows (follow_of): a deep workflow's role, or a card's name with no role of its own."""
     try:
         have = roles_of(doc if doc is not None else read())
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         have = ROLES
     return role if role in have else follow_of(role, legacy, doc)
 
@@ -378,7 +453,8 @@ def all_roles() -> tuple:
     """roles_of routes.json as it is now; the built-ins alone while it can't be read."""
     try:
         return roles_of(read())
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         return ROLES
 
 
@@ -390,7 +466,8 @@ def label(role: str, doc: dict | None = None) -> str:
         return WORKFLOW_LABELS[role]
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role) or {}
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         row = {}
     return str(row.get("label") or role)
 
@@ -403,7 +480,8 @@ def handbook_of(role: str | None, doc: dict | None = None) -> str | None:
         return None
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role) or {}
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         row = {}
     return row["handbook"] if row.get("handbook") in HANDBOOKS else HANDBOOK_OF.get(role)
 
@@ -601,7 +679,8 @@ def agents_gpu() -> bool:
     goes on rather than stop on a hand edit's typo."""
     try:
         return read()["use"] == "gpu"
-    except RoutesError:
+    except RoutesError as err:
+        defaulted(err)
         return False
 
 
@@ -805,6 +884,24 @@ def _review(row: dict) -> dict:
 
 def fallback_pick(doc: dict, role: str, size: str, stack, name: str | None, primary, tokens: int | None = None,
                   local: str = "", side: str = "roles") -> tuple | str:
+    """_fallback_pick, and at verbose its decision in the operator's log: the role, the task, the
+    model that couldn't take it, the fallback, and the model picked or that none could (the line
+    saying why is its caller's: it can quote a provider's answer)."""
+    got = _fallback_pick(doc, role, size, stack, name, primary, tokens, local, side)
+    try:
+        from . import console
+        if got != "" and console.verbose():
+            console.detail("routes", "fallback", role=role, task=name, size=size,
+                           primary=getattr(primary, "id", None), fallback=fallback_of(doc, role),
+                           picked=getattr(got[0], "id", None) if isinstance(got, tuple) else None,
+                           taken=isinstance(got, tuple))
+    except store.LINE_ERRORS:  # a line lost, never a start
+        pass
+    return got
+
+
+def _fallback_pick(doc: dict, role: str, size: str, stack, name: str | None, primary, tokens: int | None = None,
+                   local: str = "", side: str = "roles") -> tuple | str:
     """The role's fallback for a task whose API model ``primary`` can't take it now (#1196):
     (model, state, why, routed), or the line saying why the fallback can't either ("" when the role
     has none). ``local``: why the task's code must stay on this machine (a local-only spot), which
@@ -935,6 +1032,7 @@ def editing(lenient: bool = False):
     link kept, nothing written when the body raises). Yields [doc, why]: the body changes doc in
     place; ``lenient``: a file that can't be read starts from the defaults, its why given."""
     held = ["", ""]
+    was: list = [None]
 
     def reader():
         try:
@@ -943,9 +1041,11 @@ def editing(lenient: bool = False):
             if not lenient:
                 raise
             held[0], held[1] = normalize({}), str(e)
+        was[0] = copy.deepcopy(held[0])  # as it was read, for the log's line of what changed
         return held[0]
     with store.edit_config(path(), reader):
         yield held
+    _written(was[0], held[0], bool(held[1]))  # written, and the config's lock let go
 
 
 def write(doc: dict) -> None:
@@ -1620,6 +1720,10 @@ def approved(expect: dict) -> dict | None:
     moved between the dialog and the call is caught."""
     ok = store.take_approval(ROUTE_OK, ROUTE_OK_SECS)
     if ok is None or any(ok.get(k) != v for k, v in expect.items()):
+        if ok is not None:  # a yes, spent, and to another change: which of its parts differ, never the parts
+            from . import console
+            console.say("routes", "approval taken, and not for this change",
+                        differs=",".join(sorted(str(k) for k, v in expect.items() if ok.get(k) != v)))
         return None
     return ok
 
@@ -1671,7 +1775,8 @@ def off_api(role: str | None, doc: dict | None = None) -> tuple[str, str, str] |
     if doc is None:
         try:
             doc = read()
-        except RoutesError:
+        except RoutesError as err:
+            defaulted(err)
             return plain
     if role not in doc["roles"]:
         return plain
@@ -1711,7 +1816,8 @@ def gpu_side_ok(doc: dict | None = None) -> bool:
     if doc is None:
         try:
             doc = read()
-        except RoutesError:
+        except RoutesError as err:
+            defaulted(err)
             return False
     return doc.get("use") != "api"
 
@@ -1762,7 +1868,42 @@ def resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None
     request at its worst of it, #1150, its input ``tokens``: round 1's, runner.first_tokens,
     #1173; None, a fresh session's least) first: the `--model` one before the dialog, the role's
     (agreed to in `wb route`'s) before it starts. ``side``: a deep workflow's item's (run_side,
-    #1627), which overrides the role's own side."""
+    #1627), which overrides the role's own side.
+
+    At verbose the decision goes to the operator's log with what it weighed (_resolved): never
+    the refusal's words, which are wb start's to print and can quote a provider's answer."""
+    try:
+        got = _resolve(role, size, wanted, stack, name, gate, tokens, side)
+    except Refused as e:
+        _resolved(role, size, wanted, name, side, refused=e)
+        raise
+    _resolved(role, size, wanted, name, side, got=got)
+    return got
+
+
+def _resolved(role, size, wanted, name, side, got=None, refused=None) -> None:
+    try:
+        from . import console
+        if not console.verbose():
+            return
+        asked = str(wanted)[:80] if wanted else None
+        if refused is not None:
+            console.detail("routes", "start refused", role=role, size=size, task=name, asked_for=asked,
+                           side=side if side != "roles" else None, exit=getattr(refused, "code", None),
+                           gpu_side_may_take_it=getattr(refused, "gpu_ok", None) or None)
+            return
+        m, state, _, routed = got
+        console.detail("routes", "resolved", role=role, size=size, task=name, asked_for=asked,
+                       side=side if side != "roles" else None, model=getattr(m, "id", None),
+                       via=routed.get("via"), provider=routed.get("provider"), thinking=routed.get("thinking"),
+                       fallback_of=routed.get("fallback_of"), available=state.get("available"),
+                       resident=state.get("resident"))
+    except store.LINE_ERRORS:  # a line lost, never a start
+        pass
+
+
+def _resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None = None,
+             gate: Callable | None = None, tokens: int | None = None, side: str = "roles") -> tuple:
     from . import meter, models, router  # they import more than routes needs at its import
     first = meter.FIRST_TOKENS if tokens is None else tokens
     try:

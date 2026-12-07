@@ -31,6 +31,7 @@ keys). No tool, repo or model is named here: everything is read at run time; the
 only; nothing is sent anywhere but the indexes' own reads."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import plistlib
@@ -50,7 +51,22 @@ import urllib.request
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import store
+from . import console, store
+
+# The operator's log (console.py, the design of 2026-12-06), from here as `tools`: an update
+# recorded, undone or not undone, a version held, a pin rewritten, a check's counts and each index
+# it didn't reach, a refusal; at verbose each package-manager child, each index request (host, path
+# without its query, status, bytes, milliseconds) and each item's kind and state. Never a server's
+# command line or environment (a key is often an argument), an undo command (`how`: a shell line the
+# driver wrote), a hold's reason or what a child printed: names, versions, ids, counts and sizes.
+_CLOCK = time.monotonic  # bound at import, as console's own clocks are
+
+
+def _by() -> str:
+    """Who runs this wb, for a `by=` of the log: patches.ran_by (the web app's own child is `web`,
+    a delegate's `web:<name>`, never `terminal`). The ledger's own `by` stays store.caller_kind()."""
+    from .patches import ran_by
+    return ran_by()
 
 CACHE = "tool-updates.json"
 LEDGER = "tool-updates.jsonl"
@@ -90,6 +106,7 @@ def _lock():
 def _guard() -> None:
     from . import studio
     if not studio.may_write_found():
+        console.say("tools", "refused: only the driver's own shell keeps its tools up to date", by=_by())
         raise ToolError(NOT_DRIVER)
 
 
@@ -181,7 +198,9 @@ def _holds(top: Path, p: Path, exe: bool) -> bool:
         return True
     try:
         ignored = patches._git(top, "check-ignore", "-q", "--", rel, check=False, timeout=10).returncode == 0
-    except Exception:  # noqa: BLE001 — a git that can't answer keeps the old reading
+    except Exception as e:  # noqa: BLE001 — a git that can't answer keeps the old reading
+        console.detail("tools", "git couldn't say whether a path is ignored: read as the checkout's own",
+                       top=console.where(top), err=console.err(e))
         return True
     if not ignored:
         return True
@@ -509,12 +528,20 @@ def inventory(cwd: Path | None = None) -> list[dict]:
 
 
 def _run(argv: list[str], timeout: float, env: dict[str, str] | None = None) -> subprocess.CompletedProcess | None:
+    from . import patches  # its choke-point line (log_child); never the environment
+    t0 = _CLOCK()
     try:
-        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=max(0.5, timeout),
-                              stdin=subprocess.DEVNULL, start_new_session=True,
-                              env={**os.environ, **env} if env else None)
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=max(0.5, timeout),
+                           stdin=subprocess.DEVNULL, start_new_session=True,
+                           env={**os.environ, **env} if env else None)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        # None for both, as before: the log tells a manager that hung from one that isn't there
+        patches.log_child("tools", argv, t0, fail="timed out" if isinstance(e, subprocess.TimeoutExpired)
+                          else "did not start", err=getattr(e, "strerror", None))
         return None
+    # an exit status is often the answer (dnf check-update's 100, a package nobody owns): verbose
+    patches.log_child("tools", argv, t0, r.returncode, err=r.stderr if r.returncode else None)
+    return r
 
 
 def _flatpak_apps(names: set[str]) -> list[dict]:
@@ -1162,6 +1189,12 @@ def _get_bytes(url: str, timeout: float, accept: str) -> bytes:
     from .patches import scrub
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "workbench (tool updates)"})
     end = time.monotonic() + max(0.5, timeout)
+    t0 = _CLOCK()
+
+    def asked(**how):  # the request's line, verbose, once it ended: never its query or what came back
+        if console.verbose():
+            host, path = _host_path(url)
+            console.detail("tools", "GET", host=host, path=path, ms=int((_CLOCK() - t0) * 1000), **how)
     try:
         with urllib.request.urlopen(req, timeout=max(0.5, timeout)) as resp:
             # urlopen's timeout is each read's: an answer dribbled in reads on past it, so the
@@ -1169,6 +1202,7 @@ def _get_bytes(url: str, timeout: float, accept: str) -> bytes:
             parts, n = [], 0
             while n <= READ_MAX:
                 if time.monotonic() > end:
+                    asked(status=getattr(resp, "status", None), bytes=n, err="no whole answer in time")
                     raise ToolError(f"no whole answer in {timeout:.0f} s")
                 chunk = resp.read(min(65536, READ_MAX + 1 - n))
                 if not chunk:
@@ -1176,14 +1210,35 @@ def _get_bytes(url: str, timeout: float, accept: str) -> bytes:
                 parts.append(chunk)
                 n += len(chunk)
             data = b"".join(parts)
+            asked(status=getattr(resp, "status", None), bytes=n)
     except urllib.error.HTTPError as e:
+        asked(status=e.code)
         raise ToolError("not found there" if e.code == 404 else "rate-limited" if e.code == 429 else
                         f"HTTP {e.code}") from None
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, OSError) as e:
+        asked(err=console.err(e))
         raise ToolError(f"offline: {scrub(str(getattr(e, 'reason', None) or e))[:100]}") from None
+    except (http.client.HTTPException, ValueError) as e:
+        # never its words, in the log or in the error (the item's line, and the index's `why`):
+        # http.client's InvalidURL quotes the URL it was given, and an app's own feed can hold a
+        # basic-auth password, which it says back with no scheme before it (`nonnumeric port:
+        # 'pw@host'`); a ValueError of urllib's quotes the URL whole. InvalidURL was not caught
+        # here, so outdated wrote it at normal, and the request had no line (the review of 2026-12-06)
+        asked(err=type(e).__name__)
+        raise ToolError("its URL or its answer couldn't be read") from None
     if len(data) > READ_MAX:
         raise ToolError("its answer is too large to read")
     return data
+
+
+def _host_path(url) -> tuple[str, str]:
+    """(host, path) of a URL for a log line: no scheme, user:password@, query or fragment. An
+    app's own update feed is read from its bundle, so nothing of it is taken on trust."""
+    try:
+        u = urllib.parse.urlsplit(str(url))
+        return u.hostname or "", u.path or "/"
+    except ValueError:
+        return "", ""
 
 
 def _ts(s) -> float | None:
@@ -1545,7 +1600,11 @@ def _run_all(jobs: list[tuple], within: float, workers: int = 8) -> dict:
     with done:
         while len(got) < len(jobs) and (left := end - time.monotonic()) > 0:
             done.wait(left)
-        return dict(got)
+        out = dict(got)
+    # past the condition: a worker's answer waits on it
+    console.detail("tools", "the indexes asked", jobs=len(jobs), answered=len(out), left_behind=len(jobs) - len(out),
+                   within=f"{within:.1f}")
+    return out
 
 
 def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
@@ -1569,6 +1628,7 @@ def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
             todo.setdefault(key, it)
     answers: dict[str, dict] = {}
     whys: dict[str, str] = {}
+    said: dict[str, list[str]] = {}  # the log's: each reason an index gave no answer, and the indexes it was of
     if todo:
         # the derived skills in one drift call: its cache file is written whole, so two at once
         # would each drop the other's answers
@@ -1579,19 +1639,27 @@ def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
         got = _run_all(jobs, max(0.0, deadline - time.monotonic()) + 1)
         for key, _, _ in jobs:
             if key not in got:
-                whys[key] = f"out of time: {BUDGET:g} s for every check"
-                continue
-            res = got[key]
-            if isinstance(res, ToolError):
+                whys[key] = why = f"out of time: {BUDGET:g} s for every check"
+            elif isinstance(res := got[key], ToolError):
                 whys[key] = str(res)
+                why = console.foreign(str(res), 120)  # wb's own words, with what urllib said after them
             elif isinstance(res, Exception):  # one index's failure is that item's "not checked"
                 whys[key] = f"failed: {str(res)[:100]}"
+                # the log names it by its type alone: its words are whatever was asked (a URL, a
+                # path) and whatever answered, and no scrubber knows those by shape
+                why = f"failed: {type(res).__name__}"
             else:
                 answers[key] = {**res, "at": now}
+                continue
+            if key != "drift":  # a derived skill's line reads drift's own cache: unreached is said there
+                said.setdefault(why, []).append(_key_said(key))
+                # each index at verbose; at normal the check's one line counts them and says why
+                console.detail("tools", "an index wasn't reached", key=_key_said(key), why=why)
         answers.pop("drift", None)
-        whys.pop("drift", None)  # a derived skill's line reads drift's own cache: unreached is said there
+        whys.pop("drift", None)
     rows, names, apps, clones, commands = [], {}, {}, {}, []
     held = cache["held"]
+    wordy = console.verbose()  # a line an item, only when one is read
     for it in items:
         key = _check_key(it)
         ans = answers.get(key) if key else None
@@ -1600,8 +1668,14 @@ def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
         try:
             st = judge(it, ans, whys.get(key) if key else None, now)
         except Exception as e:  # noqa: BLE001: a checkout that git can't read is that item's alone
+            console.say("tools", "an item couldn't be judged: its line says not checked", name=it.get("name"),
+                        kind=it.get("kind"), err=console.err(e))
             st = {"state": "skip", "why": f"failed: {str(e)[:100]}"}
         st = _held(it, st, held)
+        if wordy:
+            console.detail("tools", "item", name=it.get("name"), what=it.get("what"), kind=it.get("kind"),
+                           state=st.get("state"), index="none" if not key else "asked" if key in answers else
+                           "not reached" if key in whys else "cached")
         names[it["name"]] = key
         if it.get("what") == "app":
             apps[it["name"]] = {k: it[k] for k in ("kind", "path", "id") if it.get(k)}
@@ -1626,7 +1700,32 @@ def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
         doc["at"] = now
         doc["counts"] = counts
     _update_cache(keep)
+    # ONE normal line a check: what it found, and of the indexes that gave no answer how many, why
+    # (the distinct reasons) and the first few. A failed answer is never cached, so the registry down
+    # wrote a line an index at every check (the review of 2026-12-06)
+    unreached = [k for keys in said.values() for k in keys]
+    console.say("tools", "update check", items=len(rows), asked=len(todo), not_reached=len(whys),
+                why=_some(said, "; ") or None, indexes=_some(unreached) or None, by=_by(),
+                **{k: v for k, v in counts.items() if v})
     return {"mode": studio.updates_mode(), "at": now, "items": rows, "counts": counts}
+
+
+CHECK_SAID = 3  # reasons, and indexes, on the log's one line of a check
+
+
+def _some(words, sep: str = ", ") -> str:
+    """The first CHECK_SAID of ``words`` for a line of the log, and how many more there are."""
+    words = list(words)
+    return sep.join(words[:CHECK_SAID]) + (f" (+{len(words) - CHECK_SAID} more)" if len(words) > CHECK_SAID else "")
+
+
+def _key_said(key) -> str:
+    """An index's cache key as a log line names it: a checkout's path with ~, an app's feed as its
+    host and path (a feed's URL is the bundle's own: never its query), the rest as it is."""
+    kind, _, rest = str(key).partition(":")
+    if kind == "sparkle":
+        return "sparkle:" + "".join(_host_path(rest))
+    return f"git:{console.where(rest)}" if kind == "git" else str(key)
 
 
 def _drift_stale(src, now: float) -> bool:
@@ -1689,7 +1788,8 @@ def studio_line(mark: bool = True) -> str | None:
     it was said (the driver's)."""
     try:
         doc = read_cache()
-    except OSError:
+    except OSError as e:
+        console.detail("tools", "the update cache wasn't read: no Tools line", err=console.err(e))
         return None
     today = date.today().isoformat()
     if doc.get("said_day") == today:
@@ -1706,8 +1806,8 @@ def studio_line(mark: bool = True) -> str | None:
     if mark:
         try:
             _update_cache(lambda d: d.__setitem__("said_day", today))
-        except OSError:
-            pass
+        except OSError as e:
+            console.detail("tools", "the Tools line's day wasn't noted: it is said again today", err=console.err(e))
     return said
 
 
@@ -1728,9 +1828,9 @@ def record(name: str, frm: str, to: str, how: str) -> dict:
             raise ToolError(f"{k} is empty: wb upstream record <name> --from X --to Y --how \"<undo command>\"")
     if "\n" in how:
         raise ToolError("--how is one command line")
-    row = store.append_jsonl(ledger_path(), {"id": secrets.token_hex(3), "name": name.strip(), "from": frm.strip(),
-                                            "to": to.strip(), "how": how.strip(), "at": store.now(),
-                                            "by": store.caller_kind()})
+    new = {"id": secrets.token_hex(3), "name": name.strip(), "from": frm.strip(), "to": to.strip(),
+           "how": how.strip(), "at": store.now(), "by": store.caller_kind()}
+    row = store.append_jsonl(ledger_path(), new)
 
     def forget(doc):
         doc["held"].pop(name, None)
@@ -1738,6 +1838,9 @@ def record(name: str, frm: str, to: str, how: str) -> dict:
         if isinstance(key, str):
             doc["checks"].pop(key, None)
     _update_cache(forget)
+    # the undo command as its size: a shell line the driver wrote, a path or a key in it
+    console.say("tools", "update recorded", id=new["id"], name=new["name"], was=new["from"], to=new["to"],
+                undo=console.elide(new["how"]), by=_by())
     return row
 
 
@@ -1748,6 +1851,8 @@ def hold(name: str, version: str, why: str) -> str:
         raise ToolError('wb upstream hold <name> <version> --why "<the red flag, in a few words>"')
     _update_cache(lambda d: d["held"].__setitem__(name.strip(), {"version": version.strip(), "why": " ".join(why.split())[:160],
                                                                   "at": store.now()}))
+    console.say("tools", "version held", name=name.strip(), version=version.strip(), why=console.elide(why),
+                by=_by())
     return f"held {name} {version}: {' '.join(why.split())[:160]}"
 
 
@@ -1776,6 +1881,8 @@ def revert(item_id: str, run: bool = False, why: str | None = None) -> tuple[lis
     if row["how"].strip().casefold() == NO_UNDO:  # brew keeps no older version: no fake undo
         said = (f"no undo for {item_id}: {row['name']} {row['to']} can't be put back to {row['from']} "
                 f"(its installer keeps no older version)")
+        if run:
+            console.say("tools", "not undone: the update was recorded with no undo", id=item_id, name=row.get("name"))
         return [said], 1 if run else 0
     said = f"{row['name']} {row['to']} → {row['from']}: {row['how']}"
     # an AppImage keeps one .previous: a later update of the same app replaced it, so this undo
@@ -1785,6 +1892,8 @@ def revert(item_id: str, run: bool = False, why: str | None = None) -> tuple[lis
         msg = (f"not undone: {row['name']} was updated again since ({later['id']}, {later.get('from')} → "
                f"{later.get('to')}), whose update replaced the .previous file this undo puts back; undo {later['id']} first")
         if run:
+            console.say("tools", "not undone: the tool was updated again since, and that update replaced the file "
+                        "this undo puts back", id=item_id, name=row.get("name"), later=later.get("id"))
             return [msg], 1
         said += f"; {msg.removeprefix('not undone: ')}"
     if not run:
@@ -1792,17 +1901,26 @@ def revert(item_id: str, run: bool = False, why: str | None = None) -> tuple[lis
     _guard()
     if undone:
         raise ToolError(f"{item_id} was undone already ({undone['id']})")
+    # the undo command in the log as its size, with its exit and time: it is a shell line the driver
+    # wrote (a path or a key in it), and what it prints is its own
+    t0 = _CLOCK()
     try:
         r = subprocess.run(row["how"], shell=True, capture_output=True, text=True, timeout=600,
                            stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(Path.home()))
     except subprocess.TimeoutExpired:
+        console.say("tools", "not undone: the undo command took over 10 minutes", id=item_id, name=row.get("name"),
+                    undo=console.elide(row["how"]))
         return [f"not undone: {row['how']} took over 10 minutes"], 1
     tail = [scrub(x)[:200] for x in (r.stdout + r.stderr).strip().splitlines()[-3:]]
     if r.returncode:
+        console.say("tools", "not undone: the undo command failed", id=item_id, name=row.get("name"),
+                    undo=console.elide(row["how"]), exit=r.returncode, ms=int((_CLOCK() - t0) * 1000))
         return [f"not undone: exit {r.returncode} from {row['how']}", *tail], 1
-    back = store.append_jsonl(ledger_path(), {"id": secrets.token_hex(3), "name": row["name"], "from": row["to"],
-                                             "to": row["from"], "reverts": item_id, "at": store.now(),
-                                             "by": store.caller_kind()})
+    new = {"id": secrets.token_hex(3), "name": row["name"], "from": row["to"], "to": row["from"],
+           "reverts": item_id, "at": store.now(), "by": store.caller_kind()}
+    back = store.append_jsonl(ledger_path(), new)
+    console.say("tools", "update undone", id=item_id, as_id=new["id"], name=new["name"], was=new["from"], to=new["to"],
+                undo=console.elide(row["how"]), ms=int((_CLOCK() - t0) * 1000), by=_by())
     hold(row["name"], row["to"], why or "undone")
     return [f"undone {item_id} as {back['id']}: {row['name']} back to {row['from']}, {row['to']} held", *tail], 0
 
@@ -1835,6 +1953,9 @@ def pin(name: str, old: str, new: str) -> str:
         if isinstance(e, ToolError):
             raise
         raise ToolError(str(e)) from None
+    # the server's name and the file: a word of its command line may be a key, so neither is said
+    console.say("tools", "an OpenCode server's pin rewritten", name=name, file=console.where(target),
+                by=_by())
     return (f"pinned {name} (OpenCode): {old} → {new} in {_shown(target)}; its undo: "
             f"wb upstream pin {name} --from {new} --to {old}")
 
@@ -1844,6 +1965,20 @@ def pin(name: str, old: str, new: str) -> str:
 def _mcp_probe(argv: list[str], env: dict[str, str], timeout: float | None = None) -> tuple[bool, str]:
     """A stdio MCP server's initialize and tools/list, newline-delimited JSON-RPC, within ``timeout``
     (HEALTH_SECS)."""
+    t0 = _CLOCK()
+    ok, said = _mcp_asked(argv, env, timeout)
+    # the log's line: the program's name and how many words follow it, never the words (a key is
+    # often one) nor its environment; a server that didn't answer is a failure, at normal
+    how = {"prog": os.path.basename(str(argv[0])) if argv else "", "args": max(0, len(argv) - 1),
+           "ms": int((_CLOCK() - t0) * 1000)}
+    if ok:
+        console.detail("tools", "an MCP server answered its probe", said=console.foreign(said, 60), **how)
+    else:
+        console.say("tools", "an MCP server failed its probe", why=console.foreign(said, 120), **how)
+    return ok, said
+
+
+def _mcp_asked(argv: list[str], env: dict[str, str], timeout: float | None = None) -> tuple[bool, str]:
     timeout = HEALTH_SECS if timeout is None else timeout
     t0 = time.monotonic()
     deadline = t0 + timeout
@@ -1910,8 +2045,8 @@ def _mcp_probe(argv: list[str], env: dict[str, str], timeout: float | None = Non
             pass
         try:
             p.wait(2)
-        except subprocess.TimeoutExpired:
-            pass
+        except subprocess.TimeoutExpired:  # killed, and still there: it may outlive the check
+            console.say("tools", "a probed MCP server hadn't exited 2 s after its kill", pid=p.pid)
 
 
 def _app_health(name: str, app: dict) -> tuple[list[str], bool]:
@@ -2100,4 +2235,7 @@ def health(name: str, cwd: Path | None = None) -> tuple[list[str], bool]:
         lines, good = check()
         out += lines
         ok &= good
+    # what was found is the command's answer (its lines); the log keeps the verdict
+    (console.detail if ok else console.say)("tools", "health: " + ("healthy" if ok else "unhealthy"), name=name,
+                                            checks=len(checks))
     return out, ok

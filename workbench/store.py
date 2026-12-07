@@ -118,6 +118,63 @@ def home() -> Path:
     return Path(os.path.abspath(os.path.expanduser(v))) if v else Path.home() / ".local/state/workbench"
 
 
+# ---- the operator's log (console.py; the owner, 2026-12-06: two levels, normal and verbose) -----
+# console.py imports this module, so it is imported where a line is said, never at the top. Never
+# from home, machine, host, network_fs or machine_dir, which the log's own path asks (a line said
+# there would ask them again, without end), nor from read_json, write_json, append_jsonl or locked,
+# which the agent's side of ask_mcp and completion.live call: neither may import the log.
+_tick = time.monotonic  # as it was at import: a test's patched clock (a list of answers) is the code's
+
+
+def _console():
+    from . import console
+    return console
+
+
+# What building a log line's own arguments can raise (a command that is no list, a URL that won't
+# parse, a clock a test replaced, the log's module gone under a running copy): a line lost, never
+# the work beside it. What models, hardware and routes catch around a line, named, never `except
+# Exception`: console.say, detail, argv and err raise nothing themselves, and wb optimize's stop is
+# an Exception its SIGTERM handler raises wherever its driver is (optimize.Stopped), sent once. A
+# blanket catch around the lines said at every poll of free_gpu, released and fit swallowed it
+# there, and the driver measured on with the GPU held (the review of 2026-12-06).
+LINE_ERRORS = (TypeError, ValueError, AttributeError, LookupError, OSError, ImportError)
+
+# What this process last told the log of a thing it looks at again and again (a probe's answer, a
+# polled child's exit, a session's driver): a loop that polls says a line when what it sees
+# changes, never every pass (the design of 2026-12-06).
+_TOLD: dict = {}
+TOLD_SECS = 60.0
+
+
+def news(key, seen=None, secs: float = TOLD_SECS) -> int | None:
+    """Whether the log is told of ``key`` now: None while ``seen`` is what it was last told of it,
+    less than ``secs`` ago; else how many times that was left unsaid since (0 for none), which
+    the line may carry. Per process and state directory (a log is its state directory's: the
+    tests swap WB_HOME within one process, and each one's log starts untold), bounded; never
+    raises (what can't be a key is news each time)."""
+    try:
+        key = (os.environ.get("WB_HOME"), key)
+        now, hit = _tick(), _TOLD.get(key)
+        if hit is not None and hit[0] == seen and now - hit[1] < secs:
+            hit[2] += 1
+            return None
+        if len(_TOLD) > 1024:
+            _TOLD.clear()
+        _TOLD[key] = [seen, now, 0]
+        return hit[2] if hit is not None and hit[0] == seen else 0
+    except (TypeError, ValueError, LookupError):  # what can't be a key: named, as LINE_ERRORS is
+        return 0
+
+
+def _child_said(argv, t0: float, r=None, e=None) -> None:
+    """One of this module's own children, ended, at verbose: its command line, exit and time."""
+    con = _console()
+    if con.verbose():
+        con.detail("store", con.argv(argv), exit=getattr(r, "returncode", None),
+                   ms=int((_tick() - t0) * 1000), err=con.err(e) if e is not None else None)
+
+
 # Nothing watched the disk: each task holds a checkout, its --copy paths and the setup's output,
 # and once it filled, every status write raised, the crash handler's own writes too, and wb
 # status, wb wait and the mod's poll ended in a traceback (#342, the audit of 1.4)
@@ -607,7 +664,8 @@ def unattended() -> str:
     try:
         from . import headless  # here: headless imports store
         t = headless.caller_thread()
-    except Exception:  # a lookup that fails fails closed while the session is indexed at all
+    except Exception as e:  # a lookup that fails fails closed while the session is indexed at all
+        _console().detail("store", "headless lookup failed: read from its index", err=_console().err(e))
         row = read_json(index, {})
         sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("OPENCODE_SESSION_ID")
         hit = row.get(sid) if isinstance(row, dict) else None
@@ -645,6 +703,7 @@ def heartbeats() -> list[dict]:
             continue
         if not models._alive(int(m.group(2))):
             p.unlink(missing_ok=True)
+            _console().detail("store", "driver beat removed: its server exited", pid=m.group(2))
             continue
         if not isinstance(hb, dict) or hb.get("tool") != "opencode" or not isinstance(hb.get("sessions"), dict):
             continue
@@ -678,6 +737,17 @@ def _store_of(hb_or_driver: dict) -> str:
 
 
 def driver_server(session, driver=None) -> tuple[str, dict | None]:
+    """_driver_server, and at verbose a line when what it says of a session changes (every task of
+    an OpenCode driver asks at every poll)."""
+    state, hb = _driver_server(session, driver)
+    con = _console()
+    if con.verbose() and isinstance(session, str) and news(("driver", session), state, 3600) is not None:
+        con.detail("store", "driver session", session=session, state=state,
+                   server=hb.get("pid") if isinstance(hb, dict) else None)
+    return state, hb
+
+
+def _driver_server(session, driver=None) -> tuple[str, dict | None]:
     """Whether an OpenCode driver session lives, and the beat that says so: (`live`, a beat) when
     a fresh beat of a running server lists it, the server the task recorded (``driver``, task.json
     `driver`: `pid`) first, else the newest; else (`gone`, None) when a fresh beat of a running
@@ -720,10 +790,14 @@ def _lineage() -> list[int]:
             pid = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
         except (OSError, IndexError, ValueError):
             import subprocess
+            argv, t0 = ["ps", "-o", "ppid=", "-p", str(pid)], _tick()
             try:
-                pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True,
-                                         text=True, timeout=5).stdout.strip() or 0)
-            except (OSError, ValueError, subprocess.SubprocessError):
+                r = subprocess.run(argv, capture_output=True, text=True, timeout=5)
+                _child_said(argv, t0, r)
+                pid = int(r.stdout.strip() or 0)
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                if not isinstance(e, ValueError):
+                    _child_said(argv, t0, e=e)
                 break
     return out
 
@@ -865,12 +939,14 @@ def boot_id() -> str | None:
             boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip() or None
         except OSError:
             import subprocess
+            argv, t0 = [mac_tool("sysctl"), "-n", "kern.boottime"], _tick()
             try:  # "{ sec = 1732000000, usec = 123456 } Wed Nov 20 …"
-                out = subprocess.run([mac_tool("sysctl"), "-n", "kern.boottime"], capture_output=True,
-                                     text=True, timeout=5).stdout
+                r = subprocess.run(argv, capture_output=True, text=True, timeout=5)
+                _child_said(argv, t0, r)
+                out = r.stdout
                 boot = (m := re.search(r"sec = (\d+)", out)) and m.group(1)
-            except (OSError, subprocess.SubprocessError):
-                pass
+            except (OSError, subprocess.SubprocessError) as e:
+                _child_said(argv, t0, e=e)
         _BOOT.append(boot)
     return _BOOT[0]
 
@@ -1059,6 +1135,9 @@ class Record(dict):
         self.task = task
 
     def __missing__(self, key):
+        # once a task and key each TOLD_SECS: every reader of a damaged task.json meets it, at every poll
+        if news(("damaged", self.task, str(key))) is not None:
+            _console().say("store", "task.json is damaged: a key is missing", task=self.task, key=str(key))
         raise Damaged(f"task {self.task}'s task.json is damaged (it has no {key!r}: a write a "
                       f"crash or power loss cut short?); its work is in "
                       f"{task_dir(self.task) / 'worktree'}")
@@ -1143,21 +1222,45 @@ def _seen(path: Path):
 
 
 @contextmanager
-def edit_config(path: Path, read, change: str = ""):
+def edit_config(path: Path, read, change: str = "", what: str = ""):
     """A read-modify-write of the user's config file ``path``: under its lock (config_lock),
     ``read()`` (which checks it and raises on a file it can't keep) is yielded to change in place,
     then written through (write_through); nothing is written when the body raises. Unlocked, two
     sessions' `wb allow --always` close together lost one of the grants (#495). A file changed
     under it all the same (by OpenCode, by hand, or a wb before config_lock_dir) is left as it
-    is, with a RuntimeError to run the command again: written, it would lose that change (#939)."""
-    with locked(config_lock(path)):
-        seen = _seen(path)
-        data = read()
-        yield data
-        if _seen(path) != seen:
-            raise RuntimeError(f"{path} changed while wb was editing it; nothing was written: "
-                               "run the command again")
-        write_through(path, data, change)
+    is, with a RuntimeError to run the command again: written, it would lose that change (#939).
+
+    The operator's log gets one line for the write, or for the write that wasn't, once the lock is
+    let go: which file, and ``what`` (the caller's few words for it: ids and key names). Never
+    ``change`` nor the data: a config holds apiKeys and start commands, and ``change`` an entry.
+    With ``what`` the written line is NORMAL, the caller's own statement of the change; without,
+    VERBOSE, the write alone: such a caller says the change in a line of its own (the lane's
+    grant, a role's change, a default engine, the plugin's entry), and until the 2026-12-07 merge
+    each of those was said twice at normal, by its part and here. A write that wasn't is NORMAL."""
+    stage = ""  # "": reading, or in the caller's body, whose own exception is its caller's to say
+    try:
+        with locked(config_lock(path)):
+            seen = _seen(path)
+            data = read()
+            yield data
+            stage = "changed"
+            if _seen(path) != seen:
+                raise RuntimeError(f"{path} changed while wb was editing it; nothing was written: "
+                                   "run the command again")
+            stage = "writing"
+            write_through(path, data, change)
+            stage = "written"
+    except Exception as e:
+        if stage:
+            con = _console()
+            con.say("store", "config not written", file=con.where(path), what=what or None,
+                    why="it changed while wb was editing it" if stage == "changed" else
+                    con.err(e) if isinstance(e, OSError) else
+                    "its target isn't writable" if isinstance(e, RuntimeError) else type(e).__name__)
+        raise
+    if stage == "written":
+        con = _console()
+        (con.say if what else con.detail)("store", "config written", file=con.where(path), what=what or None)
 
 
 def approval_name(name: str) -> str | None:
@@ -1194,18 +1297,24 @@ def take_approval(name: str, secs: float) -> dict | None:
     claim = path.with_name(f".{own}.{os.getpid()}")
     try:
         os.replace(path, claim)
-    except OSError:
+    except OSError as e:  # none was given: the caller's refusal says so
+        _console().detail("store", "no approval to take", name=own, err=_console().err(e))
         return None
     try:
         ok = read_json(claim, {})
-    except OSError:
+    except OSError as e:
+        _console().say("store", "approval taken, and unreadable", name=own, err=_console().err(e))
         return None
     finally:
         claim.unlink(missing_ok=True)
     try:
         fresh = isinstance(ok, dict) and 0 <= time.time() - float(ok.get("at", 0)) < secs
     except (TypeError, ValueError):
+        _console().say("store", "approval taken, and malformed", name=own)
         return None
+    # its name only, never what it approves (a command's words, a change's line)
+    _console().say("store", "approval taken" if fresh else "approval taken, and too old or malformed",
+                   name=own, within=f"{secs:g}s")
     return ok if fresh else None
 
 
@@ -1313,9 +1422,12 @@ def results(trials: bool = False, reports: bool | None = None, generators: bool 
     if seen is not None and seen[0] == stamp:
         rows = seen[1]
     else:
+        t0 = _tick()
         rows = read_jsonl(path)[0] if stamp else []
         _results_seen.clear()  # one file at a time: a test's WB_HOME, then the next one's
         _results_seen[path] = (stamp, rows)
+        if stamp:
+            _console().detail("store", "results.jsonl read", rows=len(rows), ms=int((_tick() - t0) * 1000))
     reports = trials if reports is None else reports
     return [r for r in rows if (trials or not r.get("trial")) and (reports or not r.get("report"))
             and (generators or not r.get("generator"))]
@@ -1462,9 +1574,11 @@ class Task:
         # The runner and wb both write status; the lock keeps their edits whole.
         with locked(task_lock(self.name, "status")):
             st = self.status
+            was = st.get("phase") if isinstance(st, dict) else None
             st.update(fields, updated_at=now())
             write_json(self.dir / "status.json", st)
-            return st
+        self._phase_said(was, st)  # the lock let go first: a slow disk under the log stalls no writer
+        return st
 
     def set_status_if(self, check, **fields) -> dict | None:
         """set_status only while check(status) holds, under the same lock: a compare-and-set,
@@ -1474,9 +1588,21 @@ class Task:
             st = self.status
             if not check(st):
                 return None
+            was = st.get("phase") if isinstance(st, dict) else None
             st.update(fields, updated_at=now())
             write_json(self.dir / "status.json", st)
-            return st
+        self._phase_said(was, st)
+        return st
+
+    def _phase_said(self, was, st: dict) -> None:
+        """The operator's log's line for a phase transition: the one place every state change of a
+        task passes (the design of 2026-12-06). The task, from, to and the round: never `last`,
+        which is the agent's and the tests' text, and nothing for a write that keeps the phase."""
+        to = st.get("phase")
+        if to != was:
+            n = st.get("round")
+            _console().say("store", "task phase", task=self.name, **{"from": was or "none"}, to=to,
+                           round=n if isinstance(n, int) else None)
 
     def event(self, row: dict) -> None:
         append_jsonl(self.dir / "events.jsonl", row)
@@ -1510,10 +1636,14 @@ class Task:
             from . import chat  # only here: chat imports store
             try:
                 text += chat.owed_note(self)
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                _console().say("store", "notice without its owed-message note", task=self.name, kind=kind,
+                               err=_console().err(e))
         row = append_jsonl(path, {"ts": now(), "task": self.name, "kind": kind, "text": text, **extra},
                            after=acked if math.isfinite(acked) else 0.0)
+        # its kind and task only: the text is the agent's report (the design's NEVER, 2026-12-06)
+        _console().say("store", "notice", task=self.name, kind=kind,
+                       to="its run's driver" if path.parent != home() else None)
         # each named task's newest notice, in its own directory: the mod's idle net read it from
         # notify.jsonl's last 1 MiB only, and after a reload woke Claude again for a review whose
         # notice it had acknowledged, pushed out of that tail by later ones (#844). A run item's
@@ -1629,12 +1759,16 @@ def slim_archive(days: float = SLIM_DAYS) -> int:
             for f in d.glob(pattern):
                 try:
                     if f.is_file() and not f.is_symlink():
-                        freed += f.stat().st_size
+                        size = f.stat().st_size
                         f.unlink()
-                except OSError:
+                        freed += size  # once it is gone: the log's line says what was freed
+                except OSError as e:
+                    _console().detail("store", "archived file not removed", task=d.name, err=_console().err(e))
                     continue
         for shot in d.glob("shots/*/"):
             freed += _prune_shots(shot)
+    if freed:
+        _console().say("store", "archive slimmed", bytes=freed, older_than=f"{days:g}d")
     return freed
 
 
@@ -1678,9 +1812,13 @@ def archive(days: float = ARCHIVE_DAYS) -> list[str]:
         archive_dir().mkdir(parents=True, exist_ok=True)
         try:
             os.rename(t.dir, archive_dir() / t.name)
-        except OSError:
+        except OSError as e:  # tried again at every gc: said, so it isn't for good unsaid
+            _console().say("store", "task not archived", task=t.name, err=_console().err(e))
             continue
         for lock in (home() / "locks").glob(f"{t.name}.*.lock"):
             lock.unlink(missing_ok=True)
         moved.append(t.name)
+    if moved:
+        _console().say("store", "tasks archived", tasks=len(moved), names=",".join(moved[:20]),
+                       older_than=f"{days:g}d")
     return moved

@@ -30,8 +30,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from . import (__version__, ask_mcp, audio, bench, cards, chat, completion, context, driver, gitops, hardware, images, lane,
-               lessons, media, models, ocplugin, optimize, patches, progress, results, roster, router, routes, runs,
+from . import (__version__, ask_mcp, audio, bench, cards, chat, completion, console, context, driver, gitops, hardware, images,
+               lane, lessons, media, models, ocplugin, optimize, patches, progress, results, roster, router, routes, runs,
                savings, scan, skills, stats, store, story, studio, transcript, tuning, upstream, verify, videos,
                webpush)
 from .watch import Watcher, wait_exit
@@ -149,9 +149,140 @@ def test_line(test: str | None) -> str:
 
 
 
-def die(msg: str, code: int = 1):
+# The last refusal, kept for main's record of the command in the operator's log (console.py,
+# 2026-12-06): a refusal went to the caller's stderr and nowhere else, so one made under the mod, a
+# schedule or the web's own child was never seen by anyone. [its message as printed, and what the
+# record says in its place when the message can't be said (None: the message, through _said)].
+_DIED: list = []
+
+
+def die(msg: str, code: int = 1, said: str | None = None):
+    """Refuse: the message on stderr, the exit status. ``said``: what the operator's log records
+    in the message's place, already fit for a line, when the message holds what a line may not
+    (a failed git call's whole argv: main's)."""
+    _DIED[:] = [msg, said]
     print(f"wb: {msg}", file=sys.stderr)
     sys.exit(code)
+
+
+# ---- the operator's log, inside the commands (console.py; the design of 2026-12-06) -------------
+# main's record says each wb command once it ends. These say what that line cannot: what a command
+# did on the way (a runner spawned, a dead one reaped, a SIGKILL, a commit, a merge or not) and
+# the children it ran and waited for. src `wb`, task=<name> where there is one. None of them
+# raises or prints: both of a command's streams are parsed, and a line lost is only a line lost.
+def _log_child(argv, began: float, r=None, e=None, loud: bool = False, **fields) -> None:
+    """A child wb ran and waited for (git, loginctl, systemd-run, a lane's probe), VERBOSE: its
+    command line through console.argv (never its output, never its environment), its exit status
+    and milliseconds. A status is often the answer (git cat-file -e, check-ignore), so a non-zero
+    one is no failure here: the caller says one. A child that timed out is NORMAL, and with
+    ``loud`` one that could not start: ``e`` through console.err, never str() of it (a
+    TimeoutExpired's is the whole argv)."""
+    try:
+        failed = e is not None and (loud or isinstance(e, subprocess.TimeoutExpired))
+        if not failed and not console.verbose():
+            return
+        ms = int((_STOPWATCH() - began) * 1000)
+        if e is not None:
+            (console.say if failed else console.detail)(
+                "wb", "child failed", argv=console.argv(argv), err=console.err(e), ms=ms, **fields)
+        else:
+            console.detail("wb", "child", argv=console.argv(argv), exit=getattr(r, "returncode", None),
+                           ms=ms, **fields)
+    except Exception:  # a log line never changes how a command runs
+        pass
+
+
+def _run_logged(argv, **kw):
+    """subprocess.run(argv, **kw), the child in the operator's log (_log_child). What it returns
+    and what it raises are subprocess.run's own."""
+    began = _STOPWATCH()
+    try:
+        r = subprocess.run(argv, **kw)
+    except (OSError, subprocess.SubprocessError) as e:
+        _log_child(argv, began, e=e)
+        raise
+    _log_child(argv, began, r)
+    return r
+
+
+# A sentence of gitops' own that lists commits by `%h %s` (put_on_branch's refusal, merge's "doesn't
+# hold the task's base"): from the list on it is other commits' subjects, which a line never says.
+_SUBJECTS = re.compile(r"(\bcommit\(s\)[^(]{0,80})\(.*", re.S)
+
+
+def _log_why(e, hidden=()) -> str:
+    """An exception as a line of the operator's log says it: a failed git call as its arguments
+    through console.argv and git's answer as foreign text (_git_said: its message holds a
+    commit's whole -m), anything else as console.err. Never str(e), never repr(e). A GitError
+    that carries no argv is a sentence gitops made, and it may quote the call that failed, a
+    commit's message with it (merge's `squashing … failed and was backed out: git … commit -m
+    <the message>`, commit's `not committed: … (git … -m <the message>: no answer)`): console.err
+    wrote the message's subject into `accept: not merged` (the reviewers, 2026-12-06). So the
+    caller names the texts it gave git (``hidden``: each whole and its first line, which is all
+    a sentence cut at a line's end keeps of it) and they are `<N chars>` here, as is a list of
+    other commits' subjects (_SUBJECTS)."""
+    try:
+        if (said := _git_said(e)) is not None:
+            return said
+        if isinstance(e, gitops.GitError):
+            texts = [str(h) for h in hidden if h]
+            texts += [ln for t in texts for ln in t.strip().splitlines()[:1]]
+            return _said(_SUBJECTS.sub(r"\1(their subjects are not said here)", str(e)), texts)
+        return console.err(e)
+    except Exception:
+        return "error"
+
+
+def _log_refusal() -> str | None:
+    """The last die()'s message as a line may say it (_said), for a batch that went on past one
+    task's refusal (wb resume a b c, wb takeover --all, wb remote): the reason was on stderr
+    alone, and the batch's outcome per task was recorded nowhere."""
+    try:
+        msg, ready = (*_DIED, None, None)[:2]
+        if ready is not None:
+            return console.scrub(ready)[:SAID_MAX]
+        return _said(msg, []) if msg else None
+    except Exception:
+        return None
+
+
+def _log_said(msg, hidden=()) -> str | None:
+    """What wb said on stderr (a refusal's line, a child wb's) as a line may say it: _said,
+    without the argument values in ``hidden`` (a Settings row's value is How you work's text)."""
+    try:
+        return _said(str(msg), [str(h) for h in hidden if h is not None]) or None
+    except Exception:
+        return None
+
+
+def _child_said(e) -> str | None:
+    """die's said= for a failure that may be a child's timeout: a TimeoutExpired's own words are
+    its whole command line (a media engine's with the prompt filled in, git clone's with the
+    URL), so the record says console.err's instead. None for any other failure: the message."""
+    return console.err(e) if isinstance(e, subprocess.SubprocessError) else None
+
+
+def _log_by() -> str | None:
+    """_ran_by for a line's by=: who ran this wb, or nothing when that can't be read."""
+    try:
+        return _ran_by()
+    except Exception:
+        return None
+
+
+def _rmtree_said(d, what: str, under=None) -> None:
+    """shutil.rmtree(d, ignore_errors=True), and a NORMAL line when ``d`` is still there after
+    it: a half-made task directory or a rules directory left behind was said nowhere, and the
+    first keeps its name refused until gc finds it. ``under``: the directory the line names in
+    ``d``'s place (under=), for a ``d`` whose own name is not wb's to say (a skill import's copy
+    is named after its URL, a password in it with its `:` and `@` gone: no shape left to scrub)."""
+    shutil.rmtree(d, ignore_errors=True)
+    try:
+        if os.path.lexists(d):
+            where = {"under": console.where(under)} if under is not None else {"path": console.where(d)}
+            console.say("wb", f"{what} could not be removed: left behind", **where)
+    except Exception:
+        pass
 
 
 def read_text(src: str, what: str) -> str:
@@ -310,8 +441,9 @@ def _credit_turn(task: store.Task) -> None:
         return
     try:
         models.credit_ask(runner.provider_of(task), task.name)
-    except Exception:  # an unreadable file: its runner's credit_turn reads it as no mark either
-        pass
+    except Exception as e:  # an unreadable file: its runner's credit_turn reads it as no mark either
+        console.detail("wb", "the provider's no-credit mark not turned into this task's ask", task=task.name,
+                       err=console.err(e))
 
 
 def spawn_runner(task: store.Task) -> int:
@@ -334,15 +466,31 @@ def spawn_runner(task: store.Task) -> int:
         proc = detach([sys.executable, "-X", "utf8", "-m", "workbench.runner", task.name],
                       awake=f"task {task.name}", cwd=PKG_ROOT, env=env, stdout=log, stderr=log)
     task.set_status(pid=proc.pid, machine=store.machine(), host=store.host())  # whose pid (#849)
+    _log_spawned(task, proc.pid)
     return proc.pid
+
+
+def _log_spawned(task: store.Task, pid: int) -> None:
+    """The one place every runner starts (start, feedback, next, resume): its NORMAL line in the
+    operator's log. Ids and names only: never the prompt, the spec or the environment."""
+    try:
+        st, spec = task.status, task.spec
+        console.say("wb", "runner spawned", task=task.name, pid=pid, model=spec.get("model") or spec.get("generator"),
+                    role=spec.get("role"), side=spec.get("via") or "gpu", round=st.get("round"),
+                    **{"for": st.get("round_for")}, by=_log_by())
+    except Exception:  # a line never fails the start it tells of
+        pass
 
 
 def _loginctl(*argv) -> str:
     """loginctl's answer, or "" when it has none (absent, failing, slow)."""
+    began = _STOPWATCH()
     try:
         r = subprocess.run(["loginctl", *argv], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as e:
+        _log_child(["loginctl", *argv], began, e=e)  # read as "" (KillUserProcesses unknown is no)
         return ""
+    _log_child(["loginctl", *argv], began, r)
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
@@ -384,10 +532,17 @@ def runner_scope() -> tuple[str, ...]:
     if not (in_service() or kills_sessions()) or not shutil.which("systemd-run"):
         return ()
     argv = ("systemd-run", "--user", "--scope", "--quiet", "--collect")
+    began = _STOPWATCH()
     try:
-        ok = subprocess.run([*argv, "true"], capture_output=True, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+        r = subprocess.run([*argv, "true"], capture_output=True, timeout=10)
+        ok = r.returncode == 0
+        _log_child([*argv, "true"], began, r)
+    except (OSError, subprocess.SubprocessError) as e:
         ok = False
+        _log_child([*argv, "true"], began, e=e)
+    if not ok:  # once a process (cached): what it starts detached can die at logout (#351), unsaid until now
+        console.say("wb", "no systemd scope for detached processes: the user's manager did not answer the probe, "
+                    "so a runner started here may end with this login session or service")
     return argv if ok else ()
 
 
@@ -398,8 +553,16 @@ def detach(argv: list[str], awake: str = "", env: dict | None = None, **kw) -> s
     still died there (#531). With ``awake`` (why, for the inhibitor's list), the machine is kept
     from idle-sleeping while it runs (keep_awake). ``env``: its whole environment, else this
     one's (the chat's has no Claude Code variables, #1281)."""
-    proc = subprocess.Popen([*runner_scope(), *argv], stdin=subprocess.DEVNULL,
-                            start_new_session=True, env=env, **kw)
+    scope = runner_scope()
+    try:
+        proc = subprocess.Popen([*scope, *argv], stdin=subprocess.DEVNULL,
+                                start_new_session=True, env=env, **kw)
+    except OSError as e:  # raised on as before: the command's record says its refusal, this which child
+        console.say("wb", "could not start a detached process", argv=console.argv(argv), err=console.err(e))
+        raise
+    if console.verbose():  # the command line through console.argv: a prompt after `--` is cut, never an environment
+        console.detail("wb", "detached", argv=console.argv(argv), pid=getattr(proc, "pid", None), scope=bool(scope),
+                       cwd=console.where(kw.get("cwd")) or None, awake=bool(awake))
     if awake:
         keep_awake(proc.pid, awake)
     return proc
@@ -467,6 +630,7 @@ def keep_awake(pid: int, why: str) -> bool:
     elif how == "windows":
         ps = hardware.powershell()
         if not ps:
+            console.say("wb", "keep-awake not started: no powershell.exe to ask Windows", **{"for": pid})
             return False
         argv = ["sh", "-c", shlex.join([sys.executable, "-c", AWAIT_PID, str(pid)]) + " | "
                 + shlex.join([ps, "-NoProfile", "-NonInteractive", "-Command", WINDOWS_AWAKE])]
@@ -476,12 +640,20 @@ def keep_awake(pid: int, why: str) -> bool:
                                "--mode=block", sys.executable, "-c", AWAIT_PID, str(pid)])
         argv = ["sh", "-c", f"{lock('idle:sleep')} 2>/dev/null || exec {lock('idle')}"]
     else:
+        # nothing here can (wb doctor says why): the run goes on, and a machine that idle-sleeps
+        # pauses it. Said per run, as its start is: until now a night's backlog began unsaid
+        console.say("wb", "keep-awake not started: nothing here keeps the machine from idle-sleeping",
+                    **{"for": pid})
         return False
     try:
-        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        console.say("wb", "keep-awake not started", how=how, **{"for": pid}, err=console.err(e))
         return False
+    # its end is the watched pid's own: nothing waits for this child. Never its command line (the
+    # inhibitor's --why names the task or the conversation, in a script)
+    console.say("wb", "keep-awake started", how=how, pid=getattr(child, "pid", None), **{"for": pid})
     return True
 
 
@@ -491,12 +663,16 @@ def awake_line() -> tuple[bool, str]:
     if how == "caffeinate":
         return True, "runs keep the Mac awake (caffeinate -i)"
     if how == "systemd-inhibit":
+        probe = ["systemd-inhibit", "--what=idle:sleep", "--who=workbench",
+                 "--why=wb doctor", "--mode=block", "true"]
+        began = _STOPWATCH()
         try:
-            ok = subprocess.run(["systemd-inhibit", "--what=idle:sleep", "--who=workbench",
-                                 "--why=wb doctor", "--mode=block", "true"], capture_output=True,
-                                timeout=10).returncode == 0
-        except (OSError, subprocess.SubprocessError):
+            r = subprocess.run(probe, capture_output=True, timeout=10)
+            ok = r.returncode == 0
+            _log_child(probe, began, r)
+        except (OSError, subprocess.SubprocessError) as e:
             ok = False
+            _log_child(probe, began, e=e)
         return ok, ("runs keep the machine from idle-sleeping (systemd-inhibit)" if ok else
                       "runs hold an idle lock only (systemd-inhibit): logind refuses a sleep lock "
                       "from this session (polkit grants one to a local active session)")
@@ -530,7 +706,11 @@ def runner_alive(task: store.Task) -> bool:
         return _beats(task)           # isn't in this process table (#849), its lock file beats
     try:
         os.kill(pid, 0)
-    except (ProcessLookupError, PermissionError):  # gone, or a recycled pid that isn't ours
+    except ProcessLookupError:  # gone
+        return False
+    except PermissionError as e:  # a recycled pid that isn't ours: read as dead, which a reap follows
+        console.detail("wb", "runner read as dead: its pid is another user's process now", task=task.name,
+                       pid=pid, err=console.err(e))
         return False
     # A recycled pid of ours runs something else: trusting any live pid let wb discard, after a
     # reboot, SIGKILL an unrelated process group given the dead runner's pid (the 2026-11-16
@@ -596,17 +776,28 @@ def reap(task: store.Task, quiet: bool = False) -> bool:
             _DISK_SAID.append(True)
             print(f"wb: the disk is full ({store.home()}): a task whose runner died can't be "
                   "marked failed until there is room", file=sys.stderr)
+            console.say("wb", "the disk is full: a task whose runner died can't be marked failed until there is room",
+                        task=task.name, home=console.where(store.home()))
         return False
     if st is None:
         return False
+    # Only here, once this call really failed the task: status, wait, log -f, watch and the hosts'
+    # events all call reap, several processes at once, and set_status_if lets one of them win
+    console.say("wb", "reaped: the runner is dead, the task failed", task=task.name,
+                cause="restart" if restart else "no heartbeat" if far else "died", round=st.get("round"),
+                machine=far or None, by=_log_by())
     # The agent it left, if the kernel didn't take it with the runner. Off Linux nothing else
     # does (no PDEATHSIG, no /proc for sweep), and it went on editing a task reported failed
     # (the 2026-11-19 audit): its group, once its command line shows it is still that agent
     if agent and models.runs(agent, "run", "--standalone"):
         try:
             store.killpg(agent, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        except (ProcessLookupError, PermissionError) as e:
+            console.detail("wb", "the dead runner's agent group not killed", task=task.name, pgid=agent,
+                           err=console.err(e))
+        else:
+            console.say("wb", "killed the agent its dead runner left running (SIGKILL to its group)",
+                        task=task.name, pgid=agent)
     runner.sweep(task)
     # what its keyhole had in flight, billed all the same: the ledger's now (#1801, 2026-12-04),
     # claimed, so another machine's runner that was only asleep books none of it again on waking
@@ -659,6 +850,9 @@ def _restart_notice(task: store.Task) -> None:
                           round=batch[0].status.get("round"), ts=ts,
                           tasks=[t.name for t in batch], cause="died")  # not the step's size (#582)
     store.ack_batch(batch, row, ts)  # had with the first's notice: neither wb wait nor the mod wakes for it
+    # the batch, never the notice's text: one notice named them all, raised on the first
+    console.say("wb", "a restart interrupted tasks: one notice for the batch", task=batch[0].name, n=len(batch),
+                tasks=",".join(t.name for t in batch), run=key[1])
 
 
 def _batch_key(t) -> tuple:
@@ -768,6 +962,8 @@ def _stale_notes(task: store.Task) -> list[dict]:
     rows = runner.pending_steer(task)
     if rows:
         task.set_status(steer_taken=task.status.get("steer_taken", 0) + len(rows))
+        console.detail("wb", "notes the last runner never delivered marked taken", task=task.name, n=len(rows),
+                       own=sum(1 for r in rows if r.get("by") != "workbench"))  # how many: never a note's text
     return [r for r in rows if r.get("by") != "workbench"]
 
 
@@ -790,7 +986,12 @@ def one_at_a_time(cmd):
                 or not store.NAME_RE.match(name) \
                 or not store.Task(name).exists:
             return cmd(a)
+        began = _STOPWATCH()
         with store.locked(runner.lock_file(name, "cmd")):
+            # only a wait worth a line: another command on the task ran first (two sessions woken by
+            # one review). The task's own lock, held for this command's whole run in any case
+            if (waited := _STOPWATCH() - began) >= 0.5:
+                console.detail("wb", "waited for the task's command lock", task=name, ms=int(waited * 1000))
             return cmd(a)
     return run
 
@@ -828,7 +1029,41 @@ def pick_model(role: str, size: str, wanted: str | None, stack=(), name: str | N
             die(str(e), e.code)
         got = pick_model(role, size, None, stack, name, tokens, "gpu", instead=str(e))
         print(gpu_side_note(role, str(e).split(". No GPU model", 1)[0], got[0]))
+        _log_moved(name, role, got[0], "the GPU side", "the role's API model can't run here")
         return got
+
+
+def _log_moved(name, role, m, to: str, why: str, **fields) -> None:
+    """A start that runs somewhere other than the side its role says (the GPU side for a task the
+    API can't take, the role's fallback, the API side while the GPU is busy): NORMAL, the model by
+    its id. ``why`` is wb's own few words, never a provider's text."""
+    try:
+        console.say("wb", f"start moved to {to}: {why}", task=name, role=role, model=m.id, **fields)
+    except Exception:
+        pass
+
+
+def _log_admission(name, m, api: bool, holding: str, slots_full: bool, after, state: dict, held_up: bool) -> None:
+    """Whether a started task runs at once, in the operator's log: NORMAL when it waits (held by
+    --after, behind the GPU's holders, for a slot of its provider, on a model that can't run
+    now), VERBOSE when nothing holds it. Names, ids and counts; a provider's reason as foreign
+    text."""
+    try:
+        if after:
+            console.say("wb", "queued: held until its --after time", task=name, at=runner.clock(after))
+        elif not state.get("available"):
+            console.say("wb", "queued: its provider is held up, the round waits it out" if held_up
+                        else "queued although its model can't run now", task=name, model=m.id,
+                        why=console.foreign(state.get("why"), 120))
+        elif api and slots_full:
+            console.say("wb", "queued for a slot of its provider", task=name, model=m.id,
+                        provider=models.api_provider(m), slots=models.API_PARALLEL)
+        elif holding:
+            console.say("wb", "queued behind the GPU's holders", task=name, model=m.id, holders=holding)
+        else:
+            console.detail("wb", "admitted: nothing holds it", task=name, model=m.id)
+    except Exception:
+        pass
 
 
 def gpu_side_note(role: str, reason: str, m: models.Model) -> str:
@@ -865,7 +1100,9 @@ def _role_cant_run(m: models.Model, state: dict, routed: dict) -> str | None:
         return None
     try:
         doc = routes.read()
-    except routes.RoutesError:
+    except routes.RoutesError as e:
+        console.detail("wb", "routes.json could not be read for the role's can't-run line: read as empty",
+                       role=routed.get("role"), err=console.err(e))
         doc = {}
     return routes.cant_run(routed["role"], m.id, state["why"], models.remedy(m, state), doc)
 
@@ -896,7 +1133,9 @@ def _busy_api(role: str, a, repo: Path, sub: str | None, tokens: int | None = No
         return ""
     try:
         doc = routes.read()
-    except routes.RoutesError:
+    except routes.RoutesError as e:
+        console.detail("wb", "routes.json could not be read: no move to the API side while the GPU is busy",
+                       role=role, err=console.err(e))
         return ""
     if not (mid := routes.busy_api(doc, role)):
         return ""
@@ -950,7 +1189,9 @@ def _fallback_start(role: str, size: str, a, repo: Path, sub: str | None, stack,
         return ""
     try:
         doc = routes.read()
-    except routes.RoutesError:
+    except routes.RoutesError as e:
+        console.detail("wb", "routes.json could not be read: no move to the role's fallback", role=role,
+                       err=console.err(e))
         return ""
     local = ("this task is kept local (--local-only)" if a.local_only else
              f"{repo.name} is kept local ({kept})" if (kept := privacy.local_only(repo, sub)) else "")
@@ -1062,13 +1303,19 @@ def _preempt_bench(m: models.Model, me: str | None = None) -> str:
             t.set_status(phase="stuck", last=bench.PREEMPTED, pid=None)
     if names:  # and the grade's hold, the driver's (who lives on), gone before the caller reads
         # the GPU's holders: the real task was refused (exit 4) the room it had just made
+        console.say("wb", "preempted the bench's replays to make room", task=me, model=m.id, n=len(names),
+                    replays=",".join(names))
+        began = _STOPWATCH()
         deadline, pool = time.time() + BENCH_EXIT, models.pool(m)
         while time.time() < deadline and any(h.get("task") in names
                                              for h in models.holders(pool=pool).values()):
             time.sleep(0.1)
+        console.detail("wb", "waited for the preempted replays to let the GPU go", task=me,
+                       ms=int((_STOPWATCH() - began) * 1000))
     out = [f"the bench's replay ({', '.join(names)})"] if names else []
     if waits and any(h.get("task") == optimize.HOLDER for h in held.values()) and (pid := optimize.stop()):
         out.append("wb optimize (what it measured is kept)")  # real work first, here too
+        console.say("wb", "stopped wb optimize to make room", task=me, model=m.id, pid=pid)
         # and gone before the caller reads the GPU's holders: a stop is a SIGTERM, and wb try
         # right after wb setup's run was refused by the entry it hadn't yet let go (#161)
         wait_exit(pid, OPTIMIZE_EXIT)
@@ -1084,7 +1331,9 @@ def _fixed_line(task: store.Task, m: models.Model) -> str:
     window = (m.config.get("limit") or {}).get("context")
     try:
         tokens, parts = context.fixed_prompt(task)
-    except (OSError, gitops.GitError):
+    except (OSError, gitops.GitError) as e:
+        console.detail("wb", "the fixed prompt's size could not be read: no note of it", task=task.name,
+                       err=_log_why(e))
         return ""
     if not window or tokens < context.FIXED_SHARE * window:
         return ""
@@ -1130,10 +1379,17 @@ def _gpu_note(task: store.Task) -> str:
     task's: its provider's slots (#1015)."""
     m = models.lookup(task.spec.get("model") or "", cached=True)
     if m and m.kind == "api":
-        return "" if _api_slots_free(m, task.name) else f"note: {_slot_note(m, task.name)}"
+        if _api_slots_free(m, task.name):
+            return ""
+        console.say("wb", "queued for a slot of its provider", task=task.name, model=m.id,
+                    slots=models.API_PARALLEL)
+        return f"note: {_slot_note(m, task.name)}"
     if m and not task.spec.get("bench"):
         _say(_preempt_bench(m, task.name))
     held, waits = _gpu_wait(m, task.name) if m else ({}, False)
+    if waits:  # feedback's, next's and resume's admission, as wb start's (_log_admission)
+        console.say("wb", "queued behind the GPU's holders", task=task.name, model=m.id,
+                    holders=", ".join(sorted({str(h.get("task")) for h in held.values()})))
     return (f"note: the GPU is busy with {', '.join(sorted({h['task'] for h in held.values()}))}; "
             f"{task.name} waits as queued until it's free{_driver_way_out(held)}") if waits else ""
 
@@ -1141,14 +1397,14 @@ def _gpu_note(task: store.Task) -> str:
 # --- commands -----------------------------------------------------------------------------------
 
 def _has_file(repo: Path, ref: str, path: str) -> bool:
-    return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{ref}:{path}"],
-                          capture_output=True).returncode == 0
+    return _run_logged(["git", "-C", str(repo), "cat-file", "-e", f"{ref}:{path}"],
+                       capture_output=True).returncode == 0
 
 
 def _ignored(repo: Path, path: str) -> bool:
     """Whether git ignores ``path`` in ``repo`` (a tracked file never is)."""
-    return subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", path],
-                          capture_output=True).returncode == 0
+    return _run_logged(["git", "-C", str(repo), "check-ignore", "-q", path],
+                       capture_output=True).returncode == 0
 
 
 # Where a project's committed instructions may live, as Claude Code reads them (context.ROOT_FILES
@@ -1176,8 +1432,8 @@ def _agents_md_at(repo: Path, ref: str, under: str = "") -> bool:
     the OpenCode and Codex convention, which the layer hands the agent (context.agents_files).
     A repo with only that was refused as one whose agent "would start blind", and a package with
     only its own ran at the root (#1394, 2026-11-25). A link counts only through what it names."""
-    out = subprocess.run(["git", "-C", str(repo), "ls-tree", ref, "--", f"{under}/AGENTS.md".lstrip("/")],
-                         capture_output=True, text=True).stdout
+    out = _run_logged(["git", "-C", str(repo), "ls-tree", ref, "--", f"{under}/AGENTS.md".lstrip("/")],
+                      capture_output=True, text=True).stdout
     return out.startswith(("100644 ", "100755 "))
 
 
@@ -2023,7 +2279,9 @@ def _chat_asked() -> dict:
     none, or for a caller in no conversation (a terminal, an agent)."""
     try:
         got = chat.asked_in(chat.writer_thread())
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:  # the task loses its link to the web chat message it answers
+        console.say("wb", "the web chat messages this start answers could not be read: the task records none",
+                    err=console.err(e))
         return {}
     agents = [o["from"] for o in got if o["from"] != "user"]
     return {"chat": [o["id"] for o in got], **({"asked_by": agents[-1]} if agents else {})} if got else {}
@@ -2142,11 +2400,13 @@ def cmd_start(a):
     # for a task the GPU side takes (a kept-local repo's), which spends nothing
     if not kept and (capped := _default_cap(a, role)):
         print(f"note: {capped}")
+        console.say("wb", "wb start set the usual day cap: a paid API start had none", task=a.name, role=role)
     # a deep workflow's item: the side Settings' Dynamic workflows card holds them to (#1627)
     m, state, why, routed = pick_model(role, size, a.model, stack, a.name, tokens=first,
                                        side="gpu" if kept else side, instead=kept)
     if kept:
         print(gpu_side_note(role, kept.split(": ", 1)[0], m))
+        _log_moved(a.name, role, m, "the GPU side", "the repo, or a place its lane reads, is kept local")
     # a rate limit or outage a task met on this provider (api-health.json) is no refusal: the
     # keyhole waits it out inside the round, which stops as rate_limited or outage if it holds.
     # One 503 any task saw blocked every start of the role for 60 s, --queue and --force too, and
@@ -2158,6 +2418,8 @@ def cmd_start(a):
     if not state["available"] and isinstance(moved := _fallback_start(
             role, size, a, repo, _package(repo, Path(a.repo).resolve(), a.base), stack, m, routed, first, held_up), tuple):
         fell = f"{m.id}: {state['why']}: {routes.FALLBACK_LINE} ({moved[0].id})"
+        _log_moved(a.name, role, moved[0], "the role's fallback", "its provider holds the role's API model",
+                   was=m.id, held=console.foreign(state.get("why"), 120))
         m, state, why, routed = moved
         held_up = False
     elif not state["available"] and moved:
@@ -2174,6 +2436,7 @@ def cmd_start(a):
         if not state["available"]:
             die(line, 3)
         print(gpu_side_note(role, reason, m))
+        _log_moved(a.name, role, m, "the GPU side", "the role's API model can't run now")
     # commands.json copies a credential into every task, which an API task never takes: its GPU
     # side runs it, said (#1720, the nagcheck: refused, the user asked); with none, the refusal
     if m.kind == "api" and not a.model and side != "api" and not routed.get("busy") and routes.gpu_side_ok() \
@@ -2182,6 +2445,7 @@ def cmd_start(a):
                                            instead=_standing_gap(context.repo_conf(repo, sub0), repo, sub0))
         print(gpu_side_note(role, gap.split(": an API task", 1)[0], m)
               + " (with the secret in an environment variable instead, it could run on API)")
+        _log_moved(a.name, role, m, "the GPU side", "commands.json copies a credential into every task")
     if not state["available"] and not held_up and not a.force:
         die(_cant_run(m, state), 3)
     # tracked files only: an untracked scratch file said so on every start (#1322)
@@ -2241,6 +2505,7 @@ def cmd_start(a):
     elif waits and not isinstance(moved := _busy_api(role, a, repo, sub, first), str):  # #1023, the user's opt-in
         m, state, why, routed = moved
         api, held, waits, slots_full = True, {}, False, False
+        _log_moved(a.name, role, m, "the role's API model", "the GPU is busy and the user opted in")
     elif waits and moved:
         print(f"note: {moved}")
     if shown:  # the model the task runs on, once nothing moves it (_busy_api above)
@@ -2261,10 +2526,10 @@ def cmd_start(a):
     wt = context.tree(task.dir, repo, setup.get("siblings"), "worktree")  # #261
     base = gitops.base_commit(repo, a.base)
     if clash := gitops.branch_clash(repo, a.name):  # a branch `delegate` too (#792)
-        shutil.rmtree(task.dir, ignore_errors=True)
+        _rmtree_said(task.dir, "a refused start's directory")
         die(clash)
     if base and (clash := gitops.case_clash(repo, base, task.dir, a.base)):
-        shutil.rmtree(task.dir, ignore_errors=True)
+        _rmtree_said(task.dir, "a refused start's directory")
         die(clash)  # #797: the checkout would have two paths in one file
     # the dialog's yes last, once nothing refuses the start: taken in pick_model, it was used up
     # by a start that then exited 4 (the provider's slots), or 1 (a --base typo), and Claude's
@@ -2273,7 +2538,7 @@ def cmd_start(a):
         try:
             start_gate(a.name, m)
         except SystemExit:
-            shutil.rmtree(task.dir, ignore_errors=True)
+            _rmtree_said(task.dir, "a refused start's directory")
             raise
     # `clash`, not `why`: reused, these checks emptied the router's reason, and task.json's route
     # (wb watch's "routed:" line) was blank on every start since #792 (2026-11-21)
@@ -2381,6 +2646,18 @@ def cmd_start(a):
     context.grant(task, "paths", lane_dirs)
     context.grant(task, "ports", list(dict.fromkeys(a.allow_port or [])))  # the bench's replays
     fixed = _fixed_line(task, m)  # before the runner, which writes the same rules files
+    if console.verbose():  # the start as decided: ids, names, counts and sizes, never the spec or --test
+        try:
+            console.detail("wb", "start decided", task=a.name, role=role, size=size, side=routed.get("via"),
+                           model=m.id, asked=a.model, available=state.get("available"), base=str(base)[:12],
+                           sub=sub, spec=console.size(spec_text), images=len(shown), skills=len(handed),
+                           auto_fix=fixes, ask_budget=budget, tests=bool(a.test), report=bool(report),
+                           card=card.name if card else None, mcp=len(mcp), allow=len(a.allow or []),
+                           paths=len(lane_dirs), ports=len(a.allow_port or []), setup=",".join(sorted(setup)) or None,
+                           experiments=",".join(sorted(k for k, v in exps.items() if v)) or None,
+                           round_s=a.round_timeout or limits["round"], checkout_bytes=checkout_bytes)
+        except Exception:
+            pass
     spawn_runner(task)
     print(f"started {a.name} on {f'{m.id} (API)' if api else m.label} · branch {gitops.branch_name(a.name)} · "
           f"base {base[:8]}" + (f" · tests `{a.test}`, auto-fix {fixes}" if a.test else ""))
@@ -2464,6 +2741,7 @@ def cmd_start(a):
         print(f"library skills that may fit: {', '.join(_elsewhere(n, use.get(n), repo, stack) for n in fits)}"
               f" (wb skill hand {a.name} <name>)")
     holding = ", ".join(sorted({h["task"] for h in held.values()}))
+    _log_admission(a.name, m, api, holding if waits else "", slots_full, getattr(a, "after", None), state, held_up)
     if held_up:
         print(f"note: {state['why']}: the round waits for it (held {runner.RATE_WAIT_S // 60} min, "
               "it stops as rate_limited or outage)")
@@ -2582,10 +2860,10 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
         task.dir.mkdir(parents=True)
     base = gitops.base_commit(repo, a.base)
     if clash := gitops.branch_clash(repo, a.name):
-        shutil.rmtree(task.dir, ignore_errors=True)
+        _rmtree_said(task.dir, "a refused start's directory")
         die(clash)
     if base and (clash := gitops.case_clash(repo, base, task.dir, a.base)):
-        shutil.rmtree(task.dir, ignore_errors=True)
+        _rmtree_said(task.dir, "a refused start's directory")
         die(clash)
     wt = task.dir / "worktree"
     store.write_json(task.dir / STARTING, {"repo": str(repo), "worktree": str(wt), "pid": os.getpid(),
@@ -2619,6 +2897,7 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
               "service reported" + (", and ask the user before more (--candidates)" if studio.asks("spend")[0] else ""))
     if at := getattr(a, "after", None):
         print(f"note: held until {runner.clock(at)} (--after)")
+        console.say("wb", "queued: held until its --after time", task=a.name, at=runner.clock(at))
     if store.caller_kind() in ("terminal", "other"):  # no host wakes either (_start's, 2026-12-02)
         print(f"next: wb wait {a.name}")
 
@@ -2753,6 +3032,11 @@ def cmd_feedback(a):
                     auto_fixes_total=st.get("auto_fixes_total", 0) + st.get("auto_fixes", 0),
                     auto_fixes=0, **pictures)
     _credit_turn(task)
+    # what this feedback is counted as, and why: the size of its text, never the text
+    console.detail("wb", "feedback round", task=a.name, round=n, reviews=reviews,
+                   case="unsent" if unsent else "resumed" if resumed else "env" if env else "step" if step else "review",
+                   infra=outside, context="fresh" if fresh else "keep" if a.keep_context else None,
+                   text=console.size(text), images=len(shown), dropped=len(dropped))
     spawn_runner(task)
     _ack_all(task, upto=handled)
     if unsent:
@@ -2888,6 +3172,14 @@ def cmd_rewind(a):
                     rewound_to=int(a.round) if a.round.isdigit() else a.round, context="fresh")
     task.event({"ts": store.now(), "round": now_round, "kind": "rewound",
                 "text": f"{_actor()} rewound the files to round {a.round}'s"})
+    if console.verbose():  # tree ids and counts: no path of the work, no diff
+        try:
+            console.detail("wb", "rewound", task=a.name, to=a.round, step=steps, round=now_round, tree=want["tree"],
+                           was_tree=now, kept=len(done.get("kept") or ()), left=len(done.get("left") or ()),
+                           differs=len(done.get("differs") or ()), unignored=len(done.get("unignored") or ()),
+                           saved=bool(saved))
+        except Exception:
+            pass
     _ack_all(task)
     print(f"rewound {a.name} to round {a.round}'s files (step {steps}); undone:\n{undone}")
     tests = _tests_on(task, a.round) if task.spec.get("test_cmd") else None
@@ -2962,9 +3254,15 @@ def _settle_proposals(task: store.Task, take: bool):
             tmp.replace(local[real])
             print(f"took the agent's proposed {rel}: written over {local[real]} (gitignored, "
                   "so in no commit)")
+            # a file of the user's own checkout written over: its path, never what it says
+            console.say("wb", "took the agent's proposed instructions: written over the checkout's own copy",
+                        task=task.name, file=str(rel), at=console.where(local[real]))
         else:
             print(f"took the agent's proposed {rel}" if take else
                   f"dropped the agent's proposed {rel} (--take-claude-md takes it)")
+            (console.say if take else console.detail)(
+                "wb", "took the agent's proposed instructions into the commit" if take
+                else "dropped the agent's proposed instructions", task=task.name, file=str(rel))
 
 
 @one_at_a_time
@@ -3009,6 +3307,7 @@ def cmd_next(a):
     commit = _step_landed(task, step)
     measured = results.step(task, landed=True, gaps=a.spec_gap)
     if not commit:
+        msg = f"{a.message}\n\nWorkbench-Task: {a.name} (step {step})\nOpenCode-Session: {st.get('session')}"
         try:
             with _settle_proposals(task, a.take_claude_md):
                 # a step that changed nothing advances with no commit: it died on "nothing to
@@ -3017,16 +3316,18 @@ def cmd_next(a):
                 wrote = runner.accept_writes(task)
                 left = _left_out(task, wrote, a.include)
                 if _to_commit(task, wrote):
-                    commit = gitops.commit_all(
-                        task.worktree, f"{a.message}\n\nWorkbench-Task: {a.name} (step {step})"
-                        f"\nOpenCode-Session: {st.get('session')}", a.include, _signed(spec, a), wrote,
-                        left, dropped := [])
+                    commit = gitops.commit_all(task.worktree, msg, a.include, _signed(spec, a), wrote,
+                                               left, dropped := [])
                     if dropped:  # a test run's __pycache__, said (#1580)
                         print(gitops.run_caches_line(dropped))
                 if left:  # still in the worktree, for a later commit (#1179's review)
                     print(gitops.left_out_line(left, task.worktree))
         except gitops.GitError as e:
-            die(str(e))
+            # the record never says the commit's -m, nor another commit's subject (console.py)
+            die(str(e), said=_log_why(e, [msg, a.message]))
+    # the step's commit on the task's branch, which the command's record cannot name
+    console.say("wb", "step committed" if commit else "step had no changes: nothing committed", task=a.name,
+                step=step, commit=commit)
     _spec_gaps(task, a.spec_gap)  # after the commit: a retry after a failed one counts them once
     dropped = _stale_notes(task)
     if a.test is not None and not spec.get("report"):  # the repo's standing one first (#1295 P2)
@@ -3080,7 +3381,10 @@ def cmd_next(a):
     # while the phase stayed review, and an interrupt there left step 2 sent to no runner, a
     # retry dying on "nothing to commit" and accept closing the task on step 1 (#191, the
     # 2026-11-19 audit). Interrupted before the write, a retry advances from the step's commit.
+    began = _STOPWATCH()
     why = runner.fresh_reason(task, {**task.status, **advance})
+    console.detail("wb", "next step's session decided", task=a.name, step=step + 1, fresh=bool(why),
+                   why=console.foreign(why, 120) or None, ms=int((_STOPWATCH() - began) * 1000))
     gpu = _gpu_note(task)
     advance.update(_keep_images(task, shown, n))
     task.set_status(**advance)
@@ -3276,6 +3580,9 @@ def cmd_adopt(a):
             spec["session"] = a.session[0]
         spec.update(claude_pid=pid, claude_start=start, claude_machine=store.machine())
         store.write_json(task.dir / "task.json", spec)
+    # only here, once the task really moved: the mod asks again and again, and "already" is no news
+    console.say("wb", "adopted: the task is this session's now", task=a.name, driver="claude",
+                session=spec.get("session"), pid=pid, was_pid=old)
     print(f"adopted {a.name}")
 
 
@@ -3310,6 +3617,7 @@ def _adopt_opencode(a):
             spec.pop(k, None)
         spec.update(session=sid, driver=store.driver_record(sid))
         store.write_json(task.dir / "task.json", spec)
+    console.say("wb", "adopted: the task is this session's now", task=a.name, driver="opencode", session=sid)
     print(f"adopted {a.name}")
 
 
@@ -3377,6 +3685,8 @@ def cmd_wait(a):
                 continue  # its directory removed by hand, or no longer true
             # taken under the ack lock: two waits (or a wait and the mod) both printed it (#696)
             if row["ts"] > _acked(task) and claim_ack(task, row["ts"]):
+                # the notice's kind and task, never its text (a review's carries the diff)
+                console.detail("wb", "wait delivered a notice", task=row["task"], kind=row["kind"])
                 print(f"[{row['kind']}] {row['task']}\n{row.get('text', '')}")
                 return
         if a.name:
@@ -3615,11 +3925,16 @@ def _caller(a) -> tuple:
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if not sid:
         oc = store.opencode_session()
+        if oc:
+            console.detail("wb", "scope: the calling OpenCode session's tasks", session=oc,
+                           cwd=console.where(os.getcwd()))
         return (os.getcwd(), store.opencode_family(oc), "opencode") if oc else (None, None, None)
     pid = os.environ.get("CLAUDE_PID", "")
     # this process's ids only: a dead one's under the same pid were taken for its own (#787)
     ids = list(dict.fromkeys([*(store.claude_sessions(pid, start=models._started(int(pid)))
                                 if pid.isdigit() else []), sid]))
+    console.detail("wb", "scope: the calling Claude Code session's tasks", session=sid, ids=len(ids),
+                   cwd=console.where(os.getcwd()))
     return os.getcwd(), ids, "claude"
 
 
@@ -3832,6 +4147,76 @@ def cmd_log(a):
             break
 
 
+LOGS_N = 20       # wb logs' lines when -n names none: the driver's tokens
+LOGS_CHUNK = 200  # a follow's lines per look
+
+
+def _log_shown(r: dict) -> str:
+    """One of console.tail's lines as wb logs prints it: the time to the second, without its offset."""
+    if not r["ts"]:
+        return r["text"]
+    return f"{r['ts'][:19].replace('T', ' ')} {'V' if r['level'] == 'verbose' else 'N'} {r['src']}[{r['pid']}] {r['text']}"
+
+
+def cmd_logs(a):
+    """`wb logs`: the operator's log (console.py; the owner, 2026-12-06: "like almost any serious
+    dashboard app for a backend server"), written by every wb process of this machine and shown by
+    the web app's Console: its last lines (-n, default LOGS_N), then each new one (-f). `wb logs
+    level`: the level, said or set for every process (normal: everything that should be logged;
+    verbose: everything that can be). `log` stays the task's (wb log <task>)."""
+    if a.what == "level":
+        if a.follow or a.n is not None:
+            die("wb logs level [normal|verbose]: -n and -f go with wb logs", 2)
+        if a.value is None:
+            print(console.level())
+            return
+        # the lane keeps an agent from the file; outside a lane (`"paths": ["*"]`) its shell would
+        # turn the user's log down, or up to every request's line
+        if store.caller_kind() == "agent":
+            die("wb logs level: an agent's shell never sets the user's log level", 3)
+        was = console.level()
+        console.set_level(a.value, by=_ran_by())  # says its own line in the log: who set it
+        print(f"log level {a.value}" + (" (as it was)" if was == a.value else f" (was {was})"))
+        return
+    if a.n is not None and a.n < 1:
+        die("wb logs -n N: 1 or more lines", 2)
+    n = LOGS_N if a.n is None else a.n
+    if not a.follow:
+        got = console.tail(n=n)
+        try:
+            for r in got["lines"]:
+                print(_log_shown(r))
+            if not got["lines"]:
+                print(f"nothing logged yet ({console.where(console.path())})")
+            sys.stdout.flush()  # here, where a reader gone is caught: not at exit, as status 120
+        except BrokenPipeError:  # piped into head or less, and the reader quit: `wb logs -n 3000 |
+            sys.stdout = open(os.devnull, "w")  # head -1` said "wb: [Errno 32] Broken pipe" (2026-12-06)
+        return
+    logs = console.path().parent
+    try:
+        # woken by the log's own directory, as wb log -f is by the task's: never a sleep loop. The
+        # watch before the first look, so no line falls between a look and the wait after it
+        with Watcher(logs) as w:
+            if not logs.is_dir():  # no line yet: its parent says when the first one makes it
+                w.add(logs.parent)
+            got = console.tail(n=n)
+            while True:
+                for r in got["lines"]:
+                    # flushed: piped or redirected, a follow printed nothing for minutes (#545)
+                    print(_log_shown(r), flush=True)
+                if len(got["lines"]) < LOGS_CHUNK:  # caught up: until a line is written (30 s: a look anyway)
+                    w.wait(30)
+                    if logs not in w.dirs.values() and logs not in w.polled:
+                        w.add(logs)
+                # across a rotation the cursor's own file is read out first, then the new one
+                # (console.tail): the burst that crossed the size loses no line
+                got = console.tail(after=got["next"], n=LOGS_CHUNK)
+    except KeyboardInterrupt:
+        print()
+    except BrokenPipeError:  # piped into head or less, and the reader quit
+        sys.stdout = open(os.devnull, "w")
+
+
 def cmd_report(a):
     task = need(a.name)
     text = task.report(a.round or task.status.get("round", 1))
@@ -3869,18 +4254,26 @@ def _stop_runner(task):
         return  # dead there (#872): nothing to signal, and nothing of it runs here to sweep
     if pid and runner_alive(task):
         task.set_status(stopping=True)  # wb's stop, not a shutdown's (runner.SIGNAL_STOP)
+        began = _STOPWATCH()
         try:
             os.kill(pid, signal.SIGTERM)  # the runner stops its agent's process group itself
         except ProcessLookupError:
             pass
         else:
             if not wait_exit(pid, 15):  # it stops its agent first; past that, end it all
+                # before the act: the escalation left no trace, and nothing of the runner's own
+                # says it (a SIGKILLed runner writes no last line)
+                console.say("wb", "the runner ignored SIGTERM for 15 s: SIGKILL to its group and its agent's",
+                            task=task.name, pid=pid)
                 for group in (pid, task.status.get("agent_pid")):  # the agent has a session of its own
                     try:
                         if group:
                             store.killpg(group, signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
-                        pass
+                    except (ProcessLookupError, PermissionError) as e:
+                        console.detail("wb", "SIGKILL not delivered", task=task.name, pgid=group, err=console.err(e))
+            else:
+                console.detail("wb", "runner stopped on SIGTERM", task=task.name, pid=pid,
+                               ms=int((_STOPWATCH() - began) * 1000))
     runner.sweep(task)  # whatever the agent left running, the runner dead or alive
     # The runner is dead by now. One that outlived SIGTERM and was SIGKILLed above, or died (the
     # OOM killer, a power loss) before any reap, never closed its keyhole, and the stuck phase wb
@@ -3966,6 +4359,9 @@ def stop_everything(tasks=None, ts=None) -> list[str]:
                      "by": "user", "text": "bail out: stopped by the user"})
             _ack_all(t)
             stopped.append(f"{t.name} (worktree kept: {t.worktree}" + (f"; {aside}" if aside else "") + ")")
+    if stopped:  # after the locks: which tasks the bail-out stopped, which its record cannot name
+        console.say("wb", "stop --all: agents stopped, their worktrees kept", n=len(stopped),
+                    tasks=",".join(s.split(" ", 1)[0] for s in stopped), by=_log_by())
     return stopped
 
 
@@ -3985,6 +4381,9 @@ def _park_waiting(a, ts=None) -> str:
             t.set_status(parked=ts or store.now())
             _ack_all(t, upto=store.now())  # its news too, still true: the mod would wake for it
             parked.append(t.name)
+    if parked:
+        console.say("wb", "parked at a quit: tasks waiting on review, as they stand", n=len(parked),
+                    tasks=",".join(parked))
     return f"parked as they stand (waiting on review): {', '.join(parked)}" if parked else ""
 
 
@@ -4007,6 +4406,9 @@ def cmd_stop(a):
         drivers = [f"wb run {r.name}" for r in runs._runs_in_scope(a)
                    if r.open() and runs.stop(r, "stopped with every agent (wb stop --all)", items=False) is not None]
         mine, others = _scope(_open_tasks(), *scope)
+        if driver or drivers or far:  # the drivers a bail-out stops first, which its record cannot name
+            console.say("wb", "stop --all: the drivers first", bench_pid=driver, runs=", ".join(drivers) or None,
+                        left_running=len(others), far=console.foreign(far, 160) or None)
         stopped = ([f"wb bench (pid {driver})"] if driver else []) + drivers + stop_everything(mine, ts)
         print("stopped: " + ("; ".join(stopped) if stopped else "nothing was running"))
         _say(_others_line(others, "left running"))
@@ -4098,6 +4500,8 @@ def cmd_resume(a):
                     _resume(t)
                 except SystemExit:  # said on stderr, as a lone resume would; the rest go on
                     failed.append(t.name)
+                    console.say("wb", "resume refused for one of a batch: the rest go on", task=t.name,
+                                said=_log_refusal())
         if failed:
             die(f"not resumed: {', '.join(failed)}")
         return
@@ -4119,9 +4523,11 @@ def cmd_resume(a):
     for t in tasks:  # all_tasks' order: the order they were started, which the GPU queue follows
         if not _rechecks_out(t) and (why := _worktree_problem(t)):
             print(why)  # as _resume would say it, without ending the batch
+            console.say("wb", "resume --all skipped a task", task=t.name, why=console.foreign(why, 160))
             continue
         if why := _local_only_now(t) or _agents_gpu_now(t):  # the rest still go on (#1021, #1213)
             print(why)
+            console.say("wb", "resume --all skipped a task", task=t.name, why=console.foreign(why, 160))
             continue
         with store.locked(runner.lock_file(t.name, "cmd")):  # as one_at_a_time, task by task
             _resume(t)
@@ -4225,7 +4631,13 @@ def _left_out(task: store.Task, wrote: list[str], include: bool) -> list[str]:
     try:
         left = gitops.ignored_files(task.worktree, runner.hand_left(task) + runner.shell_left(task))
         return sorted(set(left) - set(gitops.ignored_files(task.worktree, wrote) if include else ()))
-    except (gitops.GitError, OSError):
+    except (gitops.GitError, OSError) as e:
+        # read as none, so none is copied to left-out/ and no line of the command names one: an
+        # accept then removes the worktree with the only copy, and nothing said so (the
+        # reviewers, 2026-12-06). git's call without the files it was asked about (console.argv
+        # cuts at its `--`), and git's answer
+        console.say("wb", "the files a commit leaves out could not be listed: none is copied or said",
+                    task=task.name, err=_log_why(e))
         return []
 
 
@@ -4249,6 +4661,8 @@ def _keep_left(task: store.Task, left: list[str]) -> tuple[str, bool]:
     if not sizes:
         return gitops.left_out_line(left, task.worktree), False
     if len(sizes) > gitops.NEW_FILES_MAX or sum(sizes.values()) > LEFT_KEPT_MAX:
+        console.say("wb", "the files the commit leaves out are too many or too large to copy: the worktree stays",
+                    task=task.name, n=len(sizes), bytes=sum(sizes.values()))
         return gitops.left_out_line(left, task.worktree, gone=True), True
     unsaved, why = [], ""
     for p in sizes:
@@ -4258,6 +4672,12 @@ def _keep_left(task: store.Task, left: list[str]) -> tuple[str, bool]:
         except OSError as e:
             unsaved.append(p)
             why = why or (e.strerror or str(e))
+    if unsaved:  # counts and the system's reason: never the files' names (they are the work)
+        console.say("wb", "files the commit leaves out could not be copied: the worktree stays", task=task.name,
+                    n=len(unsaved), of=len(sizes), why=console.foreign(why, 120))
+    else:
+        console.detail("wb", "files the commit leaves out copied to the task's left-out/", task=task.name,
+                       n=len(sizes), bytes=sum(sizes.values()))
     return gitops.left_out_line(left, task.worktree, kept=dest, unsaved=unsaved, why=why), bool(unsaved)
 
 
@@ -4396,6 +4816,12 @@ def cmd_allow(a):
         context.grant(task, key, new)
         if a.always:
             context.allow_always(key, new)
+    # how many of each, the directories and ports as they are: never a command's pattern (a
+    # command line can hold a credential) nor --text. --always writes every task's list
+    (console.say if a.always else console.detail)(
+        "wb", "allow --always: every task's grants changed" if a.always else "allow: the task's grants changed",
+        task=a.name, commands=len(pats), paths=", ".join(console.where(d) for d in dirs) or None,
+        ports=",".join(map(str, ports)) or None, by=_log_by())
     task.event({"ts": store.now(), "round": task.status.get("round"), "kind": "allow",
                 "text": f"allowed {said}" + (" always" if a.always else "")})
     qid = _permission_asked(task) or task.status.get("asking")
@@ -4690,7 +5116,7 @@ def cmd_splash(a):
 # assistant to the web panel, in case a user gets confused about the options"; "We trust Claude")
 SETTINGS_GROUPS = {**routes.LABELS, "shared": "Shared", "web": "Web app", "gpu": "GPU", "api": "API", "terminal": "Terminal",
                    "experimental": "Experimental", "studio": "Studio", "asking": "Asking first", "addrole": "Add a role",
-                   "media": "Media engines"}
+                   "media": "Media engines", "console": "Console"}
 SETTINGS_SET = ("wb settings set <key> <value> changes one, when the user asks for that change or as you learn how "
                 "they want Workbench to run (said in a line with its way back; spend, limits, GitHub posting and "
                 "Asking first only on their word)")
@@ -4831,6 +5257,8 @@ def cmd_settings(a):
             code, out, err = settings.dry_run(a.key, a.value, said=said)
             print(out, end="")
             print(err, end="", file=sys.stderr)
+            if err.strip():  # the dry run's own refusal: its words without the value asked for
+                console.say("wb", "settings dry run refused", key=a.key, exit=code, said=_log_said(err, [a.value]))
             if code:
                 sys.exit(code)
             return
@@ -4842,6 +5270,8 @@ def cmd_settings(a):
     if not done["ok"]:
         said = done["said"]
         print(said if said.startswith("wb:") else f"wb: {said}", file=sys.stderr)
+        # the row's own wb refused: its words without the value asked for (How you work's text)
+        console.say("wb", "settings set refused", key=a.key, by=_log_by(), said=_log_said(said, [a.value]))
         sys.exit(3)
     print(done["said"])  # the row's own wb, its child, logged the change (cli.main, #1355)
     if done.get("help"):
@@ -5078,6 +5508,7 @@ def start_gate(name: str, m: models.Model) -> bool:
     if not routes.approved({"start": {"task": name, "model": m.id}, "change": start_line(name, m)}):
         die(gate_refusal("an API model starts", f"wb start {name} … --model {m.id}", "workbench_start",
                          topics=["spend"]), 3)
+    console.say("wb", "an API --model start approved in the host's dialog", task=name, model=m.id, by=_log_by())
     return True
 
 
@@ -5277,12 +5708,14 @@ def _read_catalog_later() -> None:
         pass
     try:
         mark.touch()
-        subprocess.Popen([sys.executable, "-X", "utf8", "-c",
-                          "from workbench import models; models.hosted_doc(fresh=True)"],
-                         cwd=PKG_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:  # the next poll tries again once the mark is old
-        pass
+        child = subprocess.Popen([sys.executable, "-X", "utf8", "-c",
+                                  "from workbench import models; models.hosted_doc(fresh=True)"],
+                                 cwd=PKG_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+        # at most one per CATALOG_TIMEOUT (the mark), however often the pane asks
+        console.detail("wb", "catalog read started in the background", pid=getattr(child, "pid", None))
+    except OSError as e:  # the next poll tries again once the mark is old
+        console.detail("wb", "catalog read not started: the next poll tries again", err=console.err(e))
 
 
 def _route_pane() -> dict:
@@ -6168,6 +6601,17 @@ def _route_apply(a, argv: list[str], changed, after=None) -> None:
             held[0].update(new)
     except _Unchanged:
         return
+    try:  # who made it and how it was let through (the dialog's or the pane's yes), which the
+        # command's record cannot say; the roles by name, never the change's line (a Used for's text).
+        # NORMAL for a gated change alone, where that yes is the news. An ungated one is VERBOSE:
+        # what changed is routes.py's own normal line (`routes roles changed`), the row's is
+        # Settings' (`settings changed key= by= was= to=`) and who ran it the command's record, so
+        # this was the fourth normal line of one `wb route cap 5` (the 2026-12-07 merge)
+        (console.say if ch.gated else console.detail)(
+            "wb", "routes.json changed", by=by, roles=",".join(map(str, ch.roles)) or None,
+            gated=bool(ch.gated), topics=",".join(map(str, ch.topics)) or None, learned=bool(learned) or None)
+    except Exception:
+        pass
     print(f"changed: {ch.line}")
     if after is not None:
         after(ch)
@@ -6485,6 +6929,7 @@ def cmd_takeover(a):
                    if r.open() and runs.stop(r, f"handed back to {_actor()} (wb takeover --all)", items=False) is not None]
         if drivers:
             print("stopped: " + "; ".join(drivers))
+            console.say("wb", "takeover --all: run drivers stopped first", runs=", ".join(drivers))
         scoped, others = _scope(store.all_tasks(), *_caller(a))
         tasks = [t for t in scoped if t.status.get("phase") not in store.CLOSED]
         others = [t for t in others if t.status.get("phase") not in store.CLOSED]
@@ -6507,14 +6952,18 @@ def cmd_takeover(a):
             if not runner.checked_out(t):
                 print(f"not ready: {t.name} (its checkout hasn't finished): wait for it, "
                       f"or wb discard {t.name}")
+                console.say("wb", "takeover --all skipped a task: its checkout hasn't finished", task=t.name)
                 continue
             if generator_task(t.spec):  # no agent to stop (#1652): its candidates wait at review
                 print(f"not an agent's: {t.name} (a generator's): wb accept {t.name} --pick <file>, or wb discard {t.name}")
+                console.say("wb", "takeover --all skipped a task: a generator's, no agent to stop", task=t.name)
                 continue
             try:
                 task, aside = _take_over(t.name, a.user, hand_back=True)
             except SystemExit as e:
                 refused = max(refused, e.code if isinstance(e.code, int) else 1)
+                console.say("wb", "takeover refused for one of a batch: the rest go on", task=t.name,
+                            said=_log_refusal())
                 continue
             # a compare item's attempts are alternatives for one change: each said apart, with its
             # own "wb accept (it commits)", a hand-back of a best-of run had Claude finish and
@@ -6587,6 +7036,8 @@ def _take_over(name: str, user: bool, hand_back: bool = False) -> tuple[store.Ta
     # and Claude's edits, their tests failing, were set aside for it (#1610, 2026-11-27)
     task.set_status(phase="review", last=took, pid=None, taken_over=True,
                     parked=None, prior_phase=prior, self_review_tree=None, **chosen)  # Claude's now (#698)
+    console.say("wb", "taken over: its agent stopped, the worktree is the driver's now", task=name, by=_log_by(),
+                was=prior, user=bool(user) or None, hand_back=hand_back or None, aside=bool(aside) or None)
     _ack_all(task)
     return task, aside
 
@@ -6776,6 +7227,9 @@ def cmd_accept(a):
         if _finish_record(task):
             if reason := (st["unrecorded"].get("extra") or {}).get("merge_refused"):
                 print(f"wb: not merged: {reason}", file=sys.stderr)
+                # never the recorded reason itself: it is git's whole words, a squash's -m among them
+                console.say("wb", "accept: not merged, as its interrupted try recorded", task=a.name,
+                            exit=NOT_MERGED)
                 sys.exit(NOT_MERGED)
             return
         die(f"{a.name} is already {st.get('phase')}")
@@ -6874,9 +7328,12 @@ def cmd_accept(a):
                 _unplace_pick(task, pick[1])
             if was_live:
                 task.set_status(phase="stuck", last=f"accept failed: {e}"[:200], pid=None)
+                console.say("wb", "accept failed at its commit: the task, stopped for it, is left stuck",
+                            task=a.name, err=_log_why(e, [msg, a.message]))
                 die(f"{e}\n{a.name} is stopped: fix the cause and wb accept again, or wb resume, "
-                    "wb feedback or wb discard it")
-            die(str(e))
+                    "wb feedback or wb discard it", said=_log_why(e, [msg, a.message]))
+            # the record never says the commit's -m, nor another commit's subject (console.py)
+            die(str(e), said=_log_why(e, [msg, a.message]))
         into = _merge_into(spec, repo) if a.merge else None
         if a.merge and into in (None, "HEAD"):
             into = gitops.current_branch(repo)
@@ -6888,6 +7345,9 @@ def cmd_accept(a):
             close["message"] = msg
         task.set_status(closing=close, tip=tip,  # before anything is removed
                         last=f"being accepted: wb accept {a.name} finishes it if this stops")  # #878
+        # the commit, now, not once all of it is done: an accept killed in its merge leaves no end
+        console.say("wb", "accept: committed", task=a.name, commit=commit, branch=spec.get("branch"),
+                    reused=reused or None, merge=close["merge_as"] if a.merge else None, into=into, by=_log_by())
         _spec_gaps(task, a.spec_gap)
     tip = task.status["tip"]
     # before the branch can go: wb bench add reads the steps (#649), from a bundle in the task's
@@ -6897,10 +7357,13 @@ def cmd_accept(a):
         task.set_status(accepted_ref_gone=True)
     else:
         gitops.keep_accepted(repo, a.name, tip)
+        console.say("wb", "accept: the steps bundle could not be made, so a ref in the user's repo keeps them",
+                    task=a.name, ref=gitops.ACCEPTED_REF.format(a.name))
     if close.get("keep_worktree"):  # said in the left-out line, a retry's too (#1787)
         pass
     elif warn := gitops.remove_worktree(repo, task.worktree):  # committed: the rest is cleanup
         print(f"wb: {warn}", file=sys.stderr)
+        console.say("wb", "accept: the worktree was not removed cleanly", task=a.name, said=console.foreign(warn))
     context.drop_runtime_dir(task)
     context.drop_opencode_scratch(task)  # its OpenCode's snapshots; the sessions stay (#1010)
     merged, refused = close.get("merged_head"), None
@@ -6921,6 +7384,8 @@ def cmd_accept(a):
             except gitops.GitError as e:
                 refused = str(e)
                 print(f"wb: not merged: {e}", file=sys.stderr)
+                console.say("wb", "accept: not merged, an earlier try's killed merge could not be backed out",
+                            task=a.name, into=into, err=_log_why(e, [msg, close.get("message"), a.message]))
         if refused:
             pass
         elif into and into != "HEAD" and gitops.contains(repo, f"refs/heads/{into}", tip):
@@ -6936,8 +7401,7 @@ def cmd_accept(a):
                     raise gitops.GitError(gitops.detached(repo, spec["branch"], had=True))
                 # one merge into the checkout at a time, another task's or profile's too: one
                 # backed out over another's landed merge rewound it (#639)
-                with _ends_cleanly(), gitops.merge_lock(
-                        repo, say=lambda m: print(f"wb: {m}", file=sys.stderr)):
+                with _ends_cleanly(), gitops.merge_lock(repo, say=_merge_waits(a.name)):
                     # where the target stood before: a squash interrupted before merged_head was
                     # saved is found from it on the retry (#432, the audit of 1.8)
                     # an earlier try's staged tree belongs with its merge_from (#1802)
@@ -6965,8 +7429,16 @@ def cmd_accept(a):
             except gitops.GitError as e:
                 refused = str(e)
                 print(f"wb: not merged: {e}", file=sys.stderr)
+                # a squash's commit is made with -m <the message>, and its failure quotes it whole
+                console.say("wb", "accept: not merged", task=a.name, into=into, how=close.get("merge_as"),
+                            err=_log_why(e, [msg, close.get("message"), a.message]))
         if merged:
             task.set_status(closing={**close, "merged_head": merged})
+            # VERBOSE: git's own normal line says the merge, with the commit, the head it moved
+            # from and the repo (gitops.merge: `git merged task= how= commit= into= was= repo=`);
+            # this one beside it said the same merge twice (the 2026-12-07 merge)
+            console.detail("wb", "accept: merged", task=a.name, into=close.get("merge_into"), head=merged,
+                           how=close.get("merge_as"))
     # landed by a merge or a fast-forward, the target keeps the steps alive; a squash doesn't.
     # Only a ref kept because the steps bundle couldn't be made (#799)
     into = close.get("merge_into")
@@ -6989,6 +7461,8 @@ def cmd_accept(a):
                     **({"kept_worktree": True} if close.get("keep_worktree") else {}))  # gc's archive leaves it (#1787)
     row = results.record(task, "accepted", measured, **extra)
     task.set_status(unrecorded=None)
+    console.detail("wb", "accepted: its result row recorded", task=a.name, commit=commit, merged=bool(merged),
+                   refused=bool(refused))
     # a best-of attempt's siblings discarded before this pick: their rows lost (#1568, 2026-11-26)
     store.mark_not_chosen(runs.discarded_siblings(task))
     _ack_all(task)
@@ -7002,7 +7476,9 @@ def cmd_accept(a):
         # write a CLAUDE.md at every accept, it contradicted start (#1513, 2026-11-26)
         if note == "no CLAUDE.md" and (_agents_md_at(repo, rev, sub) or _agents_md_at(repo, rev)):
             note = None
-    except (gitops.GitError, OSError, ValueError):
+    except (gitops.GitError, OSError, ValueError) as e:
+        console.detail("wb", "accept: whether the repo has a CLAUDE.md could not be read", task=a.name,
+                       err=_log_why(e))
         note = None
     if note == "no CLAUDE.md":  # how current it is, and "keep it current", went (#1322)
         print("the repo has no CLAUDE.md: write one (wb init)")
@@ -7032,7 +7508,9 @@ def _learn_note(row: dict) -> str:
         return ""
     try:
         return roster.tipped(row, routes.read(), store.results(generators=True), can_run=_can_run_target)
-    except (routes.RoutesError, OSError, ValueError):
+    except (routes.RoutesError, OSError, ValueError) as e:
+        console.detail("wb", "no learn note: the roles or the results could not be read", role=row.get("role"),
+                       err=console.err(e))
         return ""
 
 
@@ -7096,6 +7574,7 @@ def _accept_report(task: store.Task, a) -> None:
     repo = gitops.repo_of(task.spec)
     if warn := gitops.remove_worktree(repo, task.worktree):
         print(f"wb: {warn}", file=sys.stderr)
+        console.say("wb", "accept: the worktree was not removed cleanly", task=a.name, said=console.foreign(warn))
     context.drop_runtime_dir(task)
     context.drop_opencode_scratch(task)
     branch = task.spec["branch"]
@@ -7106,6 +7585,8 @@ def _accept_report(task: store.Task, a) -> None:
                     unrecorded={"outcome": "reported", "step": None, "extra": {}})
     row = results.record(task, "reported")
     task.set_status(unrecorded=None)
+    console.say("wb", "accept: the report kept, nothing committed", task=a.name, branch_deleted=bool(gone),
+                by=_log_by())
     _ack_all(task)
     _closed(task)
     print(f"accepted {a.name}: its report is kept ({task.dir / runner.RESULT}), nothing committed"
@@ -7191,6 +7672,15 @@ def _merge_line(repo: Path, spec: dict, close: dict, a) -> str:
         close.get("sign", True) and _signed(spec, a), into)
 
 
+def _merge_waits(name: str):
+    """gitops.merge_lock's `say` for wb accept: its line on stderr, as before, and in the
+    operator's log (said once a wait, never per look at the lock)."""
+    def say(m):
+        print(f"wb: {m}", file=sys.stderr)
+        console.say("wb", "accept: waiting for another merge into the checkout", task=name)
+    return say
+
+
 def _merge_into(spec: dict, repo: Path) -> str | None:
     """The branch wb accept --merge lands on: the one the task started from, or None (a tag or a
     commit: any checked-out branch holding the base). The tag itself was passed for a branch
@@ -7212,9 +7702,13 @@ def _finish_record(task: store.Task) -> bool:
     if not any(r.get("task") == task.name for r in store.results(trials=True, generators=True)):  # once
         results.record(task, todo["outcome"], todo.get("step"), **(todo.get("extra") or {}))
     task.set_status(unrecorded=None)
+    console.say("wb", "the result row an interrupted accept or discard never wrote: recorded now",
+                task=task.name, outcome=todo.get("outcome"))
     _ack_all(task)
-    with contextlib.suppress(OSError, gitops.GitError):
+    try:
         _drop_reviews(task)  # the interrupted close never reached _closed (#1198)
+    except (OSError, gitops.GitError) as e:
+        console.detail("wb", "the step's review refs not dropped", task=task.name, err=_log_why(e))
     commit = (todo.get("extra") or {}).get("commit")
     print(f"{task.name} was {todo['outcome']}" + (f" as {commit}" if commit else "")
           + "; its result is recorded now")
@@ -7259,7 +7753,11 @@ def _drop_start(task: store.Task, info: dict) -> None:
         if info.get("branch") == gitops.branch_name(task.name) and info.get("branch_at"):
             gitops.delete_branch(repo, task.name, at=info["branch_at"])
     gitops._rmtree(task.dir)
-    shutil.rmtree(context.rules_dir(task), ignore_errors=True)
+    _rmtree_said(context.rules_dir(task), "a dead start's rules directory")
+    # wb start's own retry of a killed start's name, and gc's sweep: the one place both pass
+    console.say("wb", "dropped a dead half-made start", task=task.name, pid=info.get("pid"),
+                repo=console.where(info.get("repo")) or None, worktree=bool(info.get("worktree")),
+                branch=bool(info.get("branch_at")))
 
 
 # Another machine's scratch directory (its name's machine tag, store.scratch) is left to that
@@ -7317,6 +7815,8 @@ def _drop_scratches() -> int:
         if far and age > FAR_SCRATCH_AGE or age > store.SCRATCH_AGE and not _maker_alive(pid, tag):
             gitops._rmtree(d)
             n += 1
+            console.detail("wb", "gc: a scratch directory whose maker is gone removed", path=console.where(d),
+                           maker=pid, days=round(age / 86400, 1))
     return n
 
 
@@ -7333,16 +7833,18 @@ def _closed(task: store.Task) -> None:
     """A task just closed: its rules go (55 were left over here, the 2026-11-19 audit), and once
     a day the rest of gc. Never an accept's or discard's failure."""
     _keep_grants(task)
-    shutil.rmtree(store.home() / "rules" / task.name, ignore_errors=True)
+    _rmtree_said(store.home() / "rules" / task.name, "a closed task's rules directory")
     try:
         _drop_reviews(task)  # its review trees' refs (#1198)
     except (OSError, gitops.GitError) as e:
         print(f"wb: {e}", file=sys.stderr)
+        console.say("wb", "a closed task's review refs were not dropped", task=task.name, err=_log_why(e))
     if time.time() - ((store.read_json(store.home() / "gc.json", {}) or {}).get("at") or 0) > GC_EVERY:
         try:
             gc()
         except (OSError, gitops.GitError, RuntimeError) as e:
             print(f"wb: gc: {e}", file=sys.stderr)
+            console.say("wb", "gc failed", after=task.name, err=_log_why(e))
 
 
 def gc(days: float = store.ARCHIVE_DAYS, branches: bool = False) -> dict:
@@ -7360,8 +7862,9 @@ def gc(days: float = store.ARCHIVE_DAYS, branches: bool = False) -> dict:
         if t.status.get("phase") in store.CLOSED or (
                 not t.exists and time.time() - d.stat().st_mtime > RULES_GRACE):
             _keep_grants(t)
-            shutil.rmtree(d, ignore_errors=True)
+            _rmtree_said(d, "gc: a rules directory")
             out["rules"] += 1
+            console.detail("wb", "gc: a closed or vanished task's rules removed", task=d.name)
     out["runtime"] = context.drop_stale_runtime_dirs(store.all_tasks())
     out["scratch"] = _drop_scratches()
     out["starts"] = 0
@@ -7377,6 +7880,14 @@ def gc(days: float = store.ARCHIVE_DAYS, branches: bool = False) -> dict:
     out["branches"] = _merged_branches() if branches else 0
     out["refs"] = _released_refs() if branches else 0
     store.write_json(store.home() / "gc.json", {"at": store.now(), **out})
+    try:  # gc.json keeps the last run alone: each run's counts, here (bytes for the two that free them).
+        # NORMAL when it removed something; a pass that found nothing is VERBOSE: every accept and
+        # discard runs one, and thirteen zeros after each was the log's most common line (2026-12-07)
+        counts = {k: v if isinstance(v, (int, float)) else len(v) for k, v in out.items()}
+        (console.say if any(counts.values()) else console.detail)("wb", "gc: done", days=f"{days:g}", by=_log_by(),
+                                                                  **counts)
+    except Exception:
+        pass
     return out
 
 
@@ -7410,12 +7921,20 @@ def _drop_leftovers(days: float) -> int:
     task records. How many went."""
     cutoff, gone = time.time() - days * 86400, 0
     imports = store.home() / "imports"
+    # never a copy's name: skills.fetch names it after its URL, userinfo and all, the `:` and `@`
+    # made `-`, so a password in it has no shape the scrubber knows (the reviewers, 2026-12-06)
     for d in sorted(imports.iterdir()) if imports.is_dir() else ():
+        age = None
         try:
-            if d.lstat().st_mtime < cutoff:
+            if (at := d.lstat().st_mtime) < cutoff:
+                age = int((time.time() - at) // 86400)
                 shutil.rmtree(d) if d.is_dir() and not d.is_symlink() else d.unlink()
                 gone += 1
-        except OSError:
+                console.detail("wb", "gc: an old skill import's copy removed", days=age)
+        except OSError as e:
+            # an OSError's own words name the file: its type and the system's words alone
+            console.detail("wb", "gc: a skill import's copy not removed", days=age,
+                           err=f"{type(e).__name__}: {e.strerror or 'error'}")
             continue
     sessions = store.home() / "claude-sessions"
     held = {str(t.spec.get("claude_pid")) for t in store.all_tasks()
@@ -7433,7 +7952,9 @@ def _drop_leftovers(days: float) -> int:
                 continue
             f.unlink()
             gone += 1
-        except OSError:
+            console.detail("wb", "gc: a gone Claude Code process's session record removed", pid=f.name)
+        except OSError as e:
+            console.detail("wb", "gc: a session record not removed", pid=f.name, err=console.err(e))
             continue
     return gone
 
@@ -7473,6 +7994,34 @@ def _rotate_notices(days: float) -> int:
     return len(old)
 
 
+def _refs_read(repo: Path, under: str) -> tuple[dict, int, str]:
+    """A repo's refs under ``under`` as {refname: object}, as gc reads them once a repo, with
+    git's exit status and what it said: a listing that failed reads as no ref at all, and gc
+    then records each task's branch or ref as gone for good (_log_gone says so)."""
+    r = gitops._run(repo, ("for-each-ref", "--format=%(objectname) %(refname)", under), check=False)
+    lines = r.stdout.decode("utf-8", "replace").splitlines()
+    return (dict(line.split(" ", 1)[::-1] for line in lines if " " in line), r.returncode,
+            (r.stderr or b"").decode("utf-8", "replace"))
+
+
+def _log_gone(what: str, repo: Path, marked: list[str], refs: dict, code: int, err: str) -> None:
+    """gc recorded tasks' delegate branches (status `branch_gone`) or accepted refs
+    (`accepted_ref_gone`) as gone, never to be looked at again: a state change of wb's own that
+    was said nowhere. NORMAL when git could not list the repo's refs, so that "gone" is a failed
+    read's (the reviewers, 2026-12-06: the marks are for good, and gc then never deletes that
+    branch or ref); VERBOSE when git answered and they are not there (an accept --merge deleted
+    its own branch, the user theirs)."""
+    if not marked:
+        return
+    try:
+        (console.say if code else console.detail)(
+            "wb", f"gc: {what} read as gone: their tasks are not looked at again", repo=console.where(repo),
+            n=len(marked), tasks=",".join(marked[:8]) + (",…" if len(marked) > 8 else ""), refs_read=len(refs),
+            exit=code, err=console.foreign(err, 120) or None if code else None)
+    except Exception:
+        pass
+
+
 def _merged_branches() -> int:
     """Delete the delegate branches of accepted tasks that have landed: merged by wb accept
     --merge before it deleted them itself, or by hand after a plain accept (the skill's default,
@@ -7493,12 +8042,12 @@ def _merged_branches() -> int:
             by_repo.setdefault(repo, []).append((t, branch))
     n = 0
     for repo, tasks in by_repo.items():
-        refs = dict(line.split(" ", 1)[::-1] for line in gitops.git(
-            repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/delegate/",
-            check=False).splitlines() if " " in line)
+        refs, code, err = _refs_read(repo, "refs/heads/delegate/")
+        marked = []
         for t, branch in tasks:
             if not (tip := refs.get(f"refs/heads/{branch}")):
                 t.set_status(branch_gone=True)
+                marked.append(t.name)
                 continue
             if not (accepted := t.status.get("tip")):  # accepted before accept recorded it
                 accepted = tip
@@ -7508,6 +8057,10 @@ def _merged_branches() -> int:
             if gitops.drop_landed_branch(repo, branch, tip, t.spec.get("base_branch")):
                 n += 1
                 t.set_status(branch_gone=True)
+                # a deletion in the user's own repository: by name and tip, so it can be put back
+                console.say("wb", "gc: a landed delegate branch deleted in the user's repo", task=t.name,
+                            repo=console.where(repo), branch=branch, tip=tip[:12])
+        _log_gone("delegate branches", repo, marked, refs, code, err)
     return n
 
 
@@ -7538,9 +8091,8 @@ def _released_refs() -> int:
             by_repo.setdefault(repo, []).append(t)
     n = 0
     for repo, tasks in by_repo.items():
-        refs = dict(line.split(" ", 1)[::-1] for line in gitops.git(
-            repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/workbench/accepted/",
-            check=False).splitlines() if " " in line)
+        refs, code, err = _refs_read(repo, "refs/workbench/accepted/")
+        marked = []
         landed: dict[str, set] = {}
         for t in tasks:
             base = t.spec.get("base_branch")
@@ -7552,6 +8104,7 @@ def _released_refs() -> int:
             ref = gitops.ACCEPTED_REF.format(t.name)
             if not (tip := refs.get(ref)):  # one from before #649, or deleted by hand
                 t.set_status(accepted_ref_gone=True)
+                marked.append(t.name)
                 continue
             # into the bundle even when each step has its case: a case removed could be made
             # again only from it (#940); dropped outright then only when it can't be made
@@ -7560,6 +8113,9 @@ def _released_refs() -> int:
                     or done[t.name]) and gitops.drop_accepted(repo, t.name, tip):
                 t.set_status(accepted_ref_gone=True)
                 n += 1
+                console.say("wb", "gc: an accepted task's ref deleted in the user's repo", task=t.name,
+                            repo=console.where(repo), ref=ref, tip=tip[:12])
+        _log_gone("accepted refs", repo, marked, refs, code, err)
     return n
 
 
@@ -7577,6 +8133,7 @@ def cmd_gc(a):
     if left := bench.sweep():  # not in gc(): a discard runs that, and this discards (#511)
         print(f"closed {len(left)} bench replay(s) whose driver died, with their clones: "
               + ", ".join(left[:5]))
+        console.say("wb", "gc: bench replays whose driver died closed, with their clones", n=len(left))
 
 
 def _landed(task: store.Task) -> str | None:
@@ -7641,6 +8198,8 @@ def cmd_relocate(a):
         store.write_json(subs, rows)
     spec.update(repo=str(repo), git_common=str(gitops.common_dir(repo)))
     store.write_json(task.dir / "task.json", spec)
+    console.say("wb", "relocated: the task's repository is elsewhere now", task=a.name, repo=console.where(repo),
+                was=console.where(old))
     print(f"relocated {a.name}: {repo} (was {old})")
 
 
@@ -7675,6 +8234,7 @@ def cmd_discard(a):
     measured = results.step(task, landed=False)
     if warn := gitops.remove_worktree(repo, task.worktree):  # never stops a discard (the audit)
         print(f"wb: {warn}", file=sys.stderr)
+        console.say("wb", "discard: the worktree was not removed cleanly", task=a.name, said=console.foreign(warn))
     context.drop_runtime_dir(task)
     context.drop_opencode_scratch(task)  # its OpenCode's snapshots; the sessions stay (#1010)
     branch, said = spec["branch"], ""
@@ -7723,6 +8283,11 @@ def cmd_discard(a):
                                 "extra": {"reason": a.reason, **extra}})
     row = results.record(task, "discarded", measured, reason=a.reason, **extra)
     task.set_status(unrecorded=None)
+    # what became of its branch, which the record cannot say; never --reason's words
+    console.say("wb", "discarded", task=a.name, by=_log_by(),
+                branch="deleted" if said.startswith(f"; branch {branch} deleted") else "kept" if said or a.keep_branch
+                else "none", infra=outside, steps_dropped=extra.get("steps_dropped"),
+                not_chosen=extra.get("not_chosen"))
     _ack_all(task)
     _closed(task)
     print(f"discarded {a.name}{said}" + (f" · {p}" if (p := savings.paid(row)) else ""))
@@ -8764,7 +9329,7 @@ def cmd_skill_import(a):
     try:
         root, meta, found = skills.fetch(a.src, a.path)
     except (RuntimeError, subprocess.TimeoutExpired) as e:
-        die(str(e))
+        die(str(e), said=_child_said(e))  # a timeout's words are git's whole argv, the URL in it
     if not found:
         die(f"no SKILL.md {'at ' + a.path if a.path else 'anywhere'} in {meta['source']}")
     if len(found) > 1:
@@ -8782,7 +9347,7 @@ def cmd_skill_import(a):
           + "".join(f"\n  {x}" for x in scan.lines(findings)))
     if verdict == "dangerous":
         if root.is_relative_to(store.home() / "imports"):
-            shutil.rmtree(root, ignore_errors=True)
+            _rmtree_said(root, "a refused skill import's copy", under=root.parent)  # never its name: the URL's
         die("refused: don't take anything from this skill")
     problems, warns = skills.check(d / "SKILL.md", a.name or d.name)
     for w in problems + warns:
@@ -8879,8 +9444,8 @@ def cmd_notes(a):
     is moved here first."""
     try:
         studio.move_declined()
-    except OSError:
-        pass  # notes.md as it is: the move waits for the next call
+    except OSError as e:  # notes.md as it is: the move waits for the next call
+        console.detail("wb", "notes: the declined offers not moved into notes.md yet", err=console.err(e))
     if a.action == "add":
         try:
             add_note(" ".join(a.args))
@@ -9045,6 +9610,22 @@ def _online(kind: str, name: str | None, e: dict | None, kept: str | None, refs:
             f"leave this machine, and {kept} is kept local (local_only): use an engine of the user's "
             f"own (wb {kind} --list), or ask the user to lift it", 3)
     return host
+
+
+def _log_media(kind: str, what: str, engine, n, out, host, /, **fields) -> None:
+    """wb image, audio and video in the operator's log: VERBOSE as a generation starts (the
+    engine, how many, where to, the brief's size), NORMAL once it ended (how many it made, and
+    where: with no --out the command's record cannot say). Never the prompt, the text or the
+    lyrics; an online engine by its host. Its own arguments by position only: wb audio's line has
+    a field named kind= (speech, sfx, music), and as a keyword it was this function's ``kind``
+    given twice, a TypeError that ended every wb audio before its engine ran (found by the first
+    test that ran the command, 2026-12-06)."""
+    try:
+        (console.say if what == "ended" else console.detail)(
+            "wb", f"{kind} generation {what}", engine=engine, n=n, out=console.where(out), online=host or None,
+            **fields)
+    except Exception:
+        pass
 
 
 def _online_said(host: str) -> None:
@@ -9331,6 +9912,9 @@ def _decide_ask(a, cfg: dict) -> None:
     if decide.last_by:  # a command's own report of where it asked: stderr, so stdout stays the JSON
         print(f"decide: answered by {decide.last_by.get('model') or '?'} on {decide.last_by.get('host') or '?'} "
               "(as the command reports)", file=sys.stderr)
+        # what the endpoint's command said of itself: foreign text, a model's name and a host
+        console.say("wb", "decide ask: answered", model=console.foreign(decide.last_by.get("model"), 80) or None,
+                    host=console.foreign(decide.last_by.get("host"), 80) or None)
     print(json.dumps(got, ensure_ascii=False))
 
 
@@ -9359,6 +9943,7 @@ def cmd_image(a):
     host = _online("image", name, e, _kept_here(a.ref) if e and media.online(e) else None, bool(a.ref))
     a.n = a.n or _media_n("image", host)
     out = Path(a.out) if a.out else store.home() / "images" / time.strftime("%Y%m%d-%H%M%S")
+    _log_media("image", "starts", name, a.n, out, host, brief=console.size(a.prompt), refs=len(a.ref or []))
     try:
         # a kill at Claude's Bash limit ends it as an error would: the engine's group killed, the
         # GPU lease and the temp directory let go (#589, the audit of 1.90)
@@ -9366,7 +9951,8 @@ def cmd_image(a):
             made = images.generate(a.prompt, out, n=a.n, size=(w, h), seed=a.seed, name=a.engine,
                                    refs=a.ref or [], say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        die(str(e).strip("'\""))
+        die(str(e).strip("'\""), said=_child_said(e))  # a timeout's words: the engine's argv, the prompt in it
+    _log_media("image", "ended", name, len(made), out, host)
     print(f"{len(made)} image(s) in {out}: {look_hint('image')}, {media_pick('image', out)}; the .json "
           "beside each holds its prompt and seed")
     _decide_on_batch(made, a.prompt, out)
@@ -9382,14 +9968,15 @@ def _decide_on_batch(made: list, prompt: str, out: Path) -> None:
         return
     try:
         cfg = decide.config()
-    except decide.DecideError:
+    except decide.DecideError as e:
+        console.detail("wb", "decide: its config could not be read, so the batch is not ranked", err=console.err(e))
         return
     m = cfg.get("mode", "off")
     if m == "record" and len(made) <= decide.TAKES_MAX:
         try:
             decide.pick_takes(made, prompt, place=Path.cwd())
-        except Exception:  # noqa: BLE001 — a measurement: never the batch's
-            pass
+        except Exception as e:  # noqa: BLE001 — a measurement: never the batch's
+            console.detail("wb", "decide: the batch's ranking on record failed", takes=len(made), err=console.err(e))
     elif m == "suggest" and (cfg.get("command") or (cfg.get("url") and cfg.get("model"))):
         print(f'decide is on: first wb image pick {out} --brief "<the prompt>"')
 
@@ -9413,13 +10000,16 @@ def cmd_audio(a):
     host = _online("audio", name, e, _kept_here(a.ref) if e and media.online(e) else None, bool(a.ref))
     a.n = a.n or _media_n("audio", host)
     out = Path(a.out) if a.out else store.home() / "audio" / time.strftime("%Y%m%d-%H%M%S")
+    _log_media("audio", "starts", name, a.n, out, host, kind=a.kind, brief=console.size(a.text),
+               lyrics=console.size(lyrics) if lyrics else None, refs=len(a.ref or []))
     try:
         with _ends_cleanly():  # as wb image: the engine, the lease, the unload, the temp (#589)
             made = audio.generate(a.text, out, kind=a.kind, n=a.n, seconds=a.seconds, voice=a.voice,
                                   lyrics=lyrics.strip(), refs=a.ref or [], seed=a.seed, name=a.engine,
                                   check=not a.no_check, say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        die(str(e).strip("'\""))
+        die(str(e).strip("'\""), said=_child_said(e))  # a timeout's words: the engine's argv, the text in it
+    _log_media("audio", "ended", name, len(made), out, host)
     print(f"{len(made)} clip(s) in {out}: {look_hint('audio')}, {media_pick('audio', out)}")
     _online_said(host)
 
@@ -9444,12 +10034,14 @@ def cmd_video(a):
     host = _online("video", name, e, _kept_here(()) if e and media.online(e) else None, False)
     a.n = a.n or _media_n("video", host)
     out = Path(a.out) if a.out else store.home() / "videos" / time.strftime("%Y%m%d-%H%M%S")
+    _log_media("video", "starts", name, a.n, out, host, brief=console.size(a.prompt))
     try:
         with _ends_cleanly():  # as wb image: the engine's group, the lease, the temp (#589)
             made = videos.generate(a.prompt, out, n=a.n, seconds=a.seconds, size=size, seed=a.seed,
                                    name=a.engine, say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        die(str(e).strip("'\""))
+        die(str(e).strip("'\""), said=_child_said(e))  # a timeout's words: the engine's argv, the prompt in it
+    _log_media("video", "ended", name, len(made), out, host)
     print(f"{len(made)} clip(s) in {out}: {look_hint('video')}, {media_pick('video', out)}; the .json "
           "beside each holds its prompt and seed")
     _online_said(host)
@@ -9478,6 +10070,9 @@ def cmd_services(a):
         if row.get("error"):
             failed = True
             print(f"{n}: refresh failed: {row['error']}; kept the last list ({listed or 'no models'})")
+            # what its models command or its server said, as foreign text; the command's own exit 1 has no message
+            console.say("wb", "services refresh failed: the last list is kept", name=n, models=sum(by.values()),
+                        err=console.foreign(row["error"], 160))
         else:
             print(f"{n}: {sum(by.values())} models" + (f" ({listed})" if listed else "")
                   + ": wb image|audio|video --list shows them")
@@ -9524,8 +10119,9 @@ def _media_json() -> dict:
     for read in (lambda: {"image": images.choices()}, audio.choices, lambda: {"video": videos.choices()}):
         try:
             out.update(read())
-        except (RuntimeError, OSError):
-            pass
+        except (RuntimeError, OSError) as e:
+            console.detail("wb", "a media config could not be read: its kinds are left out of the models' JSON",
+                           err=console.err(e))
     return out
 
 
@@ -9799,8 +10395,8 @@ def cmd_model(a):
             try:
                 for line in optimize.start(if_due=True):
                     print(f"--  {line}")
-            except (RuntimeError, OSError):
-                pass
+            except (RuntimeError, OSError) as e:
+                console.detail("wb", "model add: wb optimize did not start", model=a.id, err=console.err(e))
         print(f"next: wb model sizes {a.id} … if it should only take some task sizes; the router "
               "guesses from its size until real tasks show more")
         return
@@ -9848,6 +10444,9 @@ def cmd_model(a):
             except OSError as e:  # URLError and HTTPError are OSErrors
                 done += ("; Ollama had no weights for it" if getattr(e, "code", None) == 404 else
                          f"; its weights were NOT deleted ({getattr(e, 'reason', e)}): ollama rm {name}")
+                if getattr(e, "code", None) != 404:  # the entry is gone and its weights are not
+                    console.say("wb", "model retired, but Ollama did not delete its weights", model=a.id,
+                                status=getattr(e, "code", None), err=console.err(e))
     print(done)
 
 
@@ -10125,6 +10724,11 @@ def _commit_link(d: Path, head: dict, index: dict, moved: bool, sign: bool = Tru
     return "committed"
 
 
+# The operator's log's directory (console.py, 2026-12-06; a machine's own on a network home,
+# store.machine_dir): every wb command may append a line there, a host woken by one calls wb
+# again, and that call logs, a loop. Never watched (EVENT_SKIP), and its own making by the first
+# line is no news either (_news).
+LOG_DIRS = ("logs", "machines/*/logs")
 # What `wb events` reports: the state, not the work (worktrees) or the noise. rules/ (the agents'
 # config layers and shims) is nothing the mod reads; each closed task is skipped too (cmd_events):
 # a thousand finished tasks were 4,000 inotify watches per Claude session, or a rescan of them
@@ -10142,6 +10746,7 @@ EVENT_SKIP = ("tasks/*/worktree", "tasks/*/tree", "tasks/*/rounds", "rules", "im
               # hidden tests: nothing the mod acts on is written there, and each upload's rename
               # woke it for nothing (#842)
               "chat/uploads", "bench/cases",
+              *LOG_DIRS,
               *(SCRATCH := (".?*", "wb-index-*", "wb-merge-*")))  # .?*: not "." (the home itself)
 QUIET = (".lock", ".tmp", "runner.log")
 
@@ -10150,6 +10755,15 @@ def _scratch(rel: str) -> bool:
     """Whether a path under the state directory is in a scratch clone or index (SCRATCH)."""
     top = rel.split("/")[0]
     return any(fnmatch.fnmatch(top, pat) for pat in SCRATCH)
+
+
+def _news(paths, home: Path) -> set[str]:
+    """What `wb events` says of a wake's changed paths, below ``home``: not the noise (QUIET,
+    dotfiles, the scratch clones), nor the operator's log's directory being made."""
+    return {rel for p in paths
+            if not p.name.endswith(QUIET) and not p.name.startswith(".")
+            and not _scratch(rel := str(p.relative_to(home)))
+            and not any(fnmatch.fnmatch(rel, pat) for pat in LOG_DIRS)}
 
 
 def cmd_events(a):
@@ -10172,9 +10786,7 @@ def cmd_events(a):
     reaped = time.time()
     with Watcher(home, recursive=True, skip=EVENT_SKIP + closed) as w:
         while os.getppid() == parent:
-            changed = {rel for p in w.wait(10)
-                       if not p.name.endswith(QUIET) and not p.name.startswith(".")
-                       and not _scratch(rel := str(p.relative_to(home)))}
+            changed = _news(w.wait(10), home)
             if time.time() - reaped > 60:  # a runner that died silently: its failed notice
                 reaped = time.time()       # wakes the mod like any other (reap)
                 for t in store.all_tasks():
@@ -10184,7 +10796,9 @@ def cmd_events(a):
                 try:
                     print(json.dumps({"changed": sorted(changed)}), flush=True)
                 except BrokenPipeError:
+                    console.detail("wb", "events: its reader is gone, so it ends", parent=parent)
                     return
+        console.detail("wb", "events: the process that started it is gone, so it ends", parent=parent)
 
 
 def cmd_top(a):
@@ -10213,7 +10827,11 @@ def _chat_link_shown(url: str) -> str:
     shell (#1707, 2026-12-03). The token is the user's key to the web app, never an orchestrator's;
     the hosts' panes show the whole link (their own `wb server url --json`, no tool call). Refusing
     `wb server on` instead left an orchestrator unable to turn the chat on when `wb chat listen` said
-    it was off (the review of fence-1707)."""
+    it was off (the review of fence-1707). The web's own child (the Console's Start, 2026-12-06)
+    gets no key either: its last line is the page's answer (`said`), which a delegate's client reads
+    too, and the page it answers already holds the link."""
+    if "#" in url and store.web_child():
+        return url.split("#", 1)[0]
     if not store.under_model() or "#" not in url:
         return url
     return url.split("#", 1)[0] + " (its key is the user's: the link in the pane, or `wb server url` in their terminal)"
@@ -10426,6 +11044,100 @@ def chat_lang(code: str | None) -> None:
 # answer (and the rows read after it) reaches the page before the server goes
 RESTART_DELAY = 3
 RESTART_SOON = "restarting the web app: the page reconnects by itself in a few seconds"
+# The Console's Stop, Start and Start at boot (the owner, 2026-12-06; the design's section 4), as
+# the web's own child answers them. Stop is the switch alone: the server that answers for the page
+# stays up, so Start can be pressed there (until then `wb server off` from the page stopped wb's own
+# server, and the page with it, which is why Settings had no Off). Start never says the link: its
+# fragment is the user's key, and this line is the page's answer, which a delegate's client reads too
+STOPPED_HERE = ("web app stopped: no conversation hears from it and its link left the pane; this page "
+                "stays up, and Start turns it on again")
+STARTED_HERE = "web app started: conversations hear from it again, and its link is back in the pane"
+# Start at boot from the page: chat.json's `boot` is written at the click (the row reads back, and
+# its change is logged, by the web); the service manager's part is detached and delayed as the
+# restart is, since install_service stops the server wb started and restarts a unit whose drop-in
+# changed, each of which killed the child mid-command and left the click unanswered
+BOOT_SOON = {"on": "start at boot is being set up: the log says how it went, and this page reconnects by itself "
+                   "if the web app restarts",
+             "off": "start at boot is being turned off: the web app stays up now, and the log says how it went"}
+SWITCH_DOES = {"on": "starts", "off": "stops"}  # the switch in the Console's words, for its refusals
+# Restart pressed after Stop, where wb runs its own server (the review, 2026-12-06): see _restart_ends_it
+RESTART_STOPPED = "the web app is stopped: Start it, then Restart"
+BOOT_STOPPED = ("the web app is stopped: Start it, then set Start at boot (its service is installed only "
+                "while the web app is on)")
+
+# Who asked for this wb, when nobody typed it: the page's click detaches the restart, Start at boot
+# and the update (_detached_wb), each without WB_ACTOR, so every line they wrote and their own
+# record said `by=terminal`, and a delegate's name was on the click's line alone (the review,
+# 2026-12-06). The click hands its asker on in the hidden `wb --asked-by web|web:<name> …` (main
+# takes it: _asker); _ran_by answers it. It names who, for the log: no gate reads it.
+_ASKED: list[str] = []
+ASKED_BY = "--asked-by"
+
+
+def _asker_arg(v: str) -> str:
+    """--asked-by's value: `web`, or `web:<name>` for a token that speaks for the user."""
+    head, colon, name = v.partition(":")
+    if head != "web" or colon and not chat.AGENT_NAME.fullmatch(name):
+        raise argparse.ArgumentTypeError(f"{v!r}: web, or web:<a token's name>")
+    return v
+
+
+def _asker(a) -> None:
+    """Take --asked-by for the calls a click detaches (the restart, Start at boot, the update and
+    the calls those start), and for no other command: a line's `by` is never a word someone typed
+    after `wb status`. main empties _ASKED before each command."""
+    who = getattr(a, "asked_by", None)
+    if who is None:
+        return
+    if not (a.cmd == "update" or a.cmd in ("server", "chat") and a.action in ("restart", "boot")):
+        die(f"{ASKED_BY} goes with the calls the web app's page detaches (wb server restart, wb server boot, wb update)")
+    _ASKED[:] = [who]
+
+
+def _asked() -> list[str]:
+    """The words that hand this wb's asker on to a wb it starts: [] when somebody typed this one."""
+    who = _ran_by()
+    return [ASKED_BY, who] if who.partition(":")[0] == "web" else []
+
+
+def _detached_wb(*argv: str) -> None:
+    """A wb the web's own child starts to outlive its click (the restart, Start at boot, the
+    update): in its own scope (detach), its output nowhere, since its outcome is in the operator's
+    log (console.py; until 2026-12-06 a failed restart from the page left no line anywhere). Never
+    WB_ACTOR: the server it starts when wb runs its own would keep `web` for good, and every child it
+    starts unlabelled would read as Settings' (the review, 2026-12-04); who asked goes in its first
+    words instead (_ASKED), ahead of the command, whose last words tests and readers know."""
+    detach([sys.executable, str(PKG_ROOT / "bin/wb"), *_asked(), *argv], stdout=subprocess.DEVNULL,
+           stderr=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != "WB_ACTOR"})
+
+
+def _restart_ends_it() -> bool:
+    """Whether a restart now would stop the web app's server for good: the switch off, and the
+    server the one wb started (serve.pid's, alive). The Console's Stop made that state (it leaves
+    wb's own server up for the page): chat.restart stops that server first, beside a running unit
+    too, then ensure, the switch off, started none, and the page was gone with its Start (the
+    review, 2026-12-06). Read without touching anything, as chat.restart reads it; a server the
+    unit alone runs is the unit's to restart, and comes back whatever the switch says."""
+    if chat.is_on():
+        return False
+    rec = store.read_json(chat.chat_dir() / "serve.pid", None) or {}
+    pid = rec.get("pid") if isinstance(rec, dict) else None
+    return bool(pid and chat._valid_port(rec.get("port")) and chat._alive(pid, rec.get("start"))
+                and models.runs(int(pid), "chat", "serve"))
+
+
+def _owners_alone(command: str, never: str, what: str, only: str) -> None:
+    """The refusals `wb server restart` has (an agent's shell; a headless conversation or a
+    scheduled run, where nobody can say yes: user_decides), for Stop, Start and the page's Update,
+    which are the owner's alone besides (the Console's design, 2026-12-06): never a token that
+    speaks for them (`via`), which may press any other Settings row. ``never``, ``what`` and
+    ``only`` are the three refusals' words for what ``command`` does."""
+    if store.caller_kind() == "agent":
+        die(f"{command}: an agent's shell never {never}")
+    if refused := user_decides(what, command):
+        die(refused)
+    if store.web_child() and (name := store.web_via()):
+        die(f"{command}: only the user {only}, never a token that speaks for them ({name})")
 
 
 def cmd_chat(a):
@@ -10474,20 +11186,26 @@ def cmd_chat(a):
             # refuse (a server run by hand, the switch off) is said here, as nothing hears it there
             if why := chat.restart_refused():
                 die(f"wb server restart: {why}")
-            # never WB_ACTOR: the server it starts when wb runs its own would keep `web` for good, and
-            # every child it starts unlabelled would read as Settings' (the review, 2026-12-04)
-            detach([sys.executable, str(PKG_ROOT / "bin/wb"), "server", "restart", "--delay", str(RESTART_DELAY)],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env={k: v for k, v in os.environ.items() if k != "WB_ACTOR"})
+            if _restart_ends_it():
+                die(f"wb server restart: {RESTART_STOPPED}")
+            _detached_wb("server", "restart", "--delay", str(RESTART_DELAY))
+            # the click's line: who asked, and when it goes. The restart's own (chat.restart, in the
+            # detached call) says how it ended, as that call's record does with its refusal
+            console.say("server", "restart asked", by=_ran_by(), in_s=RESTART_DELAY)
             print(RESTART_SOON)
             return
         if delay:
             time.sleep(delay)
+        if _restart_ends_it():  # Stop pressed since the click, or `wb server restart` typed after it
+            die(f"wb server restart: {RESTART_STOPPED if _asked() else chat.RESTART_OFF}")
         ok, said = chat.restart()
         if not ok:
             die(f"wb server restart: {said}")
         print(said)
         return
+    if a.action in ("on", "off"):  # the switch, the Console's Start and Stop: restart's refusals, and the owner's alone
+        does = SWITCH_DOES[a.action]
+        _owners_alone(f"wb server {a.action}", f"{does} the user's web app", f"the web app {does}", f"{does} their web app")
     asked = a.port
     if a.boot and (a.action != "on" or store.under_model()):
         die(BOOT_REFUSED if a.action == "on" else "--boot goes with wb server on")
@@ -10522,6 +11240,10 @@ def cmd_chat(a):
             if chat.who_answers(asked) != "other":
                 chat.move(asked)
             a.port = asked
+        # No line of the log from here: the switch, the port kept, a server started or one that
+        # would not start are each said where they happen (chat.set_on, set_port, start, ensure),
+        # and this command's record says who ran it and how it ended. Said here too, one `wb server
+        # on` was three lines of the same news (the review, 2026-12-06)
         was = chat.is_on()
         chat.set_on(True)
         got = chat.ensure(a.port)
@@ -10537,6 +11259,9 @@ def cmd_chat(a):
             if got["state"] == "failed" and not why.startswith(chat.service_name()):
                 why = f"its server didn't start: {why} ({chat.chat_dir() / 'serve.log'})"
             die(f"web chat {said}: {why}")
+        if store.web_child() and not a.boot:  # the Console's Start: one line, the page's answer, and no link in it
+            print(STARTED_HERE)
+            return
         link = _chat_link_shown(got["url"])  # a model's shell: no token (#1707)
         print(f"web chat on: {link}" if got["state"] == "up" else
               f"web chat on: started its server ({_chat_started()}): {link}")
@@ -10547,10 +11272,19 @@ def cmd_chat(a):
         for why in logout_stops():  # its unit is a user service: a logout stops it (#351)
             print(f"--  {why}")
     elif a.action == "off":
+        # the switch and a server stopped are said where they happen (chat.set_on, stop_started);
+        # here only what those cannot know: a server that stays up after the off, and why
         chat.set_on(False)
-        if chat.stop_started():
+        if store.web_child():
+            # the Console's Stop (2026-12-06): the switch alone. The server this child answers for
+            # is never stopped from here: stop_started took down wb's own server, and the page with
+            # it, so nothing there could turn it on again
+            console.say("server", "off: its server stays up for the page", by=_ran_by())
+            print(STOPPED_HERE)
+        elif chat.stop_started():
             print("web chat off: stopped the server it started")
         elif chat.running(a.port):
+            console.say("server", "off: a server still runs", by=_ran_by(), kept_by=chat.service_name())
             print("web chat off: no link in the pane and no session listens; a server still runs "
                   f"({chat.service_name()}: {chat.service_hint('stop')} stops it)")  # #756
         else:
@@ -10601,7 +11335,25 @@ def cmd_chat(a):
             die("wb server boot [on|off]")
         if a.id is not None and store.under_model():
             die(BOOT_REFUSED)
-        if a.id == "on":
+        delay = getattr(a, "delay", None)
+        if a.id is not None and delay is None and store.web_child():
+            # the Console's Start at boot (2026-12-06), BOOT_SOON's why: the choice kept now, the
+            # service manager's part after the click's answer has reached the page. Never while
+            # stopped: boot_setup turns the web app on for its service, and On pressed after Stop
+            # had the web app back three seconds later, said nowhere (the review, 2026-12-06)
+            if a.id == "on" and not chat.is_on():
+                die(f"wb server boot on: {BOOT_STOPPED}")
+            try:
+                chat._set_conf("boot", a.id == "on", "start at boot")
+            except chat.ConfigError as e:
+                die(str(e))
+            _detached_wb("server", "boot", a.id, "--delay", str(RESTART_DELAY))
+            console.say("server", f"boot {a.id} asked", by=_ran_by(), in_s=RESTART_DELAY)
+            print(BOOT_SOON[a.id])
+            return
+        if delay:
+            time.sleep(delay)
+        if a.id == "on":  # boot_setup and boot_off say who asked and how it ended, for every caller
             for said in boot_setup():
                 print(said)
         elif a.id == "off":
@@ -10947,10 +11699,15 @@ def _attach_take_over(t: dict, wait: float | None, who: str, then: str, stop: bo
     # this process holds the stand-by while it waits, however long the turn runs (#1770); once the
     # wait is over, by any way, the terminal has STANDBY_GRACE from then (headless.release)
     headless.stop(tid, 0, holder=me)
+    # a terminal takes a conversation wb runs: no turn of wb's starts in it from here. The thread
+    # by its id, never its title
+    console.say("wb", "attach: wb's turns in the conversation stand by for a terminal", thread=tid, holder=me,
+                stop=stop or None, wait=wait, by=_log_by())
     try:
         if headless.running(tid):
             if stop:
                 headless.kill(tid, hand_off=True, holder=me)
+                console.say("wb", "attach: its running turn stopped (--stop)", thread=tid)
                 print(f"{tid}: its turn is stopped; what it was asked waits here")
             else:
                 try:
@@ -11018,10 +11775,13 @@ def cmd_attach(a):
             if not among:
                 print("wb attach: no conversation in this project (cd into one, or wb attach <thread>)",
                       file=sys.stderr)
+                console.say("wb", "attach: no conversation in this project", exit=2)
             else:
                 print("wb attach: several conversations here; name one:", file=sys.stderr)
                 for n, x in enumerate(among[:20], 1):
                     print(f"  {n}. wb attach {x['thread']}  ({headless.status_line(x)})", file=sys.stderr)
+                # one line for the list: how many, never their status lines (a title is in each)
+                console.say("wb", "attach: several conversations in this project, none named", n=len(among), exit=2)
             sys.exit(2)
     if (own := _headless_caller()) and own.get("thread") == t["thread"]:
         die("wb attach: this is the conversation's own turn; the user attaches at their terminal")
@@ -11070,12 +11830,20 @@ def cmd_attach(a):
         os.chdir(cwd)
         os.environ["PWD"] = cwd  # OpenCode's project is $PWD's
         sys.stdout.flush()
+        # before the exec: this process becomes the driver, and no line of wb's comes after
+        console.say("wb", "attach: this terminal becomes the conversation's host", thread=t["thread"],
+                    driver=t["driver"], argv=console.argv(argv), cwd=console.where(cwd))
         os.execvp(argv[0], argv)
     except (OSError, ValueError) as e:
         if taken or t.get("dispatch"):  # what waits is wb's again: its next turn takes it
             if headless.redispatch(t["thread"]) and headless.waiting(t["thread"]):
-                with contextlib.suppress(OSError, ValueError):
+                try:
                     headless.start(t["thread"])
+                except (OSError, ValueError) as e2:
+                    console.say("wb", "attach: the conversation, handed back to wb, did not start its next turn",
+                                thread=t["thread"], err=console.err(e2))
+            console.say("wb", "attach: the driver did not start, so the conversation is wb's again",
+                        thread=t["thread"], err=console.err(e))
         die(f"wb attach: {argv[0]}: {getattr(e, 'strerror', None) or e}")
 
 
@@ -11098,6 +11866,8 @@ def _attach_live(t: dict, how: tuple[str, list[str]], here: bool, stop: bool) ->
         os.chdir(cwd)
         os.environ["PWD"] = cwd
         sys.stdout.flush()
+        console.say("wb", "attach: this terminal opens the conversation live on OpenCode's service", thread=tid,
+                    argv=console.argv(argv), cwd=console.where(cwd))
         os.execvp(argv[0], argv)
     except OSError as e:
         die(f"wb attach: {argv[0]}: {e.strerror or e}")
@@ -11152,6 +11922,8 @@ def _attach_tmux(t: dict, name: str, a, here: bool) -> bool:
         if os.environ.get("TMUX"):
             print(TMUX_NESTED)
         sys.stdout.flush()
+        console.say("wb", "attach: this terminal joins the conversation's tmux session", thread=t["thread"],
+                    session=name, view=view, attached=users, owes=bool(owes), argv=console.argv(argv))
         try:  # its own server (-L): $TMUX names the user's, and tmux refuses to nest under it
             os.execvpe(argv[0], argv, {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")})
         except OSError as e:
@@ -11162,6 +11934,8 @@ def _attach_tmux(t: dict, name: str, a, here: bool) -> bool:
     # what it took since (by --stop or --own, or just now: a take between the look above and this)
     # is answered as a stopped turn's, or the wait on it would never end (the #1772 review)
     headless.tmux_stop(t, "taken over in a terminal")
+    console.say("wb", "attach: the conversation's tmux session ended, to open it in this terminal",
+                thread=t["thread"], session=name, view=view, own=a.own or None, stop=a.stop or None)
     print(f"{t['thread']}: its tmux session ended; it opens in this terminal")
     return False
 
@@ -11324,10 +12098,25 @@ BOOT_REFUSED = ("wb server on --boot, wb server boot: only the user makes the we
 
 
 def boot_setup() -> list[str]:
-    """Make the web app start with the machine (chat.json `boot`): its lines, `ok  …` or `--  …`."""
+    """Make the web app start with the machine (chat.json `boot`): its lines, `ok  …` or `--  …`.
+    One line of the operator's log says who asked and how it ended, for each of its callers (`wb
+    server boot on`, `wb server on --boot`, `wb server token add --dispatch`); each step says its
+    own (install_service, the linger)."""
+    out = _boot_setup()
+    console.say("server", "boot on", by=_ran_by(), steps_ok=sum(x.startswith("ok") for x in out),
+                notes=sum(x.startswith("--") for x in out), said=console.foreign((out or [""])[-1], SAID_MAX))
+    return out
+
+
+def _boot_setup() -> list[str]:
     chat._set_conf("boot", True, "start at boot")
-    if not chat.is_on():
-        chat.set_on(True)  # a dispatch needs the chat up to reach it
+    # a dispatch needs the chat up to reach it, so a terminal's call turns it on, and says so (the
+    # switch's own line cannot say why). Never the page's: its Stop stays stopped until its Start
+    # (the review, 2026-12-06: On pressed after Stop turned the web app back on, said nowhere). Its
+    # click refuses while stopped (cmd_chat); stopped since, install_service's line is the answer
+    if not chat.is_on() and not _asked():
+        chat.set_on(True)
+        console.say("server", "on: start at boot needs the web app on", by=_ran_by())
     out = [x for x in [install_service()] if x]
     if chat._macos():
         return out + ["--  macOS starts the web app when you log in: turn on automatic login for a start at boot"]
@@ -11338,6 +12127,8 @@ def boot_setup() -> list[str]:
     lingers = _loginctl("show-user", user, "-p", "Linger", "--value")
     if lingers == "no":
         good, said = _service_run(["loginctl", "enable-linger", user])
+        console.say("server", "linger turned on" if good else "linger refused: sudo loginctl enable-linger is the user's",
+                    why=None if good else console.foreign((said.splitlines() or [""])[-1]))
         out.append(f"ok  linger on for {user}: your user services start at boot, before anyone logs in" if good else
                    f"--  loginctl enable-linger {user} was refused ({(said.splitlines() or ['no reason'])[-1]}): "
                    f"run sudo loginctl enable-linger {user} yourself, once")
@@ -11351,13 +12142,22 @@ def boot_setup() -> list[str]:
 def boot_off() -> str:
     """`wb server boot off`: the web app no longer starts with the machine (its unit disabled, still up
     now; linger left as it is, which other services may need)."""
+    out = _boot_off()
+    console.say("server", "boot off", by=_ran_by(), said=console.foreign(out, SAID_MAX))  # who asked, how it ended
+    return out
+
+
+def _boot_off() -> str:
     chat._set_conf("boot", False, "start at boot")
     if chat._macos():
-        good, said = _service_run(["launchctl", "disable", f"gui/{os.getuid()}/{chat.LAUNCHD_LABEL}"])
+        good, said = _service_run(argv := ["launchctl", "disable", f"gui/{os.getuid()}/{chat.LAUNCHD_LABEL}"])
     elif shutil.which("systemctl"):
-        good, said = _service_run(["systemctl", "--user", "disable", "wb-chat"])
+        good, said = _service_run(argv := ["systemctl", "--user", "disable", "wb-chat"])
     else:
         return "web app: no longer started at boot (no service manager here)"
+    if not good:  # chat.json says off and the unit may still be enabled: the one line that says so
+        console.say("server", "service command failed", cmd=console.argv(argv),
+                    said=console.foreign((said.splitlines() or [""])[-1]))
     return ("web app: no longer started at boot (still up now; linger left as it is)" if good
             else f"--  web app: no longer marked to start at boot, but the service manager said: "
                  f"{(said.splitlines() or ['nothing'])[-1]}")
@@ -11492,16 +12292,46 @@ def plugin_launcher(path: str | Path) -> bool:
 
 
 def _service_run(argv: list[str]) -> tuple[bool, str]:
-    """A service manager's command: whether it worked, and what it printed."""
+    """A service manager's command: whether it worked, and what it printed. Each is a VERBOSE line
+    of the operator's log (its words, exit status and milliseconds), never what it printed: `show-
+    environment` answers the user manager's whole environment. A non-zero exit is often an answer
+    (`is-enabled`: disabled; `show-environment`: no user manager here), so what failed is said at
+    NORMAL by the caller that reads it so (_failed)."""
+    began = _STOPWATCH()
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as e:
+        console.detail("server", console.argv(argv), failed=console.err(e), ms=round((_STOPWATCH() - began) * 1000))
         return False, str(e)
+    console.detail("server", console.argv(argv), exit=r.returncode, ms=round((_STOPWATCH() - began) * 1000))
     return r.returncode == 0, (r.stdout + r.stderr).strip()
 
 
-def _failed(argv: list[str], said: str) -> str:
-    return f"--  web app service: {' '.join(argv)} failed: {(said.splitlines() or ['(nothing)'])[-1]}"
+def _child_ran(src: str, argv: list[str], began: float, r=None, e=None, **fields) -> None:
+    """A child wb ran itself and waited for (the update's git calls), as a VERBOSE line of ``src``:
+    its words through console.argv, its exit status and milliseconds, or why it never ran or ended
+    (``e``, through console.err: str() of a timeout is the whole command line). Never what it
+    printed, never its environment. A non-zero exit is often its answer (merge-base, diff --quiet):
+    what failed is said at NORMAL by the caller that reads it so."""
+    ms = round((_STOPWATCH() - began) * 1000)
+    if e is not None:
+        console.detail(src, console.argv(argv), failed=console.err(e), ms=ms, **fields)
+    else:
+        console.detail(src, console.argv(argv), exit=getattr(r, "returncode", None), ms=ms, **fields)
+
+
+def _failed(argv: list[str], said: str, stopped: bool = False) -> str:
+    """wb setup's line for a service manager's command that failed, and the log's. ``stopped``:
+    install_service had stopped the server wb started for the unit, so it is started again here
+    (not left down by setup), and the line says whether it came up: the answer was dropped, and
+    after `service command failed` nothing said whether the web app was up (the review, 2026-12-06)."""
+    last = (said.splitlines() or ['(nothing)'])[-1]
+    got = chat.ensure(chat.port()) if stopped else None
+    back = got is None or got.get("state") in ("up", "started")
+    console.say("server", "service command failed", cmd=console.argv(argv), said=console.foreign(last),
+                own_server=None if got is None else "started" if back else "didn't start",
+                why=None if back else console.foreign(got.get("why") or got.get("state")))
+    return f"--  web app service: {' '.join(argv)} failed: {last}"
 
 
 # The service manager's PATH (systemd's /usr/local/bin:/usr/bin, the plist's Homebrew one) has
@@ -11575,6 +12405,9 @@ def _came_up(stop: list[str]) -> str | None:
         return None
     _service_run(stop)
     got = chat.ensure(chat.port())
+    console.say("server", f"{chat.service_name()} didn't answer: stopped", waited_s=chat.START_WAIT,
+                own_server="started" if got["state"] in ("up", "started") else "didn't start either",
+                why=None if got["state"] in ("up", "started") else console.foreign(got.get("why")))
     kept = ("wb started its own server instead" if got["state"] in ("up", "started")
             else f"and wb's own server didn't start either: {got.get('why')}")
     why = ("journalctl --user -u wb-chat" if not chat._macos()
@@ -11622,15 +12455,18 @@ def install_service(force: bool = False) -> str | None:
         made = " (linked)"
     changed = _write_if_changed(units / SERVICE_DROPIN, _systemd_dropin(service_env(env.get("PATH", ""))).encode())
     stopped = chat.stop_started()
+    console.detail("server", "service install", unit="the user's own" if theirs else "linked now" if made else "linked",
+                   dropin="changed" if changed else "as it was", own_server="stopped" if stopped else None,
+                   then="restart" if changed else "start")
     for argv in (["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "wb-chat"],
                  ["systemctl", "--user", "restart" if changed else "start", "wb-chat"]):
         good, said = _service_run(argv)
         if not good:
-            if stopped:  # not left down by setup
-                chat.ensure(chat.port())
-            return _failed(argv, said)
+            return _failed(argv, said, stopped)  # wb's own server, stopped above, is started again there
     if down := _came_up(["systemctl", "--user", "disable", "--now", "wb-chat"]):
         return down
+    console.say("server", "kept up by systemd's wb-chat: enabled, " + ("restarted" if changed else "started"),
+                unit=console.where(at), own_server="stopped" if stopped else None)
     return f"ok  web app kept up by systemd's wb-chat ({at}{', yours' if theirs else ' → ' + str(to)}{made})"
 
 
@@ -11661,6 +12497,8 @@ def _install_launchd() -> str | None:
     target = f"gui/{os.getuid()}/{chat.LAUNCHD_LABEL}"
     stopped = chat.stop_started()
     loaded = chat._unit_keeps_it()
+    console.detail("server", "service install", plist="the user's own" if theirs else "written" if changed else "as it was",
+                   own_server="stopped" if stopped else None, loaded=loaded)
     if loaded and changed:  # launchd reads a plist when it is bootstrapped
         _service_run(["launchctl", "bootout", target])
         loaded = False
@@ -11668,11 +12506,11 @@ def _install_launchd() -> str | None:
         argv = ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(at)]
         good, said = _service_run(argv)
         if not good:
-            if stopped:
-                chat.ensure(chat.port())
-            return _failed(argv, said)
+            return _failed(argv, said, stopped)
     if down := _came_up(["launchctl", "bootout", target]):
         return down
+    console.say("server", f"kept up by launchd's {chat.LAUNCHD_LABEL}", plist=console.where(at),
+                own_server="stopped" if stopped else None)
     return f"ok  web app kept up by launchd's {chat.LAUNCHD_LABEL} ({at}{', yours' if theirs else made})"
 
 
@@ -11713,6 +12551,7 @@ def cmd_setup(a):
     for at, to in links:
         if at.is_symlink() and at.resolve() == to.resolve():
             print(f"ok  {at} → {to}")
+            console.detail("wb", "setup: a link is as it should be", at=console.where(at))
             continue
         # a link to another copy is replaced: its refusal's --force was always the answer (#1322);
         # a real file or directory is the user's, left as it is
@@ -11722,28 +12561,37 @@ def cmd_setup(a):
         elif at.exists():
             bad = True
             print(f"BAD {at} is already there: left as it is")
+            console.say("wb", "setup: BAD, a file is where the link goes: left as it is", at=console.where(at))
             continue
         at.parent.mkdir(parents=True, exist_ok=True)
         at.symlink_to(to)
         print(f"ok  {at} → {to} " + (f"(was {was})" if was is not None else "(made)"))
+        console.say("wb", "setup: link replaced" if was is not None else "setup: link made", at=console.where(at),
+                    to=console.where(to), was=console.where(was) or None)
     if opencode:
         try:
+            n = 0
             for said in ocplugin.install():
                 print(said)
+                n += 1
+            console.say("wb", "setup: the OpenCode plugin's entry is in place", lines=n)
         except RuntimeError as e:  # own_config's refusal: the change, to make by hand
             bad = True
             print(f"BAD {e}")
+            # its refusal names the change, never the config (which can hold an apiKey)
+            console.say("wb", "setup: BAD, the OpenCode plugin was not installed", err=console.err(e))
         try:  # the clone holding this user's patches, as wb patch init's is: a later init from a
             # marketplace install reuses it, never a second clone splitting them (#1321's finding 14)
             patches.note_install(PKG_ROOT)
-        except (gitops.GitError, OSError):
-            pass
+        except (gitops.GitError, OSError) as e:
+            console.detail("wb", "setup: this clone not noted as the one holding the user's patches", err=_log_why(e))
     for said in _completion_lines():  # wb's own files: written when they differ, nothing asked
         print(said)
     old = context.claude_home() / "skills/delegate"  # /delegate became /workbench (2026-11-17)
     if old.is_symlink() and not old.exists() and os.readlink(old).rstrip("/").endswith("skill/delegate"):
         old.unlink()
         print(f"ok  {old} removed: /delegate is now /workbench")
+        console.say("wb", "setup: the old /delegate skill link removed", at=console.where(old))
     bindir = str(Path.home() / ".local/bin")
     if bindir not in os.environ.get("PATH", "").split(os.pathsep):
         if opencode:  # the plugin runs the wb its options name, whatever OpenCode's PATH
@@ -11757,19 +12605,24 @@ def cmd_setup(a):
                   f"without it, #1200). {path_advice()}")
     if not a.no_service and (said := install_service(a.force)):
         print(said)
+        # the service's step, as its one line says it (install_service's own lines tell each unit call)
+        (console.say if not said.startswith("ok") else console.detail)(
+            "wb", "setup: the web app's service", ok=said.startswith("ok"), said=console.foreign(said, 200))
         if said.startswith("ok") and (note := schedule.wsl_idle_note()):  # a WSL unit stops with the distro (#1511)
             print(f"--  {note}")
     try:  # a minute or two, said up front; a task started meanwhile goes first
         for line in optimize.start(if_due=True):
             print(f"--  {line}")
-    except (RuntimeError, OSError):
-        pass
+    except (RuntimeError, OSError) as e:
+        console.detail("wb", "setup: wb optimize did not start", err=console.err(e))
     print("first run:")  # what a working setup still needs, each with its fix (#111)
     for line in first_run(host="opencode" if opencode else "claude-code"):
         print(line)
     if chat.is_on():  # where the web app is: setup printed no word of it (#1355)
         print("--  " + story.text("link.where", "opencode" if opencode else "claude-code"))
     print("next: wb doctor")
+    console.say("wb", "setup ended", host="opencode" if opencode else "claude-code", bad=bad,
+                service=None if a.no_service else "asked", copy=console.where(PKG_ROOT))
     sys.exit(1 if bad else 0)
 
 
@@ -11794,6 +12647,7 @@ def _completion_lines() -> list[str]:
     try:
         return completion.install()
     except Exception as e:  # noqa: BLE001: a convenience; the rest of setup goes on
+        console.say("wb", "setup: wb's completion and man page could not be written", err=console.err(e))
         return [f"--  couldn't write wb's completion: {e}"]
 
 
@@ -11813,7 +12667,9 @@ def _setup_opencode(a) -> bool:
         return False
     try:
         return any(f["kind"] != "off" for f in ocplugin.installs())
-    except (RuntimeError, OSError):  # a config that can't be read: doctor says so
+    except (RuntimeError, OSError) as e:  # a config that can't be read: doctor says so
+        console.detail("wb", "setup: OpenCode's config could not be read, so Claude Code's path is taken",
+                       err=console.err(e))
         return False
 
 
@@ -11836,10 +12692,13 @@ def setup_done() -> None:
 
 
 def _tool_version(argv: list[str]) -> tuple[bool, str]:
+    began = _STOPWATCH()
     try:
         r = subprocess.run([*argv, "--version"], capture_output=True, text=True, timeout=30)
+        _log_child([*argv, "--version"], began, r)
         return r.returncode == 0, r.stdout.strip() or r.stderr.strip()
     except (OSError, subprocess.TimeoutExpired) as e:
+        _log_child([*argv, "--version"], began, e=e)  # not installed is an answer: said by the caller's line
         return False, f"not found ({e})"
 
 
@@ -11998,8 +12857,8 @@ def first_run(host: str = "claude-code") -> list[str]:
            for pid, k in (keys or {}).items()):
         try:
             models.hosted_doc(fresh=True)
-        except (RuntimeError, OSError):
-            pass
+        except (RuntimeError, OSError) as e:
+            console.detail("wb", "first run: OpenCode's catalog could not be read afresh", err=console.err(e))
     if not answering and on_windows:  # WSL2: answering at the Windows host only (#663)
         out.append(f"--  a model server answers on Windows at {on_windows[0]['root']} (usually "
                    f"{on_windows[0]['usually']}): it needs local: true (wb remote "
@@ -12085,7 +12944,7 @@ def cmd_try(a):
         s.f(s)
     except BaseException:  # refused (the GPU busy, no model): no sample left behind without a task
         if not store.Task(name).exists:
-            shutil.rmtree(d, ignore_errors=True)
+            _rmtree_said(d, "wb try's sample project")
         raise
     print(f"the sample project: {d}")
     print(f"hidden check, at review: {py} {shlex.quote(str(TRY / 'check.py'))} "
@@ -12124,6 +12983,8 @@ def cmd_remote(a):
             print(out.getvalue().splitlines()[0])
         except SystemExit:  # die: why this one wasn't registered, and the rest go on
             print(f"--  {pid}/{name}: {err.getvalue().strip().removeprefix('wb: ')}")
+            console.say("wb", "remote: one of its models was not registered, the rest go on", model=f"{pid}/{name}",
+                        said=_log_refusal())
     print("next: wb models (where each one ranks); wb optimize start measures them")
 
 
@@ -12144,17 +13005,25 @@ def _fetch_origin() -> None:
     if remote == ".":  # its upstream is a local branch: nothing to fetch
         return
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"}
+    ssh = "the user's"
     if not (env.get("GIT_SSH_COMMAND") or env.get("GIT_SSH")
             or gitops.git(PKG_ROOT, "config", "core.sshCommand", check=False).strip()):
-        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
+        env["GIT_SSH_COMMAND"], ssh = "ssh -o BatchMode=yes -o ConnectTimeout=15", "BatchMode"
+    # the update's one call to the network, at verbose: the remote's name (never its URL, which can
+    # hold a credential), whose ssh command it ran with, its exit and time, or that it timed out
+    argv, began = ["git", "-C", str(PKG_ROOT), "fetch", "-q", "--", remote], _STOPWATCH()
     try:
-        r = subprocess.run(["git", "-C", str(PKG_ROOT), "fetch", "-q", "--", remote], env=env,
-                           capture_output=True, stdin=subprocess.DEVNULL, start_new_session=True,
+        r = subprocess.run(argv, env=env, capture_output=True, stdin=subprocess.DEVNULL, start_new_session=True,
                            timeout=FETCH_SECS)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        _child_ran("update", argv, began, e=e, remote=remote, ssh=ssh)
         raise gitops.GitError(f"{remote} didn't answer in {FETCH_SECS}s") from None
+    _child_ran("update", argv, began, r, remote=remote, ssh=ssh)
     if r.returncode:
-        raise gitops.GitError(r.stderr.decode("utf-8", "replace").strip() or "git fetch failed")
+        # git's arguments and its answer apart, for the operator's log (console.py): the answer can
+        # name the remote's URL, a credential in it too
+        said = r.stderr.decode("utf-8", "replace").strip()
+        raise gitops.GitError(said or "git fetch failed", argv=["fetch", "-q", "--", remote], err=said)
 
 
 FETCH_SECS = 60  # under the mod's 120 s for a wb command
@@ -12173,9 +13042,12 @@ def _mod_behind() -> str | None:
         return None
     for row in rows if isinstance(rows, list) else []:
         sha = row.get("gitCommitSha") if isinstance(row, dict) else None
-        if isinstance(sha, str) and sha and subprocess.run(  # 1: changed; 128: not this clone's
-                ["git", "-C", str(PKG_ROOT), "diff", "--quiet", sha, "HEAD", "--", "mod"],
-                capture_output=True, stdin=subprocess.DEVNULL).returncode == 1:
+        if not (isinstance(sha, str) and sha):
+            continue
+        argv, began = ["git", "-C", str(PKG_ROOT), "diff", "--quiet", sha, "HEAD", "--", "mod"], _STOPWATCH()
+        r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL)  # 1: changed; 128: not this clone's
+        _child_ran("update", argv, began, r)
+        if r.returncode == 1:
             return sha[:7]
     return None
 
@@ -12260,20 +13132,62 @@ def _queue_update(live, a) -> str:
     got = store.read_json(path, {}) or {}
     pid = got.get("pid") if isinstance(got, dict) else None
     if isinstance(pid, int) and got.get("start") is not None and models._started(pid) == got.get("start"):
+        console.say("update", "queued already: it runs once the running tasks finish", tasks=len(live), waiter=pid)
         return f"update queued already: it runs once the running tasks finish ({_running(live, a)})"
     with open(store.home() / "update-when-idle.log", "a") as log:
-        proc = detach([sys.executable, "-X", "utf8", str(PKG_ROOT / "bin" / "wb"), "update", "--idle-wait"],
-                      cwd=PKG_ROOT, stdout=log, stderr=log)
+        proc = detach([sys.executable, "-X", "utf8", str(PKG_ROOT / "bin" / "wb"), *_asked(), "update", "--idle-wait"],
+                      cwd=PKG_ROOT, stdout=log, stderr=log)  # _asked: a page's update is still the page's once it ran
     store.write_json(path, {"pid": proc.pid, "start": models._started(proc.pid), "at": store.now()})
+    console.say("update", "queued: it runs once the running tasks finish", tasks=len(live), waiter=proc.pid)
     return (f"update queued: it runs once the running tasks finish ({_running(live, a)}); "
             "wb update --stop runs it now")
 
 
 def _idle_wait() -> None:
-    """The queued update's waiter: until no task's runner is alive (looked at every 30 s)."""
-    while any(runner_alive(t) for t in store.all_tasks()):
+    """The queued update's waiter: until no task's runner is alive (looked at every 30 s). A line
+    of the operator's log when the count it waits on changes, never one a look."""
+    seen = None
+    while n := sum(1 for t in store.all_tasks() if runner_alive(t)):
+        if n != seen:
+            console.say("update", "waiting for the running tasks", tasks=n)
+            seen = n
         time.sleep(30)
     (store.home() / UPDATE_IDLE).unlink(missing_ok=True)
+
+
+# The Console's Update, as the web's own child answers it (2026-12-06): the update itself runs
+# detached, since it outlasts Settings' wait for a row's command (60 s) and the server that child
+# answers for restarts under it; each step is a line of the operator's log
+UPDATE_SOON = "updating Workbench: the log says each step, and the web app restarts itself onto new code"
+# One update at a time (the review, 2026-12-06): the page's Update answers in a second and shows
+# nothing for a minute, so it is pressed again, and two updates then fetched, merged and ran the
+# plugin steps side by side, the loser's failure a `step failed … index.lock` in the log. The
+# update that runs holds $WB_HOME/locks/update.lock (never a check, never the queued one's wait for
+# the tasks); a second one, typed or pressed, is refused with these words
+UPDATE_RUNS = "an update is already running: the log says its steps (wb logs)"
+
+
+def _update_lock() -> Path:
+    return store.home() / "locks" / "update.lock"
+
+
+def _update_runs() -> bool:
+    """Whether an update holds the lock now, asked without waiting and without keeping it (the
+    page's click, which only hands its update on)."""
+    try:
+        with store.locked(_update_lock(), blocking=False):
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:  # a lock that can't be made is nobody's: the update itself says what is wrong
+        return False
+
+
+def _no_check(e) -> None:
+    """die for a fetch or a count that failed. Its record says git's call through console.argv and
+    git's answer as foreign text (cli._git_said), never the message whole."""
+    git = _git_said(e)
+    die(f"couldn't check for an update: {e}", said=f"couldn't check for an update: {git}" if git else None)
 
 
 def cmd_update(a):
@@ -12281,14 +13195,58 @@ def cmd_update(a):
     (which also refreshes the mod's cached copy), a developer's clone with a fast-forward pull,
     and a clone's patches on branch `local` rebased onto the news (#1005).
     --check only says whether there is news; --if-due asks the network at most weekly.
-    --when-idle, with tasks running, queues it for when they finish (_queue_update, #1720)."""
-    if getattr(a, "idle_wait", False):
-        _idle_wait()
+    --when-idle, with tasks running, queues it for when they finish (_queue_update, #1720).
+
+    An update's progress and outcome are lines of the operator's log, src `update`, whoever runs it
+    (the owner, 2026-12-06: the Console's Update is detached and has no other place to say them, and
+    a queued one's failure lay in update-when-idle.log, which nothing reads): started (or asked, the
+    web's own child), fetched, queued, each step's failure, updated or nothing new, the web app's
+    restart, done; and failed with the refusal's words, wherever it left. A check says a line only
+    when the count it found is news. One update runs at a time (UPDATE_RUNS)."""
+    check, began, waiter = a.check or a.if_due, _STOPWATCH(), getattr(a, "idle_wait", False)
+    # the Console's Update (2026-12-06): the page's press, which the web's own child hands on
+    web = not check and store.web_child() and not waiter
+    try:
+        if waiter:  # before the lock: `wb update --stop` typed meanwhile is the update that runs
+            _idle_wait()
+        with contextlib.ExitStack() as held:
+            if not (check or web):
+                try:
+                    held.enter_context(store.locked(_update_lock(), blocking=False))
+                except BlockingIOError:
+                    die(f"wb update: {UPDATE_RUNS}")
+            ran = _update(a, web)
+    except SystemExit as e:
+        if not check and e.code not in (0, None):
+            msg, ready = (*_DIED, None, None)[:2]
+            console.say("update", "failed", by=_ran_by(),
+                        why=console.scrub(ready)[:SAID_MAX] if ready is not None else _said(msg or "", []))
+        raise
+    except Exception as e:  # a patch that conflicts, a git call that failed: main's die says it
+        if not check:
+            console.say("update", "failed", by=_ran_by(), why=_git_said(e) or console.err(e))
+        raise
+    if ran:
+        console.say("update", "done", s=f"{_STOPWATCH() - began:.1f}")
+
+
+def _update(a, web: bool = False) -> bool:
+    """cmd_update's work. True for an update that ran to its end, False for a check, the page's
+    update handed on (``web``: detached), one queued, or OpenCode's install."""
+    # the Console's Update (2026-12-06): the owner's alone, with restart's refusals, said at the
+    # click before anything is written. Only the page's: a scheduled backlog's own wb update is an
+    # expected caller (in_service)
+    if web:
+        _owners_alone("wb update", "updates the user's Workbench", "Workbench updates", "updates their Workbench")
+        if _update_runs():  # pressed again while the first still fetches: refused where someone hears it
+            die(f"wb update: {UPDATE_RUNS}")
     kind = _install_kind()
     if kind == "opencode":  # nothing of wb's to pull or rebase: never a git error (#1311's third review)
         print(f"OpenCode's install at {PKG_ROOT}: {ocplugin.updated_by()}" if a.check else
               f"wb update leaves OpenCode's install at {PKG_ROOT} to OpenCode: {ocplugin.updated_by()}")
-        return
+        if not (a.check or a.if_due):
+            console.say("update", "left to OpenCode: it updates its own install", by=_ran_by())
+        return False
     if kind == "clone" and not a.check and patches.branch(PKG_ROOT) == patches.PATCH_BRANCH:
         patches.note_install(PKG_ROOT)  # the mod reads which clone holds the patches (#1005)
     path = store.home() / "update.json"
@@ -12308,14 +13266,20 @@ def cmd_update(a):
                 behind = int(gitops.git(PKG_ROOT, "rev-list", "--count", "HEAD..@{u}"))
             except (gitops.GitError, ValueError):
                 behind = last.get("behind", 0)
+            console.detail("update", "check answered without the network", behind=behind)
         else:
             store.write_json(path, {**last, "checked_at": time.time()})  # a killed check waits too
             try:
                 _fetch_origin()
                 behind = int(gitops.git(PKG_ROOT, "rev-list", "--count", "HEAD..@{u}"))
             except gitops.GitError as e:
-                die(f"couldn't check for an update: {e}")
+                _no_check(e)
             store.write_json(path, {"checked_at": time.time(), "behind": behind, "kind": kind})
+            # the hosts ask weekly and the page whenever Check is pressed: a line when the answer is
+            # news (a count that moved), each look at verbose
+            (console.say if behind != last.get("behind", 0) else console.detail)(
+                "update", f"checked: {behind} new commit(s)" if behind else "checked: nothing new",
+                by=_ran_by(), was=last.get("behind") if isinstance(last.get("behind"), int) else None)
         stale = _mod_behind() if kind == "clone" and not behind else None
         try:  # Claude Code's update would re-clone over them: "up to date" hid that (#1005)
             mine = kind == "marketplace" and bool(patches.local_changes(PKG_ROOT))
@@ -12328,7 +13292,10 @@ def cmd_update(a):
         print("\n".join(x for x in (news, patches.CHECK_LINE if mine else None) if x) or "up to date")
         if tracked:
             print(tracked)
-        return
+        return False
+    flags = [f for f, on in (("--stop", a.stop), ("--when-idle", getattr(a, "when_idle", False))) if on]
+    console.say("update", "asked" if web else "started", by=_ran_by(), kind=kind, version=__version__,
+                flags=" ".join(flags) or None)
     # every check that can refuse comes before any task is stopped: --stop stopped every
     # session's tasks, then died on a dirty clone, a missing claude, a failed fetch, or found
     # nothing new, each task resumed in a fresh session on the same code (#775)
@@ -12340,6 +13307,7 @@ def cmd_update(a):
              ["claude", "plugin", "update", "workbench@workbench"]] if claude_steps else []
     behind = None  # a marketplace copy is one commit deep: its news can't be counted beforehand
     rebased = None  # a clone's patches on `local`, rebased onto the news (#1005)
+    diverged, on_local = None, False  # a clone's alone: for the plan's line of the log
     settled = patches.Settled(set(), [], [], [])  # what became of the pull requests wb patch send opened
     # what wb update says of them once the update is said: the mod reloads the plugin only on output
     # that starts "updated", and these lines first hid that (#1005, 2026-11-22)
@@ -12359,6 +13327,16 @@ def cmd_update(a):
     if claude_steps and not shutil.which("claude"):  # before the pull: a clone once pulled, then died (the audit)
         die("claude isn't on PATH: wb update refreshes the plugin through it (run /workbench-update "
             "in Claude Code, or put claude on PATH)")
+    if web:
+        # the Console's Update: what refuses at once (a clone with changes, no claude, no upstream)
+        # was said above, at the click, where someone hears it; the fetch and everything after run
+        # detached, as the page's restart does, and say their steps in the log. Run here it was cut
+        # at Settings' 60 s (a fetch alone may take that, a plugin step 300), or lost its reader
+        # when the server restarted onto the code it had just pulled
+        _detached_wb("update", *flags)
+        say_later()
+        print(UPDATE_SOON)
+        return False
     if kind == "clone":
         try:
             _fetch_origin()
@@ -12368,12 +13346,16 @@ def cmd_update(a):
             # #1789 fix's review, 2026-12-04)
             tip = gitops.git(PKG_ROOT, "rev-parse", "--verify", "@{u}^{commit}").strip()
         except (gitops.GitError, ValueError) as e:
-            die(f"couldn't check for an update: {e}")
+            _no_check(e)
+        console.say("update", f"fetched: {behind} new commit(s)" if behind else "fetched: nothing new")
         # only a clone behind and diverged: one only ahead (a local patch) has nothing to pull,
         # and died here, skipping the plugin steps too (#875)
-        diverged = behind and subprocess.run(["git", "-C", str(PKG_ROOT), "merge-base", "--is-ancestor",
-                                              "HEAD", "@{u}"], capture_output=True,
-                                             stdin=subprocess.DEVNULL).returncode
+        diverged = 0
+        if behind:
+            argv, at = ["git", "-C", str(PKG_ROOT), "merge-base", "--is-ancestor", "HEAD", "@{u}"], _STOPWATCH()
+            r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL)
+            _child_ran("update", argv, at, r)  # 1: diverged, its answer
+            diverged = r.returncode
         on_local = patches.branch(PKG_ROOT) == patches.PATCH_BRANCH
         if on_local:  # a squashed or reworded merge of the user's own pull request: its patch would
             # conflict or double up, so it is left out of the rebase (#1005, 2026-11-22)
@@ -12411,10 +13393,15 @@ def cmd_update(a):
                 raise
             steps.insert(0, ["git", "-C", str(PKG_ROOT), "merge", "-q", "--ff-only", tip])
     live = [t for t in store.all_tasks() if runner_alive(t)] if behind != 0 or rebased else []
+    # what it decides on, at verbose, before it queues, refuses, stops a task or runs a step: counts
+    # and yes or no, never a path or a name
+    console.detail("update", "plan", kind=kind, behind=behind, diverged=None if diverged is None else bool(diverged),
+                   on_local=on_local, rebase=bool(rebased), skip=len(settled.skip), claude_steps=claude_steps,
+                   steps=len(steps), live=len(live), stop=bool(a.stop), when_idle=bool(getattr(a, "when_idle", False)))
     if live and not a.stop and getattr(a, "when_idle", False):  # #1720: queued, said in one line
         say_later()
         print(_queue_update(live, a))
-        return
+        return False
     if live and not a.stop:  # a pull would change the git shim, the lane and the ask server under them
         # whose each is: the advice was an unscoped `wb stop --all`, which parked other live
         # sessions' agents and acknowledged their news, so no wake ever came there (#694). No
@@ -12439,11 +13426,14 @@ def cmd_update(a):
     stopped = ""
     if live:
         print(_stop_for_update(live))
+        console.say("update", "stopped the running tasks for it", tasks=len(live))
         names = [t.name for t in live if t.status.get("last") in UPDATE_STOPS]
         if names:  # a step failing after the stop says what was stopped and how to go on (#775)
             stopped = f"; the tasks were stopped for it: wb resume {' '.join(names)} continues them"
     before = gitops.git(PKG_ROOT, "rev-parse", "HEAD").strip()
     stale = _mod_behind() if kind == "clone" else None  # the plugin steps below refresh it
+    if stale:
+        console.detail("update", "the mod Claude Code runs is older than the clone", mod=stale)
     # said only once HEAD has moved: the patches' branch once failed to move and was called pulled
     pulled, done = "", ("; the pull is done: finish with claude plugin marketplace update workbench "
                         "&& claude plugin update workbench@workbench, then /reload-plugins")
@@ -12454,15 +13444,22 @@ def cmd_update(a):
             say_later()
             die(f"{e}{stopped}")
         store.write_json(path, {"checked_at": time.time(), "behind": 0, "kind": kind})
-        pulled = done
+        pulled = done  # the move's own line of the log is patches.move_branch's
         if wrote_over:
             later.insert(0, wrote_over)
     for step in steps:
+        at = _STOPWATCH()
         try:
             r = subprocess.run(step, capture_output=True, text=True, timeout=300)
             err = (r.stderr or r.stdout).strip()[-300:] if r.returncode else None
+            # each step at its choke point: the command, its exit and time, never what it printed
+            console.detail("update", console.argv(step), exit=r.returncode, ms=round((_STOPWATCH() - at) * 1000))
+            if err is not None:
+                console.say("update", "step failed", cmd=console.argv(step), exit=r.returncode,
+                            said=console.foreign((err.splitlines() or [""])[-1]))
         except (OSError, subprocess.TimeoutExpired) as e:
             err = str(e)
+            console.say("update", "step failed", cmd=console.argv(step), why=console.err(e))
         if err is not None:
             if rebased:  # the branch moved: what it dropped is said now or never (#1005, 2026-11-22)
                 print("\n".join([*settled.dropped, *patches.landed_lines(rebased)]))
@@ -12477,6 +13474,8 @@ def cmd_update(a):
     store.write_json(path, {"checked_at": time.time(), "behind": 0, "kind": kind})
     if before == after:
         still = _mod_behind() if stale else None
+        console.say("update", "nothing new" if not stale else "nothing new in the clone; the mod refreshed" if not still
+                    else "nothing new in the clone; the mod is still older", at=after[:7])
         print("already up to date" if not stale else
               f"the clone was up to date; the mod was as of {stale}, now {after[:7]}: /reload-plugins "
               "or a restart picks it up" if not still else
@@ -12493,6 +13492,7 @@ def cmd_update(a):
         print(f"updated {kind} {before[:7]}..{after[:7]}{n}; " + ("/reload-plugins or a restart picks up "
               "the pane" if claude_steps else "OpenCode loads its plugin from this clone: restart "
               "OpenCode if it doesn't pick it up"))
+        console.say("update", f"updated{n}", kind=kind, was=before[:7], now=after[:7])
         if rebased:
             print("\n".join([*settled.dropped, *patches.landed_lines(rebased)]))
         # the completion and man page wb setup wrote, from the updated parser: the new code's run
@@ -12501,8 +13501,9 @@ def cmd_update(a):
                                capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
             if r.returncode == 0 and r.stdout.strip():
                 print(r.stdout.strip())
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+            (console.say if r.returncode else console.detail)("update", "wb completion --refresh", exit=r.returncode)
+        except (OSError, subprocess.TimeoutExpired) as e:  # the update stands: the old completion files stay
+            console.say("update", "wb completion --refresh failed", why=console.err(e))
         if said := _restart_chat_after_update():
             print(said)
     say_later()
@@ -12515,6 +13516,7 @@ def cmd_update(a):
             for line in ocplugin.refresh():
                 print(line)
         except (RuntimeError, OSError, gitops.GitError) as e:
+            console.say("update", "couldn't refresh the OpenCode plugin's copy", why=_git_said(e) or console.err(e))
             print(f"couldn't refresh the OpenCode plugin's copy (wb setup --opencode does): {e}")
     if kind == "clone":  # a pull request merged: its pr/ branch, worktree and body go (#1005)
         try:
@@ -12522,7 +13524,9 @@ def cmd_update(a):
                          *patches.retire_landed(PKG_ROOT)]:
                 print(line)
         except gitops.GitError as e:
+            console.say("update", "couldn't check the upstream branches", why=_git_said(e) or console.err(e))
             print(f"couldn't check the upstream branches (wb patch list): {e}")
+    return True
 
 
 def _restart_chat_after_update() -> str | None:
@@ -12533,17 +13537,26 @@ def _restart_chat_after_update() -> str | None:
     failed update. None with the unit stopped (off, or wb's own server, which that watch restarts),
     and inside the unit (a wb the web app runs), whose restart would kill this update with it:
     the watch restarts it there."""
-    if not chat.unit_active() or in_service("wb-chat.service"):
+    if not chat.unit_active():
+        console.detail("update", "the web app's unit isn't running: its own watch restarts a server onto the new code")
         return None
+    if in_service("wb-chat.service"):
+        console.say("update", "the web app restarts itself onto the new code (this update runs inside its unit)")
+        return None
+    # _asked: a page's update restarts it as the page's, never as a terminal's
+    argv, began = [sys.executable, str(PKG_ROOT / "bin/wb"), *_asked(), "server", "restart"], _STOPWATCH()
     try:
-        r = subprocess.run([sys.executable, str(PKG_ROOT / "bin/wb"), "server", "restart"], capture_output=True,
-                           text=True, timeout=chat.START_WAIT + 30, stdin=subprocess.DEVNULL)
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=chat.START_WAIT + 30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
+        console.say("update", "couldn't restart the web app", why=console.err(e))
         return f"couldn't restart the web app (wb server restart): {e}"
+    console.detail("update", "wb server restart", exit=r.returncode, ms=round((_STOPWATCH() - began) * 1000))
     said = ((r.stdout if r.returncode == 0 else r.stderr or r.stdout).strip().splitlines() or [""])[-1]
     if r.returncode == 0:
+        console.say("update", "restarted the web app")  # the restart's own line says the port (chat.restart)
         return said or None
     why = said.removeprefix("wb: ").removeprefix("wb server restart: ") or f"exit {r.returncode}"
+    console.say("update", "couldn't restart the web app", exit=r.returncode, why=console.foreign(why, SAID_MAX))
     return f"couldn't restart the web app (wb server restart): {why}"
 
 
@@ -12833,8 +13846,8 @@ def _tcp_refused() -> tuple[bool, str]:
                  " sys.exit('the connect went through')\ntry:\n socket.socket(2, 1, 262)"
                  f".connect(('127.0.0.1', {port}))\nexcept OSError:\n sys.exit(13)\n"
                  "sys.exit('an MPTCP socket connected')"]
-        r = subprocess.run(lane.wrap([inside], probe, deny_ports=[port]), capture_output=True,
-                           text=True, timeout=30)
+        r = _run_logged(lane.wrap([inside], probe, deny_ports=[port]), capture_output=True,
+                        text=True, timeout=30)
     if r.returncode == 13:
         return True, ""
     return False, r.stderr.strip()[-200:] or "the connect went through"
@@ -12859,6 +13872,11 @@ def cmd_doctor(a):
         nonlocal ok
         ok &= good
         print(f"{'ok ' if good else 'BAD'} {what}")
+        # every line of doctor's passes here: a BAD one is NORMAL (doctor's own exit 1 is a read's
+        # answer, said nowhere), an ok one VERBOSE. As foreign text: a line quotes a server's
+        # answer, a child's last words, a config's error
+        (console.detail if good else console.say)("wb", "doctor: ok" if good else "doctor: BAD",
+                                                  said=console.foreign(what, 240))
 
     def elsewhere(what, at, mine):
         """Another copy's (a clone and a marketplace install both linked once): it runs, not this
@@ -13150,7 +14168,7 @@ def cmd_doctor(a):
         import tempfile
         with tempfile.TemporaryDirectory() as inside, tempfile.TemporaryDirectory(dir=Path.home()) as out:
             probe = [sys.executable, "-c", f"open({str(Path(out) / 'x')!r}, 'w')"]
-            r = subprocess.run(lane.wrap([inside], probe), capture_output=True, text=True, timeout=30)
+            r = _run_logged(lane.wrap([inside], probe), capture_output=True, text=True, timeout=30)
             # refused by the lane, not by the kernel refusing the lane (exit 126, "workbench
             # lane: …") and not some other failure; a home named "delaney" holds "lane" in the
             # PermissionError's path (the 2026-11-16 audit)
@@ -13277,14 +14295,332 @@ def _image_flag(s) -> None:
                    f"WebP, 10 MiB at most, up to {IMAGE_MAX}; only for a model that takes images")
 
 
+# ---- every wb command's record in the operator's log (console.py; the owner, 2026-12-06) --------
+def _server_reads(a) -> bool:
+    """Whether a server verb only looks: none (does it answer), url, the tokens' list, a switch
+    asked with no value. The same under `wb server` and under `wb chat`, which still takes every
+    one of them (ServerVerbs) and is what both hosts call each minute (`wb chat url --json`)."""
+    return (a.action in (None, "url") or a.action == "token" and a.id in (None, "list")
+            or a.action in ("boot", "live", "carry-on", "theme", "lang", "newchat", "answers", "mirror")
+            and a.id is None)
+
+
+# Which commands only look: their record is VERBOSE. Every other command changes state, and is one
+# NORMAL line when it ends. None: always a read; else whether this call of it is one (the parsed
+# arguments; a test that fails reads as a change, the louder side). The hosts poll most of these
+# (status, wait, ack, route --json, driver beat, settings offers and help, chat url, away, the
+# thread, listener and pending, update --check, top, events), so at normal they would be the whole
+# log. A read that exits non-zero is logged at normal all the same when it was refused or failed
+# (die's message, a crash), not when the exit status is its answer (wb scout --due: 1 for "not
+# due", asked at every idle; ANSWERS), its reader quit (a broken pipe) or it was interrupted.
+# `logs` is one though `wb logs level verbose` writes: the change says its own normal line
+# (console.set_level). A new command is a change until it is named here.
+READS = {
+    "status": None, "log": None, "report": None, "diff": None, "watch": None, "wait": None,
+    "ack": None,  # moves only a notice's mark, at each wake
+    "events": None, "top": None, "backlog": None, "doctor": None, "tune": None, "man": None, "logs": None,
+    "verify": None,  # scratch checkouts only
+    "shot": lambda a: not a.chat,
+    "models": lambda a: not a.set_default,
+    "stats": lambda a: a.action is None,
+    "spend": lambda a: a.price is None, "savings": lambda a: a.price is None,
+    "lessons": lambda a: a.action is None,
+    "notes": lambda a: a.action is None,
+    "studio": lambda a: (a.studio_cmd in (None, "asks", "learned", "check")
+                         or a.studio_cmd == "page" and a.set_file is None
+                         or a.studio_cmd in ("limit", "updates", "level") and a.value is None),
+    "services": lambda a: a.services_cmd is None,
+    "skill": lambda a: a.action in ("list", "show", "scan"),
+    "settings": lambda a: a.action in (None, "offers", "help") or a.dry_run,
+    # --json is how the show is printed, never what makes a call one: `wb route cap 5 --json`
+    # changed the day cap and left no line (the reviewers, 2026-12-06)
+    "route": lambda a: (a.what is None or a.dry_run or a.what == "learn"
+                        or a.what == "driver" and a.target is None),
+    "driver": lambda a: a.model is None and a.effort is None,  # show, and the plugin's beat
+    "experiment": lambda a: a.state is None,
+    "progress": lambda a: a.state is None and a.after is None,
+    "splash": lambda a: a.state is None,
+    "deepmode": lambda a: a.state is None, "workflows": lambda a: a.state is None,
+    "coding": lambda a: a.what is None,
+    "decide": lambda a: a.what is None,
+    "scout": lambda a: not (a.done or a.watch or a.unwatch is not None),
+    "optimize": lambda a: a.action in ("report", "estimate"),
+    "run": lambda a: a.run_cmd in ("status", "report", "flows") or a.run_cmd == "start" and a.dry_run,
+    "flow": lambda a: a.flow_cmd == "diff",
+    "card": lambda a: a.card_cmd in ("list", "diff"),
+    "bench": lambda a: a.bench_cmd in ("list", "report"),
+    "schedule": lambda a: a.action == "list",
+    "patch": lambda a: a.action == "list",
+    "upstream": lambda a: a.action in (None, "ask", "drift", "outdated", "health") or a.action == "mode" and not a.args,
+    "update": lambda a: a.check or a.if_due,
+    "completion": lambda a: not a.refresh,
+    "image": lambda a: a.list, "audio": lambda a: a.list, "video": lambda a: a.list,
+    "server": _server_reads,
+    # the server's verbs as the server's (but mirror --text, the hosts' post of a turn's answer,
+    # which only `wb chat` takes); then the thread, what waits and what is owed, whether
+    # the user is away (asked before each wake), the hosts' registration, claim on the chat and
+    # receipts, and the plugin's wait on a card
+    "chat": lambda a: (_server_reads(a) if a.action in SERVER_VERBS and not (a.action == "mirror" and a.text is not None)
+                       else a.action in ("log", "pending", "owed", "listener", "thread", "ack", "away")
+                       or a.action == "ask" and bool(a.wait or a.id == "list")),
+}
+# The exit statuses that are a command's ANSWER though die() says them: a host asks again and
+# again, and each "no" was a normal line (the reviewers, 2026-12-06: `wb wait --timeout` timing
+# out every few minutes of a long task, a second host's `wb chat listener` standing by each
+# minute, a notice or a message another session took first). Verbose-only, as a read's; a crash
+# never is, nor any other status.
+ANSWERS = {
+    "wait": lambda a: (2,),   # timed out, nothing open, the batch done
+    "ack": lambda a: (3,),    # already acknowledged
+    "chat": lambda a: (1,) if a.action in ("listener", "claim") else (),  # standing by; another session's
+}
+# The commands that run for as long as something watches (or become another program, attach): a
+# VERBOSE line when they start too, since their end may never be written (killed at the host's
+# limit, a SIGTERM, an exec).
+LONG_LIVED = {
+    "events": None, "wait": None, "top": None, "attach": None,
+    "watch": lambda a: not (a.once or a.json or a.export),
+    "log": lambda a: a.follow, "logs": lambda a: a.follow,
+    "server": lambda a: a.action == "serve", "chat": lambda a: a.action == "serve",
+}
+# A command's positional arguments that are text whatever they look like (a prompt, a note, How
+# it will choose's lines, a Settings row's value: How you work's text, a role's Used for):
+# `<N chars>` in its record, but for a number or one of RECORD_WORDS. Any other positional is
+# shown only when it reads as a name, an id, a number or a path (_NAMELIKE): JSON, quotes and
+# text with spaces never.
+RECORD_TEXT = {("image", "prompt"), ("video", "prompt"), ("audio", "text"), ("studio", "text"),
+               ("studio", "lines"), ("notes", "args"), ("settings", "value")}
+RECORD_WORDS = frozenset({"on", "off", "true", "false", "yes", "no", "none", "auto", "default", *console.LEVELS})
+_NAMELIKE = re.compile(r"(?!-)[A-Za-z0-9_./:@+~,=%\-]{1,120}")
+_NUMBER = re.compile(r"[-+]?\$?\d[\d.,]*%?")
+# The flags whose VALUE a record shows, by argparse dest: names, ids, paths, model ids, sizes. Any
+# other flag's value is `<N chars>` unless it is a number or one of the flag's own choices, so a
+# flag added later that takes text (a message, a command, the user's words) is elided without
+# anyone remembering to list it; --url and --param are shown as console.argv cuts them.
+RECORD_SHOWN = frozenset("""
+    after allow_path api ask_kind asked_by at backlog base body_file branch by card case chat_mode context_file
+    copy cwd default dir effort engine file files flow follows from_ generator gpu group id image item
+    kind lyrics mode model name new_file new_under old_file order origin out palette param path pick
+    pick_as price provider ref repo role run schema session set_file sibling size skill skill_from
+    skills skip source spec stage task thread to tool turn url viewport voice wait""".split())
+SAID_MAX = 300    # characters of a refusal in its record
+SAID_READ = 2000  # and of its message that are looked at: scrubbing is work per character
+
+
+# The record's stopwatch, the clock as it was at import: a test that patches time.monotonic for
+# the command it runs (a list of answers) must not find main taking two of them.
+_STOPWATCH = time.monotonic
+
+
+def _on(table: dict, a) -> bool:
+    """Whether the parsed command ``a`` is in ``table`` (READS, LONG_LIVED)."""
+    cmd = getattr(a, "cmd", None)
+    if cmd not in table:
+        return False
+    try:
+        return table[cmd] is None or bool(table[cmd](a))
+    except AttributeError:  # a flag renamed since: a change, the louder side
+        return False
+
+
+def _ran_by() -> str:
+    """Who ran this wb, for its record: store.caller_kind(), or `web` (`web:<name>` for a
+    delegate's token) for the web app's own child, and for a call that child detached (_ASKED:
+    the page's restart, Start at boot and update, which nobody typed). Only at a terminal's mark:
+    a model's `--asked-by` stays the model's."""
+    kind = store.caller_kind()
+    if kind == "terminal" and store.web_child():
+        return f"web:{via}" if (via := store.web_via()) else "web"
+    if kind == "terminal" and _ASKED:
+        return _ASKED[0]
+    return kind
+
+
+def _command_words(p, a, raw: list[str]) -> tuple[str, list[str]]:
+    """The command as its record says it, and the argument values it left out (for _said). From
+    the parsed arguments, never the raw command line (an abbreviated `--mess` is `--message` to
+    argparse and a stranger to any list): the command and its verbs, its positional arguments
+    (text elided: RECORD_TEXT, and whatever does not read as a name), then each flag given, a
+    value only where it is no text (RECORD_SHOWN, a number, one of the flag's choices). Each word
+    is finished here, so a positional is never read as a flag by anything after (`wb allow t --
+    --out "some text"` kept the text, as --out's path); then the scrubber."""
+    if a is None:  # never parsed: a usage error, --help or --version
+        top = next((x for x in p._actions if isinstance(x, argparse._SubParsersAction)), None) if p else None
+        cmd = raw[0] if raw and top is not None and raw[0] in top.choices else "--version" if "--version" in raw else "?"
+        return " ".join([cmd, *(["--help"] if {"-h", "--help"} & set(raw) else [])]), []
+    words, flags, hidden, node, cmd, given = [], [], [], p, getattr(a, "cmd", ""), set()
+
+    def elided(x: str) -> str:
+        hidden.append(x)
+        return console.elide(x)
+    while node is not None:
+        nxt = None
+        for act in node._actions:
+            v = getattr(a, act.dest, None)
+            if isinstance(act, argparse._SubParsersAction):
+                if isinstance(v, str) and v in act.choices:
+                    words.append(v)
+                    nxt = act.choices[v]
+                continue
+            if v is None or isinstance(act, (argparse._HelpAction, argparse._VersionAction)):
+                continue
+            items = [y for x in (v if isinstance(v, list) else [v]) for y in (x if isinstance(x, list) else [x])]
+            if not act.option_strings:
+                items = [str(x) for x in items]
+                plain = [bool(_NUMBER.fullmatch(x) or x in RECORD_WORDS or act.choices is not None and x in act.choices)
+                         for x in items]
+                if (cmd, act.dest) in RECORD_TEXT and not all(plain):  # a note's words: one text
+                    hidden.extend(items)
+                    words.append(elided(" ".join(items)))
+                else:
+                    words += [x if ok or _NAMELIKE.fullmatch(x) else elided(x) for x, ok in zip(items, plain)]
+                continue
+            if v == act.default or act.dest in given:  # --json of a command and of its verb: one flag
+                continue
+            given.add(act.dest)
+            longs = [o for o in act.option_strings if o.startswith("--")]
+            flag = longs[0] if longs else act.option_strings[0]
+            if act.nargs == 0:
+                if v is False and len(longs) > 1:  # --no-self-review, never its opposite (BooleanOptionalAction)
+                    flag = next((o for o in longs if o.startswith("--no-")), flag)
+                flags.append(flag)
+                continue
+            for x in items:
+                if isinstance(x, (int, float)) or act.choices is not None and x in act.choices:
+                    flags += [flag, str(x)]
+                elif act.dest in RECORD_SHOWN:  # a name, an id, a path, a URL: as console.argv shows one
+                    flags.append(shown := console.argv([flag, str(x)]))
+                    if str(x) not in shown:
+                        hidden.append(str(x))
+                else:
+                    flags += [flag, elided(str(x))]
+        node = nxt
+    return console.scrub(" ".join(words + flags)), hidden
+
+
+def _hide(msg: str, hidden: list[str]) -> str:
+    """``msg`` without the argument values the record's words left out (``hidden``), in whatever
+    form it quotes them (as given, shell-quoted, as a repr or a JSON string, on one line): each
+    is `<N chars>` here too."""
+    msg = str(msg)[:64 * 1024]
+    forms: dict[str, str] = {}
+    for raw in hidden:
+        for form in (raw, raw.strip(), " ".join(raw.split()), shlex.quote(raw), repr(raw)[1:-1], json.dumps(raw)[1:-1]):
+            if len(form) >= 4:
+                forms.setdefault(form, console.elide(raw))  # as the words say it, whatever the quoting added
+    for form in sorted(forms, key=len, reverse=True):
+        msg = msg.replace(form, forms[form])
+    return msg
+
+
+def _said(msg: str, hidden: list[str]) -> str:
+    """A refusal's message as its record says it. Without the argument values the record's words
+    left out: die's messages echo them (`'<the text>' isn't a task name`, a Settings refusal's
+    whole command with How you work's text), and said= put back what the words had elided (the
+    reviewers, 2026-12-06). Then scrubbed by value while it is as it was said, on one line, and
+    as text wb did not make (console.foreign: a message carries git's stderr, an exception's
+    words, a provider's body), cut to SAID_MAX."""
+    msg = _hide(msg, hidden)
+    if len(msg) > SAID_READ:  # cut at a word's end: half a secret has no shape
+        msg = msg[:SAID_READ].rsplit(None, 1)[0][:SAID_READ]
+    return console.foreign(" ".join(console.scrub(msg).split()), SAID_MAX)
+
+
+def _crash_said(e, hidden: list[str]) -> str:
+    """A crash as its record says it: console.err's words, and an exception's message (a
+    KeyError's key, a ValueError's value) without the argument values it quotes."""
+    if isinstance(e, (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError)) or not hidden:
+        return f"crashed: {_hide(console.err(e), hidden)}"
+    said = console.foreign(_hide(str(e), hidden))
+    return f"crashed: {type(e).__name__}" + (f": {said}" if said else "")
+
+
+def _git_said(e) -> str | None:
+    """What the record says of a failed git call: its arguments through console.argv (a commit's
+    -m is `<N chars>`) and git's answer as foreign text; None for any other failure."""
+    args = getattr(e, "argv", None)
+    if args is None:
+        return None
+    return f"{console.argv(['git', *map(str, args)])}: {console.foreign(getattr(e, 'err', None) or '')}"[:SAID_MAX]
+
+
+def _seen(seen: dict, p, a, raw: list[str]) -> None:
+    """What the record needs of the parsed command, taken before the command runs: handlers
+    change the arguments they were given (`wb chat url --json` gained --port 8090, `wb accept t`
+    --merge, `wb update --if-due` --check), and the record said what they made of them."""
+    seen["p"], seen["a"] = p, a
+    try:
+        seen["words"], seen["hidden"] = _command_words(p, a, raw)
+        seen["read"], seen["long"] = _on(READS, a), _on(LONG_LIVED, a)
+        seen["answers"] = tuple(ANSWERS[a.cmd](a)) if getattr(a, "cmd", None) in ANSWERS else ()
+    except Exception:  # a record never changes how a command runs
+        seen.setdefault("words", str(getattr(a, "cmd", None) or "?"))
+
+
+def _record(raw: list[str], seen: dict, code: int, crash, secs: float) -> None:
+    """One line of the operator's log for a wb command that ended: its words, who ran it, its exit
+    status and seconds, and why when it was refused or failed (die's message through _said; a
+    crash's type). NORMAL for a state change and for any refusal or failure, VERBOSE for a read
+    (READS), an exit status that is the command's answer (ANSWERS), a read whose reader quit or
+    that was interrupted. Never raises: a record never changes how a command ends."""
+    try:
+        a = seen.get("a")
+        if a is None and crash is not None:
+            return  # nothing parsed and nothing exited: not a command (a test's stand-in parser)
+        said = None
+        if isinstance(crash, KeyboardInterrupt):
+            said = "interrupted"
+        elif crash is not None:
+            said = _crash_said(crash, seen.get("hidden") or [])
+        elif code and _DIED:
+            msg, ready = (*_DIED, None, None)[:2]
+            said = console.scrub(ready)[:SAID_MAX] if ready is not None else _said(msg, seen.get("hidden") or [])
+        read = seen.get("read")
+        quiet = (a is None and not code
+                 or read and (not code or said is None or seen.get("pipe") or isinstance(crash, KeyboardInterrupt))
+                 or crash is None and bool(code) and code in seen.get("answers", ()))
+        if quiet and not console.verbose():
+            return
+        words = seen["words"] if "words" in seen else _command_words(seen.get("p"), None, raw)[0]
+        (console.detail if quiet else console.say)("wb", words, by=_ran_by(), exit=code, s=f"{secs:.2f}", said=said)
+    except Exception:
+        pass
+
+
 def main(argv=None):
     store.absolute_env()  # before anything reads a path from the environment or a child inherits it
     gitops.drop_repo_env()  # a git hook's GIT_INDEX_FILE, a vcsh shell's GIT_DIR: never ours (#798)
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == ["complete"]:  # the shells' live names (bin/wb starts it before this import)
-        from . import completion
+        from . import completion  # every TAB: nothing logged, nothing more imported (2026-12-06)
         sys.exit(completion.live(raw[1:]))
-    a = parser().parse_args(argv)
+    # Around all of it, the parse too: argparse's usage error and die() leave by SystemExit, which
+    # nothing below catches, so only here are the exit status and the seconds known (_record).
+    # Whatever is raised goes on unchanged: the tests call this in-process and catch it.
+    began, seen, code, crash = _STOPWATCH(), {}, 0, None
+    _DIED.clear()
+    _ASKED.clear()  # as _DIED: the tests run many commands in one process
+    try:
+        _run(argv, raw, seen)
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+        raise
+    except BaseException as e:  # Ctrl-C; in-process, a bug (it is re-raised for the tests)
+        code, crash = 130 if isinstance(e, KeyboardInterrupt) else 1, e
+        raise
+    finally:
+        _record(raw, seen, code, crash, _STOPWATCH() - began)
+
+
+def _run(argv, raw: list[str], seen: dict) -> None:
+    """main's work: parse, then the command. ``seen`` takes the parser and the parsed arguments
+    for the command's record."""
+    seen["p"] = p = parser()
+    a = p.parse_args(argv)
+    _seen(seen, p, a, raw)
+    _asker(a)  # --asked-by: whose click a detached call answers, before its first line
+    if seen.get("long") and console.verbose():
+        console.detail("wb", f"{seen['words']}: started", by=_ran_by())
     try:
         store.note_claude_session()  # which sessions a /clear gave this process (spend.usage)
         store.note_task_session(getattr(a, "name", None) or getattr(a, "task", None))  # (#719)
@@ -13298,19 +14634,21 @@ def main(argv=None):
             with write:
                 a.f(a)
     except RuntimeError as e:  # wb's own failures (git, a config that doesn't parse): a message
-        die(str(e))
+        die(str(e), said=_git_said(e))
     except UnicodeError as e:  # text no encoding takes: a line, not a traceback (#873)
         die(str(e))
     except OSError as e:  # a --spec, --message or --file that isn't there: a line, not a traceback
+        seen["pipe"] = isinstance(e, BrokenPipeError)  # a reader that quit (| head): no failure of a read's
         if store.disk_full(e):  # (#342)
             kept = history_held(budget=1)
             die(f"the disk is full ({e.filename or store.home()}: {e.strerror}): free some, or wb "
                 "discard an open task (wb status lists them)" + (f"; history: {kept}" if kept else ""))
         die(f"{e.filename}: {e.strerror}" if e.filename else str(e))  # (the 2026-11-16 audit)
-    except Exception:  # a bug: the traceback, then the way to a fix the user keeps (#1005)
+    except Exception as e:  # a bug: the traceback, then the way to a fix the user keeps (#1005)
         if argv is not None:  # in-process (the tests): a crash caught as SystemExit passed ~160
             raise             # refusal tests as if it were the refusal (#1005, 2026-11-22)
         traceback.print_exc()
+        _DIED[:] = [None, _crash_said(e, seen.get("hidden") or [])]  # the record's why: the traceback stays on stderr
         who = patches.driver_name()  # "the orchestrator agent" outside a known driver (2026-12-02)
         print(f"wb crashed: a bug in workbench. {who[:1].upper() + who[1:]} can fix it for you as a local patch "
               f"(wb patch) and offer it upstream ({PKG_ROOT / 'CONTRIBUTING.md'})", file=sys.stderr)
@@ -13354,8 +14692,10 @@ class _SettingWrite:
         if et is None or (et is SystemExit and e.code in (0, None)):
             try:
                 self.settings.logged(self.key, self.value, self.before, self.said.last())
-            except OSError:
-                pass  # the log never fails the change it logs
+            except OSError as err:  # the log never fails the change it logs; the setting changed with
+                # no row, so no page and no driver heard of it: the operator's log says that much
+                console.say("settings", "a change went through, but its row wasn't written", key=self.key,
+                            by=_ran_by(), why=console.err(err))
         return False
 
 
@@ -13363,7 +14703,7 @@ def _setting_write(raw: list[str]) -> _SettingWrite | None:
     """The log of a Settings row's own command line (settings.key_for), or None for any other."""
     if not raw or raw[0] not in ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment",
                                  "optimize", "model", "image", "audio", "video", "chat", "server", "skill",
-                                 "upstream", "studio", "decide"):  # settings.LOGGED: no import for the rest
+                                 "upstream", "studio", "decide", "logs"):  # settings.LOGGED: no import for the rest
         return None
     from . import settings  # it imports this module
     hit = settings.key_for(raw)
@@ -13451,8 +14791,8 @@ def cmd_server(a):
     if a.action is None:
         print(chat_line()[1])
         return
-    if a.delay is not None and a.action != "restart":
-        die("--delay goes with wb server restart")
+    if a.delay is not None and not (a.action == "restart" or a.action == "boot" and a.id in ("on", "off")):
+        die("--delay goes with wb server restart")  # and the page's detached boot on|off (cmd_chat)
     cmd_chat(a)
 
 
@@ -13461,6 +14801,9 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="wb", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"wb {__version__}")
+    # who asked, for a call the web app's page detached (_ASKED). Ahead of the command, never one
+    # of its flags: `… server restart --delay 3` stays the detached call's last words
+    ap.add_argument(ASKED_BY, type=_asker_arg, help=argparse.SUPPRESS)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("start", help="hand a task to an OpenCode agent (GPU or API)")
@@ -13802,6 +15145,14 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("-f", "--follow", action="store_true")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(f=cmd_log)
+    s = sub.add_parser("logs", help="the operator's log, written by every wb process (the web app's Console shows "
+                       "it): its last lines, or follow it; level: say the log level, or set it for every process "
+                       "(normal: everything that should be logged; verbose: everything that can be)")
+    s.add_argument("what", nargs="?", choices=["level"], help="level: the log level")
+    s.add_argument("value", nargs="?", choices=console.LEVELS, help="level: normal or verbose, to set it")
+    s.add_argument("-n", type=int, metavar="N", help=f"the last N lines (default {LOGS_N})")
+    s.add_argument("-f", "--follow", action="store_true", help="then each new line as it is written")
+    s.set_defaults(f=cmd_logs)
     s = sub.add_parser("report", help="a round's compact report")
     s.add_argument("name"); s.add_argument("--round", type=int)
     s.set_defaults(f=cmd_report)
@@ -14371,7 +15722,8 @@ def parser() -> argparse.ArgumentParser:
                    "(the mod's)")
     s.add_argument("--thread", help="token lend|unlend: the conversation (wb chat thread list)")
     # Settings' Restart the web app (2026-12-04): the web's own child detaches the restart, which
-    # waits this long so the click's answer reaches the page before the server goes
+    # waits this long so the click's answer reaches the page before the server goes; the Console's
+    # Start at boot the same (`boot on|off`, 2026-12-06)
     s.add_argument("--delay", type=_restart_delay, help=argparse.SUPPRESS)
     # every other attribute cmd_chat reads, as `wb chat` leaves it
     s.set_defaults(f=cmd_server, **{k: v for k, v in chat_defaults.items()

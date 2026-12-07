@@ -20,11 +20,19 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable
 
-from . import models, store
+from . import console, models, store
 
 
 class GitError(RuntimeError):
-    pass
+    """A git call that failed, or what wb found wrong in a repository. From a failed call it
+    carries ``argv`` (git's arguments) and ``err`` (what git said) apart from its message, which
+    joins them for the user: the operator's log says the call through console.argv and the answer
+    through console.foreign, never the message, which holds a commit's whole -m text (the
+    reviewers of console.py, 2026-12-06)."""
+
+    def __init__(self, *args, argv=None, err: str | None = None):
+        super().__init__(*args)
+        self.argv, self.err = argv, err
 
 
 GITLINK = b"160000"  # a submodule's entry in a tree or the index
@@ -35,6 +43,80 @@ class NotARepo(GitError):
 
 
 C_LOCALE = {"LC_ALL": "C", "LANGUAGE": ""}  # git's messages in English, to be matched
+
+# The operator's log (console.py, the 2026-12-06 design). Every git child passes _run (or one of
+# the three that stream: git_hash, _feed_some, _bounded): VERBOSE says each one there (its
+# arguments through console.argv, so a commit's -m text and what follows `--` are sizes; its exit,
+# its milliseconds), NORMAL only the one that failed, never answered or could not start. The
+# runner's mark() comes through here at every progress check, so at normal a call that works pays
+# one dictionary lookup (console.verbose) and no more.
+_clock = time.monotonic  # as it was at import: a test that patches time.monotonic for the code it
+#                          tests (a list of answers, one per call) must not find the log taking one
+# A failing call (where, its arguments) -> the answer the log last said of it (what failed, its
+# exit, git's words), in this process. A poll says what it sees when that changes, never on a
+# timer: said again every minute, a runner or the server asking git of a task whose repo moved
+# wrote up to 1,440 identical lines a day into a 2 MiB log (the 2026-12-06 review). The same
+# failure is news again once the call has worked in between (_worked).
+_FAILED: dict[int, int] = {}
+
+
+def _shown(args) -> str:
+    """git's arguments as a line may hold them: console.argv with the program first, which is how
+    it knows -m is a message (the PLAIN options, the pins and `-C <cwd>` left off: cwd= says where).
+    The word after -m is a size whatever it looks like: console.argv takes a one-word message
+    that begins with `-` for the next flag, and showed it whole (the 2026-12-06 review)."""
+    args = [str(a) for a in args]
+    for i in range(1, len(args)):
+        if args[i - 1] == "-m":
+            args[i] = console.elide(args[i])
+    return console.argv(["git", *args])
+
+
+def _ran(cwd, args, code, t0: float, **more) -> None:
+    """VERBOSE: one git child, at its end."""
+    console.detail("git", _shown(args), exit=code, ms=int((_clock() - t0) * 1000),
+                   cwd=console.where(cwd), **more)
+
+
+def _call(cwd, args) -> int:
+    """_FAILED's key for a git call: where, and its arguments."""
+    return hash((str(cwd), *map(str, args)))
+
+
+def _failed(cwd, args, what: str = "failed", err=None, code=None, **more) -> None:
+    """NORMAL: a git call that failed (``what``, git's own words in ``err`` as foreign text, its
+    exit ``code``), said when that answer is not the one this process last said of the same call
+    (_FAILED): once for a poll that fails the same way each pass, again when the answer changes
+    or the call has worked since. Never raises: it runs on the way to an exception that must
+    still be raised."""
+    try:
+        key, answer = _call(cwd, args), hash((what, code, str(err)))
+        if _FAILED.get(key) == answer:
+            return
+        if len(_FAILED) > 256:
+            _FAILED.clear()
+        _FAILED[key] = answer
+        console.say("git", what, cmd=_shown(args) if args else None, exit=code,
+                    said=console.foreign(err) or None, cwd=console.where(cwd), **more)
+    except Exception:
+        pass
+
+
+def _worked(cwd, args) -> None:
+    """A git call that exited 0: if the log said it failed, the same failure is news again. One
+    truth test for a process that has said none (the runner's mark() comes through at every
+    progress check)."""
+    if _FAILED:
+        _FAILED.pop(_call(cwd, args), None)
+
+
+def _why(e) -> str:
+    """An exception for a line: a GitError as git's own answer (``err``, foreign text) or, for one
+    wb raised itself, its type alone (its message names files and quotes commit subjects); any
+    other through console.err."""
+    if isinstance(e, GitError):
+        return console.foreign(e.err) or type(e).__name__
+    return console.err(e)
 
 
 # The user's settings that would change what we read: found in the 2026-11-16 audit, a
@@ -113,11 +195,15 @@ def _pinned(cwd) -> list[str]:
         same = False
     if not Path(want["gitdir"]).is_dir():  # its repo moved: `.git` still says so, or repaired (#498)
         task = rec.parent.name
+        _failed(cwd, (), "not run: the task's repo moved or was deleted", task=task,
+                gitdir=console.where(want["gitdir"]))
         raise GitError(f"the repo moved or was deleted (its git dir {want['gitdir']} is gone): "
                        f"wb relocate {task} --repo <its new path>")
     if not same:
+        _failed(cwd, (), "not run: the worktree's .git was rewritten", task=rec.parent.name)
         raise GitError(f"the worktree's .git was rewritten: git was not run there ({dotgit} "
                        f"must say gitdir: {want['gitdir']})")
+    _worked(cwd, ())  # the pin holds: a `.git` rewritten or a repo gone after this is news again
     return [f"--git-dir={want['gitdir']}", f"--work-tree={os.path.abspath(cwd)}",
             *NO_HOOKS, "-c", "core.fsmonitor=false", *fs_pins(cwd)]
 
@@ -165,8 +251,13 @@ def _modes_hold(d: str) -> bool | None:
         os.chmod(probe, 0o755)
         on = os.stat(probe).st_mode & 0o111
         os.chmod(probe, 0o644)
-        return on == 0o111 and not os.stat(probe).st_mode & 0o111
-    except OSError:  # a chmod refused: the modes don't hold there (a mount that forbids it)
+        holds = on == 0o111 and not os.stat(probe).st_mode & 0o111
+        console.detail("git", "file system keeps the execute bit" if holds
+                       else "file system doesn't keep the execute bit", dir=console.where(d))
+        return holds
+    except OSError as e:  # a chmod refused: the modes don't hold there (a mount that forbids it)
+        console.detail("git", "file system doesn't keep the execute bit", dir=console.where(d),
+                       err=console.err(e))
         return False
     finally:
         try:
@@ -190,7 +281,10 @@ def _case_folds(d: str) -> bool | None:
         return None
     try:
         twin = os.path.join(d, os.path.basename(probe).upper())
-        return os.path.exists(twin) and os.path.samefile(probe, twin)
+        folds = os.path.exists(twin) and os.path.samefile(probe, twin)
+        if folds:  # the rarer answer, which changes what the task's git is told (fs_pins)
+            console.detail("git", "file system folds case", dir=console.where(d))
+        return folds
     except OSError:
         return None
     finally:
@@ -201,8 +295,13 @@ def _case_folds(d: str) -> bool | None:
 
 
 def _run(cwd, args, env=None, check=True, timeout=None, input=None,
-         detach=False, started: Callable[[int], None] | None = None) -> subprocess.CompletedProcess:
-    """``detach``: git in a session of its own, with no controlling terminal, for the calls that
+         detach=False, started: Callable[[int], None] | None = None,
+         quiet: bool = False) -> subprocess.CompletedProcess:
+    """The choke point of wb's git children, and of the log's lines on them (_ran at verbose, _failed
+    at normal for a call that raises here: a non-zero exit read as a value, ``check`` False, is
+    the caller's to say). ``quiet``: a ``check`` call whose failure is its caller's answer
+    (toplevel's "not a repository"), so verbose alone.
+    ``detach``: git in a session of its own, with no controlling terminal, for the calls that
     may sign (with NO_TERMINAL): ssh-keygen opens /dev/tty when it can, and on WSL2, where wb has
     one, it prompted there for a passphrase nobody would type, so wb accept waited COMMIT_SECS
     and wb start SIGN_SECS before refusing (#933). Detached, it fails at once. And it outlives a
@@ -213,6 +312,7 @@ def _run(cwd, args, env=None, check=True, timeout=None, input=None,
     argv = ["git", "-C", str(cwd), *PLAIN, *_pinned(cwd), *args]
     kw = dict(env=_env(env), start_new_session=detach,
               stdin=subprocess.DEVNULL if timeout and input is None else None)
+    t0 = _clock() if console.verbose() else None
     try:
         if not detach:
             r = subprocess.run(argv, capture_output=True, timeout=timeout, input=input, **kw)
@@ -231,17 +331,30 @@ def _run(cwd, args, env=None, check=True, timeout=None, input=None,
                 out.seek(0), err.seek(0)
                 r = subprocess.CompletedProcess(argv, p.returncode, out.read(), err.read())
     except subprocess.TimeoutExpired:
-        raise GitError(f"git {' '.join(args)}: no answer in {timeout}s") from None
-    if check and r.returncode:
+        # a detached one's whole session was ended on the way here (end_session)
+        _failed(cwd, args, "no answer: its session was ended" if detach else "no answer", secs=timeout)
+        raise GitError(f"git {' '.join(args)}: no answer in {timeout}s", argv=args,
+                       err=f"no answer in {timeout}s") from None
+    except OSError as e:  # no git on PATH, an argv too long (#1593): raised as it was
+        _failed(cwd, args, "could not run", console.err(e))
+        raise
+    if t0 is not None:
+        _ran(cwd, args, r.returncode, t0, **({"detached": 1} if detach else {}))
+    if not r.returncode:
+        _worked(cwd, args)
+    elif check:
         err = (r.stderr or r.stdout).decode("utf-8", "replace").strip()
-        raise GitError(f"git {' '.join(args)}: {err}")
+        if not quiet:
+            _failed(cwd, args, "failed", err, r.returncode)
+        raise GitError(f"git {' '.join(args)}: {err}", argv=args, err=err)
     return r
 
 
 END_SECS = 5  # for a git sent SIGTERM to go before SIGKILL, and for a SIGKILLed one to go
 
 
-def end_session(pid: int, start: str | None = None, gone: Callable[[], bool] | None = None) -> None:
+def end_session(pid: int, start: str | None = None,
+                gone: Callable[[], bool] | None = None) -> signal.Signals | None:
     """End the detached session git ``pid`` leads (``_run``'s detach: git and its signer), and
     wait for git to go: SIGTERM first, on which git removes its lock files (a SIGKILLed one's
     stay, and refuse the next git that takes them), SIGKILL past END_SECS, then SIGKILL for what
@@ -250,19 +363,23 @@ def end_session(pid: int, start: str | None = None, gone: Callable[[], bool] | N
     another's now is left alone. A retry of a SIGKILLed merge backed it out while that git still
     waited on its signer, which, answered later, landed the merge on the user's branch over the
     unmerged index and files: every file the task changed staged as reverted, and wb said not
-    merged (#1246, bar round 5)."""
+    merged (#1246, bar round 5). The last signal it sent, None when there was nothing to end: for
+    the caller's line in the operator's log. It writes none itself: _run calls it where a
+    SIGTERM lands as an exception, and nothing there may wait on a disk (the 2026-12-06 design)."""
     if gone is None:
         if not start:
-            return
+            return None
         def gone():
             return not models._alive(pid, start)
     if gone():
-        return
+        return None
+    sent = None
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             store.killpg(pid, sig)
         except (ProcessLookupError, PermissionError):
-            return
+            return sent
+        sent = sig
         deadline = time.monotonic() + END_SECS
         while not gone() and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -270,34 +387,44 @@ def end_session(pid: int, start: str | None = None, gone: Callable[[], bool] | N
             break
     with contextlib.suppress(ProcessLookupError, PermissionError):
         store.killpg(pid, signal.SIGKILL)  # the signer, if it outlived git
+    return sent
 
 
-def git(cwd, *args, check=True, env=None) -> str:
+def git(cwd, *args, check=True, env=None, quiet: bool = False) -> str:
     """git's output as text. Bytes that aren't UTF-8 (a Latin-1 source file in a diff) read as
     U+FFFD: strict decoding crashed the runner on them (the 2026-11-16 audit), and the text goes
-    to people and prompts, where a surrogate escape would raise when printed."""
-    return _run(cwd, args, env, check).stdout.decode("utf-8", "replace")
+    to people and prompts, where a surrogate escape would raise when printed. ``quiet``: _run's."""
+    return _run(cwd, args, env, check, quiet=quiet).stdout.decode("utf-8", "replace")
 
 
-def git_bytes(cwd, *args, env=None) -> bytes:
+def git_bytes(cwd, *args, env=None, quiet: bool = False) -> bytes:
     """git's output exactly, for fingerprints: two different non-UTF-8 bytes must not both
-    read as U+FFFD."""
-    return _run(cwd, args, env).stdout
+    read as U+FFFD. ``quiet``: _run's."""
+    return _run(cwd, args, env, quiet=quiet).stdout
 
 
-def git_hash(cwd, h, *args) -> None:
+def git_hash(cwd, h, *args, quiet: bool = False) -> None:
     """Feed git's output into the hash ``h`` as it comes, a chunk at a time: captured whole, the
     tracked diff of a replaced 12 MiB file held 50 MiB in the runner at every progress check,
-    beside the resident model (#678)."""
+    beside the resident model (#678). ``quiet``: _run's, for a caller whose answer the failure is
+    (context.long_files asks for each file a spec names, those it is to create too)."""
+    t0 = _clock() if console.verbose() else None  # mark()'s, at every progress check: a lookup
     with tempfile.TemporaryFile() as err:  # not a pipe: a full one would stall git mid-diff
         p = subprocess.Popen(["git", "-C", str(cwd), *PLAIN, *_pinned(cwd), *args],
                              stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL, env=_env())
         with p.stdout:
             while chunk := p.stdout.read(1 << 16):
                 h.update(chunk)
-        if p.wait():
+        code = p.wait()
+        if t0 is not None:
+            _ran(cwd, args, code, t0, streamed=1)
+        if code:
             err.seek(0)
-            raise GitError(f"git {' '.join(args)}: {err.read().decode('utf-8', 'replace').strip()}")
+            said = err.read().decode("utf-8", "replace").strip()
+            if not quiet:
+                _failed(cwd, args, "failed", said, code)
+            raise GitError(f"git {' '.join(args)}: {said}", argv=args, err=said)
+        _worked(cwd, args)
 
 
 # what a feed_blobs callback returns to skip the rest of the blob it is fed (True stops them all)
@@ -320,6 +447,7 @@ def feed_blobs(cwd, oids, h, env=None) -> None:
 
 def _feed_some(cwd, oids, h, env) -> list:
     """feed_blobs through one git: the blobs left after a SKIP_BLOB mid-blob, else []."""
+    t0 = _clock() if console.verbose() else None
     with tempfile.TemporaryFile() as err:
         p = subprocess.Popen(["git", "-C", str(cwd), *PLAIN, *_pinned(cwd), "cat-file", "--batch"],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=_env(env))
@@ -356,13 +484,17 @@ def _feed_some(cwd, oids, h, env) -> list:
                     f.close()
                 except OSError:
                     pass
+            if t0 is not None:  # stopped by wb once it has read enough: its exit says nothing
+                _ran(cwd, ("cat-file", "--batch"), None, t0, blobs=len(oids), streamed=1)
     return []
 
 
-def toplevel(path) -> Path:
-    """The repo's top directory; NotARepo when ``path`` is in none."""
-    try:
-        return Path(git(path, "rev-parse", "--show-toplevel").strip())
+def toplevel(path, quiet: bool = False) -> Path:
+    """The repo's top directory; NotARepo when ``path`` is in none. ``quiet``: for a caller that
+    takes any GitError as its answer (no repository it can read there), so the operator's log
+    has the failure at verbose alone."""
+    try:  # quiet: "not a repository" is an answer (NotARepo), said by whoever asked
+        return Path(git(path, "rev-parse", "--show-toplevel", quiet=True).strip())
     except GitError as e:
         # git's messages follow the user's language: "not a git repository" matched in English
         # missed a French git's, and wb init refused an empty directory (the 2026-11-19 audit).
@@ -370,6 +502,13 @@ def toplevel(path) -> Path:
         again = _run(path, ["rev-parse", "--show-toplevel"], env=C_LOCALE, check=False)
         if again.returncode and b"not a git repository" in again.stderr:
             raise NotARepo(str(e)) from None
+        # git's own reason (dubious ownership, a broken git dir): the failure quiet kept back.
+        # A path that is a file or is gone is in no repository either: the caller's to say, as
+        # NotARepo is (privacy.local_only_place asks of every place a lane reads, at each start
+        # and round: two normal lines a round for a granted file and a sibling since deleted,
+        # the 2026-12-06 review)
+        if not quiet and os.path.isdir(path):
+            _failed(path, ("rev-parse", "--show-toplevel"), "failed", e.err, again.returncode or None)
         raise
 
 
@@ -455,6 +594,8 @@ def relocate(repo: Path, worktree: Path) -> None:
         dotgit.write_text(f"gitdir: {admin}\n")
     if rec:
         store.write_json(rec, {"gitdir": str(admin), "dotgit": dotgit.read_text()})
+    console.say("git", "worktree relocated", task=rec.parent.name if rec else None,
+                repo=console.where(repo), gitdir=console.where(admin))
 
 
 def branch_name(task: str) -> str:
@@ -563,6 +704,11 @@ def create_worktree(repo: Path, task: str, dest: Path, base: str = "HEAD") -> st
         rec.parent.mkdir(parents=True, exist_ok=True)
         store.write_json(rec, {"gitdir": git(dest, "rev-parse", "--absolute-git-dir").strip(),
                                "dotgit": (Path(dest) / ".git").read_text()})
+    # VERBOSE: its one caller, the runner's checkout, says the worktree in a normal line of its own
+    # once its copies and submodules are in too (`runner checked out the worktree`, with the
+    # seconds), so at normal every task's start said it twice (the 2026-12-07 merge)
+    console.detail("git", "worktree made", task=task, branch=branch_name(task), base=commit[:12],
+                   repo=console.where(repo), sparse=1 if sparse else None)
     return commit
 
 
@@ -575,7 +721,9 @@ def sparse_of(repo: Path) -> tuple[str, bool] | None:
     try:
         path = Path(repo) / git(repo, "rev-parse", "--git-path", "info/sparse-checkout").strip()
         patterns = path.read_text()
-    except (GitError, OSError):
+    except (GitError, OSError) as e:  # then the worktree holds the whole tree
+        console.detail("git", "a sparse checkout's patterns could not be read: taken as not sparse",
+                       repo=console.where(repo), err=_why(e))
         return None
     cone = git(repo, "config", "--bool", "core.sparseCheckoutCone", check=False).strip() == "true"
     return (patterns, cone) if patterns.strip() else None
@@ -615,12 +763,18 @@ GIT_FLOOR = (2, 34)
 @functools.lru_cache(maxsize=1)
 def version() -> tuple[int, ...] | None:
     """The git on PATH as numbers ((2, 44, 0)), None when it can't say."""
+    t0 = _clock()
     try:
-        out = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout
-    except OSError:
+        r = subprocess.run(["git", "--version"], capture_output=True, text=True)
+        out = r.stdout
+    except OSError as e:  # once a process (the cache): no git on PATH
+        console.say("git", "could not run", cmd="git --version", said=console.err(e))
         return None
     word = next((w for w in out.split() if w[:1].isdigit()), "")
     nums = [int(n) for n in word.split(".")[:3] if n.isdigit()]
+    if console.verbose():
+        console.detail("git", "git --version", exit=r.returncode, ms=int((_clock() - t0) * 1000),
+                       version=".".join(map(str, nums)) or None)
     return tuple(nums) or None
 
 
@@ -810,6 +964,12 @@ def fill_submodules(repo: Path, commit: str, checkout: Path, dry: bool = False) 
     left = _fill(repo, commit, checkout, rec.parent if rec else None, filled, "")
     if rec is not None and filled:
         store.write_json(rec.with_name(SUBMODULES), filled)
+    if left:  # an empty directory where the build expects a library: wb start names them too
+        console.say("git", "submodules not filled", task=rec.parent.name if rec else None,
+                    n=len(left), filled=len(filled), checkout=console.where(checkout))
+    elif filled:
+        console.detail("git", "submodules filled", task=rec.parent.name if rec else None,
+                       n=len(filled), checkout=console.where(checkout))
     return left
 
 
@@ -848,8 +1008,11 @@ def _fill(repo: Path, commit: str, checkout: Path, keep: Path | None, filled: li
                 _run(src, (f"--work-tree={dest}", "update-index", "-q", "--refresh"), env=env,
                      check=False)
                 name = f"submodule-{len(filled)}.index"
-                with contextlib.suppress(OSError):  # copy2: its time is git's racy-file guard
+                try:  # copy2: its time is git's racy-file guard
                     shutil.copy2(env["GIT_INDEX_FILE"], keep / name)
+                except OSError as e:  # submodule_check then reads the commit's tree afresh
+                    console.detail("git", "a filled submodule's index was not kept", index=name,
+                                   err=console.err(e))
                 filled.append({"path": at + path, "src": str(src), "sha": sha, "index": name})
         left += [f"{path}/{p}" for p in _fill(src, sha, dest, keep, filled, f"{at}{path}/")]
     return left
@@ -898,9 +1061,11 @@ def submodule_check(worktree: Path) -> tuple[list[str], list[str]]:
                                             "--ignore-submodules=all"), env=env).stdout
                 new = _run(sub["src"], (*opts, "ls-files", "--others", "--exclude-standard", "-z"),
                            env=env).stdout
-            except (GitError, OSError):
+            except (GitError, OSError) as e:
                 # skipped, an edit there went unreported and vanished at accept: the #419
                 # failure, back for a task whose repo moved (#682)
+                console.say("git", "a submodule's edits can't be checked", task=rec.parent.name,
+                            src=console.where(sub["src"]), err=_why(e))
                 out.append(f"edits in submodule {sub['path']} can't be checked: its checkout "
                            f"{sub['src']} is gone or unreadable (moved? wb relocate {rec.parent.name} "
                            "--repo <its new path>)")
@@ -1273,7 +1438,9 @@ def with_new_files(worktree: Path, *args, whole: bool = False, limit: int | None
             # again, not trusted by its stat (a copy dated now trusts it: a shot's candidate kept
             # the old page, CI 2026-11-28)
             shutil.copy2(Path(worktree) / real, index)
-        except (GitError, OSError):
+        except (GitError, OSError) as e:
+            console.detail("git", "the worktree's index could not be copied: the scratch one is read from HEAD",
+                           worktree=console.where(worktree), err=_why(e))
             git(worktree, "read-tree", "HEAD", env=env)
         record_case_renames(worktree, env)
         if new is not None:
@@ -1312,7 +1479,8 @@ def add_all(worktree: Path, *args, env=None, pre=(), specs=None) -> None:
             return
     if r.returncode:
         err = (r.stderr or r.stdout).decode("utf-8", "replace").strip()
-        raise GitError(f"git add -A {' '.join(args)}: {err}")
+        _failed(worktree, [*pre, "add", "-A", *args], "failed", err, r.returncode)  # the call as _run knows it
+        raise GitError(f"git add -A {' '.join(args)}: {err}", argv=["add", "-A", *args], err=err)
 
 
 def _bounded(cwd, args, env, limit: int) -> str | None:
@@ -1320,6 +1488,7 @@ def _bounded(cwd, args, env, limit: int) -> str | None:
     streams and git stopped past the limit: a 19 MB generated file's patch was captured and
     decoded whole (a 55 MiB peak) only for the review notice to show its stat (#348, the audit
     of 1.4). A character is at most 4 bytes, so past 4 * limit bytes it can't fit."""
+    t0 = _clock() if console.verbose() else None
     with tempfile.TemporaryFile() as err:
         p = subprocess.Popen(["git", "-C", str(cwd), *PLAIN, *_pinned(cwd), *args],
                              stdout=subprocess.PIPE, stderr=err, env=_env(env))
@@ -1329,11 +1498,17 @@ def _bounded(cwd, args, env, limit: int) -> str | None:
             p.kill()
         p.stdout.close()
         p.wait()
+        if t0 is not None:  # past the limit it was stopped by wb: its exit says nothing
+            _ran(cwd, args, None if over else p.returncode, t0, streamed=1, bytes=len(out),
+                 over=1 if over else None)
         if over:
             return None
         if p.returncode:
             err.seek(0)
-            raise GitError(f"git {' '.join(args)}: {err.read().decode('utf-8', 'replace').strip()}")
+            said = err.read().decode("utf-8", "replace").strip()
+            _failed(cwd, args, "failed", said, p.returncode)
+            raise GitError(f"git {' '.join(args)}: {said}", argv=args, err=said)
+        _worked(cwd, args)
     text = out.decode("utf-8", "replace")
     return text if len(text) <= limit else None
 
@@ -1575,6 +1750,8 @@ def restore_tree(worktree: Path, tree: str, keep=(), now: str | None = None,
                kept=[shown(p) for p in kept], left=[shown(p) for p in left],
                unignored=[shown(p) for p in unignored],
                differs=list(dict.fromkeys(shown(p) for p in differs)))
+    console.detail("git", "worktree put back to a review tree", worktree=console.where(wt),
+                   tree=tree[:12], **{k: len(v) for k, v in out.items() if v})
     return out
 
 
@@ -1630,7 +1807,9 @@ def generated(worktree: Path, paths: list[str]) -> set[str]:
             r = _run(worktree, ["check-attr", "-z", "--stdin", "linguist-generated", "diff"],
                      input="".join(p + "\0" for p in rest).encode())
             words = r.stdout.decode("utf-8", "replace").split("\0")
-        except (GitError, OSError):
+        except (GitError, OSError) as e:  # then only the lockfiles count as generated
+            console.detail("git", "the attributes of changed files could not be read", paths=len(rest),
+                           err=_why(e))
             words = []
         for path, attr, value in zip(words[::3], words[1::3], words[2::3]):
             if (attr == "linguist-generated" and value in ("set", "true")) or \
@@ -1695,9 +1874,11 @@ def stack(repo, subdir: str | None = None) -> list[str]:
     """The repo's main languages, most files first (at most two), from its tracked files; empty
     when it has no source or isn't a repository. ``subdir``: a monorepo package's alone (a Go
     service in a TypeScript monorepo was routed and recorded as TypeScript work, #820)."""
-    try:
-        names = git(repo, "ls-files", "-z", *(["--", subdir] if subdir else [])).split("\0")
-    except (GitError, OSError):
+    try:  # quiet: "isn't a repository" is one of its answers
+        names = git(repo, "ls-files", "-z", *(["--", subdir] if subdir else []), quiet=True).split("\0")
+    except (GitError, OSError) as e:
+        console.detail("git", "a repo's languages could not be read: none", repo=console.where(repo),
+                       err=_why(e))
         return []
     exts = Counter(Path(n).suffix[1:].lower() for n in names)
     langs = Counter()
@@ -1797,9 +1978,12 @@ def bundle_steps(repo: Path, base: str, tip: str, dest: Path) -> bool:
             git(tmp, bare, "update-ref", "refs/heads/steps", tip)
             git(tmp, bare, "bundle", "create", "-q", str(part.resolve()), f"{base}..steps")
             os.replace(part, dest)
-        except (GitError, OSError):
+        except (GitError, OSError) as e:  # the accept goes on: keep_accepted's ref stands in
+            console.say("git", "an accepted task's steps were not bundled", dest=console.where(dest),
+                        err=_why(e))
             part.unlink(missing_ok=True)
             return False
+    console.detail("git", "an accepted task's steps bundled", dest=console.where(dest), tip=tip[:12])
     return True
 
 
@@ -1909,12 +2093,19 @@ def presence_signer(repo: Path) -> str | None:
     if fmt != "openpgp":
         return None
     gpg = git(repo, "config", "gpg.program", check=False).strip() or "gpg"
+    t0 = _clock() if console.verbose() else None
     try:  # field 15 of a secret key's row: a token's serial number when the key is on a card
-        out = subprocess.run([gpg, "--batch", "--with-colons", "--list-secret-keys",
-                              *([key] if key else [])], capture_output=True, text=True,
-                             timeout=SIGN_SECS, stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run([gpg, "--batch", "--with-colons", "--list-secret-keys",
+                            *([key] if key else [])], capture_output=True, text=True,
+                           timeout=SIGN_SECS, stdin=subprocess.DEVNULL)
+        out = r.stdout
+    except (OSError, subprocess.TimeoutExpired) as e:  # no gpg, or one that waits: it can't say
+        console.detail("git", "the signer's keys could not be listed", program=os.path.basename(gpg),
+                       err=console.err(e))
         return None
+    if t0 is not None:  # the key's id is the user's own name for it: not in the line
+        console.detail("git", f"{os.path.basename(gpg)} --batch --with-colons --list-secret-keys",
+                       exit=r.returncode, ms=int((_clock() - t0) * 1000))
     for row in out.splitlines():
         f = row.split(":")
         if len(f) > 14 and f[0] in ("sec", "ssb") and "s" in f[11] and f[14] not in ("", "#", "+"):
@@ -1947,9 +2138,14 @@ def sign_problem(repo: Path, rev: str) -> str | None:
     if signer := presence_signer(repo):
         return touch_line(signer)
     r = None
-    with contextlib.suppress(GitError):
+    with contextlib.suppress(GitError):  # no answer in SIGN_SECS: _run has said so
         r = _run(repo, ["commit-tree", "-S", "-m", "workbench: can it sign?", f"{rev}^{{tree}}"],
                  NO_TERMINAL, check=False, timeout=SIGN_SECS, detach=True)
+    if r is not None and r.returncode:
+        _failed(repo, ("commit-tree", "-S"), "the dry signature failed: the key needs unlocking",
+                (r.stderr or r.stdout).decode("utf-8", "replace"), r.returncode)
+    elif r is not None:
+        _worked(repo, ("commit-tree", "-S"))  # unlocked: a key locked again later is news
     return None if r is not None and r.returncode == 0 else UNLOCK
 
 
@@ -2150,18 +2346,25 @@ def commit_all(worktree: Path, message: str, include: bool = False, sign: bool =
     of 1.91). A refusal names ``left`` too (left_out_line: what the commit leaves out, #1179's review).
     Leaves out, --include or not, the run caches that are none of ``written`` (run_caches: a
     test run's .pyc was committed unshown, #1580), and adds them to ``dropped``, for the note."""
+    def refused(why: str, n: int | None = None) -> None:  # the reason as a word and a count:
+        console.say("git", "commit refused", why=why, n=n,  # the message names the files
+                    worktree=console.where(worktree))
     ignored = ignored_files(worktree, written)
     if ignored and not include:
         rest = sorted(set(left) - set(ignored))
+        refused("ignored files written in the worktree", len(ignored))
         raise GitError("not committed: " + ignored_line(ignored, "written in the worktree")
                        + (f"\n{left_out_line(rest, worktree)}" if rest else ""))
     if nested := nested_repos(worktree):
+        refused("a nested git repository", len(nested))
         raise GitError(f"{', '.join(nested)}: a git repository of its own, so not committed: "
                        "remove its .git or gitignore it, then try again")
     if edits := submodule_edits(worktree):  # they would vanish with the worktree (#419)
+        refused("edits in a filled submodule", len(edits))
         raise GitError("not committed: " + "; ".join(edits))
     caches = run_caches(worktree, written)
     if not include and (why := _bulk(worktree, caches)):
+        refused("too many new files or a large new binary")
         raise GitError(f"not committed: {why}. Build output? Gitignore or remove it in "
                        f"{worktree}, or --include to commit it anyway")
     record_case_renames(worktree)
@@ -2172,10 +2375,18 @@ def commit_all(worktree: Path, message: str, include: bool = False, sign: bool =
     if ignored:
         git(worktree, *NO_HOOKS, "add", "-f", "--", *(":(literal)" + p for p in ignored))
     if not git(worktree, "diff", "--cached", "--name-only").strip():
+        refused("nothing to commit")
         raise GitError("nothing to commit: the agent's worktree has no changes")
     # --no-sign, at start or now: the task's commits go unsigned (#374)
     commit(worktree, *NO_HOOKS, "commit", "-q", "-m", message, sign=sign)
-    return git(worktree, "rev-parse", "--short", "HEAD").strip()
+    sha = git(worktree, "rev-parse", "--short", "HEAD").strip()
+    # VERBOSE: each caller says the commit in a normal line of its own that names the task, the
+    # branch and who (`wb accept: committed`, `wb step committed`), and with this one at normal
+    # every accept and every step said its commit twice (the 2026-12-07 merge)
+    console.detail("git", "committed", commit=sha, worktree=console.where(worktree),
+                   included=len(ignored) or None, caches_left_out=len(caches) or None,
+                   unsigned=None if sign else 1)
+    return sha
 
 
 def commit(repo: Path, *args, sign: bool = True, env=None) -> None:
@@ -2194,6 +2405,7 @@ def commit(repo: Path, *args, sign: bool = True, env=None) -> None:
             raise GitError(f"not committed: {_unlock(repo)} ({e})") from None
         if r.returncode:
             said = (r.stderr or r.stdout).decode("utf-8", "replace").strip().splitlines()
+            _failed(repo, args, "the signed commit failed", said[0] if said else None, r.returncode)
             raise GitError(f"not committed: {_unlock(repo)} "
                            f"(git: {said[0] if said else r.returncode})")
     else:
@@ -2212,6 +2424,8 @@ def put_on_branch(repo: Path, branch: str, commit: str, worktree: Path) -> None:
         return
     if have and not contains(repo, sha, have):
         lost = git(repo, "log", "--format=%h %s", f"{sha}..{have}").splitlines()
+        console.say("git", "branch not moved: it holds commits the accepted one lacks", branch=branch,
+                    commit=sha[:12], commits=len(lost), repo=console.where(repo))
         raise GitError(
             f"{branch} has {len(lost)} commit(s) the accepted {commit} lacks ("
             f"{'; '.join(lost[:5])}{'; …' if len(lost) > 5 else ''}), so the worktree {worktree} "
@@ -2219,6 +2433,8 @@ def put_on_branch(repo: Path, branch: str, commit: str, worktree: Path) -> None:
             f"{branch}), or drop them (git -C {shlex.quote(str(repo))} branch -f {branch} "
             f"{commit}), then accept again")
     git(repo, "update-ref", "-m", "workbench: accept", ref, sha, have)  # unmoved since it was read
+    console.say("git", "branch put at the accepted commit", branch=branch, commit=sha[:12],
+                was=have[:12] or "none", repo=console.where(repo))
 
 
 def _rmtree(path: Path) -> None:
@@ -2252,9 +2468,16 @@ def remove_worktree(repo: Path, worktree: Path) -> str:
                 str(worktree))
         except GitError as e:
             if _record(worktree) is None:  # only ever a task's own worktree by hand
+                console.say("git", "worktree not removed", worktree=console.where(worktree), err=_why(e))
                 return f"the worktree wasn't removed: {e}"
             _rmtree(worktree)
             warn = f"git couldn't remove the worktree ({e}); it was deleted"
+            console.say("git", "worktree deleted by hand: git couldn't remove it",
+                        worktree=console.where(worktree), err=_why(e),
+                        repo_gone=None if Path(repo).is_dir() else 1,
+                        left=1 if os.path.lexists(worktree) else None)
+        else:
+            console.say("git", "worktree removed", worktree=console.where(worktree))
     if Path(repo).is_dir():
         drop_registration(repo, worktree)
     return warn
@@ -2330,15 +2553,27 @@ def delete_branch(repo: Path, task: str, at: str | None = None) -> bool:
     never while a worktree has it checked out (#930). True when it went."""
     if at:
         branch = branch_name(task)
-        return checked_out_in(repo, branch) is None and _run(
+        went = checked_out_in(repo, branch) is None and _run(
             repo, ("update-ref", "-d", f"refs/heads/{branch}", at), check=False).returncode == 0
-    return _run(repo, ("branch", "-D", branch_name(task)), check=False).returncode == 0
+    else:
+        went = _run(repo, ("branch", "-D", branch_name(task)), check=False).returncode == 0
+    return _branch_gone(repo, branch_name(task), went)
+
+
+def _branch_gone(repo, branch: str, went: bool) -> bool:
+    """``went``, and the log's line on it: NORMAL for a branch deleted, VERBOSE for one that stayed
+    (gone already, moved since, checked out: each an answer the caller asked for)."""
+    if went:
+        console.say("git", "branch deleted", branch=branch, repo=console.where(repo))
+    else:
+        console.detail("git", "branch not deleted", branch=branch, repo=console.where(repo))
+    return went
 
 
 def drop_merged_branch(repo: Path, branch: str) -> bool:
     """`git branch -d`: only a branch merged into the checkout's HEAD (or its upstream) goes.
     Merged delegate branches piled up, 8 in one repo (the 2026-11-19 audit)."""
-    return _run(repo, ("branch", "-d", branch), check=False).returncode == 0
+    return _branch_gone(repo, branch, _run(repo, ("branch", "-d", branch), check=False).returncode == 0)
 
 
 def drop_landed_branch(repo: Path, branch: str, tip: str, into: str | None) -> bool:
@@ -2349,9 +2584,9 @@ def drop_landed_branch(repo: Path, branch: str, tip: str, into: str | None) -> b
     (#686)."""
     if drop_merged_branch(repo, branch):  # git's own check refuses a checked-out branch
         return True
-    return bool(into) and contains(repo, f"refs/heads/{into}", tip) and \
-        checked_out_in(repo, branch) is None and _run(
-            repo, ("update-ref", "-d", f"refs/heads/{branch}", tip), check=False).returncode == 0
+    return _branch_gone(repo, branch, bool(into) and contains(repo, f"refs/heads/{into}", tip) and
+                        checked_out_in(repo, branch) is None and _run(
+        repo, ("update-ref", "-d", f"refs/heads/{branch}", tip), check=False).returncode == 0)
 
 
 def current_branch(repo: Path) -> str:
@@ -2424,22 +2659,34 @@ def merge_lock(repo: Path, say=None):
     try:
         fd = store.lock_fd(os.path.join(gd, MERGE_LOCK), 0o664)
     except OSError as e:
+        console.say("git", "the merge lock can't be taken", repo=console.where(repo), err=console.err(e))
         raise GitError(f"can't lock {gd} for the merge ({e.strerror})") from None
     try:
-        deadline, said = time.monotonic() + MERGE_WAIT, False
+        deadline, said, waited = time.monotonic() + MERGE_WAIT, False, False
+        t0 = _clock()
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
+                    console.say("git", "merge refused: another merge held the lock",
+                                repo=console.where(repo), secs=MERGE_WAIT)
                     raise GitError(f"another merge into {repo} held it for {MERGE_WAIT}s") from None
                 if say and not said:
                     say(f"waiting for another merge into {repo}")
                     said = True
+                if not waited:  # once, when the wait begins: never each pass of it
+                    console.detail("git", "waiting for another merge", repo=console.where(repo))
+                    waited = True
                 time.sleep(0.2)
             except OSError as e:  # a file system that can't lock it: say so, as a GitError (#892)
+                console.say("git", "the merge lock can't be taken", repo=console.where(repo),
+                            err=console.err(e))
                 raise GitError(f"can't lock {gd} for the merge ({e.strerror})") from None
+        if waited:
+            console.detail("git", "merge lock taken", repo=console.where(repo),
+                           waited_ms=int((_clock() - t0) * 1000))
         yield
     finally:
         os.close(fd)  # releases the lock
@@ -2467,14 +2714,20 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
     ``staged(tree)``: the tree the merge staged, before its commit, for the same (#1802).
     ``message``: the squash's, in place of the tip's: wb accept's when it made no commit, the tip
     a step's, whose subject and `(step N)` trailer stood for the whole task on main (#1393)."""
+    def refused(why: str, n: int | None = None) -> None:  # a word and a count: the message
+        console.say("git", "merge refused", task=task, why=why, n=n,  # names files and commits
+                    how=how, repo=console.where(repo))
     dirty, submodules = _uncommitted(repo)
     if dirty:
+        refused("uncommitted changes in the checkout", len(dirty))
         raise GitError(f"{repo} has uncommitted changes ({_listed(dirty)}); merge "
                        f"{branch_name(task)} by hand")
     have = current_branch(repo)
     if not have:
+        refused("a detached HEAD")
         raise GitError(detached(repo, branch_name(task)))
     if into and into != "HEAD" and have != into:
+        refused("another branch is out")
         raise GitError(f"{repo} has {have} out, not {into}; merge {branch_name(task)} by hand")
     if (tip or not into or into == "HEAD") and base and _run(
             repo, ("merge-base", "--is-ancestor", base, "HEAD"), check=False).returncode:
@@ -2482,6 +2735,7 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
         # withdrawn from it, so the commits are named and the choice is Claude's (#418)
         back = git(repo, "log", "--format=%h %s", f"HEAD..{base}").splitlines()
         b = branch_name(task)
+        refused("the branch no longer holds the task's base", len(back))
         raise GitError(
             f"{repo} has {have} out, which doesn't hold the task's base {base[:12]} (reset or "
             f"rebased since?): merging would bring back {len(back)} commit(s) it lacks ("
@@ -2489,16 +2743,19 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
             f"onto it (git -C {shlex.quote(str(repo))} rebase --onto {have} {base[:12]} {b}, "
             f"then git switch {have} && git merge {b}), or merge {b} by hand to bring them back")
     if _merging(repo):  # an --abort below would throw away the user's own merge
+        refused("a merge of the user's is under way")
         raise GitError(f"{repo} is in the middle of a merge; finish it, then merge "
                        f"{branch_name(task)} by hand")
     source = tip or branch_name(task)  # the reviewed commit survives a moved delegate ref (#246)
     if in_the_way := _overwritten(repo, source):
+        refused("it would overwrite untracked files", len(in_the_way))
         raise GitError(f"the merge would overwrite {', '.join(in_the_way)} in {repo}, untracked "
                        f"there (yours, maybe ignored): move it aside, then merge "
                        f"{branch_name(task)} by hand")
     written = set(_written(repo, source).split(b"\0")) if submodules else set()
     if touched := [f"submodule {p.decode('utf-8', 'replace')} {why}"
                    for p, why in submodules.items() if p in written]:
+        refused("it would move a submodule that differs", len(touched))
         raise GitError(f"the merge would change what {', '.join(touched)} in {repo} points at: "
                        f"bring it back (git submodule update), then merge {branch_name(task)} "
                        "by hand")
@@ -2513,7 +2770,8 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
                  started=started if signed else None)
         if r.returncode:
             said = (r.stderr or r.stdout).decode("utf-8", "replace").strip()
-            e = GitError(f"git {' '.join(args)}: {said}")
+            _failed(repo, args, "failed", said, r.returncode)
+            e = GitError(f"git {' '.join(args)}: {said}", argv=args, err=said)
             e.said = said
             raise e
 
@@ -2573,13 +2831,28 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
                 raise e from None  # interrupted: the retry finds it still staged, and says so
             raise GitError(f"{what} {branch_name(task)} failed ({str(e).splitlines()[0]}), "
                            f"and {left}") from None
+        # the backout worked: one line whatever stopped the merge. git's own failure is _run's
+        # line before it; an interruption (a SIGTERM, a ^C) had none, and the checkout it left as
+        # it was read in the log as a merge never tried (the 2026-12-06 review). _back_out has
+        # run git and written its own lines here already, so one more write is no new risk.
+        console.say("git", "merge failed and was backed out" if isinstance(e, GitError)
+                    else "merge interrupted and backed out", task=task, how=how,
+                    repo=console.where(repo), head=before[:12],
+                    by=None if isinstance(e, GitError) else type(e).__name__)
         if isinstance(e, GitError):
             raise failed(what, e) from None
         raise
+
+    def merged() -> str:
+        sha = git(repo, "rev-parse", "--short", "HEAD").strip()
+        console.say("git", "merged", task=task, how=how, commit=sha, into=have, was=before[:12],
+                    repo=console.where(repo), signed=1 if signed and how != "ff" else None)
+        return sha
     if how == "squash":
         if git(repo, "rev-parse", "HEAD").strip() == before:  # a no-op squash committed nothing
+            refused("the squash left nothing to commit")
             raise GitError(f"squashing {branch_name(task)} left nothing to commit: merge it by hand")
-        return git(repo, "rev-parse", "--short", "HEAD").strip()
+        return merged()
     if _merging(repo) or _run(repo, ("merge-base", "--is-ancestor", source, "HEAD"),
                               check=False).returncode:
         # HEAD or the index changed with no MERGE_HEAD (a squash staged) is backed out too (#430)
@@ -2588,9 +2861,11 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
         except GitError as left:
             raise GitError(f"git didn't complete the merge of {branch_name(task)} (a merge "
                            f"setting of yours?), and {left}") from None
+        console.say("git", "merge not completed by git, and backed out", task=task, how=how,
+                    repo=console.where(repo), head=before[:12])
         raise GitError(f"git didn't complete the merge of {branch_name(task)} (a merge setting "
                        "of yours?); it was backed out: merge it by hand")
-    return git(repo, "rev-parse", "--short", "HEAD").strip()
+    return merged()
 
 
 def _uncommitted(repo: Path) -> tuple[list[str], dict[bytes, str]]:
@@ -2692,6 +2967,8 @@ def _back_out(repo: Path, before: str, source: str | None = None, how: str = "me
         ours = git(repo, "rev-parse", f"{head}^{{tree}}").strip()
     paths, changed = _ours_left(repo, to, before, ours)
     if changed:
+        console.say("git", "merge not backed out: its files changed since it staged them",
+                    repo=console.where(repo), changed=len(changed), paths=len(paths))
         raise GitError(f"the merge is still staged in {repo}, and {_listed(changed)} changed "
                        "after it was: nothing was undone, so nothing of yours was lost. Commit "
                        "it, or take its files back out by hand")
@@ -2712,6 +2989,8 @@ def _back_out(repo: Path, before: str, source: str | None = None, how: str = "me
         with contextlib.suppress(OSError):
             if f"\ncommit {tip}\n" in msg.read_text(errors="replace"):
                 msg.unlink()
+    console.detail("git", "merge backed out", repo=console.where(repo), to=to[:12], paths=len(paths),
+                   how=how, commit_undone=1 if made else None, merging=1 if merging else None)
 
 
 def _ours_left(repo: Path, to: str, before: str,
@@ -2822,13 +3101,16 @@ def clear_killed_merge(repo: Path, before: str, tip: str, how: str = "merge",
     ``started``), detached so it outlived wb, is ended if it still waits on its signer: backed
     out under it, the merge it landed later left the index and files unmerged (#1246). Only
     then is what it left read."""
-    if merge_git:
-        end_session(*merge_git)
+    if merge_git and (sent := end_session(*merge_git)):
+        console.say("git", "a killed accept's git still waited on its signer: its session was ended",
+                    pid=merge_git[0], by=sent.name, repo=console.where(repo))
     if how == "merge" and _merging(repo):
         if git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip() != tip:
             return
         if contains(repo, "HEAD", tip):
             git(repo, "merge", "--quit", check=False)
+            console.say("git", "a killed merge's leftovers cleared: its commit was made",
+                        repo=console.where(repo), tip=tip[:12])
             return
     elif how == "squash" and git(repo, "rev-parse", "HEAD", check=False).strip() == before:
         msg = Path(repo, git(repo, "rev-parse", "--git-path", "SQUASH_MSG", check=False).strip())
@@ -2843,6 +3125,8 @@ def clear_killed_merge(repo: Path, before: str, tip: str, how: str = "merge",
         _back_out(repo, before, tip, how, ours or _unrecorded(repo, before, tip))
     except GitError as e:
         raise GitError(f"an earlier wb accept was stopped mid-merge, and {e}") from None
+    console.say("git", "a killed merge was found staged: its backout ran for the retry",
+                repo=console.where(repo), tip=tip[:12], how=how)
 
 
 def _unrecorded(repo: Path, before: str, tip: str) -> str:
@@ -2850,6 +3134,8 @@ def _unrecorded(repo: Path, before: str, tip: str) -> str:
     merge-tree's of the same merge, or a refusal when this git can't say."""
     if ours := _predicted(repo, before, tip):
         return ours
+    console.say("git", "a killed merge not backed out: this git can't tell its files from the user's",
+                repo=console.where(repo), tip=tip[:12])
     raise GitError(f"the merge is still staged in {repo}, and this git (before 2.38) can't tell "
                    "its files from yours: nothing was undone. Commit it, or take its files back "
                    "out by hand")
@@ -3007,7 +3293,9 @@ def _trial_merge(repo: Path, branch: str) -> bytes:
         unmerged = [row.split(b"\t", 1)[1] for row in
                     _run(wt, ("ls-files", "-u", "-z")).stdout.split(b"\0") if b"\t" in row]
         return b"\0".join([*changed.split(b"\0"), *unmerged])
-    except GitError as e:
+    except GitError as e:  # the failed call is _run's line; this is what it stops
+        console.say("git", "merge refused: what it would write couldn't be checked",
+                    repo=console.where(repo), err=_why(e))
         raise GitError(f"couldn't check what merging {branch} would write ({e}); merge it by "
                        "hand") from None
     finally:

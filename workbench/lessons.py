@@ -23,7 +23,7 @@ import math
 import re
 from pathlib import Path
 
-from . import ask_mcp, skills, store
+from . import ask_mcp, console, skills, store
 
 FEEDBACK_HEAD = "Review feedback from the senior reviewer."
 ITEM = re.compile(r"^\s*\d+[.)]\s+")
@@ -202,6 +202,9 @@ def harvest(task: store.Task, outcome: str | None = None) -> list[dict]:
         for x in lessons.values():
             if x["task"] == task.name and x["kind"] == "agent" and x["id"] not in closed:
                 close([x["id"]], "dropped", "the task was discarded: its attempts are not a recipe")
+    if new:  # how many and of which kind: a lesson is the reviewer's words or the agent's
+        console.detail("skills", "lessons recorded", task=task.name, outcome=outcome, n=len(new),
+                       kinds=", ".join(sorted({str(x.get("kind")) for x in new})))
     return new
 
 
@@ -211,6 +214,8 @@ def close(ids: list[str], how: str, why: str = "") -> list[str]:
     done = [i for i in ids if i in lessons and i not in closed]
     for i in done:
         store.append_jsonl(path(), {"close": i, "ts": store.now(), "how": how, "why": why})
+    if done:  # `how` is "dropped" or "skill:<name>"; never `why`, a sentence
+        console.detail("skills", "lessons closed", n=len(done), how=how, ids=", ".join(done[:8]))
     return done
 
 

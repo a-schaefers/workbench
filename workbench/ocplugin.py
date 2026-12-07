@@ -30,7 +30,7 @@ import shutil
 import uuid
 from pathlib import Path
 
-from . import gitops, models, store
+from . import console, gitops, models, store
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 DIR = PKG_ROOT / "opencode-plugin"
@@ -148,8 +148,9 @@ def updated_by() -> str:
         spec = next((f["spec"] for f in installs() if f["kind"] == "git"
                      and (c := copy_of(f["spec"])) is not None and here.is_relative_to(c.resolve().parent.parent.parent)),
                     GIT_SPEC)
-    except (RuntimeError, OSError):
-        pass
+    except (RuntimeError, OSError) as e:  # the default spec is said: a guess, noted as one
+        console.detail("plugin", "the entry OpenCode installed this copy from can't be read: the default is said",
+                       why=_why(e))
     return f"OpenCode updates it (it follows {spec}, checked at its start and daily)"
 
 
@@ -178,7 +179,8 @@ def loaded_from(root: Path | None = None) -> bool:
     root = (root or PKG_ROOT).resolve()
     try:
         found = installs()
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError) as e:
+        console.detail("plugin", "OpenCode's config can't be read: taken as not loading this clone", why=_why(e))
         return False
     for f in found:
         if f["kind"] == "off":
@@ -222,12 +224,18 @@ def shared_files(root: Path | None = None, rev: str = "HEAD") -> list[tuple[str,
     `files` name them under mod/ (the Git install's list), there; a copy carries them."""
     root = root or PKG_ROOT
     try:
-        files = json.loads(gitops.git(root, "show", f"{rev}:package.json")).get("files")
+        # quiet (gitops._run): a clone with no root package.json, or a commit without one, is an
+        # answer here (no mod file to copy), said below at verbose. Asked as a checked call it was
+        # a normal `git failed cmd="git show <commit>:package.json" exit=128` at every copy made
+        # and every doctor (the 2026-12-07 merge)
+        files = json.loads(gitops.git(root, "show", f"{rev}:package.json", quiet=True)).get("files")
         names = [f for f in files if isinstance(f, str) and f.startswith("mod/")] if isinstance(files, list) else []
         if not names:
             return []
-        out = gitops.git_bytes(root, "ls-tree", "-z", rev, "--", *names)
-    except (gitops.GitError, OSError, ValueError):
+        out = gitops.git_bytes(root, "ls-tree", "-z", rev, "--", *names, quiet=True)
+    except (gitops.GitError, OSError, ValueError) as e:
+        console.detail("plugin", "the mod files the plugin imports can't be listed: none is copied",
+                       why=type(e).__name__)
         return []
     rows = [r.partition(b"\t") for r in out.split(b"\0") if r]
     return sorted((name.decode("utf-8", "surrogateescape"), meta.split()[2].decode())
@@ -239,8 +247,10 @@ def head_tree(root: Path | None = None) -> tuple[str, str] | None:
     files it imports (shared_files) a hash of that tree and their blobs, so a change to one of them
     alone makes a new copy too; None off git, or without opencode-plugin/."""
     try:
-        out = gitops.git(root or PKG_ROOT, "rev-parse", "HEAD", "HEAD:opencode-plugin").split()
-    except (gitops.GitError, OSError):
+        out = gitops.git(root or PKG_ROOT, "rev-parse", "HEAD", "HEAD:opencode-plugin", quiet=True).split()
+    except (gitops.GitError, OSError) as e:
+        console.detail("plugin", "no commit to copy opencode-plugin/ from (off git, or without it)",
+                       why=type(e).__name__)
         return None
     if len(out) != 2:
         return None
@@ -264,6 +274,7 @@ def make_copy(root: Path | None = None) -> tuple[Path, str] | None:
     commit, tree = got
     final = copies_dir() / tree[:12]
     if (note := copy_info(final / "opencode-plugin")) is not None:  # this tree's, made before
+        console.detail("plugin", "this tree's copy is there already", tree=tree[:12], dir=console.where(final))
         return final / "opencode-plugin", str(note.get("commit") or commit)
     final.parent.mkdir(parents=True, exist_ok=True)
     tmp = final.parent / f".tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -286,11 +297,17 @@ def make_copy(root: Path | None = None) -> tuple[Path, str] | None:
         (tmp / COPY_NOTE).write_text(json.dumps({"commit": commit, "tree": tree, "clone": str(root.resolve())}))
         try:
             os.rename(tmp, final)
-        except OSError:  # another wb made it meanwhile
+            console.say("plugin", "a copy of opencode-plugin/ made", commit=commit[:12], tree=tree[:12],
+                        dir=console.where(final))
+        except OSError as e:  # another wb made it meanwhile
             if copy_info(final / "opencode-plugin") is None:
                 raise
+            console.detail("plugin", "another wb made this tree's copy meanwhile: its own is used", tree=tree[:12],
+                           why=type(e).__name__)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        if tmp.exists():  # ignore_errors: it stayed, unsaid
+            console.say("plugin", "a half-made copy could not be removed", dir=console.where(tmp))
     return final / "opencode-plugin", commit
 
 
@@ -302,9 +319,15 @@ def _prune_copies(keep: set[Path]) -> None:
         old = [d for d in copies_dir().iterdir() if re.fullmatch(r"[0-9a-f]{12}", d.name)]
     except OSError:
         return
+    gone, left = 0, 0
     for d in old:
         if d.resolve() not in keep and copy_info(d / "opencode-plugin") is not None:
             shutil.rmtree(d, ignore_errors=True)
+            gone += 1
+            left += d.exists()  # ignore_errors: a stale copy that stayed, unsaid
+    if gone:
+        console.say("plugin", "old copies removed", n=gone - left, kept=len(keep), not_removed=left or None,
+                    dir=console.where(copies_dir()))
 
 
 def copy_of(spec: str) -> Path | None:
@@ -344,7 +367,9 @@ def in_cache() -> bool:
         return True
     try:
         return any(f["kind"] in ("git", "package") for f in installs())
-    except (RuntimeError, OSError):  # a config OpenCode can't read either: it installs nothing
+    except (RuntimeError, OSError) as e:  # a config OpenCode can't read either: it installs nothing
+        console.detail("plugin", "OpenCode's config can't be read: its package cache taken as without the plugin",
+                       why=_why(e))
         return False
 
 
@@ -404,6 +429,7 @@ def install() -> list[str]:
     change = (f'add {json.dumps({"package": str(load), "options": opts})} to "plugins" '
               f"(or run {ADD})")
     lines, before = [], set()
+    did: dict = {}  # what the entry became, for the operator's log once the file is written
     with models.own_config(change) as (path, own):
         plugins = own.get("plugins", [])
         if not isinstance(plugins, list):
@@ -415,9 +441,11 @@ def install() -> list[str]:
         if not at and found:  # OpenCode's plugins directory loads it: an entry would be a duplicate
             lines.append(f"--  {found[0]} loads the OpenCode plugin already (OpenCode's plugins "
                          f"directory), without options: it runs wb by name; left as it is")
+            did = {"how": "left as it is: OpenCode's plugins directory loads it", "loads": console.where(found[0])}
         elif not at:
             plugins.append({"package": str(load), "options": opts})
             lines.append(f"ok  the OpenCode plugin {load} added to {path} (made)")
+            did = {"how": "added", "loads": console.where(load)}
         else:
             i = at[0]  # the one OpenCode loads; a second of the same id is a duplicate it refuses
             spec = target(plugins[i])
@@ -432,15 +460,23 @@ def install() -> list[str]:
             if d is not None and d.resolve() != load.resolve():
                 plugins[i] = {"package": str(load), "options": merged}
                 lines.append(f"ok  the OpenCode plugin in {path} → {load} (was {spec})")
+                did = {"how": "moved to another copy", "loads": console.where(load), "was": console.where(spec)}
             else:
                 plugins[i] = {"package": spec, "options": merged}
                 lines.append(f"ok  the OpenCode plugin {spec} in {path}: its options name {opts['wb']}")
+                did = {"how": "kept, its options set", "loads": console.where(spec)}
+            did["twice"] = "yes" if at[1:] else None
             lines += [f"--  {path} loads the plugin twice ({target(plugins[j])} too): remove one by hand"
                       for j in at[1:]]
         if PLUGIN_OFF in plugins:
             lines.append(f'--  "{PLUGIN_OFF}" in {path} turns it off: left as it is')
         if plugins or "plugins" in own:
             own["plugins"] = plugins
+        did.update(file=console.where(path), off="yes" if PLUGIN_OFF in plugins else None)
+    # the file is written (own_config's exit): the entry by what it loads and where, never the
+    # config or the entry's options (the config can hold an apiKey, the options every WB_* path)
+    console.say("plugin", f"OpenCode's entry {did.pop('how', 'unchanged')}", **did,
+                commit=made[1][:12] if made else None)
     if made:
         _prune_copies({load.parent, *before})
         lines.append(f"ok  OpenCode loads a copy of {DIR} as committed at {made[1][:7]}, not the live "
@@ -460,7 +496,10 @@ def refresh() -> list[str]:
     config would reload OpenCode's plugins for nothing)."""
     try:
         found = installs()
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError) as e:
+        # wb update then leaves OpenCode on the plugin's old copy, with no word of it
+        console.say("plugin", "refresh failed: OpenCode's config can't be read, its plugin stays as it is",
+                    why=_why(e))
         return []
     here, made = PKG_ROOT.resolve(), None
     for f in found:
@@ -472,7 +511,14 @@ def refresh() -> list[str]:
             made = made or make_copy()
             if made and d.resolve() != made[0].resolve():
                 return install()
+    console.detail("plugin", "refresh: nothing to move", entries=len(found))
     return []
+
+
+def _why(e: BaseException) -> str:
+    """Why OpenCode's config could not be read, for the operator's log: an OSError by its number and
+    file (console.err), anything else by its type alone: a refusal's words can quote the config."""
+    return console.err(e) if isinstance(e, OSError) else type(e).__name__
 
 
 def doctor_lines() -> list[tuple[bool | None, str]]:

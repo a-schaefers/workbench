@@ -12,7 +12,7 @@ import json
 import os
 from pathlib import Path
 
-from . import meter, spend, store, story
+from . import console, meter, spend, store, story
 from .meter import money, usd
 
 # Only Claude Code's tokens are measured (spend.py reads its transcripts; OpenCode's measuring,
@@ -58,6 +58,9 @@ def _wh(row: dict) -> float | None:
     return None if row.get("remote_gpu") else row.get("gpu_wh")
 
 
+_SAID: set = set()  # what price() has said of a file it can't read, once a process
+
+
 def _path() -> Path:
     v = os.environ.get("WB_SAVINGS")
     if v:
@@ -70,7 +73,13 @@ def price() -> float | None:
     None when the file is missing, unreadable or not a positive number."""
     try:
         data = json.loads(_path().read_text())
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:  # never set
+        return None
+    except (OSError, json.JSONDecodeError) as e:  # the type alone: a parse error quotes the file
+        if (key := (str(_path()), type(e).__name__)) not in _SAID:  # every report and card asks
+            _SAID.add(key)
+            console.detail("results", "the kWh price's file can't be read: no price",
+                           path=console.where(_path()), err=type(e).__name__)
         return None
     if not isinstance(data, dict):
         return None
@@ -95,6 +104,8 @@ def set_price(kwh_price: float | None) -> None:
             data.pop("kwh_price", None)
         else:
             data["kwh_price"] = kwh_price
+    console.say("results", "kWh price removed" if kwh_price is None else "kWh price set",
+                kwh_price=kwh_price)
 
 
 def totals(rows: list[dict], since: float = 0) -> dict:

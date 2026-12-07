@@ -23,7 +23,7 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
 [Bench](#bench-real-tasks-replayed) · [The skill library](#the-skill-library) · [Images](#images) · [Audio](#audio) · [Git, commits and projects](#git-commits-and-projects) ·
 [The web chat](#the-web-chat) · [Stopping everything](#stopping-everything) · [The mod, inside](#the-mod-inside) ·
 [Workbench in OpenCode](#workbench-in-opencode) · [The OpenCode plugin](#the-opencode-plugin) ·
-[Waiting without polling](#waiting-without-polling) · [Every `wb` command](#every-wb-command) ·
+[Waiting without polling](#waiting-without-polling) · [The console log](#the-console-log) · [Every `wb` command](#every-wb-command) ·
 [Files and formats](#files-and-formats) · [The tests](#the-tests) · [Couplings](#couplings-change-one-change-the-other)
 
 ## The pieces
@@ -76,6 +76,10 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   plain scripts the page loads (*The page's TypeScript*); users need no Node or compiler.
   `story.py` holds every sentence it and the docs tell of the driver, `scripts/gen_story.py`
   their copies (*The story*).
+- **The console log** (`console.py`; *The console log*): the operator's log, one file for the
+  machine that every wb process writes at two levels, never a secret or a text in it; `wb logs`
+  reads it, and the web app's Console (Settings' first section, *The Console*) shows it and runs
+  the server from the page.
 - **Headless conversations** (`headless.py`, `permit.py`; *Threads*): an orchestrator conversation
   wb runs with no session open, for a token the user lets dispatch or the web app's New chat, its
   asks answered on the page; `wb attach` joins one from a terminal.
@@ -1495,7 +1499,7 @@ exception: traceback to `runner.log`, `failed` with its tail. On exit `_end_agen
 git shim, ask server) load from the clone afresh, so a mid-task pull paired old and new. `main`
 records `code_print()` (sha256 of `runner.CHILD_CODE`) in `CURRENT["code"]` and imports every
 module the runner imports late up front (`load_up_front`: `cli`, `results`, `router`, `transcript`,
-`verify`; #1115: an API round's report loaded `results` mid-task, a test walks the late imports); before each round `_updated` compares and on a change
+`verify`; `console.py`, which store loads inside the functions that log, is one of `CHILD_CODE`'s files since 2026-12-06, and loaded with `cli`; #1115: an API round's report loaded `results` mid-task, a test walks the late imports); before each round `_updated` compares and on a change
 hands the task over with no notice: a `load` event ("workbench was updated: a runner on the new
 code carries on"), phase `queued`, `CURRENT["successor"]`, and `main`, after its cleanup (unless a
 `wb stop` set `stopping`), `_successor` execs `python -X utf8 -m workbench.runner <task>` from
@@ -4995,7 +4999,8 @@ its defining file's (`_provider_dirs`). `opencode_config_path()`: `opencode.json
 else `.jsonc` if it exists, else `opencode.json`. An unparseable file is a `RuntimeError` naming it.
 
 Writes (`write_entry`, `_add_provider`, `remove_remote`, `set_default`) go through
-`own_config(change)`: one file's own contents under its lock (`store.edit_config`), never the merge
+`own_config(change, what='')`: one file's own contents under its lock (`store.edit_config`; `what`, a short safe label
+of ids and key names for the operator's log's `config written` line, `change` and the data never in it), never the merge
 (#421: that copied the admin's file and a session's `apiKey` into the user's). `set_elsewhere`
 refuses removing what another layer also sets, or changing what a later one sets ("… is set in
 <layer>, which wb doesn't write: …"). A model for a system-only provider is an overlay in the user's
@@ -5472,7 +5477,7 @@ agent's flock would hold every account's GPU). Without it doctor names models no
 **Loading.** Ollama: `POST /api/generate {prompt: "", keep_alive: "30m"}` (a box: `BOX_KEEP_ALIVE`;
 20 min limit), errors with Ollama's text (`_post`); else the server's `start`. A start exiting
 non-zero while nothing answers fails after `START_GRACE` 10 s ("… run it by hand to see why:
-<cmd>"); exit 0 keeps waiting (it daemonized); probes paced 5 s on a monotonic clock (the 2026-11-19
+<cmd>", the command as `console.argv` shows it since 2026-12-06); exit 0 keeps waiting (it daemonized); probes paced 5 s on a monotonic clock (the 2026-11-19
 audit: back to back). `_placement` warns "<name> is N% on the CPU …". Warnings go to `warn` (status
 `last`, a `gpu` event, `■ GPU: …`); seconds to `status.load_secs`. Every round, since each request
 resets `OLLAMA_KEEP_ALIVE` (5 min); mid-round, during `background_wait`, a command in the
@@ -6922,7 +6927,9 @@ may belong there. `patch --old --new` (text occurring exactly once) re-adds a pa
 the passage that misled rather than appending. `retire` is `git mv <name> retired/<name>` (an older
 retired copy removed first); `restore` the reverse, refused while a live skill has the name. `scan`
 exits 0 whatever the verdict. `import <git-url|owner/repo|path>` (`skills.fetch`) shallow-clones
-into `$WB_HOME/imports/<slug>` (`GIT_TERMINAL_PROMPT=0`, 300 s), prints the licence (`license_of`),
+into `$WB_HOME/imports/<slug>` (the slug from the URL without any login, query or fragment, 2026-12-06: `ssh://git@github.com/o/r` is
+`imports/github.com-o-r`; its error and the recorded source keep only a short plain account name, `skills.ACCOUNT`, never a password, a token or
+a query, while git is given the URL as typed; `GIT_TERMINAL_PROMPT=0`, 300 s), prints the licence (`license_of`),
 hash, scan and the `wb skill add … --source "<url>@<rev12> <subdir>, <license>"` to run; a dangerous
 one is refused and its clone deleted. Nothing enters by itself: the driver rewrites what fits and adds
 it. `hand`/`take <task> <name…>` change a task's skills from its next run (hand validates names,
@@ -9491,11 +9498,12 @@ scope (`cli.detach`), so a restart cuts none. Open pages reload themselves when 
 (`reloadOnce`, below). Settings' *Restart the web app* (`web-restart`, an action row) runs it as the web's
 own child (`WB_ACTOR` web), which would die with the server it answers for (a unit's restart kills its whole
 cgroup), so that child checks what `chat.restart` would refuse (`chat.restart_refused`: a server run by hand,
-the switch off; said at once, exit 1), then detaches `wb server restart --delay 3` in its own scope
-(`cli.detach`, `RESTART_DELAY`) and answers `restarting the web app: the page reconnects by itself in a few
+the switch off; said at once, exit 1), then detaches `wb --asked-by <who> server restart --delay 3` in its own scope
+(`cli._detached_wb`, `cli.detach`, `RESTART_DELAY`) and answers `restarting the web app: the page reconnects by itself in a few
 seconds` (`RESTART_SOON`); the click's answer and its rows reach the page first, the stream drops and comes
-back by itself (the page's reconnect), and `key_for` logs the click once (the detached call's `--delay` is no
-row's line). The detached call never carries `WB_ACTOR`, and `chat.start` drops it too: a server wb restarted
+back by itself (the page's reconnect). The click is no recorded change since 2026-12-06 (`settings.NOT_RECORDED`): it and the restart's outcome,
+which a failed restart from the page left nowhere, are lines of the operator's log (*The Console*; `key_for` still reads the row's line, and the
+detached call's `--delay` is no row's). The detached call never carries `WB_ACTOR`, and `chat.start` drops it too: a server wb restarted
 for itself kept `web` for good, so every child it started unlabelled read as Settings' (the review,
 2026-12-04). `--delay` takes seconds from 0 to 60 (`cli._restart_delay`: `nan` crashed `time.sleep`). Refused
 in a headless conversation or a scheduled run (`cli.user_decides`, `store.unattended`), as Settings'
@@ -9748,7 +9756,10 @@ OpenCode claim's `tool`), with none listening by the newest reply or waiting lin
 `/api/latest`'s `listener`, else `Workbench`. The thread follows the newest line (`follow`) until a wheel, a finger or a scroll up
 releases it, and `#jump` brings it back, smoothly unless the reader prefers less motion (`reduced`: at once,
 #1339, the one motion the stylesheet's reduce block can't reach); a scroll that came with the thread's height changing is the layout's (`lastHeight`: images loading
-after a reload had read as the reader going up, and the server's thread was drawn mid-thread, #1223). A screen reader
+after a reload had read as the reader going up, and the server's thread was drawn mid-thread, #1223). `fit` puts it at
+its end only when it left the thread's box shorter (`fitBox`: the keyboard stood over its newest lines); at every fit, a
+thread under 60 px short of its end moved under a button being pressed in it, as the press takes the focus from the box
+and the page fits again at once, and the click was lost (CI's browsers, 2026-12-07). A screen reader
 hears the thread through `#say` (`role=log`, `.sr-only`), outside it: each new message from Claude and each waiting line once,
 whole (`say`, after the reveal), and "Claude is on it" (the driver's name) once; the thread was the live region, and every update read
 each row's time and `Copy` out again, a reply in its reveal's fragments (#1408). A row's `.meta` is made anew only
@@ -11840,8 +11851,9 @@ still helps with one when the user asks (the owner, 2026-11-24). Every row the p
 entry in `workbench/settings.py`, under the pane's old key and making its old `wb` call, so a new
 setting touches only Python. The chat server draws from it (#1280); nothing in it serves HTTP.
 
-- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; `addrole`, Add a role's form, behind Roles' button; `setup`, Every subagent (after Roles since 2026-12-04); `shared`, `gpu`, `api`; `asking`, Asking first (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns); `media` (each media kind's default engine and Studio's pointer, 2026-12-04, from *gpu* and *shared*); `studio`, `workflows`, `terminal`, `experimental`, `web`: display order, the page's sections' (*The Settings view (settings.ts)*: Roles, the role cards and Add a role's button; Every subagent, `setup`; Models and spending, `shared`, `gpu`, `api`; Asking first; Studio and media; Deep workflows; Terminal; Experimental; Web app, last, `web`, the web app's own look, #1719, titled Look and chat, the device cards after it); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`, and Asking first's `asking`).
+- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; `addrole`, Add a role's form, behind Roles' button; `setup`, Every subagent (after Roles since 2026-12-04); `shared`, `gpu`, `api`; `asking`, Asking first (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns); `media` (each media kind's default engine and Studio's pointer, 2026-12-04, from *gpu* and *shared*); `studio`, `workflows`, `terminal`, `experimental`, `web`, `console`: display order, the page's sections' (*The Settings view (settings.ts)*: Roles, the role cards and Add a role's button; Every subagent, `setup`; Models and spending, `shared`, `gpu`, `api`; Asking first; Studio and media; Deep workflows; Terminal; Experimental; Web app, last, `web`, the web app's own look, #1719, titled Look and chat, the device cards after it); `studio` is the Studio view's, which Settings doesn't draw; `console` is the Console's (2026-12-06, *The Console*): last here, where the server's rows were, so the roles stay the first three and `wb settings` opens with them, and first on the page, whose order is settings.ts's `SECTIONS`), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`, and Asking first's `asking`).
 - `studio_rows(driver=None)`: the `studio` group alone, read in-process from its small files, never a child and never cached (`GET /api/settings?group=studio` is this; *The Studio view*); `asking_rows(driver=None)`, Asking first's three studio rows (`ASKING_KEYS`: `studio.level`, `studio.asks`, `studio.limit`), read the same way, which `rows()` adds to the table; `annotate(rows)` puts each key's `changed` on them, as `rows()` does.
+- `console_rows()`: the `console` group alone (`CONSOLE_KEYS`: `console-stop`, `console-start`, `web-restart`, `web-boot`, `console-update`, `log-level`), read in this process from small files, never a child and never cached, which `rows()` adds last and `_row` reads as it stands when one is pressed; `console_only(key)`, whether a key is one of them (*The Console*: the rows, what each runs and answers).
 - `rows(fresh=False) -> list[dict]`: every row, kept `ROWS_CACHE_S` 10 s (`fresh` reads again);
   `reads(fresh=False)`, the same cache's `{routes, models}` (`wb route --json`, `wb models --json`,
   or None); `drop()` forgets it.
@@ -11858,7 +11870,9 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   or its stderr's on failure; a run's Summary's is its report's first line, and `detail` the report,
   cut at `RUN_DETAIL_CHARS` 16,000. A row whose value makes more than one call (`_argvs`: Add a role's add, then its
   side) runs them in order and stops at the first refused, `said` their lines joined, or `<the add's> But: <the refusal>`;
-  `dry_run` predicts the first.
+  `dry_run` predicts the first. A Console row's `said` is cut at `#token=` and scrubbed (`console.scrub`), its refusal's `page` line drops the
+  server verb's name and a wb command in brackets (`_verb_words`), and `apply('console-update', 'update', by='claude')` is a `ValueError`, `an
+  update outlasts wb settings set: run wb update --when-idle yourself` (*The Console*).
 - `child_env(by="web")`: `os.environ` minus `chat.CLAUDE_VARS` (`CLAUDECODE`, `CLAUDE_PID`,
   `CLAUDE_CODE_SESSION_ID`, `OPENCODE_SESSION_ID`, `AI_AGENT`, `AGENT`: the one list `chat.start` scrubs too), plus `WB_ACTOR=web` (`ACTOR`);
   `by="claude"` (`wb settings set`, #1287): the caller's own, minus `WB_ACTOR`, so wb gates the
@@ -11869,11 +11883,17 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
 - `record(before, key, value, done, by)`: the change's row of `settings-changes.jsonl`, and
   chat/settings-rev.json's stamp of it; None, nothing written, for a `choice` or `number` set to
   the value it had (#1355), or a key in `NOT_RECORDED` (`run-`: a run's Stop or Summary changes no
-  setting; its Stop is a notice, and `key_for` names no run command; `mine-`; `outbox`, a Send or Drop). An `action` row (Optimize's Measure now)
+  setting; its Stop is a notice, and `key_for` names no run command; `mine-`; `outbox`, a Send or Drop; `console-` and `web-restart`, the
+  Console's buttons, 2026-12-06: a press is a line of the operator's log, never a row here, so the driver isn't told "the user changed Stop the web
+  app from off to stop" of a web chat that just went away). An `action` row (`ACTIONS`: `optimize`, `web-restart`, `console-stop`, `console-start`,
+  `console-update`; of them only Optimize's Measure now is recorded)
   is logged with `from` null, as pressed, and Recent changes draws it `Optimize: started` (it was logged
   `Optimize: off → start` from a value that never was, the web app's review, 2026-11-26). A `number` row first set
   (the paid limit, the day cap) is from null too, but was off: Recent changes draws it `off → $2 a request`
-  (`started` was the PR B review's false word, 2026-12-02). Its one caller is `logged` (*One log writer*, below).
+  (`started` was the PR B review's false word, 2026-12-02). Its one caller is `logged` (*One log writer*, below). Each row it writes is one
+  normal line of the operator's log too, `settings changed key= by=<who|web:<name>> was= to=` (`_line_value`: a number, a choice's word, a model
+  id and How you work's line counts shown, a role's Used for (`TEXT_ROWS`) and any value with a space as its size), but `log-level`'s, whose
+  one line is `console.set_level`'s (*The console log*).
 - **One log writer** (#1355): `cli.main` runs a Settings row's own command line inside
   `cli._SettingWrite`, whoever runs it (the web app's child, `wb settings set`'s child, an OpenCode
   driver's shell, the user's terminal): `key_for(argv) -> (key, value) | None`, `_argv`'s inverse
@@ -11895,7 +11915,11 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   else `terminal`). A refusal (a nonzero exit) or a no-op logs nothing. Before it only the web
   app's POST and `wb settings set` logged, so `wb coding ask` typed at a terminal changed the row
   with no stamp, and no open page heard of it. `cli._setting_write` imports this module only for
-  the commands `LOGGED` names.
+  the commands `LOGGED` names (`logs` among them since 2026-12-06: `wb logs level <value>` is the Log level row's own line; `update` is not,
+  the hosts' weekly `wb update --check --if-due` needing no import to log nothing, though `key_for` reads `update --check` and `update
+  --when-idle` exactly as `console-update`'s `check` and `update`, `server|chat off` and a bare `server|chat on` as `console-stop` and
+  `console-start`; a call with `--asked-by` ahead of its command is no row's line). A change that went through whose row couldn't be written
+  (an `OSError`, once swallowed) is a line of the operator's log, `settings a change went through, but its row wasn't written key= by= why=`.
 - `changes(n)`, `changed()`, `rev()`: the newest changes (`{ts, key, label, from, to, by}`, newest
   first, never `said` but How you work's, its line counts, which Recent changes and the toast say; in the
   page's words: a `studio.level` stored before 2026-12-04 as the level it reads as, `low`/`medium` `normal`,
@@ -12182,7 +12206,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   *A permission answered from the web*), shown on either driver's path (before #1712 `hidden` without the OpenCode plugin).
   `web-mirror` (`MIRROR`, #1706), *Show the terminal's answers here*: **Off (default)** or **On** → `wb server mirror
   off|on` (chat.json `mirror`, `chat.mirror_on`; *The mirror*).
-  `web-boot` (`BOOT`, #1748), *Start at boot*: **Off (default)**, `The web app starts when you log in.`, or **On**,
+  `web-boot` (`BOOT`, #1748; in the *console* group since 2026-12-06, its key kept), *Start at boot*: **Off (default)**, `The web app starts when you log in.`, or **On**,
   `The web app starts with the computer, before anyone logs in.` (on macOS `BOOT_MACOS`: `The web app starts when you
   log in and comes back whenever it stops; turn on automatic login for a start with the computer.`, as launchd starts
   an agent only at login) → `wb server boot off|on`, always drawn (2026-12-04,
@@ -12192,10 +12216,13 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `web-live` (`LIVE`, #1748's PR 5), *Live Claude conversations*: **Off (default)** or **On** → `wb server live off|on`
   (chat.json `claude_host`, `settings._live`; *Live in tmux*), `hidden` unless tmux is on PATH and a token dispatches
   to Claude Code, or it is on.
-  `web-restart` (`settings._restart_row`, 2026-12-04), *Restart the web app*: an action, **Restart now** → `wb server
-  restart` (detached by the web's child, the page reconnecting by itself: *The web chat*), logged as pressed (`from`
-  null); then the `web-off` note, `settings.WEB_OFF`: `wb server off in a terminal turns the web app off.` (no Off
-  row: off from its own page cuts the page off).
+  `web-restart` (`settings._restart_row`, 2026-12-04; in the *console* group since 2026-12-06, its key kept), *Restart the web app*: an
+  action, **Restart** → `wb server restart` (detached by the web's child, the page reconnecting by itself: *The web chat*), a line of the
+  operator's log and no longer a recorded change. The `web-off` note (`settings.WEB_OFF`, `wb server off in a terminal turns the web app
+  off.`) went with the Console's Stop and Start.
+- *console* (2026-12-06, *The Console*): `console-stop` → `wb server off` and `console-start` → `wb server on` (the one that applies drawn, the
+  other `hidden`), `web-restart`, `web-boot`, `console-update` (`check` → `wb update --check`, `update` → `wb update --when-idle`) and `log-level`
+  (`LOG_LEVELS`: **Normal (default)** or **Verbose** → `wb logs level normal|verbose`).
 - *terminal*: `splash` → `wb splash on|off`. *experimental*: `probe` → `wb experiment probe on|off`;
   the decision model's rows (in *web* until the owner-approved Studio vs Settings review, 2026-12-04: an experiment,
   not the web app's look), `decide` (`DECIDE`, #1722), Decision model: **Off (default)**, **Record only**, **Suggest** → `wb decide
@@ -12218,8 +12245,8 @@ progress.json, splash.json and experiments.json are read in-process (`cli.coding
 `cli.experiment_lines`).
 
 **Writes.** `[sys.executable, "-X", "utf8", <clone>/bin/wb, *argv]` (`settings.WB`) with
-`child_env()` and `WRITE_TIMEOUT_S` 60 s, one at a time under a module lock, then the cache is
-dropped. No approval file is written: the child isn't Claude, so `wb route` doesn't gate it, as at
+`child_env()` and `WRITE_TIMEOUT_S` 60 s (`wb update --check` alone `CHECK_TIMEOUT_S`, `cli.FETCH_SECS` + 30: *The Console*), one at a time under a module lock, then the cache is
+dropped. Each child is a verbose line of the operator's log (`settings._call`: `settings wb <argv> exit= ms= by=`), one killed at its limit or that could not start a normal one. No approval file is written: the child isn't Claude, so `wb route` doesn't gate it, as at
 the user's own terminal, and wb stamps a role change `by: "web"` (*Roles*, the gate). A server started
 from Claude's Bash carries `CLAUDECODE=1`; `child_env` is what keeps the user's click from being
 gated as Claude's. `tests/test_settings.py` covers it.
@@ -12266,6 +12293,10 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   `page` too when there is a note. `rows` are read again after the write (apply dropped the cache); a
   studio-group key's are the studio rows alone (`settings.studio_only`: a `studio.` key but Asking first's,
   `ASKING_KEYS`, whose rows are Settings' Asking first card, so their writes answer with every row: Settings draws them whole).
+  A delegate's POST for `console-stop`, `console-start` or `console-update` (`chat.OWNER_KEYS`) is 403 `forbidden` before anything runs
+  (*The Console*).
+- `GET /api/console` and `GET /api/console/stream`: the Console's status and the operator's log, read and followed (`Handler._console`,
+  `_console_stream`, `ConsoleFeed`: *The Console*).
 - **The record.** A change that went through is `{ts, key, label, from (the row's value
   before), to (its value after), said, help?, by: "web"}` in `$WB_HOME/settings-changes.jsonl`
   (`chat.CHANGES`, `chat.changes_path`, `store.append_jsonl`), which the row's wb child logs
@@ -12419,7 +12450,9 @@ alone, and a generic renderer: a new setting touches only Python.
   `wb-settings-wrote` event on `document` while its POST waits). The first state only sets the
   mark. Last writer wins: no lock.
 - **Sections** (the owner, 2026-12-04: "settings is just a bunch of bubble windows with no sections … i cant find
-  anything"): `SECTIONS`, each a `section.set-section[data-section]` with a divider (the first none: the bar's line is its,
+  anything"): `SECTIONS`, its first entry the Console's since 2026-12-06 (`['console', 'Console', ['console'], …]`, one card the view's width
+  that `consoleCard()` draws by hand, never in `.cards`, drawn even with no row: *The Console*; `GROUPS` has `console` too, so the group is
+  never a card of Experimental), each a `section.set-section[data-section]` with a divider (the first none: the bar's line is its,
   two lines 13 px apart before, the UX review 2026-12-04), an `h2.set-h2#settings-<id>` and its `p.set-blurb` line
   saying what the section is for (each `SECTIONS` entry's fourth item, as Stats', Studio's and Connect's have: the UX
   review, 2026-12-04, found Settings' headings bare) over its groups' cards: Roles (`roles`: the built-in role cards, then
@@ -12574,14 +12607,212 @@ alone, and a generic renderer: a new setting touches only Python.
   left the focus on the page, and the next Tab began again at the first row (#1409). A blur caused
   by the redraw itself sends nothing (`drawing`).
 
-`tests/e2e_settings.mts` checks it once per device (*The tests*): the sections in order with Web app last, the device
-cards after it, and the lead above the bar; the bar listing every section, a click bringing its heading under it lit; Runs on
+`tests/e2e_settings.mts` checks it once per device (*The tests*): the sections in order, Console first and Web app last, the device
+cards after it, and the lead above the bar; the Console's card, bar, log pane and feed; the bar listing every section, a click bringing its heading under it lit; Runs on
 GPU showing only the GPU model, API only the API model, Both both with their asides; a role that makes images showing
 What it does and its engine, no GPU or API control; Add a role waiting for its required fields, its name made from the
 label and the fields shown posted; Asking first's card among it (#1747: a grayed
 switch clicked under Normal written as its line and the card Custom from Normal, then Normal again naming the line
 inline before it drops it, Keep changing nothing; the mirrored rows drawn as their topics' controls, the limit
 under spend, a mirrored choice under Normal Custom from it and that choice).
+
+### The Console
+
+Settings' first section (the owner, 2026-12-06: "like almost any serious dashboard app for a backend
+server"): the server behind the page stopped, started, restarted, started at boot and updated from
+the page, its status, the log's level, and the operator's log itself as it is written (*The console
+log*). Until then the server's rows sat last, in the Web app card, with a note in place of an Off
+row ("off from its own page cuts the page off").
+
+**The rows.** Group `console`, the last of `settings.GROUPS` on purpose: the roles stay its first
+three and `wb settings` opens with them, while the page's order is its own `SECTIONS`, where Console
+is first. `settings.console_rows()` builds them in this process from small files (the switch,
+chat.json, `$WB_HOME/update.json`, the log's level, `cli._install_kind`), never through a wb child
+and never from the cache, as the studio's rows are; `settings._row` reads them as they stand when
+one is pressed (Stop pressed twice, a level set in a terminal meanwhile). `settings.CONSOLE_KEYS`
+names the six, in order; `console_only(key)` says whether a key is one. What can't be read is one
+`note` row, `console-why`.
+
+| Key | Kind | What it runs | What comes back |
+|---|---|---|---|
+| `console-stop`, *Stop the web app* | action, **Stop** (`stop`); `hidden` while the web app is off | `wb server off` | `cli.STOPPED_HERE`: `web app stopped: no conversation hears from it and its link left the pane; this page stays up, and Start turns it on again` |
+| `console-start`, *Start the web app* | action, **Start** (`start`); `hidden` while it is on | `wb server on` | `cli.STARTED_HERE`, never the link; or wb's `web chat left off: …` |
+| `web-restart`, *Restart the web app* (the key it had in the web group) | action, **Restart** (`restart`) | `wb server restart`, detached | `cli.RESTART_SOON`; the outcome is a line of the log |
+| `web-boot`, *Start at boot* (moved too) | choice `off` or `on` (`BOOT`, `BOOT_MACOS`), always drawn | `wb server boot on\|off`, its service manager's part detached | `cli.BOOT_SOON[on\|off]` |
+| `console-update`, *Update Workbench* | action, **Check for updates** (`check`, `UPDATE_CHECK`) and **Update** (`update`, `UPDATE_NOW`); none on OpenCode's install | `wb update --check`; `wb update --when-idle`, detached | the check's line; `cli.UPDATE_SOON` |
+| `log-level`, *Log level* | choice `normal` or `verbose` (`LOG_LEVELS`) | `wb logs level normal\|verbose` | `log level verbose (was normal)` |
+
+An action row carries `text`, `brief` and `choices` (`{value, label, says}`, its buttons;
+`settings._button`) and no `value`; a row that can do nothing now carries `hidden: true` and stays
+in the list (`wb settings` prints it). `console-update`'s `text` says where this copy stands,
+`Workbench <version>. N new commits to install, as of <day>.`, `Up to date as of <day>.` or `Not
+checked for an update yet.`, from update.json as the last check left it (`settings._update_row`,
+never asked there), with `version`, `behind` (an int, or null) and `checked` (epoch, or null) for a
+page that words it itself. Every Console row's `said` is cut at `#token=` and scrubbed
+(`settings.apply`): `wb server on` prints the link at a terminal, and nothing a wb prints there may
+reach a page, a delegate or the log.
+
+**Stop and Start are the switch.** Run by the web's own child (`WB_ACTOR` web, `store.web_child`),
+`wb server off` writes the switch off and never calls `chat.stop_started`: the web app stops relaying
+to the orchestrator and its link leaves the pane, but the server that answers for the page stays up,
+so Start can be pressed there (run from the page it used to stop wb's own server, and the page with
+it, which is why Settings had no Off). `wb server on` from that child turns the switch back on and
+answers one line with no link in it (its fragment is the user's key, and the answer is read by a
+delegate's client too). At a terminal both are as they were: `off` stops a server `on` started. Both
+now carry restart's refusals (`cli._owners_alone`): an agent's shell (`wb server off: an agent's
+shell never stops the user's web app`), a headless conversation or a scheduled run
+(`cli.user_decides`), and from the web's own child a token that speaks for the user (`only the user
+stops their web app, never a token that speaks for them (<name>)`).
+
+**Restart.** As *The web chat* says: the web's own child checks what `chat.restart` would refuse,
+detaches `wb --asked-by <who> server restart --delay 3` (`cli._detached_wb`: `cli.detach`, its own
+scope, stdout and stderr to `/dev/null`, the environment without `WB_ACTOR`) and answers
+`RESTART_SOON`. Its outcome, which a failed restart from the page used to leave nowhere, is in the
+log: `server restart asked by=web in_s=3` at the click, chat.py's `restarted` or `restart failed`
+and the detached command's own record after it. New: pressed after Stop where wb runs its own
+server, it is refused, `wb: wb server restart: the web app is stopped: Start it, then Restart`
+(`cli.RESTART_STOPPED`; at a terminal `chat.RESTART_OFF`): `chat.restart` stops that server first,
+then `ensure`, the switch off, started none, and the page was gone with its Start
+(`cli._restart_ends_it` reads the switch and serve.pid as `chat.restart` does; a server a unit alone
+runs still restarts while stopped).
+
+**Start at boot.** From the web's own child `wb server boot on|off` writes chat.json's `boot` at
+the click (the row reads back, and its change is recorded, by the web), detaches `wb --asked-by
+<who> server boot on|off --delay 3` for the service manager's part and answers `BOOT_SOON`:
+`install_service` stops the server wb started and restarts a unit whose drop-in changed, each of
+which killed the child mid-command and left the click unanswered. `on` pressed while the web app is
+stopped is refused, nothing written (`cli.BOOT_STOPPED`: `boot_setup` turns the web app on for its
+service, and On after Stop had the web app back three seconds later, said nowhere); `off` never is.
+`cli.boot_setup` and `boot_off` say `server boot on by= steps_ok= notes= said=` and `boot off by=
+said=` for every caller (`wb server boot`, `wb server on --boot`, `wb server token add --dispatch`).
+The hidden `--delay` (0 to 60 s) is restart's and `boot on|off`'s.
+
+**Update.** *Check for updates* runs `wb update --check` in the child and waits for it, up to
+`settings.CHECK_TIMEOUT_S` (`cli.FETCH_SECS` + 30, 90 s: the fetch alone may take 60, which was the
+child's whole limit, so a remote that did not answer read "took longer than 60 s"); every other row
+keeps `WRITE_TIMEOUT_S` 60. *Update* is the owner's alone (`_owners_alone`): from the web's own
+child `wb update --when-idle` runs every check that refuses at once at the click (a clone with
+uncommitted changes, no `claude` on PATH, no upstream, an update already running), then detaches `wb
+--asked-by <who> update --when-idle` and answers `cli.UPDATE_SOON`, `updating Workbench: the log
+says each step, and the web app restarts itself onto new code`; nothing is fetched under the click
+(run there it was cut at Settings' 60 s, or lost its reader when the server restarted onto the code
+it had just pulled). Each step is a line of the log, src `update`, whose `by` is the asker. One
+update runs at a time: the one that runs holds `$WB_HOME/locks/update.lock` (`cli._update_lock`;
+never a check, never the queued waiter while it waits), and a second, typed or pressed, is refused
+`wb update: an update is already running: the log says its steps (wb logs)` (`cli.UPDATE_RUNS`; the
+click asks the lock without keeping it, `cli._update_runs`): the page's Update answers in a second
+and shows nothing for a minute, so it was pressed again, and two updates fetched, merged and ran
+the plugin steps side by side. A driver's `wb settings set console-update update` is refused before
+anything runs, `an update outlasts wb settings set: run wb update --when-idle yourself`.
+
+**Who asked.** A detached call carries no `WB_ACTOR` (the server it starts would keep `web` for
+good), so every line it wrote said `by=terminal` and a delegate's name was on the click's line
+alone. The click hands its asker on in the hidden top-level `wb --asked-by web|web:<name> …`
+(`cli.ASKED_BY`, `_asker`, `_ASKED`): accepted only before `update` and `server|chat restart|boot`,
+refused on any other command, passed on by the queued update's waiter and the update's own `wb
+server restart` (`cli._asked`), read by `cli._ran_by` only at a terminal's mark (a model's stays the
+model's), and by no gate. `chat.ran_by` and `patches.ran_by` do not read it: their modules' lines in
+a detached call still say `by=terminal`.
+
+**What is recorded.** A press of a button is a line of the operator's log, never a row of
+settings-changes.jsonl: `settings.NOT_RECORDED` has `console-` and `web-restart`, so the driver is
+not told "the user changed Stop the web app from off to stop" of a web chat that just went away.
+Of the Console's rows only `web-boot` and `log-level` are settings (`settings.ACTIONS` names the
+rows that are a button, of which only Optimize's is recorded, with no `from`). `log-level`'s one
+log line is `console level verbose was=normal by=web`; `web-boot`'s `settings changed key=web-boot
+by=web was=off to=on`.
+
+**The status** (`chat.console_status(port=None)`), built in the server's own process from what it
+knows and a few small files, never through a wb child nor a request to its own port. Exactly
+these keys:
+
+| Key | Value |
+|---|---|
+| `state` | `running` or `stopped`: the switch (`chat.is_on`), not the process, which answers either way |
+| `version`, `newer_on_disk` | the code this process loaded; whether the package's files have changed since (an update, until `watch_code` reloads) |
+| `pid`, `port` | the server's |
+| `since` | this code's start, epoch seconds (`chat.born`): a reload onto new code is a new start, though the pid stays |
+| `kept_by` | `systemd` (it runs in wb-chat.service's cgroup), `launchd` (`XPC_SERVICE_NAME` is the agent's label), `wb` (serve.pid names this process), else `hand` (`chat.kept_by`, read from this process alone) |
+| `boot` | whether it starts with the machine: the unit enabled, on macOS the agent loaded and `boot` not turned off since; null where no service manager is (`chat.starts_at_boot`, asked at most every `UNIT_CACHE_S` 10 s) |
+| `behind` | the commits `wb update --check` last counted (update.json), null before any check |
+| `tasks` | tasks queued, running, testing or asking (`store.ACTIVE`), what an update waits for |
+| `level` | the log's |
+| `log` | `{path, bytes}`, the home as `~` |
+
+**The endpoints**, the user's tier (never in `AGENT_MAY`; an agent's token gets 403
+`agent_forbidden`, `agent tokens can't read the web app's console` or `… follow …`; a delegate's
+token reads both), also under `/api/v1/`; docs/chat-api.md and .yaml have the shapes.
+- `GET /api/console?after=<cursor>&n=<1..500>` (`Handler._console`): `{status, lines, next, reset,
+  level, now}`, `lines`, `next` and `reset` `console.tail`'s. No `after`: the last `n` (`CONSOLE_N`
+  200; at most `CONSOLE_MAX` 500). With one (an earlier answer's `next`, `CONSOLE_CURSOR`): the
+  lines since, so a caller that got `n` asks again. A bad query is 400.
+- `GET /api/console/stream?after=<cursor>` (`Handler._console_stream`): server-sent events read with
+  fetch, as `GET /api/top`'s. `event: lines` `{lines, next, reset}`, first what follows the cursor
+  (always sent, for its `next`), then each burst as it is written, `CONSOLE_N` lines an event at
+  most and the rest at once; `event: status`, the status object, once the follower has built one
+  and each time it changes. The 50 ms blank line after each event, `: ping` after `PING_EVERY`, a
+  client gone noticed within `WAIT_LOOK`. At most `CONSOLE_STREAMS` 4 open (503 `too many consoles
+  open`, `busy`); a delegate's stream ends once its token is revoked. Serving it writes nothing to
+  the log but its open and close, at verbose: a line a line sent would be a line to send.
+- **`ConsoleFeed`** (`Handler.logfeed`, one a server): one follower thread while anyone listens, a
+  `Watcher` on the log's directory, never a sleep loop. A change there counts in `seq` and each
+  viewer reads on from its own cursor (the feed keeps no line); the status is built again when
+  lines came, at most every `CONSOLE_STATUS_MIN_S` 1 s, and every `CONSOLE_STATUS_S` 5 s without
+  one, once more after a level change (the level is read again at most every `console.LEVEL_SECS`).
+  Its viewers wait on its own condition, never the `Hub`: the log is no part of the chat's state,
+  and a line written must wake no chat stream (the Hub watches `chat/`, which is why the log is not
+  there).
+- `POST /api/settings` from a delegate's token for `console-stop`, `console-start` or
+  `console-update` (`chat.OWNER_KEYS`; Check too) is 403 `forbidden` before anything runs
+  (`OWNER_KEY_SAID`): a token that speaks as the user, leaked, could stop the web app, start it or
+  update wb. A delegate may press Restart, Start at boot and Log level, as any other row. A press
+  wb refused is the 409 every row has, `error` wb's whole line and `page` its reason in the page's
+  words (`settings.page_line`, which for a Console row drops the server verb's name and a wb
+  command in brackets, `_verb_words`).
+
+**The page** (settings.ts; settings.css's `.set-console` and `.con-*`). `SECTIONS[0]` is `['console',
+'Console', ['console'], …]`, and the Console is the one section drawn by hand: `draw()` passes
+`consoleCard()` straight to the section, never inside `div.cards`, so it is the view's full width,
+and draws it even with no console row. The card, `div.card.set-console[data-group=console]`, in
+order:
+1. `.con-status[data-state=running|stopped|away|unknown]`: a dot, the word (Running, Stopped, Not
+   reachable, Not known, Reading…), then a `.con-fact` for each key that came: version, port, pid,
+   up since, `kept running by systemd|launchd` or `started by wb|hand`, starts at boot or not, N
+   tasks, and in the warning colour `newer code on disk` and `N commits behind`.
+2. The bar, `.con-acts > .set-actions[role=group]`: one `button[data-row][data-value]` per choice of
+   the group's action rows in `CON_ORDER` (Start or Stop, Restart, Update, Check for updates), the
+   button's title its `says`; `console-update`'s `text` is the line under the bar, and a refusal's
+   line stays there until that row's next press goes through.
+3. `.con-opts`: the group's other rows (`web-boot`, `log-level`) through the generic `drawRow`.
+4. `.con-box`: *Log*, the Follow toggle (`button.con-follow[aria-pressed]`), `pre.con-log[role=log]`
+   and a foot naming the log's path and `wb logs`.
+
+What outlives a draw is made once (`conMount`) and put into each new tree: the status line, the
+pane with its lines, its scroll (the end while following, else where the reader was), the focus
+and a selection inside it. Follow is on at first; a scroll of the reader's own that leaves the end
+(`CON_END_PX` 24) turns it off, one back to the end or the button turns it on. A line is
+`span.con-line` (`con-v`, dimmed, when verbose) holding the file's own clock (`HH:MM:SS`, its title
+the full stamp, src and pid) and one text node `<src> <text>`: never markup, never through `t()`.
+The pane keeps `CON_KEEP` 2,000 lines, the oldest dropped; `reset: true` clears it first.
+
+The feed is opened in `show()` (`conOpen`) and aborted in `hide()`: `GET /api/console?n=500` once
+(after a break from its cursor, again while an answer holds 500 lines, `CON_PAGES` 8 reads at
+most), then the stream from the last `next`. A feed that fails is dialled again after
+`CON_RETRY_MS` 1, 2, 4, 8, 15, 30, 60 s, and a stream unheard for `CON_SILENT_MS` 45 s (three of
+`chat.PING_EVERY`) is dropped and dialled again. A break is said once in the pane, `The computer
+isn't answering. Waiting for it to come back…` or `The console can't be read: <why>. Trying
+again…`, then `Connected again.`; while no read is answered the status line says Not reachable or
+Not known, never the last status. A status whose `state`, `boot`, `level`, `behind`,
+`newer_on_disk` or `version` moved makes Settings read its rows again (`CON_ROWS_FROM`), so a stop
+at the terminal swaps Stop for Start with no poll. A press goes through the generic `send` and
+`pump` as any row's, and reads as a console: `> <value>` written into the pane before it is sent,
+then the server's `said` and each line of `detail` (40 at most); a refusal writes wb's whole line
+there (`.con-bad`) and keeps `<row label>: <why>.` under the bar (`pressRefused`, from the answer's
+`page`); a press whose POST got no answer within the page's 15 s (which Check for updates can
+outlast) writes `No answer came back. The log says whether it ran.` A `wb-settings-row` event
+naming one of the bar's rows scrolls to the Console and focuses that row's button. The card holds
+no input, so it never holds `liveView` or the page's reload onto a new build. wire.d.ts has the
+shapes: `ConsoleLine`, `ConsoleLines`, `ConsoleStatus` (every key optional), `ConsoleRead`.
 
 ### The Studio view (studio.ts)
 
@@ -15660,11 +15891,643 @@ the Settings group `workflows` (*The admin table (settings.py)*): deepmode, a ro
 and its Summary, and the flows. `runs.keywords`, `tests/fixtures/keywords.json`, `runs.DEEPCODE_RULE` (`wb
 deepmode --rule`), the run rows and `wb top --json`'s `runs` are the hosts' seam.
 
+## The console log
+
+`workbench/console.py`: the operator's log, one file for the whole machine, written by every wb
+process and the only thing the web app's Console shows (*The Console*). The owner's request
+(2026-12-06): Settings gets a Console "like almost any serious dashboard app for a backend server",
+and log levels across the whole codebase, two only: **normal** logs everything that should be
+logged, **verbose** everything that can be logged, and neither logs anything that should not be
+logged. Until then wb had no log of its own: a refusal went to its caller's stderr and nowhere
+else (one made under the mod, a schedule or the web's own child was seen by nobody), the server's
+output to a journal wb cannot read back (chat/serve.log for wb's own server, the journal under
+systemd, nowhere under launchd), and a detached child's outcome to `/dev/null`.
+
+```python
+console.say("server", "started", port=8090, kept_by="systemd")   # NORMAL: always written
+console.detail("git", console.argv(cmd), exit=0, ms=12)          # VERBOSE: only at level verbose
+```
+
+Standard library only, and of the package it imports `store` alone. `store.py` itself and the
+modules `completion.live` reaches (`models.py`, `hardware.py`, `router.py`, `roster.py`, `tuning.py`,
+`routes.py`, `skills.py`, `privacy.py`, `cards.py`, and `completion.install`) import it inside the
+function that logs, never at their top; `watch.py` never imports it and asks `sys.modules` for it,
+so the ask server in the lane never loads the log. `lane.py`, `gitguard.py`, `schema.py`, `story.py`,
+`events.py`, `scan.py`, `ask_mcp.py`'s agent side, `completion.live` (`wb complete`, every TAB) and
+`bin/wb` never import it and gained no output: their callers log the outcome (the runner says a
+lane's exit 126 or 127). `patches.py` imports it at its top (`wb patch init` deletes the copy wb
+runs from), and it is one of `runner.CHILD_CODE`'s files: store loads it late, so a round's child
+may load the clone's copy afresh.
+
+**The file.** `logs/wb.log`, text, UTF-8, one line per event, 0600 in a 0700 directory; beside it
+`logs/wb.log.1` (the one older file), `logs/level.json` and `logs/rotate.lock`
+(`console.DIR`, `LOG`, `OLD`, `LEVEL`, `ROTATE_LOCK`). Where `logs/` is (`console._where`): in a
+state directory with `machines/` in it, `store.machine_dir()`'s (a machine's own on a network
+home); in one whose `logs/` is already there, `$WB_HOME/logs`; only the first line ever written into
+a home with neither (and `wb logs level <value>`) asks `store.machine_dir()`, once a home. A look at
+the level, `console.tail` and `console.path` never ask the mount table: every wb command asks the
+level, and on macOS `store.network_fs` is a `mount` child and `store.machine` an `ioreg` one, a fork
+and exec added to each `wb ack` and `wb status` of the hosts' minute (the reviewers, 2026-12-06).
+So a home that was local when its `logs/` was made and is shared later keeps one log in
+`$WB_HOME/logs` until some command there makes `machines/` (any GPU file does). The log never makes
+`$WB_HOME` for a command that would not (`wb doctor` once made the user's chat token just by
+looking): `logs/` is made, never its parents, only where the state directory is. The directory is in
+`cli.EVENT_SKIP` (`cli.LOG_DIRS`: `logs`, `machines/*/logs`), never in `live.HOME_FILES`, and outside
+every agent's lane, unreadable and unwritable: `$WB_HOME` is hidden whole
+(`context.private_paths`), and a lane writes only its task's worktree, `ask/` and `opencode/`.
+
+**The line.** `<ISO 8601 local time with ms and offset> <N|V> <src>[<pid>] <text> k=v k=v`:
+
+```
+2026-12-06T14:03:21.512-08:00 N server[4242] started port=8090 kept_by=systemd version=2.6.5-1
+```
+
+`src` is a short lowercase word for the part that speaks (*What each part logs*), lowercased and
+cut to `[a-z0-9_-]{1,16}`. One line, never more: control characters and newlines become spaces, and
+the line is cut at `LINE_MAX` 2,000 characters. `say(src, text, /, **fields)` and `detail(…)` take
+`src` and `text` by position only, so `text=` and `src=` are ordinary fields. A field is `k=v`: the
+key's characters outside `[A-Za-z0-9_]` become `_`, the value is `str()` of what was given (bytes
+decoded), inside `"…"` when it has a space or a quote, and a `None` is left out. A dict, a list or
+a `Path` is therefore its repr or its full path, so a caller passes what a line may say, through
+the helpers below.
+
+**Writing** (`console._write`). One `os.open(O_WRONLY|O_APPEND|O_CREAT|O_CLOEXEC, 0o600)`, one
+`os.write`, one `os.close` per line. No handle kept, no thread, no `atexit`, no `logging` module, no
+lock held across the write, nothing raised (every exception swallowed: a full disk, a lane that
+may not write there, a test's `WB_HOME` removed under a late writer are each a line lost and
+nothing more) and nothing printed. The path is resolved on each call, since the tests swap
+`WB_HOME` within one process. The two big patterns compile at the first line written, not at
+import (every wb call imports the module and most write no line), and the log's clocks are bound
+at import (`console._clock`, `_now`; `cli._STOPWATCH`, `chat._clock`, one `_CLOCK` per module that
+times a child), so a test that patches `time.monotonic` or `time.time` with a list of answers does
+not find the log taking one. A written line costs about 110 microseconds, `detail()` at normal
+under one, the scrubber about 0.7 microseconds a character.
+
+**Rotation.** A write that finds the file past `MAX_BYTES` (2 MiB) renames it to `wb.log.1`,
+replacing the last, under a non-blocking flock on `rotate.lock`, looked at again once held
+(`console._rotate`); another process holds it or just did it: the line is written where it is.
+
+**The level.** `logs/level.json` `{"level": "verbose", "by": …, "ts": …}`; missing or unreadable is
+`normal` (`console.LEVELS`). `console.verbose()` is what `detail` asks and what a caller asks before
+it builds costly fields: cached per `(WB_HOME, HOME)`, the file stat'ed again at most every
+`LEVEL_SECS` (2 s), so a hot path pays a dictionary lookup and a long-lived process (the server, a
+runner and its keyhole) follows a change without a restart. No environment variable: one switch,
+one place. `console.set_level(level, by)` writes the file whole (a temp file, `os.replace`), is a
+command's own write (it makes the state directory when there is none and raises what goes wrong)
+and says the one normal line of a change, `console level verbose was=normal by=<who>`. Who may set
+it: `wb logs level normal|verbose` from the user's terminal or a driver's shell, and Settings' Log
+level row (`log-level`), which runs that command (a delegate's token may press it); an agent's
+shell is refused, exit 3 (the lane keeps an agent from the file; outside a lane, `"paths": ["*"]`,
+its shell would turn the user's log down, or up to every request's line).
+
+**What each level holds.**
+- **Normal**, everything that should be logged, what an operator of a backend server expects: every
+  process's life (the server's start with its version, pid, port and how it is kept, its reload
+  onto new code and its stop with the reason; a task's runner, each round's start and outcome; a
+  run's driver, a schedule's fire, a headless turn, the keyhole, the optimize and bench drivers);
+  every state change (a task's phase and each notice by kind and task, never its text; accept,
+  discard, stop, takeover, adopt, resume, rewind; a settings or role change; the server's switch,
+  boot, restart and update; a model loaded or unloaded; the GPU lease waited on, taken, freed; an
+  API provider's health change; the day cap; gc's result; a token made or revoked, by name); every
+  `wb` command that changes state, one line when it ends, and any `wb` command at all that was
+  refused or failed (*The record of every wb command*); every error, warning and refusal (each
+  line printed to stderr is also logged, the print unchanged; auth refusals by code with the
+  token's name; gate refusals; a child that failed, timed out or could not start; an upstream,
+  provider, engine, `gh` or `git push` failure by status and host, never the body; a swallowed
+  exception whose effect the user would notice).
+- **Verbose**, everything that can be logged, on top of normal: each HTTP request the server
+  answers and each stream's open and close; each keyhole request; each `wb` command, reads and
+  polls too, with a start line for long-lived ones; each child process at its choke point (its
+  command line through `console.argv`, exit, ms: git, gh, opencode, claude, systemctl and
+  launchctl, tmux, engines, `wb` children) and each outbound HTTP call (host, path, status, ms);
+  each decision with its inputs as ids, names, counts and sizes (the router's choice, ensure's, the
+  lease's, a guard's verdict, a fallback, a retry); each swallowed exception that is not plain
+  control flow (`console.err`).
+- **The bound on both**: a line per decision or per I/O, never per byte, chunk, SSE line or loop
+  pass; a loop that polls logs when what it sees changes, not every pass; verbose adds events,
+  never payloads.
+
+**Never, at either level**: a token, key, cookie, `Authorization` header, session proof, push
+endpoint (beyond its host), a query string, a request or response body, an environment's values;
+a prompt, spec, message, dictation, transcript, note, diff, file content, How you work's text, a
+thread title, a commit message or another commit's subject; a child's stdout; a config object or
+layer (`opencode.json`, `rules/<task>/opencode.json`, commands.json's `mcp`); `repr()` of a `Model`
+or of an exception. A line holds names, ids, paths, kinds, counts, sizes, exit codes, durations and
+hosts. Text the agent, a test or a client controls (grade.txt, test output, status `last` taken
+from a child, a request's path, `Host` or `Origin`) is never interpolated into a line: a caller's
+word is written only in a name's shape, else `?` (`chat._said`, `WORD_SAID`, `HOST_SAID`; headless's
+and permit's `NAME`). A line's `why=` is wb's own sentence, never a row's `why`.
+
+**The scrubber** (`console.scrub`) runs on every line as it is written, the same at both levels,
+and again on each line `console.tail` reads (a token made, or a key registered, since it was
+written). One replacement word, `[redacted]` (`REDACTED`: five redactors had five lists and three
+words). Three layers:
+1. **By value**: the user's chat token, which has no shape (read from its file as
+   `chat.mirror_text` does, again when the file's stamp changes); every environment value whose
+   NAME says credential (`console.SECRET_ENV`, not in `ENV_KEEP`, 4 characters or more, the longest
+   first); and everything given to `console.secret(value)`, a live secret the process holds (a
+   str or bytes of 4 or more characters: models.py registers each provider key it reads,
+   `models._secret`, the keyhole its key and token, decide and services their keys, `model_list`
+   its server's one-time password while that server lives). Each also in the forms a line gives
+   it (stripped, control characters as spaces, whitespace collapsed), and a field's value is
+   scrubbed by value before its quotes change. `SECRET_ENV` is `privacy.SECRET_ENV`'s credential
+   words only (`TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|…`), without its vendor prefixes, agent
+   sockets and `KRB5CCNAME`, and a value under 8 characters that is all letters or all digits is
+   skipped: by value the full rule erased ordinary words from every line (`GITHUB_ACTIONS=true`
+   took `true` out of CI's log, `CLAUDE_CONFIG_DIR` every path under it, `CLAUDE_CODE_SESSION_ID`
+   the session ids the log is read for, `GCM_CREDENTIAL_STORE=cache` every `~/.cache`); every real
+   credential under those prefixes carries a credential word too. A placeholder is not registered
+   either (`models.OWN_WORDS`: `ollama`, `lmstudio`, a provider's own id, host or model names). Nor is
+   one of wb's own path variables (`store.PATH_VARS`), whatever its name: `WB_CHAT_TOKEN` names a
+   file, and by value its path went out of every line beside it (`path=[redacted]-push`, 2026-12-07).
+2. **By shape** (`console._SHAPES`, one pattern, one pass): the lists copied from their owners,
+   `KEYLIKE` (keyhole's first two: provider keys, a bearer credential), `MIRROR_SECRETS` (chat's:
+   GitHub tokens, `wba-`/`wbu-` tokens, AKIA, AIza, xox, a PEM private key), `TOKEN` (patches'),
+   `USERINFO` (runner's), and beyond them: any URL userinfo, a password or not, the scheme kept
+   (`https://[redacted]@host`: a token is the user name for GitHub and Azure URLs); `wba-`, `wbu-`
+   and `wbi-` tokens from 8 characters; the `wb_session…=` cookie and the `X-WB-Session` proof; any
+   `Authorization`, `Cookie` or `Set-Cookie` header's value, `Bearer …`, `Basic <base64>` (it needs a
+   digit or `+/=`, so "a basic settings page" stays), Web Push's `vapid t=…`, `glpat-…`, a provider's
+   key header (`x-api-key`, `api-key`, `x-goog-api-key`) and any `-token|-key|-secret|-auth|-signature:`
+   header; a secret pair in a query or fragment (any name holding token, secret, passw, credential,
+   key, sig, auth or install, and `k`, `code`: the app's `?k=` and `?install=`, the link's
+   `#token=`); and a pair assigned anywhere, as `name=value` or `"name": value`, whose name holds
+   token (not `tokens` or `tokeniz`), secret, passw, passphrase, credential, api_key, access_key,
+   private_key or signature, or ends `_key`, `_pass`, `_pwd`, `_dsn`, `_jwt` or `_pat`: the name kept,
+   the value replaced.
+3. **`console.foreign(text, n=200)`**, for text wb did not make (an HTTP error's body, a child's
+   stderr line, an exception's message from urllib or http.client): its first non-empty line,
+   printable, cut to `n`, scrubbed hard: a pair written `name: value`, the bare names `key`, `pass`,
+   `pwd`, `auth`, `tokens`, `cookie`, `sig`, and any run of 32 or more characters (`LONG_RUN`,
+   keyhole's third). Never on wb's own fields: every commit hash, session id and path would go.
+
+Because the scrubber reads a line as text, a field's name is part of the contract: `token=hermes`,
+`token_name=`, `row_key=` and `first_pass=` are written `[redacted]`. A line names a token, a key or
+a row with `name=`, `id=`, `key=` or `row=`; free are `key=`, `k=`, `tokens=`, `in_tokens=`,
+`out_tokens=`, `pwd=`, `auth=`, `sig=`, `pass=`. Prose loses what follows `Authorization:`, `Cookie:`,
+`Bearer ` and `Basic <base64>` too: a line says `no authorization header`, never `authorization:
+missing`. The scrubber's time grows linearly with the text (`(?<!\w)` before each `\w+://`:
+without it one 40,000-character word took 6 s, the reviewers, 2026-12-06).
+
+**The helpers** every part calls instead of passing text:
+
+| Helper | What it gives a line |
+|---|---|
+| `console.argv(words)` | A command line safe to log, from a list (or one shell string, split with shlex; one that can't be split keeps its first word). Everything from a bare `--` on is `-- <N chars>` (the prompt of `opencode run … -- <prompt>`, the message of `claude -p … -- <text>`). The value of a flag that takes text or a credential is `<N chars>`, as `--flag value`, `--flag=value`, `-fvalue` and after a bundle of one-letter flags: `VALUE_FLAGS`, of which `AMBIGUOUS` (`-m -b -f -F -H -u -d --user`) only where the program means text by them (`PROGRAM_FLAGS`: git, gh, curl, wget, wb and claude have their own; systemctl, launchctl, python, opencode, tmux, sh and the like have none; a program not named has them all: one flat list wrote `systemctl --user <7 chars> wb-chat.service`), and any flag whose name says text or a credential (`_texty`: `--hf-token`, `--data-raw`, `--prompt`). `PAIR_FLAGS` (`--param`, `-c`, `--config-env`, a glued `-cK=V`) keep K; `ENV_FLAGS` (`-E`, `-e`, `--setenv`, `--env`) before a `NAME=value` the same; a `NAME=value` word loses its value before the program, and anywhere when NAME is capitals or a credential's: it never logs an environment. `URL_FLAGS` (`--url`) keep `scheme://host[:port]`, the port only when it is digits; `PATH_FLAGS` values stay; any other word with whitespace or over `WORD_MAX` 200 characters is `<N chars>`, and a URL anywhere loses its query and fragment. Then the scrubber. What it cannot know: a one-word value of an unlisted flag whose name says nothing, and a one-word positional, are shown, so text goes after `--` or in a listed flag, or as `console.elide(text)`; and after a value flag a next word shaped exactly like `--flag` is read as a flag (`wb update --stop --when-idle`). |
+| `console.err(e)` | An exception: its type, an OSError's errno and file, its message's first line as foreign text. `TimeoutExpired` is `timed out after N s (<program>)` and `CalledProcessError` `exit N (<program>)`: `str()` of either is the whole argv, which for an opencode or claude child is the prompt. One whose message is the URL, header or address it was given is its type alone (`_quotes_its_input`: any `http.client.HTTPException`, ipaddress's `AddressValueError` and `NetmaskValueError`, a plain `ValueError` raised in `urllib/parse.py`, `urllib/request.py`, `http/client.py` or `ipaddress.py` or whose words say url, netloc, port, header, host, scheme or address, a `URLError` whose reason is such words; a `JSONDecodeError` or a codec error keeps its words): `InvalidURL: nonnumeric port: 'pw@host'` wrote an image server's password once two lanes met (the 2026-12-07 merge). Never `repr(e)`. |
+| `console.foreign(text, n)` | Layer 3 above; `None` is `""`. |
+| `console.where(path)` | A path with `~` for the home. |
+| `console.size(text)` | `1,204 chars, 31 lines`, what a line says of private text. |
+| `console.elide(text)` | `<N chars>`, argv's own word for a value that is text. |
+| `console.secret(value)` | Registers a live secret for layer 1. |
+| `console.scrub(text, hard=False)` | Layers 1 and 2 (`hard`: 3 too). |
+| `console.tail(after=None, n=200)` | The reader: `{"lines": [{"ts", "level", "src", "pid", "text"}], "next": cursor, "reset": bool}`, each level the word `normal` or `verbose`. No `after`: the last `n`, filled from `wb.log.1` when the newer file is short of them. With one: the lines after it, `n` at most (`TAIL_MAX` 5,000), so a follower asks again while it gets `n`. The cursor is `<crc32 of the file's first line>.<byte offset>` (a plain offset is taken too), so a rotation is seen even once the new file has grown past the old offset: a cursor of the file a rotation has just made `wb.log.1` goes on there, then into the new file, nothing lost and `reset` false (a follower once lost every line of the burst that crossed the size). `reset` is true only for a cursor past its file, or of a file that is neither (two rotations behind, not a cursor of ours): answered from the oldest line of the current `wb.log`. Never raises. |
+| `console.path()`, `level()`, `verbose()` | The file, there or not; the level. None runs a child. |
+
+**Why nothing goes to stdout or stderr, and the other hard constraints**, each a real incident:
+- Nothing new on any process's stdout or stderr. Both are parsed: the mod JSON-parses a wb
+  command's streams joined, Settings takes the last line as what wb said, a run takes a child's
+  last stderr line as the reason, serve.log's last line is ensure's `why`, and OpenCode's and MCP's
+  stdout are protocols (`permit.py` writes the log file only). Existing prints stay byte for byte;
+  a line is added beside each. The byte changes this theme did make are leak fixes: credentials
+  replaced in a crash traceback (runner.log, status `last`, the failed notice), in transcript's
+  `opencode session export failed: …` line and the server's dictation and uncaught-handler lines;
+  `web chat: a push failed (<Type>: <message>)` and `the file watcher failed (…)` where `repr(e)`
+  stood; a timed-out send step, `gh pr create failed: timed out after 120 s (gh); …`, where
+  Python's `Command '[…the whole argv, the title in it…]' timed out` stood (stderr, the outbox
+  row's `error` and `last try`); `make_resident`'s start failure ends `run it by hand to see why:
+  <the command as console.argv shows it>`; engine URLs in media's errors without userinfo, query
+  or fragment (`media.shown`); and a turn row's `why` from a child scrubbed (below).
+- No line inside a hot loop at normal; nothing that can raise, block or take a lock in a request
+  path, a signal handler or a place where SIGTERM lands as an exception. A wrapper that guards a
+  line on a polled path catches `store.LINE_ERRORS` (`TypeError`, `ValueError`, `AttributeError`,
+  `LookupError`, `OSError`, `ImportError`), never `except Exception`: `wb optimize`'s stop is an
+  `Exception` its SIGTERM handler raises wherever its driver is, and a blanket catch around a line
+  said at every GPU poll swallowed it (the review of 2026-12-06). No line is written under the
+  keyhole's locks, the provider-stop or Agents locks (`runner._locked` holds them back until the
+  lock is released) or the studio's.
+- Never a write into `chat/`, `runs/<run>/`, `tasks/` or `$WB_HOME`'s top level: each is watched, a
+  write there wakes streams, drivers or hosts, and a logger that logs its own wake loops forever.
+  `wb events` neither watches nor reports the log's directory, and its first line's `mkdir` of
+  `logs/` is no news (`cli._news`).
+- events.jsonl kinds, journal.jsonl rows, notice and status texts and prompt openings are APIs:
+  lines are added beside them, never a new kind or a reworded text.
+- **A repeated answer is one line.** A wb command is a new process, so "said once" kept in memory
+  is no bound for a read path: a line from anything `wb models --json`, a picker, a listing or
+  Settings reaches is verbose, and the normal line is where someone acts (a refresh, the point of
+  use: the services' corrected rule, since Settings and the hosts' panes run those reads at each
+  poll). In a long-lived process a polled thing is news when it changes: `store.news(key, seen,
+  secs=TOLD_SECS)` (60 s; per process and per `WB_HOME`: models, hardware, routes and the router
+  use it), `chat.Quiet` (a refusal once in `REFUSED_EVERY` 60 s for a code, caller and route, a
+  failing loop once in `FAILING_EVERY` 600 s, each next line saying `more=<n left out>`; past
+  `QUIET_KEYS` 512 the keys longest unseen go, never the table whole), `gitops._FAILED` (a failing
+  git call said once a process for the same call and answer, again when the answer changes or the
+  call has worked since; never on a timer), and per-process memos elsewhere (`context._once`,
+  `meter._say_changed`, `decide._SAID`, `headless._SEEN`, `webpush._SEEN`, `live._FAILED`,
+  `permit._HEARD`, `top.Top`'s own).
+- An event is said once, at its choke point, by the part that knows most (the integration,
+  2026-12-07): `store` says a task's phase and notice, so the runner and cli do not; chat.py says
+  the switch, the port, a server started or stopped and a restart's outcome, so cli.py's server
+  verbs do not; `models` says its own children, so `media.run_group(src=None)` writes no line for
+  them; `store.edit_config` says `config written` at normal only when its caller gave `what`, since
+  any other caller says its own line.
+- Python 3.11, standard library only, never a model's name in code, as everywhere.
+
+### `wb logs`
+
+`wb logs [-n N] [-f]` (`cli.cmd_logs`): the log's last N lines (`cli.LOGS_N` 20, the driver's
+tokens; N under 1 is exit 2), each printed `YYYY-MM-DD HH:MM:SS N|V src[pid] text` (the time to the
+second, without its offset); with none yet, `nothing logged yet (<path>)`. `-f` (`--follow`) then
+prints each new line as it is written, woken by a `Watcher` on the log's directory (on its parent
+until the first line makes it), never a sleep loop, `cli.LOGS_CHUNK` 200 lines a look, a look
+anyway every 30 s, each line flushed; Ctrl-C ends it. Piped into a reader that quits (`| head`) it
+ends silently, status 0. `wb logs level` prints the level; `wb logs level normal|verbose` sets it
+for every wb process of the machine and prints `log level verbose (was normal)` (`(as it was)`
+when unchanged); with `-n` or `-f`, exit 2; from an agent's shell (`WB_TASK`), exit 3. `log` stays
+the task's (`wb log <task>`): a server verb named `log` would be shadowed by `wb chat log`, so the
+command is top-level `logs`.
+
+### The record of every wb command
+
+`cli.main` wraps the parse and the command, since only there are the exit status and the seconds
+known (argparse's usage error and `die` leave by `SystemExit`): `cli._seen` takes what the record
+needs right after parsing, before a handler changes its arguments, and `cli._record` writes one
+line when the command ends, src `wb`:
+
+```
+N wb[5121] splash off by=terminal exit=0 s=0.02
+N wb[5130] note nosuch --text <23 chars> by=terminal exit=1 s=0.01 said="no task named 'nosuch' (wb status lists them)"
+```
+
+- **The words** (`cli._command_words`) come from the PARSED arguments, never the raw command line
+  (argparse takes `--mess` for `--message`, which no flag list sees): the command and its verbs;
+  each positional shown only when it reads as a name, an id, a number or a path
+  (`[A-Za-z0-9_./:@+~,=%-]{1,120}`, not starting with `-`), else `<N chars>`; a `cli.RECORD_TEXT`
+  positional (an image's or video's prompt, audio's text, studio's text and lines, a note's words,
+  a Settings row's value) always `<N chars>` unless a number or one of `cli.RECORD_WORDS` (on, off,
+  true, false, yes, no, none, auto, default, normal, verbose); each flag given, once, as `--no-x`
+  when negated, its value shown only for a `cli.RECORD_SHOWN` dest (names, ids, paths, model ids;
+  through `console.argv`), a number or one of the flag's own choices, so a flag added later that
+  takes text is elided without anyone listing it. A usage error logs only the command word, or `?`.
+- **`by=`** (`cli._ran_by`): `store.caller_kind()` (`terminal`, `claude`, `opencode`, `other`,
+  `agent`), or `web` (`web:<name>` for a delegate's token) for the web app's own child and for a
+  call that child detached (`--asked-by`, *The Console*). `patches.ran_by` and `chat.ran_by` say
+  the same for their modules' lines, but for the detached calls, where they read `terminal`.
+- **`said=`**, for a refusal or a failure: `die`'s message with every argument value the words
+  left out replaced by its `<N chars>` (as given, shell-quoted, as a repr or a JSON string:
+  `cli._hide`; die's messages echo their arguments), scrubbed by value, on one line, then through
+  `console.foreign`, cut to `cli.SAID_MAX` 300 (only the first `cli.SAID_READ` 2,000 characters are
+  looked at). `die(msg, code=1, said=None)` takes `said=` for a message that holds what a line may
+  not (`cli._DIED` is `[message, what the record says in its place]`): a failed git call says `git
+  <its arguments through console.argv>: <git's first line as foreign text>` (`cli._git_said`, from
+  `gitops.GitError`'s `argv=` and `err=`), never the message, which holds a commit's `-m` text; a
+  timed-out child `console.err`'s words (`cli._child_said`). A crash is `said="crashed: <Type>:
+  …"`, Ctrl-C `said=interrupted exit=130`. stderr is unchanged in every case.
+- **Its level.** Normal when a state-changing command ends, and for any refusal, failure or
+  crash. Verbose for a read (`cli.READS`: a command named there with `None`, or whose test of the
+  parsed arguments holds: `status`, `log`, `watch`, `wait`, `ack`, `events`, `top`, `doctor`, `logs`,
+  `route` with no change, `settings` with no `set`, `update --check`, `chat url`, …; a new command is
+  a change until it is named there, and `--json` never makes a call a read: `wb route cap 5 --json`
+  changed the day cap and left no line); for a read that exits non-zero with no `die` message
+  (`wb scout --due`'s 1, `wb doctor`'s), whose reader quit (a broken pipe) or that was interrupted;
+  and for an exit status that is the command's answer to a host that asks again and again
+  (`cli.ANSWERS`: `wait` 2, `ack` 3, `chat listener` and `chat claim` 1), unless it crashed. The
+  hosts poll most reads, so at normal they would be the whole log. A `<words>: started` verbose
+  line for `cli.LONG_LIVED` (`events`, `wait`, `top`, `attach`, a following `watch`, `log -f`, `logs
+  -f`, `serve`), whose end may never be written. `logs` is a read even for `wb logs level verbose`:
+  the change's one normal line is `console.set_level`'s. The server's verbs are judged by one rule
+  under `wb server` and `wb chat` (`cli._server_reads`). `wb complete` logs nothing and imports
+  nothing more.
+
+### What each part logs
+
+By `src` word. Each list is the part's lines by kind, not every line; the tests named in *The
+tests* pin each line to its level. A line that restates another part's was moved to verbose when
+the lanes met (2026-12-07): `git committed`, `git worktree made`, `wb accept: merged`, `runner the
+task is ready for review`, `wb routes.json changed` unless gated, `wb gc: done` when every count is
+zero, `store config written` without a `what`.
+
+#### The commands: `wb`
+
+cli.py inside its commands, with `task=<name>` where there is one; `progress.py`'s steer; and runner.py's and
+transcript.py's functions when a wb command calls them (`runner.speaker`).
+- Normal: the record above; a task's life (`runner spawned` with pid, model or generator, role,
+  side, round, `for=start|feedback|next|resume` and `by`; `reaped: the runner is dead, the task
+  failed`, once, by whichever process failed it; a SIGKILL after an ignored SIGTERM; `step
+  committed`, `adopted`, `taken over`, `discarded`, `relocated`); `wb start`'s admission (`queued
+  behind the GPU's holders`, `queued for a slot of its provider`, a start moved to the GPU side,
+  the role's fallback or its API model, the bench or `wb optimize` stopped to make room, an API
+  `--model` start approved in the host's dialog); `wb accept` (`accept: committed`, `accept: not
+  merged` and its variants, the worktree not removed, the files a commit leaves out too many,
+  uncopied or unlistable); `gc: done` with gc.json's counts when a pass removed something, and its
+  refs read as gone when git could not list them; keep-awake started or not; batches (`stop --all`,
+  `resume --all`, `takeover --all`); `routes.json changed by= gated= topics=` for a gated change;
+  `settings set refused`; `doctor: BAD said=` per BAD line; `wb setup`'s steps; `wb attach`'s
+  take-over, before its exec; `image|audio|video generation ended engine= n= out=`.
+- Verbose: `child argv= exit= ms=` for each child cli.py runs itself (`cli._log_child`,
+  `_run_logged`; a status is often the answer, so a non-zero one is no failure there, a timeout
+  is normal); `detached argv= pid= scope=` for every detached process (`cli.detach`, the package's
+  one choke point; its failure to start is normal); `start decided`, `admitted`, `feedback round`,
+  `rewound`, `wait delivered a notice`, `doctor: ok`, gc per item, the lines moved above.
+- A failed git call inside a command is said by `cli._log_why`: its arguments and git's answer, or
+  for a sentence gitops made (no argv) the texts the caller gave git replaced by `<N chars>` and a
+  list of other commits cut to `N commit(s) … (their subjects are not said here)` (`cli._SUBJECTS`).
+
+#### The server, Settings and the update: `server`, `settings`, `update`
+
+`server` is chat.py, and cli.py's `wb server` verbs and service-manager children. chat.py says its life in the
+log itself in every way it runs (unit, launchd, wb's own, by hand); its prints stay for serve.log and the journal.
+- `server`, normal: `started version= port= kept_by= hosts=` before the unchanged stdout print,
+  `reloading …` before each `os.execv`, `stopped reason= up=` on SIGTERM, SIGHUP (`chat._stopping`,
+  installed only over the default handler, in the main thread), Ctrl-C or a shutdown; `switch
+  on|off by=`, the port kept or moved, wb's own server started or stopped, `ensure: <state>` when
+  it starts or fails one or the port's holder changes (the last outcome kept in `logs/ensure.json`,
+  so a blocked port is one line, not one a minute), `restarted` or `restart failed`; from cli.py
+  `restart asked by= in_s=3`, `off: its server stays up for the page`, `boot on|off asked`, `boot on
+  by= steps_ok= notes= said=`, the service manager's part (`kept up by systemd's wb-chat: …`,
+  `service command failed cmd= said=`, linger); refusals, `refused: <code> status=<401|403|429|503>
+  method= route=<a ROUTES entry|other> who= more=` and `failed: <code> status=<500|502|507>` from
+  `Handler._json`, a named caller once for each code and route in `REFUSED_EVERY`, a nameless one
+  once for the code (`unknown_host` adds `host=`, `foreign_origin` `origin=` as `scheme://host[:port]`,
+  `null` or `?`); the conversation's controls, each said by the function so the API, A2A and the
+  terminal say the same (`turn interrupted`, `driver set thread= model=<set|cleared> effort=`,
+  `compact asked … instructions="<N chars, M lines>"`, `mode set`, `conversation started`, `message
+  withdrawn`, `conversation muted|unmuted`, `away on|off`: a model's name is never written); the
+  listener claimed, dropped or its process ended; a token made or revoked on the Connect page;
+  streams full; a request that failed; `the file watcher failed: starting it again` and `the push
+  tick failed` (`chat._failing`); `the console's follower failed`.
+- `server`, verbose: one line a request, `<GET|POST|PUT|?> <route|other> status= ms= who=<user|agent
+  <name>|user via <name>>` (the route is a `ROUTES` entry, `/`, the A2A card or a page file that
+  exists, else the one word `other`: never the path as the client wrote it, never its query);
+  `stream opened` and `stream closed` for each stream route (which sets `self.logged`); `ensure:
+  <state>` at every call; each service-manager command (`cli._service_run`: argv, exit, ms, never
+  what it printed); an uncaught handler error's traceback, its last `TRACEBACK_LINES` 60.
+- `settings`: normal `changed key= by=<who|web:<name>> was= to=`, one per row written to
+  settings-changes.jsonl (`settings.record`, through `settings._line_value`: a number, a choice's
+  word, a model id and How you work's line counts are shown; a role's Used for and any value with a
+  space are their size; none for `log-level`, whose line is `console.set_level`'s), `wb child timed
+  out: killed cmd= after_s= by=`, `wb child could not start`, and `a change went through, but its
+  row wasn't written` (`cli._SettingWrite`, an `OSError` that was swallowed); verbose each wb child
+  (`settings._call`: `wb <argv> exit= ms= by=`).
+- `update` (`cli.cmd_update` around `cli._update`, whoever runs it), normal: `started by= kind=
+  version= flags=` (the page's click: `asked by=`), `fetched: N new commit(s)` or `fetched: nothing
+  new`, `queued: it runs once the running tasks finish tasks= waiter=`, `waiting for the running
+  tasks tasks=` (when the count changes), `step failed cmd= exit= said=`, `updated (N commit(s))
+  kind= was= now=` or `nothing new at=`, `restarted the web app` or `couldn't restart the web app`,
+  `done s=`, `failed by= why=` for any refusal (the lock's included), `checked: …` only when the
+  count is news; verbose the plan, each step and git child (`cli._child_ran`), a check answered
+  without the network.
+
+#### Tasks, the runner and the keyhole: `runner`, `keyhole`
+
+`runner` is runner.py and transcript.py inside a task's runner, `ask_mcp.py`'s runner side and progress.py's
+check. Every line with `task=<name>`.
+- `runner`, normal: started and exited, the checkout, setup and base check, each round's start and
+  end, the agent's start (pid, model, session, lane) and exit (exit code, seconds, counts, tokens),
+  tests ran, a guard's stop by name with its clocks, reruns, fallback moves, spend, cap, Agents and
+  budget waits and stops, fresh sessions and handovers, self-review set-asides, sweep counts,
+  stuck or failed with the cause, a crash (`console.err`; the traceback stays in runner.log),
+  stopped by wb or a signal; the ask relay (a question or permission asked, refused with wb's
+  reason word, answered, closed with no answer: by id, never its words); a failed `opencode
+  session export|list` once per reason per process (in a runner only: `transcript._loud`; when a
+  wb command asked, verbose, since the mod runs `wb watch <task> --json` every 5 s, a process
+  each). Verbose: each session command, `a progress check is due`, the round's one `the round's
+  events` line with events.py's drops, `the task is ready for review`. Nothing in a signal handler.
+- `keyhole`, normal: its start (the runner.log line through `keyhole.start`'s `log=`,
+  `runner.keyhole_log`, `keyhole.said`), the first refusal or failure of each (status, why) kind
+  (`keyhole.REFUSALS`: path, query, token, body, model, unmetered, cap are its own refusals; any
+  other why a failure), a hold's start and end, quota, too-large and setup stops, the served model
+  when it first appears or changes, a stop for spending and its reopening, `closed requests=
+  refused= failed= cut= in_flight=`. Verbose: one `request` line a request (model, method, route,
+  status, ms, passes, upstream host, bytes, in_tokens, out_tokens, cut), never one a chunk; `ms=`
+  is counted from the request line being read (`Handler.parse_request`, `took`), never the idle
+  wait before it on a kept-open connection. The keyhole and `runner._beat` write only into the
+  state directory they were started in.
+
+#### The store, models, the GPU and the roles: `store`, `models`, `gpu`, `routes`, `router`
+
+`gpu` is the lease, admission, VRAM and budget of models.py, and hardware.py; `routes` routes.py and roster.py;
+`router` router.py and tuning.py.
+- `store`, normal: `task phase task= from= to= round=` (`Task.set_status`, `set_status_if`: the one
+  line per phase transition, never `last`), `notice task= kind= to=` (`Task.notify`, never its text),
+  `config written|config not written file= what= why=` (`store.edit_config(path, read, change='',
+  what='')`: `what` is a short safe label, `change` and the data are never logged), `approval taken
+  name= within=` and its variants, `task.json is damaged: a key is missing`, `tasks archived`,
+  `archive slimmed bytes=`. Verbose: its ps and sysctl children, a driver's beat or session on
+  change, `results.jsonl read rows= ms=`. `read_json`, `write_json`, `append_jsonl`, `locked`, `home`,
+  `machine`, `network_fs` and `machine_dir` never log: the ask server's agent side, `completion.live`
+  and the log's own path resolution call them.
+- `models`, normal: every say and warn of `make_resident`, `free_gpu` and `box_quiet` (teed by
+  `models._Tee`, the callbacks' bytes kept), `loaded model= engine= s= beside=`, `load failed`,
+  `unload failed: it may still hold GPU memory`, `provider health provider= state= was= http= held=`
+  (changes only, never the provider's answer), `child failed cmd= exit= err= ms=` for an OpenCode
+  child that failed, timed out or could not start, `OpenCode printed no JSON`, `OpenCode's model
+  list not read`, pulls, the API slot's life (`waiting for an API slot`, `API slot taken`, `API slot
+  released`, `waiting on the provider`). Verbose: each HTTP request to a model server at
+  `models._open` (method, scheme://host/path, status or error, ms; a repeat of the same outcome
+  within 60 s counted in `same=`; a URL with no scheme or host is `a URL`), each OpenCode, ps and
+  ip child (`models._child`), `discovered models= providers= ids=`, `status model= available=
+  resident= why=` on change, start and stop commands through `console.argv`.
+- `gpu`, normal: `lease taken task= model= pool= how=shared|free|alone beside= waited=`, `lease
+  refused: the GPU is in use`, `lease waits for the GPU alone`, `lease stepped aside`, `lease
+  released held=`, `lease left the queue`, the tests' wait for the GPU alone, `hardware probe timed
+  out`, and `hardware probe failed cmd= exit= err=` for a GPU reader that is there and fails
+  (`hardware.GPU_READERS`; once a command and outcome each 10 minutes; not a reader the machine
+  lacks, nor `hardware.OPTIONAL_FIELD`). Verbose: `admission`, `queued` when its place changes,
+  `VRAM settled`, `budget`, every other hardware helper when its exit changes.
+- `routes`, normal: `roles changed roles= added= removed= keys= by= …` after every write that
+  changed routes.json (`routes.editing`: never the change line, a label or Used for), `routes.json
+  can't be read: the built-in defaults stand in file= why=` once per 10 minutes
+  (`routes.defaulted`). Verbose: `resolved …`, `start refused …`, `fallback role= …`, and roster's
+  tallies and tips. `router`, verbose only: `chose` or `no GPU model can take it` with candidates
+  and records, speeds recorded, limits and knobs fixed.
+
+#### Git, the lane, money, results and skills: `git`, `lane`, `meter`, `results`, `skills`
+
+`git` is gitops.py; `lane` context.py and privacy.py; `results` results.py, savings.py, spend.py and stats.py;
+`skills` skills.py and lessons.py.
+- `git`: every git child passes `gitops._run` or one of the three that stream (`git_hash`,
+  `_feed_some`, `_bounded`). Verbose: one line a child (`console.argv` with the program git, the
+  word after `-m` always a size; exit, ms, cwd). Normal: only a call that raises there (failed, no
+  answer, could not run); a non-zero exit read as a value (`check=False`) is verbose, and `quiet=`
+  (`gitops._run`, `git`, `git_hash`, `git_bytes`, `toplevel`) keeps a checked call whose failure is
+  its caller's answer verbose (`toplevel`'s "not a repository", the plugin's probes). Normal state
+  changes: a worktree relocated, removed or not removed; a branch deleted, put at the accepted
+  commit or not moved; `commit refused why= n=`, `merge refused why= n=`, `merged commit= into= was=
+  repo=`, a merge failed, interrupted (`by=<exception type>`) or not completed and backed out, or
+  not backed out; submodules not filled; steps not bundled. A refusal is a reason word and a
+  count, never the `GitError`'s message, which names files and quotes commit subjects.
+  `gitops.GitError(message, argv=…, err=…)`: a failed call's arguments and git's answer apart, for
+  the record.
+- `lane`, normal: `grant task= key= n=` (with `paths=` through `console.where` or `ports=` for
+  those kinds: never a command pattern, the user's or the driver's own word) and `standing grant,
+  for every task`, a granted path the lane refuses, the lane off for a task, MCP servers kept from
+  the agent as one line `n= of=` (no names: keys of the user's config), `experiment set name= value=
+  was=<on|off>`, an OpenCode skill turned on or off for agents (`off=<how many are off>`, no name).
+  Verbose: `drawn` (the lane as `lane_wrap` built it: kind, counts of writable, readable or rules,
+  sockets, refused ports, hidden files as a count), `layer built`, the user's AGENTS.md by path and
+  bytes, privacy's verdicts. A repeated finding is said once a process (`_once`).
+- `meter`, normal: the task's next request must not go out (`stop_reason`'s verdict, on a change),
+  a request refused for room (once), the ledger not written, `day cap set by wb`, a dead runner's
+  in-flight requests booked. Verbose: `booked` per ledger row (numbers only), `room` per request,
+  `a start would be refused` (`meter.refusal` is a question many ask, so never normal: a refused
+  `wb start` is its command's record).
+- `results`, normal: `task closed task= outcome= kind= role= provider= model= rounds= minutes=
+  commit= merged= usd=` at `results.record`'s one append, a row not written, the kWh price set,
+  `stats setting key= value= was=`. Never a spec gap's or a discard reason's words.
+- `skills`, normal: skill added, updated, retired, restored, refused (the scan's rule names and
+  counts, never a finding's line), a library git child that failed. Verbose: each child
+  (`skills._child`), lessons recorded and closed (counts and ids). `skills.fetch` (`wb skill
+  import <url>`, `wb flow import <url>`) no longer shows, records or names a copy after a clone
+  URL's login: the copy is `imports/<slug>`, the slug from the URL without login, query or fragment
+  (`skills.URL_LOGIN`, now a URL's whole userinfo; `skills.ACCOUNT`, `URL_QUERY`, `no_login`), and the
+  recorded source keeps only a short plain account name; git is still given the URL as typed.
+
+#### Runs, schedules, the decision model and the driver: `run`, `schedule`, `decide`, `driver`
+
+`run` is runs.py and cards.py.
+- `run`: a run's driver writes its life to the log, never into `runs/<run>/` (its Watcher wakes on
+  any write there) and never a pass. Normal: `driver started run= phase= machine=`, `driver exited
+  run= how=done|signal|crashed phase=`, `driver spawned`, `started run= flow= source= sha= repo=
+  base= budget_usd=`; `phase <new> run= was= cause= because=` at `Run.set_status`, the one place a
+  run's phase is logged (`because` is wb's own word, never the status why); each journal row at
+  `Run.log` (`runs._say_row`, `_ROW_SAID`: item started, `item ended state=`, held, refix,
+  escalation, fed, amended, stopped, resumed, `notice <kind>`; a row's `why` never); a wb child of
+  the run that exits non-zero or times out (`runs._wb`, `_say_wb`); a card's shipped copy made
+  yours or reset. Verbose: each wb child, `counts run= usd= gpu_min= stages=` when a pass changed
+  one, a card or schema used. `runs._die` is `cli.die`, so a refused `wb run …` or `wb flow …` is a
+  record with `said=`; `runs._last_line` scrubs a child's last line before it is a journal why, a
+  status why, a notice or a schedule row.
+- `schedule`, normal: `added name= at= repo= flow=|file= driver= unit=`, `removed`, `fire begins
+  name= what=flow|backlog`, and one line a fire's outcome at `schedule._row`, `fire
+  skipped|started|ran|error name= batch= … why=` (`why` its optional third argument `said`, wb's
+  own words): under systemd the fire's only record wb can read back, and it outlives `wb schedule
+  rm`. Its children at `schedule._say_child` (systemctl, launchctl, `wb run start`, `claude -p`,
+  `opencode run`, `systemd-analyze`): verbose with exit, ms and for the driver sizes and counts of
+  its output, never a word of it; normal when one fails or cannot start, but a `quiet` failure
+  that is an answer. A runs.jsonl row's why from a child is scrubbed before it is written
+  (`schedule.opencode_outcome`, which every headless turn reads too).
+- `decide`: `decide.ask` wraps `decide._ask` and is the one place an ask is logged. Verbose `asked
+  via=url host= path= model= status= questions= images= state=<size> ms=`, `not asked: a task holds
+  the GPU and the model isn't loaded`, `ranked`, `outcome`; normal `ask failed … why= err=`, `config
+  changed changed=<keys>`. Never the state, a question, an image or the answer.
+- `driver`: nothing at normal, nothing a beat; verbose `first heartbeat` and `heartbeat changed`
+  when the sessions or their models differ, never a session's title or directory.
+
+#### Patches, GitHub, the tools and the studio: `patch`, `upstream`, `tools`, `studio`
+
+`patch` is patches.py, `tools` toolupdates.py. `patches.log_child(src, cmd, t0, code=None, *, fail='', err=None, …)` is
+their shared choke-point line (verbose `console.argv` of the command, exit, ms; normal when `fail`
+is `failed`, `timed out` or `did not start`), `patches.child_said(err)` what a child said on stderr
+(one line: git's first `fatal:` or `error:`, a token and a URL's userinfo out, a commit's subject
+cut where git quotes one), `patches.err_said(e)` an exception that may quote a URL, `patches.ran_by`
+every `by=`, and `PatchError.said` and `UpstreamError.said` what a line says in the message's place.
+- `patch`, normal: prepared, rescued, rebase stopped, branch moved or not, patch dropped, zip
+  written, send refused, `send failed` with step and err, and each GitHub send as one line with the
+  repository and the URL's host and path (`forked on GitHub`, `pushed to GitHub`, `pull request
+  opened`); `init` writes a line before the switch and `init done` after it. Never a commit's
+  subject, an author, gh's login or the contact address.
+- `upstream`, normal: mode set, queued in the outbox (the body as a size), dropped, the daily ask
+  asked, send refused or failed, `sent to GitHub id= kind= repo= url= by=`, a clone tracked or
+  untracked, and one line a drift check that didn't reach GitHub (`drift: sources weren't checked
+  not_checked= of= why= repos=`, `upstream.DRIFT_SAID` 3 reasons and repositories at most). Verbose:
+  each gh call and GitHub API GET (host, path without query, status, bytes, ms), drift per source.
+- `tools`, normal: update recorded, version held, update undone or not, pin rewritten, and one line
+  a check (`update check items= asked= not_reached= why= indexes= …`, `toolupdates.CHECK_SAID` 3), an
+  MCP server that failed its probe, `health: unhealthy`. Verbose: each package-manager child, each
+  index GET, one line an item. Never an undo command, a hold's reason, a server's command line or a
+  pin's words.
+- `studio`, normal: How you work saved (version, line counts) or not, an Asking line written or
+  removed (topic, mode, the user's words as a size), the level, the paid limit and the tools
+  switch, a note kept or dropped (id, size), refusals, each with `by=`; a look only when found.json
+  was written and its tool names changed (`studio.LOOK_NAMES` 8 names at most). Verbose: every
+  look, a gate's verdict (`studio.asks`: topic, ask, how, never the reason's text, which quotes the
+  user's note), a probe skipped.
+
+#### Media and measuring: `media`, `services`, `optimize`, `bench`, `verify`, `plugin`, `top`, `completion`
+
+`media` is media.py, images.py, audio.py and videos.py; `plugin` ocplugin.py.
+- `media`: `media.run_group(argv, timeout, *, src='media', said=None, quiet=False, …)` is the choke
+  point of every engine, adapter and listener child: verbose `child: <said> exit= ms=`, normal
+  `child timed out, its group killed` and `child could not start`; the line never holds argv
+  (`said` is `media.engine_said`: the engine's name and its unfilled template; else the program's
+  name alone); `src=None` writes no line, for a caller that says its child itself (models', the
+  keyhole's, a schedule's and decide's). `media.post` and `images._get` are the engine HTTP calls'
+  (`media.called`: verbose `POST|GET host= path= status= bytes= ms=`, normal a failure; a URL a
+  server returned by its host alone). A generation batch is normal: `<kind> batch started engine=
+  n= runs=`, `<kind> made … dir=` per candidate, `<kind> batch done|failed|refused|stopped`: never
+  the prompt, the text, the lyrics or a candidate's file name (its first words are the prompt's),
+  directory and index only. `media.refusal(msg, said)` makes a `RuntimeError` whose message quotes
+  a reply, an output or a file name, so the batch's `why` stays clean (`media.why`).
+- `services`: a read never writes a normal line (`services.load`, every picker and listing: `a
+  service's entry is skipped` at verbose); the same lines are normal from `services.refresh` and
+  `report`, once a call, with `models listed service= image= audio= video= s=` or `models not
+  listed: the last list is kept`, the background refresh's start or crash, and `an adapter runs
+  without its key … var=NAME` at the point of use (`services.env_for`). `services.scrub` now scrubs
+  a user's own command engine's engine.log too (`services.keyless`).
+- `optimize`, normal: `started pid= models= why= log=`, `stop sent`, and in the detached run `run
+  began`, `measuring model=`, `measured model= window= fits= …`, `not measured model= outcome=`, `run
+  done|stopped|crashed|ended early`, `applied: …`. `bench`, normal: `run started run= pairs= …`,
+  the driver's life, `replay started` and `replay <outcome>` (never the row's `why`), `wb start
+  refused a replay why=` (the reason runs.jsonl lacks; `bench.replay` reads `cli._DIED`), stops,
+  cases added and removed, a self run's outcome; a `--label` never (`labelled=yes`). `verify`,
+  normal: `regression check task= n= verdict= base= candidate= files=` and `screenshots task= …`;
+  never the command, an output or an assertion's line.
+- `plugin`, normal: OpenCode's entry added, moved, kept or left, a copy of `opencode-plugin/` made,
+  old copies removed; never the config or the entry's options. `top`: wb top's one long-lived
+  child, `nvidia-smi -lms`; its stream ending or failing to start is normal the first time in one
+  wb top and again only when the stream that ended had given rows for `SMI_RETRY_MAX` (60 s) or
+  more, else verbose: a broken driver is one normal line, never one a tick (`wb top --json` is the
+  web app's feed). `completion` (`completion.install`): verbose a file written, unchanged or not
+  there; normal `a file could not be written`.
+
+#### Headless conversations: `headless`, `permit`, `push`, `live`
+
+`push` is webpush.py.
+- `headless`, normal: a conversation opened, not opened (`its driver can't run here`), stood by for
+  a terminal or taken over; `driver started thread= pid=`, `driver didn't start`, `driver
+  exited|stopped|crashed thread= exit= s=` (written by the driver itself; `driver ended badly` from
+  the starter's reaper only for an exit the driver could not say); `turn started thread= driver=
+  host=print|standalone|service msgs= session=new|resumed model= effort=`, `turn ended … outcome=
+  exit= s= usd= asks=` (never the row's `why`), a turn refused, stopped, cut (`why=restart|died`)
+  or outliving its driver; OpenCode's background service started, not answering mid-turn and
+  answering again (once an outage; never its URL), a service turn refused (the request's name,
+  `ServiceError.op`, never its words); tmux hosts started, not started (`how=`), ended, gone;
+  `child failed: <command line> exit= ms= err=`. Verbose: each child at `headless._child` and
+  `_run` (every `opencode …`, `tmux -L wb …`, the turn's driver with its stderr as a size), the
+  decisions with wb's own reason (`an OpenCode turn here runs on the service | --standalone`, `a
+  Claude turn here runs live in tmux | as claude -p`), batches taken, recover's passes that found
+  something. A read asked in a loop is said when its exit changes (`headless.OC_READS`).
+- `permit` (its stdout stays JSON-RPC, its stderr empty), normal: `server started thread= dir=
+  mode= wait=`, `ask raised: it waits for the user on the web app kind= tool= card= thread=`, `ask
+  ended … how=web|terminal|off|unsigned|gone|cancelled|refused|settled reply=`, an ask nobody
+  answered, an ask that couldn't be posted, `fail: …` when the turn's Claude Code is stopped.
+  Verbose: `request | notification method=` (a host's pings in a row one line). Never an ask's
+  command, path, questions or answers; an exception by its type alone unless an `OSError`.
+- `push`, normal: `send failed host= status= ms= err=` (once per subscription and status while it
+  lasts), a subscription added (only an endpoint not there before) or removed, `key made`, `no
+  usable key`. Verbose: `sent host= status= ms=`. Only the endpoint's host, never its path, the
+  VAPID header, the key or a user agent.
+- `live`, normal: `the views' sources couldn't be listed: no watcher starts err=` (once while it
+  lasts); verbose `watching the views' sources dirs=` when the count changes.
+- Changed by the leak fixes (*Files and formats*): turns.jsonl `why` of a Claude turn with no JSON
+  result holds Claude Code's own words (its stderr, else stdout's lines that are no event of its
+  stream), credentials replaced, never the stream's tail; a why from an API error line, an
+  OpenCode error, the service's refusal and tmux's stderr (host.json) is scrubbed the same way; a
+  timed-out service request reads `opencode api <op>: timed out after N s`.
+
+#### `console` and `watch`
+
+`console`: its own `level <new> was= by=`. `watch` (watch.py, spoken by whichever process
+waits), verbose only, once a process each: no inotify (polling), the watch limit, a queue
+overflow, a bad descriptor, no pidfd.
+
 ## Every `wb` command
 
 `workbench/cli.py` is argparse: one subparser per command, `set_defaults(f=cmd_<name>)`, dispatched
-as `a.f(a)`; a new command is a parser block plus a `cmd_*`. `die(msg, code=1)` prints `wb: <msg>`
-on stderr. Exit codes: 1 an error; 2 a usage error, or `wait` on a closed task, with no open task
+as `a.f(a)`; a new command is a parser block plus a `cmd_*`, and an entry of `cli.READS` when it only looks
+(every command's end is a line of the operator's log: *The record of every wb command*). `die(msg, code=1,
+said=None)` prints `wb: <msg>` on stderr (`said`: what that record says in the message's place). Exit codes: 1 an error; 2 a usage error, or `wait` on a closed task, with no open task
 or at a timeout; 3 no model can run (`start`); 4 is no longer used (a start the GPU or a
 provider's slots can't take yet queues, #1322); 5 an accept whose merge failed; `scout --due` 0 when due, 1 when not;
 `doctor` 0/1. Errors wb raises (`RuntimeError`, a config that doesn't parse, an unreadable file:
@@ -15740,12 +16603,13 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb status [<task>]` | `--all`, `--repo DIR`, `--session ID`, `--all-sessions` | Reaps. A line per open task; `?` when its runner died within `REAP_GRACE`; a `via` column (`gpu`, `api`; `gen` for a generator role's task, its model column `<kind> <engine>`, #1652) before the model, 24 wide (`cli.status_model`: an API task's `provider/model`, the provider never cut, a vendor segment between cut to `…/` and the model's own name, the id's last segment, kept, its end when it alone overflows, `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash` as `deepinfra/…ek-V4.1-Flash`: two models of one vendor read apart, #1117; a GPU task's last segment, #1016). Named: `worktree:`, `cli.use_line`, `experiments_off`. Parked tasks fold into one `parked by wb stop --all …` line without `--all` (#541); scoped, `open elsewhere (other sessions'): …`, from an OpenCode driver ending with `cli.OPENCODE_WAY_BACK` when a live OpenCode session holds one (`/sessions` goes back to it, #1498; `cli._elsewhere_line`), and a task whose session is gone (`_owner_gone`) on its own line, `open elsewhere (a gone Claude Code session's): <t> (<repo>; wb adopt <t> takes it here)` (OpenCode's alike; under Claude Code the adopt names `--session`), as the directory rule never crosses drivers and a switch from Claude Code to OpenCode left those reviews unwoken (`cli._others_line`, #1482). Unnamed, a line per run in the scope after the tasks (`cli._run_lines`, `runs.status_line`), a dead driver reaped first; then, only when the caller's conversation owes the web chat an answer, one `owed: <id> (the user|agent <name>[; when <task> ends]), …: answer each with wb chat reply --to <id> (wb chat owed lists them)` line (`chat.owed_line`, #1705, *Owed answers, on disk*), after `no open tasks` too. |
 | `wb watch [<task>]` | `-v`, `--once`, `--no-color`, `--json` (hidden, the pane's), `--last N` (hidden), `--export` (hidden, the OpenCode plugin's child sessions) | `transcript.follow`; default the latest open task, never a bench replay (#555). The header's `routed:` line, and with `--json` a `routed` row after `meta` (`transcript.routed_text`, #1016). |
 | `wb log <task>` | `-n N` (0 all), `-f`, `-v` | The events, one line per `transcript.LOG_KINDS` kind (`EVENT_KINDS`, `text`, `tool`; `transcript.log_body`, which the web chat's task sheet shows too, #1201) (#861); `-n` counts printed lines, `step` rows dropped first (#861); `-f` follows until it needs Claude, reaping, flushing (#90, #545). |
+| `wb logs [level [normal\|verbose]]` | `-n N` (20), `-f`/`--follow` | *The console log*, *`wb logs`* (2026-12-06): the operator's log, written by every wb process: its last N lines (`YYYY-MM-DD HH:MM:SS N\|V src[pid] text`; `nothing logged yet (<path>)`), `-f` then each new one as it is written (a `Watcher` on the log's directory). `level` prints the level; `level normal\|verbose` sets it for every wb process of the machine, `log level verbose (was normal)` (with `-n` or `-f` exit 2; an agent's shell exit 3: `wb logs level: an agent's shell never sets the user's log level`). Settings' Log level row's command. `wb log <task>` stays the task's. |
 | `wb report <task>` | `--round N` | summary.md (`store.Task.report`), then the newest regression check (`verify.report_lines`) without `--round`; the web chat's task sheet shows both (#1201). |
 | `wb diff <task> [paths…]` | `--stat`, `--all` | Against the base or the last step (`--all`: the branch; `gitops.diff_base`, which the web chat's task sheet uses too, #1201), with the ignored files `--include` commits (`runner.ignored_to_commit`, #1259); worktree gone: the git command up to `tip` (`gitops.diff_tip`, #477). |
 | `wb top` | `--json`, `--every S` (0.2 to 3600; stats.json `every`, else 2) | GPUs, tasks, models, the lease queue, the runs not closed (`--json`'s `runs`). Never a model call, load or export. |
 | `wb adopt <task>` | `--session ID…` (required under Claude Code, exit 2 without; from an OpenCode driver `OPENCODE_SESSION_ID`), `--pid PID` (`CLAUDE_PID`, else wb's parent) | The mod's (#687): a task whose Claude Code process is gone becomes the claimer's (`session`, `claude_pid`, `claude_start`, `claude_machine`; an OpenCode task's `driver` dropped once its session is `gone`, which wb permits and the mod never asks for); exit 1 while it lives or ran elsewhere (#922). From an OpenCode driver without `--pid` (`cli._adopt_opencode`, #1309): the task becomes the session's (`session`, `driver`; the Claude keys dropped), from either driver, exit 1 while its owner isn't known gone (*The OpenCode driver*). From a conversation wb runs for an agent, exit 1 for any task not its own thread's (`cli._headless_refusal`, #1815, *The task fence*). |
 | `wb ack <task> <ts>` | `--if TS` (roll back an undelivered wake: `cli.release_ack`; a run's, `runs.Run.release_ack`), `--run` (name is a run: its `acked`, `runs.Run.claim_ack`, #1278) | The mod's, before a wake (`cli.claim_ack`); exit 3 when taken first (#786). |
-| `wb events` | | `{"hello", "start", "parent", "parent_start", "machine"}` (`store.machine`, #922), then `{"changed": [paths]}` on `$WB_HOME` changes (not worktrees, rounds, closed tasks, rules, imports, media, bench, link targets, logs, locks, temp or dotfiles); reaps each minute; exits with its parent. The mod's ears. |
+| `wb events` | | `{"hello", "start", "parent", "parent_start", "machine"}` (`store.machine`, #922), then `{"changed": [paths]}` on `$WB_HOME` changes (not worktrees, rounds, closed tasks, rules, imports, media, bench, link targets, logs, locks, temp or dotfiles, nor the operator's log's directory, `cli.LOG_DIRS`, whose making by its first line is no news either: `cli._news`); reaps each minute; exits with its parent. The mod's ears. |
 
 ### Models, skills, lessons, notes
 | Command | Flags | What it does |
@@ -15804,13 +16668,13 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb video "<prompt>"` | `--n` (2; an online engine's 1), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
 | `wb services` / `wb services refresh [NAME]` | | *Online services* (2026-12-04): each service of services.json, `<name> (<label>): key <VAR> set\|needs <VAR>: export it in your shell's startup file · <N kind…> models · listed <age>` (and `<exe> not found`, `last refresh failed <age>: <line>`), the skipped entries with why, a stale list's `refreshing in the background`; never a key's value. `refresh` runs the models commands now (one, or every service): `<name>: N models (1 image, 2 video): wb image\|audio\|video --list shows them`, or `<name>: refresh failed: <line>; kept the last list (…)`, exit 1; an unknown name exit 2. Their models are engines `<service>/<model>` of `wb image\|audio\|video` (`--engine`, `--default`, a role's `--generator`), listed after the user's own by `--list`. |
 | `wb chat [log\|reply\|listen\|ack\|claim\|pending\|owed\|notice\|ended\|listener\|away\|back\|thread\|ask\|mirror\|interrupt\|control]` | `interrupt [--thread <id>]` (*Interrupting a turn*: the listening conversation's running turn, or that one's, stopped by its host; `<thread or the listening session>: stopped`, `: nothing was stopped`, or `: no answer yet (its host may still stop it, or predates wb chat interrupt)` after 5 s; exit 1 for nothing listening or no such live conversation, an agent's call, a headless or scheduled caller (`cli.user_decides`), or the caller's own conversation (`chat.writer_thread`, or the listener's key when `chat.caller_listens`)), `interrupt <id> stopped\|idle [--to <id>]… [--thread <id>]` (a host's answer at its stopped turn's end, `--to` each debt it dropped: `ok`; an id asked in the last 120 s, answered or not; exit 1 for another id or verdict); `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by [--thread <id>]` (a message sent to one conversation only with that same `--thread`, #1704, *Addressed delivery*), `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `claim` exit 1: another session's, another conversation's, withdrawn or expired; `owed [--thread <id>] [--json]` (#1705, *Owed answers, on disk*: what the caller's conversation still owes, its own and its tasks' (`chat.owed_list`), oldest first, a line each, `<id> the user|agent <name>, <age> ago[; its task <t> is open: answer once it ends|; its task <t> ended]: "<text, 80 characters>"`, then `answer each with wb chat reply --to <id> …`; `nothing owed`; `--json` the list, `{id, from, ts, text, tasks, done}`; a `--thread` not shaped as one, exit 1); `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042; an id an interrupt settled refused, `wb chat reply: message <id> was stopped by an interrupt; …` on stderr, the others sent, exit 1 when none is left: *Interrupting a turn*), `reply --error <code> --text <line> [--resets-at <epoch s>] [--retry manual\|auto] --to <id>…` (the hosts': a turn that failed, an error row to the messages named, `chat.failed_reply`: `error sent to the web chat: <ids>`; exit 1 for no `--to`, a code not a lowercase word, a bad `--resets-at`, or `--retry`/`--resets-at` without `--error`; *A turn that failed tells its senders*), `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); the hosts' `mirror --text <answer> --after <bytes> [--turn <id>] [--thread <id>] [--driver claude]` (a turn's answer, `chat.mirror`: `mirrored <id>`, or `off`, `empty`, `replied` when the turn wrote into its conversation since byte `--after` of messages.jsonl; an agent's call exit 1; *The mirror*); the OpenCode plugin's cards and the mod's (#1708, #1712, *OpenCode's prompts answered from the web*, *A permission answered from the web*): `ask --ask permission\|question --tool <t> --text <what> [--questions <json>] --pid <its server>` as the asking conversation's session, or `ask --ask permission … --pid <Claude Code> --session <id>` (the mod's: `driver: claude`, a permission only) (its card's id, or `off` while the web's answers are off, nothing written; exit 1 for an agent's call or a `--pid` this wb doesn't run under), `ask --wait=<id>` (the mod's hook: waits up to `chat.ASK_WAIT_S` 10 s for the web's answer, `chat.ask_wait`: `once` or `reject` signed by the server, or `answer` for a headless turn's question (#1806) (a row without its mark is no answer: `waiting`, #1776), `settled` (or gone), `off`, `waiting`; exit 1 for no such card), `ask --answer-of=<id>` (the OpenCode plugin's look, #1776, `chat.ask_answered`: the card's signed answer as JSON, `{reply, answers?}`, else `none`, or `settled` (or gone); exit 1 for no such card or an agent's call), `ask --done <id> --ended web\|terminal\|cancelled\|refused\|gone\|unanswered [--reply once\|reject\|answer]` (`settled <id>`; the first settling stands; exit 1 for no such card), `ask list` (the cards not settled, one JSON line each), `ask --headless --tool <t> --text <what> [--questions <json>] --pid <Claude Code> [--session <id>]` and `ask --headless --wait=<id>` (the mod's hook in a headless conversation live in tmux, #1710, *Asks with nobody at a terminal*: the card's id or a deny as JSON, then `waiting` or the decision as JSON; exit 1 outside one, `WB_HEADLESS`, or for a card not its thread's); the hosts' (#1702, *Threads*): `thread --session <id> --pid <Claude Code> --events <wb events> [--cwd]` (the mod's) or `thread --pid <server> [--follows <session>]` as an OpenCode session (the plugin's), `[--title] [--headless]`: `<thread> open\|alias\|attach\|same`, exit 1 for an agent's call or a `--pid` this wb doesn't run under; `thread --model <m> --effort <e> [--set-ts <ts>] [--refused <set model>] [--thread <id>]` with the same `--session`/`--pid` (a host's report of what a conversation that doesn't listen ran on, chat/driver-ran.json, read by `chat.driver_ran` after the listener claim and the beat, *Setting the driver's model and effort*): `<thread> reported`, exit 1 for no conversation of the session's on the roster, a value over 200 characters or not printable, or a `--pid` this wb doesn't run under; `thread --usage <json> [--mode <m>] [--modes <a,b>] [--working 0|1] [--chat-mode <agent>] [--thread <id>]` with the same `--session`/`--pid` (a host's report of its conversation's usage, permission mode or agent, the modes it can switch to, whether a turn runs there, and the agent the chat itself switched an OpenCode conversation to, `''` none, chat/hosts.json, *A conversation's controls*): `<thread or session> reported`, exit 1 for a value of another shape or a `--pid` this wb doesn't run under; `control <id> now|next_turn|nothing|refused|switched [--why TEXT]` (a host's answer to a compaction or mode switch asked in chat/control.json: `ok`; exit 1 for an id no longer asked (wb withdraws it once its `CONTROL_WAIT` 5 s wait ends, answered or not; or one older than `CONTROL_FOR` 30 s a crashed asker left), a verdict its kind doesn't take, or an agent's call); `thread --standby\|--close [--session] [--pid]`: `<thread> standby\|close` or `none`; `thread list` (the roster, one JSON line each, with `live` and `resume`, the command that continues it in a terminal, #1711; a headless conversation wb runs adds `headless`, `spend_usd`, #1710; one it ran, `spend_usd`); `thread attach <thread> [--wait S]` (#1711, *The way back*: a headless one stood by first, its running turn waited for up to S, default 90; still running, `wb: wb chat thread attach: wb starts no more turns in <thread>, but its turn has run <N min> (stopped by HH:MM at the latest): run this again once it ends`, exit 1, no command; then `<thread>: wb runs no more turns in it; a message to it now waits for this terminal`; another's, `--  <driver> (pid N) still runs it: close it there first, or two write one conversation` while a process runs it; the command, `cd <repo> && claude --resume <id>` or `opencode -s <id>`, the last line; an unknown thread or an agent's call, exit 1); `--thread <id>` on `reply`, `ack`, `ended`, `notice` (the host's thread on the row, else the writer's, `chat.stamp`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat's messages (*The web chat*); the server is `wb server`'s (the split, 2026-12-04: a verb that starts, stops, links or configures the server, a switch Settings' Web app rows show or a token, is `wb server`'s; one that moves a message, a receipt, a card or a conversation's registration is `wb chat`'s; `mirror` both: its switch the server's, the hosts' `--text` post chat's: `wb chat` takes both forms, `wb server` only on|off, `cli.CHAT_VERBS`, `cli.SERVER_VERBS`). The old forms still run, hidden from --help and completion (`cli.ServerVerbs`): `wb chat serve` (every unit wb installed before it), `wb chat on --boot --port 8090`, `wb chat token add <name> --as-user --repo <path> --dispatch --driver claude --new-under <dir> --unattended refuse --no-boot`, `wb chat token set <name> --no-new-under`, and the rest; the hosts keep calling `wb chat url --json`, which every wb takes. |
-| `wb server [serve\|on\|off\|restart\|url\|token\|boot\|live\|carry-on\|theme\|lang\|newchat\|answers\|mirror]` | none: `wb doctor`'s line on it (`cli.chat_line`: `web app answers on localhost:<port> (<who keeps it>)`, `web app off (wb server on)`, `web app down: <why> (wb server on)`), exit 0; `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616); `url --json` (`chat.ensure`'s `{url, state, why}`, and `mirror: true` while the chat is on with the mirror on, #1706; exit 0: the mod's and the OpenCode plugin's); `url` prints the localhost link alone; `restart` (2026-12-04, *The web chat*: `chat.restart`, the server `on` started stopped and started again, else the unit while it runs restarted, `_start_unit(restart=True)`, then up to `START_WAIT` for it to answer: `restarted the web app on 127.0.0.1:<port>` (`chat.RESTARTED`); on but nothing serving, started: `the web app wasn't running: started it on 127.0.0.1:<port>` (`chat.RESTART_STARTED`); exit 1 with nothing started when it is off, `wb: wb server restart: the web app is off: wb server on turns it on` (`chat.RESTART_OFF`), for one run by hand (`the web app on port <n> was started by hand (wb server serve): restart it where it runs`), for one that didn't answer again, in an agent's shell (`WB_TASK`), and in a headless conversation or a scheduled run (`cli.user_decides`); no dialog: it changes no setting. Run by the web app's own child (`WB_ACTOR` web: Settings' *Restart the web app*, `web-restart`), it detaches `wb server restart --delay 3` in its own scope (`cli.RESTART_DELAY`, `--delay` hidden, for that call alone) and prints `restarting the web app: the page reconnects by itself in a few seconds` (`cli.RESTART_SOON`), so the click is answered before the server goes; what `chat.restart` would refuse (run by hand, off) it says at once, exit 1 (`chat.restart_refused`)); `token add <name>` (prints it once; `--as-user`: a delegate's `wbu-` token that speaks as the user, #1724, refused in a model's shell), `token add <name> --repo <path>` (again for more: the projects its sends reach, `repos`, #1709; a path not absolute, exit 1), `token add <name> --dispatch [--driver claude|opencode]` (its sends may open a headless conversation where none can take them, chat-agents.json `dispatch`, `driver`, #1710: *Headless threads*; refused in a model's shell, `cli.DISPATCH_REFUSED`; `--driver` alone, or either off `token add`, exit 1; a `--  note:` when its driver can't run here now; then `wb server boot on`'s lines, unless `--no-boot`, #1748), `token add <name> --dispatch --new-under <dir>` (again for more: its sends may make a new project directly under it, chat-agents.json `new_under`, #1748, *Always on*; refused in a model's shell, `cli.NEW_UNDER_REFUSED`, and without `--dispatch`; a `<dir>` in a git repository but a home kept in git, exit 1, #1775), `token set <name> --new-under <dir>\|--no-new-under` (`<name> may make new projects under …` or `<name> makes no new projects`; the same refusals; one that doesn't dispatch, exit 1), `token add <name> --dispatch --unattended refuse\|fail`, `token set <name> --unattended refuse\|fail` (what an ask nobody answers on the web app does in its conversations, chat-agents.json `unattended`, #1710, *Asks with nobody at a terminal*; beside `--new-under` or `--no-new-under` both apply, a line each; refused in a model's shell, `cli.UNATTENDED_REFUSED`; without `--dispatch`, or a token that doesn't dispatch, exit 1), `token list` (each one's tier, made, last used, `repos`, `dispatch <driver>`, `unattended <mode>`, the conversations lent), `token revoke <name>`, `token lend <name> --thread <id>` (`lent <id> to <name>`: a conversation its sends may name, #1709; refused in a model's shell, `cli.LEND_REFUSED`; one the roster doesn't know or no such token, exit 1), `token unlend <name> --thread <id>`; `newchat [on|off]` (the web app's New chat, chat.json `new_chat`, #1713: `web app New chat: on` or `off (default)`; `on` refused in a model's shell, `cli.NEWCHAT_REFUSED`; another value or a chat.json that doesn't parse, exit 1; Settings' New chat row's command); `theme [opencode-dark\|claude-light\|claude-dark]` (the web app's theme for every device, chat.json `theme`, #1719: `web app theme: OpenCode dark (default)`, `Claude light` or `Claude dark`; another name, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Theme row's command); `lang [auto\|<code>]` (the web app's language for every device, chat.json `lang`: `web app language: auto, the browser's own (default)` or `Deutsch (de)`; with no catalog installed, `no translations installed: docs/translations.md says how to add one`, exit 1 for a code; a code with no catalog, another, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Language row's command, *The page's language*); `on --boot`, `boot [on\|off]` (#1748, *Always on*: on, `cli.boot_setup`'s `ok`/`--` lines, chat.json `boot`, the service enabled and Linux's linger on, or the `sudo loginctl enable-linger <user>` line to run; off, the unit disabled, linger left; bare, whether it is; the user's alone, `cli.BOOT_REFUSED` in a model's shell; `--boot` with another action, exit 1; Settings' Start at boot row's command); `carry-on [on\|off]` (chat.json `resume_after_restart`, off by default: whether a headless conversation a restart cut carries on by itself; Settings' Carry on after a restart row's command); `live [on\|off]` (chat.json `claude_host` `tmux`\|`print`, off by default: whether Claude's headless conversations run live in tmux where it is found, #1748's PR 5, *Live in tmux*: `cli.LIVE_ON` or `LIVE_OFF`, and `--  ` + `LIVE_NO_TMUX` on without tmux; Settings' Live Claude conversations row's command); `answers [on\|off]` (whether the web app answers prompts, chat.json `answers`, off by default, #1708, #1712: `answering prompts from the web app: on` or `off (default)`; Settings' Web app row's command); `mirror [on\|off]` (whether the hosts post each turn's answer into the chat, chat.json `mirror`, off by default, #1706: `each turn's answer mirrored into the web chat: on` or `off (default)`; on or off refused in a model's shell, `cli.MIRROR_REFUSED`; Settings' Web app row's command); `--thread <id>` on `token lend\|unlend`; `--json` on `url` | The web app's server (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
+| `wb server [serve\|on\|off\|restart\|url\|token\|boot\|live\|carry-on\|theme\|lang\|newchat\|answers\|mirror]` | none: `wb doctor`'s line on it (`cli.chat_line`: `web app answers on localhost:<port> (<who keeps it>)`, `web app off (wb server on)`, `web app down: <why> (wb server on)`), exit 0; `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616); `url --json` (`chat.ensure`'s `{url, state, why}`, and `mirror: true` while the chat is on with the mirror on, #1706; exit 0: the mod's and the OpenCode plugin's); `url` prints the localhost link alone; `restart` (2026-12-04, *The web chat*: `chat.restart`, the server `on` started stopped and started again, else the unit while it runs restarted, `_start_unit(restart=True)`, then up to `START_WAIT` for it to answer: `restarted the web app on 127.0.0.1:<port>` (`chat.RESTARTED`); on but nothing serving, started: `the web app wasn't running: started it on 127.0.0.1:<port>` (`chat.RESTART_STARTED`); exit 1 with nothing started when it is off, `wb: wb server restart: the web app is off: wb server on turns it on` (`chat.RESTART_OFF`), for one run by hand (`the web app on port <n> was started by hand (wb server serve): restart it where it runs`), for one that didn't answer again, in an agent's shell (`WB_TASK`), and in a headless conversation or a scheduled run (`cli.user_decides`); no dialog: it changes no setting. Run by the web app's own child (`WB_ACTOR` web: Settings' *Restart the web app*, `web-restart`), it detaches `wb --asked-by web\|web:<name> server restart --delay 3` in its own scope (`cli._detached_wb`, `cli.RESTART_DELAY`; `--delay` hidden, for that call and the page's `boot on\|off`; `--asked-by`, hidden and top-level, names who pressed for the log's `by=`: *The Console*) and prints `restarting the web app: the page reconnects by itself in a few seconds` (`cli.RESTART_SOON`), so the click is answered before the server goes; what `chat.restart` would refuse (run by hand, off) it says at once, exit 1 (`chat.restart_refused`); and while the switch is off and the server wb started is alive it refuses, at the click and in the detached call `the web app is stopped: Start it, then Restart` (`cli.RESTART_STOPPED`), at a terminal `chat.RESTART_OFF` (`cli._restart_ends_it`, 2026-12-06: the restart would stop that server and start none)); `token add <name>` (prints it once; `--as-user`: a delegate's `wbu-` token that speaks as the user, #1724, refused in a model's shell), `token add <name> --repo <path>` (again for more: the projects its sends reach, `repos`, #1709; a path not absolute, exit 1), `token add <name> --dispatch [--driver claude|opencode]` (its sends may open a headless conversation where none can take them, chat-agents.json `dispatch`, `driver`, #1710: *Headless threads*; refused in a model's shell, `cli.DISPATCH_REFUSED`; `--driver` alone, or either off `token add`, exit 1; a `--  note:` when its driver can't run here now; then `wb server boot on`'s lines, unless `--no-boot`, #1748), `token add <name> --dispatch --new-under <dir>` (again for more: its sends may make a new project directly under it, chat-agents.json `new_under`, #1748, *Always on*; refused in a model's shell, `cli.NEW_UNDER_REFUSED`, and without `--dispatch`; a `<dir>` in a git repository but a home kept in git, exit 1, #1775), `token set <name> --new-under <dir>\|--no-new-under` (`<name> may make new projects under …` or `<name> makes no new projects`; the same refusals; one that doesn't dispatch, exit 1), `token add <name> --dispatch --unattended refuse\|fail`, `token set <name> --unattended refuse\|fail` (what an ask nobody answers on the web app does in its conversations, chat-agents.json `unattended`, #1710, *Asks with nobody at a terminal*; beside `--new-under` or `--no-new-under` both apply, a line each; refused in a model's shell, `cli.UNATTENDED_REFUSED`; without `--dispatch`, or a token that doesn't dispatch, exit 1), `token list` (each one's tier, made, last used, `repos`, `dispatch <driver>`, `unattended <mode>`, the conversations lent), `token revoke <name>`, `token lend <name> --thread <id>` (`lent <id> to <name>`: a conversation its sends may name, #1709; refused in a model's shell, `cli.LEND_REFUSED`; one the roster doesn't know or no such token, exit 1), `token unlend <name> --thread <id>`; `newchat [on|off]` (the web app's New chat, chat.json `new_chat`, #1713: `web app New chat: on` or `off (default)`; `on` refused in a model's shell, `cli.NEWCHAT_REFUSED`; another value or a chat.json that doesn't parse, exit 1; Settings' New chat row's command); `theme [opencode-dark\|claude-light\|claude-dark]` (the web app's theme for every device, chat.json `theme`, #1719: `web app theme: OpenCode dark (default)`, `Claude light` or `Claude dark`; another name, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Theme row's command); `lang [auto\|<code>]` (the web app's language for every device, chat.json `lang`: `web app language: auto, the browser's own (default)` or `Deutsch (de)`; with no catalog installed, `no translations installed: docs/translations.md says how to add one`, exit 1 for a code; a code with no catalog, another, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Language row's command, *The page's language*); `on --boot`, `boot [on\|off]` (#1748, *Always on*: on, `cli.boot_setup`'s `ok`/`--` lines, chat.json `boot`, the service enabled and Linux's linger on, or the `sudo loginctl enable-linger <user>` line to run; off, the unit disabled, linger left; bare, whether it is; the user's alone, `cli.BOOT_REFUSED` in a model's shell; `--boot` with another action, exit 1; Settings' Start at boot row's command); `carry-on [on\|off]` (chat.json `resume_after_restart`, off by default: whether a headless conversation a restart cut carries on by itself; Settings' Carry on after a restart row's command); `live [on\|off]` (chat.json `claude_host` `tmux`\|`print`, off by default: whether Claude's headless conversations run live in tmux where it is found, #1748's PR 5, *Live in tmux*: `cli.LIVE_ON` or `LIVE_OFF`, and `--  ` + `LIVE_NO_TMUX` on without tmux; Settings' Live Claude conversations row's command); `answers [on\|off]` (whether the web app answers prompts, chat.json `answers`, off by default, #1708, #1712: `answering prompts from the web app: on` or `off (default)`; Settings' Web app row's command); `mirror [on\|off]` (whether the hosts post each turn's answer into the chat, chat.json `mirror`, off by default, #1706: `each turn's answer mirrored into the web chat: on` or `off (default)`; on or off refused in a model's shell, `cli.MIRROR_REFUSED`; Settings' Web app row's command); `--thread <id>` on `token lend\|unlend`; `--json` on `url` | The web app's server (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `on` and `off` refuse in an agent's shell, in a headless conversation or a scheduled run (`cli.user_decides`), and from the web app's own child for a token that speaks for the user (`cli._owners_alone`, 2026-12-06). Run by that child (the Console's Stop and Start, *The Console*) `off` writes the switch alone and never stops the server that answers for the page (`cli.STOPPED_HERE`), `on` answers `cli.STARTED_HERE` and never prints the link, and `boot on\|off` writes chat.json `boot` at once, detaches the service manager's part (`--delay 3`) and answers `cli.BOOT_SOON`, `on` refused while the web app is stopped (`cli.BOOT_STOPPED`). Each verb's outcome is a line of the operator's log, src `server`. `reach` went with #1616. |
 | `wb try` | `--model <id>` (a GPU model's fragment will do; an API id never matches one), `--queue` (accepted, a no-op: the sample queues behind the GPU's holders as any start does, #1251, #1322), `--force` (passed to wb start: the sample waits for a model whose server isn't up yet, else exit 3 with wb start's can't-run refusal, whose `--force` advice wb try once rejected as an unknown argument, #1297) | A sample trial (#112): `workbench/try/project/` copied to `~/.local/share/workbench/try/<n>` (not the state dir, hidden from the lane, #164), started as `try-<n>` on `workbench/try/spec.md`, `--size trivial --trial` (so the trivial role's model, an API one when the user put it there, #1016) and `--no-sign`, set up by `wb init --no-sign` (a locked key failed it or hung it on a prompt, #1226), its test `sys.executable` (#530); Claude's hidden check `workbench/try/check.py <worktree>`; a refusal removes the copy (#161). An API `--model`: exit 3, `<id> is an API model: wb try runs on GPU models only`, before the copy (#1014). A sample on the trivial role's API model (task.json `via`/`role`, #1016) says so in wb start's model line (#1322: its own line went). |
 | `wb chat reply --turn-answer` | `--text`, `--to <id>` (again for more), `--if-owed` (the OpenCode plugin's: only the `--to` messages its session still owes, `chat.owed`; none: `not owed: the session replied`, exit 0; a post says `sent to the web chat: <ids>`; without `--turn-answer` and `--to`, exit 1) | The mod's: a turn's own answer for a web message it didn't reply to (*The web chat listener*, #1352): an `auto` row, cut to `chat.TURN_ANSWER_MAX` 4,000 characters (`chat.turn_answer`). The OpenCode plugin's the same, with `--if-owed` (*The web chat on OpenCode*). |
 | `wb attach [THREAD]` | `--stop` (end its running turn now: `<thread>: its turn is stopped; what it was asked waits here`, what was sent meanwhile handed to this terminal, #1771, or on OpenCode's background service run as wb's next turn; one in tmux, its session ended), `--wait S` (follow a running turn at most S seconds; default to its end on a terminal, else 90), `--print` (the command, the last line, never run), `--live` (one in tmux: join its session even idle; one not in tmux, exit 1), `--own` (one in tmux: end its session and open it here, even mid-turn; `--live` and `--own` exclusive) | Opens a conversation in this terminal (#1748, *Taking it over*): THREAD, else this project's (`headless.pick_here`; none or several, exit 2 with a numbered list). The status line first, wb's turns stood by, a running one followed (Ctrl-C: it runs on) or stopped; still running, exit 1 and no command. Then `claude --permission-mode default --resume <id>` or `opencode -s <id>` in this process, registered as the host first, on a terminal outside a model's shell; else printed. One its tmux host runs (*Live in tmux*): mid-turn, at a dialog, or already attached, `tmux -L wb attach-session -t =wb-<id>` (exec'd or printed); idle, its session ended (`<thread>: its tmux session ended; it opens in this terminal`) and opened here as above; another terminal attached and `--own`, exit 1; its tmux host still starting, `<thread>: its Claude Code is starting in tmux; it opens there once it has`, waits for its registration and joins it there (the batch handed to it counts as busy; `--stop`: that start-up ended too), never a second `claude --resume` beside it (#1772). An OpenCode one on the background service opens live instead: `--stop` interrupts its turn, then `<thread>: live on OpenCode's background service: wb's turns show here as they run; what you type takes the conversation over` and `opencode -s <id>`, no stand-by, no registration (*Live on OpenCode's background service*). Refused for an agent and in the conversation's own turn. |
 | `wb init <dir>` | `--no-sign` (its commits unsigned, whatever `commit.gpgsign` says; else signed as accept's, `UNLOCK` at once for a locked key, #1226; unsigned in a conversation wb runs, #1748), `--claude-md FILE\|-` (#1748: a new project's CLAUDE.md, from a file or stdin, at most `CLAUDE_MD_MAX` 64 KB, written, AGENTS.md linked to it and committed `Add CLAUDE.md`, also in a repo `wb init` made before; refused once a CLAUDE.md or AGENTS.md is there) | git, a first commit, AGENTS.md → CLAUDE.md (#931; nothing while `gitops.under_way`), no hooks run (#1254). Refuses home or above, inside another repo (but a home repo nests, #684), a repo git refuses (`gitops.NotARepo`), no git identity, likely secrets or uncovered installed directories. |
 | `wb setup` | `--done` (First run's last step, #1606: only `$WB_HOME/setup.json`, `cli.setup_done`, `{"done": <ISO time>, "version": <wb's>}` through `store.write_json`, `ok  setup done (<time>): /workbench now goes straight to work`; again, the first `done` kept, `ok  setup done already (<time>)`; nothing linked, no service, exit 0; ungated, either driver's call); from OpenCode's install nothing linked or changed, `--  wb setup links nothing to OpenCode's install at <dir>: …`, then only `first run:` and `next: wb doctor`, exit 0 (#1496, *The OpenCode plugin*); `--force` (only the web app's service unit link pointing elsewhere replaced, which without it is kept and used: wb's own links are replaced without it since #1322), `--no-service` (no service for the web app), `--opencode` (the OpenCode path's fallback, #1311: the `~/.local/bin/wb` link and the OpenCode plugin's entry, `ocplugin.install`, never the `skills/workbench` link, which OpenCode would also list from `~/.claude/skills`; taken without the flag too, `cli._setup_opencode`, from an OpenCode driver's shell (First run's plain `wb setup` from the Workbench agent) or with the plugin installed (`ocplugin.installs`) and no Claude Code here (no `claude` on PATH, none of its `projects`, `settings.json` or `plugins` in its config directory, workbench not in its plugins), said first: `--  set up for OpenCode (an OpenCode session, or its plugin and no Claude Code here), as --opencode: no Claude Code skill link` (2026-12-02: an OpenCode user got the link, /workbench listed twice, and Claude Code's First run lines); with both hosts, or neither, Claude Code's path as before. In the file `models.own_config` writes: an entry of the plugin already there keeps its source and gets the options, `ok  the OpenCode plugin <spec> in <file>: its options name <clone>/bin/wb`; one naming another copy's directory moves to this one, `… → <dir> (was <spec>)`; either way the entry's other options (the user's `wake: "off"`) stay and `env` merges key by key (#1505: the move kept only `wb` and this shell's `WB_*`); none: `{"package": "<the copy of the clone's committed opencode-plugin/>", "options": {"wb": "<clone>/bin/wb", "env": {WB_* paths}}}` appended (*The OpenCode plugin*: `ocplugin.make_copy`), `… added to <file> (made)`; a second entry of it left, `--  <file> loads the plugin twice (<spec> too): remove one by hand`; a copy in OpenCode's global `plugin/` or `plugins/` directory and no entry: none added (it would be a duplicate id), `--  <dir> loads the OpenCode plugin already (OpenCode's plugins directory), without options: it runs wb by name; left as it is`; a `"-workbench"` there kept, said; then patches.json's `source` set to the clone (`patches.note_install`, as `wb patch init`'s: a later init reuses it, #1321's finding 14); own_config's refusal `BAD …: make this change by hand: add {…} to "plugins" (or run opencode plugin add '…')`, exit 1; off PATH, `--  <home>/.local/bin isn't on PATH: OpenCode's plugin runs <clone>/bin/wb (its options), so only your own terminal lacks it.` and `path_advice(claude=False)`; *The OpenCode plugin*) | Links `~/.local/bin/wb` and `skills/workbench` (a link pointing elsewhere replaced, `ok <at> → <to> (was <old>)`, #1322; a real file or directory left, `BAD … is already there: left as it is`), writes wb's shell completion and man page (`completion.install`, *Shell completion and the man page*: each of the four files whose text differs (a shell's only when it is on PATH or its file is there: `completion.wanted`), nothing asked, one `--  wrote wb's <shells> completion and the man page wb(1)` line when any was written, then with zsh's written, `$SHELL` zsh and no startup file (under `$ZDOTDIR` when set) or `FPATH` naming `~/.local/share/zsh/site-functions`, `completion.zsh_hint` (`--  zsh: add fpath=(…) to <$ZDOTDIR or ~>/.zshrc, before compinit, …`); with bash's written, `$SHELL` bash, no startup file naming `completions/wb` and no bash-completion 2 loader (`completion.BASH_LOADERS`; macOS's `/bin/bash`, 3.2, never), `completion.bash_hint` (`--  bash: add . <file> to ~/.bashrc (macOS: ~/.bash_profile) for wb's completion …`); a write that fails is a `--` line, never exit 1), removes a dead `skills/delegate` link (the mod runs `wb setup` when it finds no `skills/workbench`: only that link, or a fresh install, #1190), exit 1 when something is in the way, PATH advice with `~/.local/bin` off PATH (`--  <home>/.local/bin isn't on PATH: Claude Code runs wb by name (the mod finds <home>/.local/bin/wb without it, #1200).`, then `cli.path_advice`; with the mod installed, `cli.mod_listed`, for the user's own terminal only, `path_advice(claude=False)`: Claude Code runs wb from the plugin's `bin/` and the marketplace clone, #1190), the web app's systemd or launchd service (`cli.install_service`, *The web chat*; on WSL then `--  ` + `schedule.WSL_IDLE`, #1511), the optimize when due, then `first run:` (`cli.first_run`, with the API keys line `cli.api_key_lines`; `host`: on the OpenCode path or from OpenCode's install its no-local-model line names `/workbench in OpenCode (the Workbench agent)`, not Claude Code, #1496); names no model (*Installing*); while the web app is on, its last line before `next: wb doctor` is `--  ` + the story's `link.where` for this setup's driver (Claude Code's, the OpenCode path's OpenCode's: where the link is, `wb server url`, the token its key, #1355). |
-| `wb update` | `--check` (`update available: …` or `up to date`; from OpenCode's install, `OpenCode's install at <dir>: OpenCode updates it (…)`, and without `--check` `wb update leaves OpenCode's install at <dir> to OpenCode: …`, exit 0, before anything else, *The OpenCode plugin*; on a marketplace clone with local changes also `patches.CHECK_LINE`, `local changes in the marketplace clone: wb update would refuse (Claude Code re-clones it); wb patch init keeps them`, alone when nothing is new; the mod toasts both; also `cli._mod_behind`), `--if-due` (implies `--check`, #602, #1322: `UPDATE_EVERY`, `update.json`; never with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`), `--when-idle` (with tasks running, queued for when they finish: `cli._queue_update`, #1720; `--idle-wait` its hidden waiter), `--stop` (`_stop_for_update`: `last` `UPDATE_STOP`, `stopped for a workbench update (wb update --stop)`, its old ", not by Claude" form still read, `UPDATE_STOPS`; status `infra` `update`, #1260, a self-review mid-check set aside as `wb stop`'s, `cli._stop_aside`, #1610, one `stuck` notice per `store.owner`, #694, a run's items a batch of their own naming `wb run resume <run>`, its driver stopped first, `cli._batch_key`, #1278) | *Installing*, *Local patches*. A marketplace install first looks for local changes in its clone (`patches.marketplace_refusal`) and, with any, saves them under `rescued/` and refuses before anything else: Claude Code's update re-clones it and would wipe them (#1005); a clone does the same to Claude Code's git marketplace clone when there is one (`cli._marketplace_clone`, #1326). A clone: first `patches.track_upstream` (its line printed after the report, with `--check` too), then a branch still tracking nothing refused, `couldn't check for an update: branch B tracks no upstream: git -C P branch -u origin/main B` (`no_upstream`, #1327); `git merge --ff-only <upstream's tip as fetched>` (the commit checked, never a second fetch's; uncommitted tracked changes refused; an untracked file in the way refused before any task stops, `patches.check_move`'s `moving <branch> of <root> to upstream's news would overwrite files in its tree, so nothing changed: …`; its ignored files in the way copied to `rescued/` first, `patches.save_in_the_way`, *Local patches*, #1789); on branch `local`, after the fetch, each pull request `wb patch send` opened (`patches.json` `sent`) is asked of gh, `gh pr view <n> -R <owner/repo> --json state,mergeCommit,headRefOid`, at most `GH_SECS` each (`patches.settle_sent`; never with `--check`, which the mod runs on a timer): merged, its merge commit (when gh names one) in the fetched upstream (else nothing yet: `PENDING`), its local commit (matched by ident, and still the one sent or its change held there: `_as_sent`, `_holds`, *Local patches*) is left out of the rebase and the row marked `merged` (with gh's `headRefOid` as `head`, what it carried); closed, at the end once (`closed_lines`, `closed_said`, the patch's sha as it is after the rebase) `your pull request #<n> was closed without merging: kept the local patch <subject> (wb patch check <sha> tells whether upstream fixed it another way)`; open, nothing; not asked (gh missing, offline, a timeout, any other answer) `couldn't ask GitHub about pull request #<n> (<why, scrubbed>): kept the local patch`, never a failure. These lines, and `couldn't check the pull requests wb patch send opened: …`, come after the `updated …` or `already up to date` line, never ahead of it: the mod's `/workbench-update` reloads the plugin only on output that starts `updated` (#1005, 2026-11-22); a refusal after the fetch prints them first, and a plugin step that fails after the branch moved first prints the merged and landed lines too (said then or never, #1005). Then, diverged and behind or with a merged pull request's patch to leave out, its patches rebased in a scratch worktree (`patches.rebase_patches`, `check_move`) before any task is stopped and the branch moved after (`move_branch`), the report `updated clone a..b (N commit(s))` (N: upstream's news only), then `your pull request #<n> merged: dropped the local patch <subject>` per merged one, `landed upstream, dropped from local: <subject>` per patch upstream has, then `N local patch(es) on top of upstream (local)`; a conflict refuses naming the patch, ending `(wb patch check <sha> first: if upstream fixed it another way, drop it)`, its stdout first saying each pull request closed unmerged (`closed_lines`, HEAD's shas: nothing moved; `closed_said` set, so the next run doesn't repeat it); any other branch diverged is refused; on `local` (not `--check`) it writes `patches.json`. At the end, on any clone, each merged pull request whose local commit is gone from `local` is forgotten and its `pr/<slug>` retired (`retire_sent`: `pull request #<n> merged, removed pr/<slug>, its worktree and its body file`; a `pr/<slug>` holding commits the pull request didn't carry, neither the row's `pushed` or `head` nor behind one (`_carried`) nor landed (`_landed_pr`), is kept with its worktree, only the `sent` row forgotten: `pull request #<n> merged; pr/<slug> has commits it didn't carry, so it is kept, with <worktree>`, #1783; a `head` this clone has never seen, a maintainer's commit on the pull request's branch, is first fetched, `git fetch --no-write-fetch-head <remote> refs/pull/<n>/head` (at most `PULL_FETCH_SECS` 60, as the update fetch's `FETCH_SECS`), and a failed or unanswered fetch keeps the branch and the row for the next update: `pull request #<n> merged; couldn't fetch its head from <remote> to check pr/<slug> against it, so it is kept for now`), then each `pr/<slug>` of `wb patch upstream`'s (`patches.held`: its worktree under `upstream/`, or its body file there) that landed upstream (`_landed_pr`) goes, worktree, branch and body: `landed upstream, removed pr/<slug>, its worktree and its body file` (`retire_landed`; a worktree with changes of its own is kept, and said). Then `claude plugin marketplace update workbench` and `claude plugin update workbench@workbench`, each step at most 300 s; not on a clone OpenCode's plugin loads (`ocplugin.loaded_from`: an entry naming its `opencode-plugin/`, itself or a copy of it, or options naming its `bin/wb`) that Claude Code doesn't have (`cli._claude_has_workbench`: the mod not listed, no `workbench` in either root's `known_marketplaces.json`), which is pulled and rebased alone, claude on PATH or not, its line `updated clone a..b (N commit(s)); OpenCode loads its plugin from this clone: restart OpenCode if it doesn't pick it up` (it refused without claude, and with claude failed on a marketplace it doesn't know, #1321's findings 4 and 15). After an update that moved HEAD, the updated copy's `bin/wb completion --refresh` (a subprocess: the new parser), which rewrites only those of the completion files and man page already there whose text changed, its line printed (*Shell completion and the man page*); then, while the web app's unit runs (`chat.unit_active`), the updated copy's `bin/wb server restart` (`cli._restart_chat_after_update`, 2026-12-04: now, where the server's own watch, `chat.watch_code`, restarts it once the code has settled), its line, or `couldn't restart the web app (wb server restart): <why>`, never a failed update; nothing inside the unit (`cli.in_service("wb-chat.service")`: another service's, a scheduled backlog's, restarts it), as the restart would kill the update and the watch restarts it there; never with `--check` or when HEAD didn't move. On any clone, Claude Code's marketplace clone too (#1479), last, `ocplugin.refresh`'s lines: OpenCode's entry moved to the copy of the pulled `opencode-plugin/` (#1321's finding 16). Refuses while a runner lives (`cli._running`, `_whose`), naming `--when-idle` (#1720: no question to relay); `--when-idle` instead queues it (`cli._queue_update`: a detached `wb update --idle-wait`, its output in `$WB_HOME/update-when-idle.log`, its record `update-when-idle.json`, one waiter at a time; `update queued: it runs once the running tasks finish (…); wb update --stop runs it now`), which waits until no runner is alive (looked at every 30 s, `cli._idle_wait`) and updates; every refusing check, a patch's conflict too, runs before `--stop` stops anything (#775). The fetch (`_fetch_origin`, the upstream's remote `branch.<name>.remote`, #875) never prompts: `GIT_TERMINAL_PROMPT=0`, `SSH_ASKPASS_REQUIRE=never`, `FETCH_SECS` 60, the user's `GIT_SSH_COMMAND`/`GIT_SSH`/`core.sshCommand` kept, else `BatchMode`. |
+| `wb update` | `--check` (`update available: …` or `up to date`; from OpenCode's install, `OpenCode's install at <dir>: OpenCode updates it (…)`, and without `--check` `wb update leaves OpenCode's install at <dir> to OpenCode: …`, exit 0, before anything else, *The OpenCode plugin*; on a marketplace clone with local changes also `patches.CHECK_LINE`, `local changes in the marketplace clone: wb update would refuse (Claude Code re-clones it); wb patch init keeps them`, alone when nothing is new; the mod toasts both; also `cli._mod_behind`), `--if-due` (implies `--check`, #602, #1322: `UPDATE_EVERY`, `update.json`; never with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`), `--when-idle` (with tasks running, queued for when they finish: `cli._queue_update`, #1720; `--idle-wait` its hidden waiter), `--stop` (`_stop_for_update`: `last` `UPDATE_STOP`, `stopped for a workbench update (wb update --stop)`, its old ", not by Claude" form still read, `UPDATE_STOPS`; status `infra` `update`, #1260, a self-review mid-check set aside as `wb stop`'s, `cli._stop_aside`, #1610, one `stuck` notice per `store.owner`, #694, a run's items a batch of their own naming `wb run resume <run>`, its driver stopped first, `cli._batch_key`, #1278) | *Installing*, *Local patches*. A marketplace install first looks for local changes in its clone (`patches.marketplace_refusal`) and, with any, saves them under `rescued/` and refuses before anything else: Claude Code's update re-clones it and would wipe them (#1005); a clone does the same to Claude Code's git marketplace clone when there is one (`cli._marketplace_clone`, #1326). A clone: first `patches.track_upstream` (its line printed after the report, with `--check` too), then a branch still tracking nothing refused, `couldn't check for an update: branch B tracks no upstream: git -C P branch -u origin/main B` (`no_upstream`, #1327); `git merge --ff-only <upstream's tip as fetched>` (the commit checked, never a second fetch's; uncommitted tracked changes refused; an untracked file in the way refused before any task stops, `patches.check_move`'s `moving <branch> of <root> to upstream's news would overwrite files in its tree, so nothing changed: …`; its ignored files in the way copied to `rescued/` first, `patches.save_in_the_way`, *Local patches*, #1789); on branch `local`, after the fetch, each pull request `wb patch send` opened (`patches.json` `sent`) is asked of gh, `gh pr view <n> -R <owner/repo> --json state,mergeCommit,headRefOid`, at most `GH_SECS` each (`patches.settle_sent`; never with `--check`, which the mod runs on a timer): merged, its merge commit (when gh names one) in the fetched upstream (else nothing yet: `PENDING`), its local commit (matched by ident, and still the one sent or its change held there: `_as_sent`, `_holds`, *Local patches*) is left out of the rebase and the row marked `merged` (with gh's `headRefOid` as `head`, what it carried); closed, at the end once (`closed_lines`, `closed_said`, the patch's sha as it is after the rebase) `your pull request #<n> was closed without merging: kept the local patch <subject> (wb patch check <sha> tells whether upstream fixed it another way)`; open, nothing; not asked (gh missing, offline, a timeout, any other answer) `couldn't ask GitHub about pull request #<n> (<why, scrubbed>): kept the local patch`, never a failure. These lines, and `couldn't check the pull requests wb patch send opened: …`, come after the `updated …` or `already up to date` line, never ahead of it: the mod's `/workbench-update` reloads the plugin only on output that starts `updated` (#1005, 2026-11-22); a refusal after the fetch prints them first, and a plugin step that fails after the branch moved first prints the merged and landed lines too (said then or never, #1005). Then, diverged and behind or with a merged pull request's patch to leave out, its patches rebased in a scratch worktree (`patches.rebase_patches`, `check_move`) before any task is stopped and the branch moved after (`move_branch`), the report `updated clone a..b (N commit(s))` (N: upstream's news only), then `your pull request #<n> merged: dropped the local patch <subject>` per merged one, `landed upstream, dropped from local: <subject>` per patch upstream has, then `N local patch(es) on top of upstream (local)`; a conflict refuses naming the patch, ending `(wb patch check <sha> first: if upstream fixed it another way, drop it)`, its stdout first saying each pull request closed unmerged (`closed_lines`, HEAD's shas: nothing moved; `closed_said` set, so the next run doesn't repeat it); any other branch diverged is refused; on `local` (not `--check`) it writes `patches.json`. At the end, on any clone, each merged pull request whose local commit is gone from `local` is forgotten and its `pr/<slug>` retired (`retire_sent`: `pull request #<n> merged, removed pr/<slug>, its worktree and its body file`; a `pr/<slug>` holding commits the pull request didn't carry, neither the row's `pushed` or `head` nor behind one (`_carried`) nor landed (`_landed_pr`), is kept with its worktree, only the `sent` row forgotten: `pull request #<n> merged; pr/<slug> has commits it didn't carry, so it is kept, with <worktree>`, #1783; a `head` this clone has never seen, a maintainer's commit on the pull request's branch, is first fetched, `git fetch --no-write-fetch-head <remote> refs/pull/<n>/head` (at most `PULL_FETCH_SECS` 60, as the update fetch's `FETCH_SECS`), and a failed or unanswered fetch keeps the branch and the row for the next update: `pull request #<n> merged; couldn't fetch its head from <remote> to check pr/<slug> against it, so it is kept for now`), then each `pr/<slug>` of `wb patch upstream`'s (`patches.held`: its worktree under `upstream/`, or its body file there) that landed upstream (`_landed_pr`) goes, worktree, branch and body: `landed upstream, removed pr/<slug>, its worktree and its body file` (`retire_landed`; a worktree with changes of its own is kept, and said). Then `claude plugin marketplace update workbench` and `claude plugin update workbench@workbench`, each step at most 300 s; not on a clone OpenCode's plugin loads (`ocplugin.loaded_from`: an entry naming its `opencode-plugin/`, itself or a copy of it, or options naming its `bin/wb`) that Claude Code doesn't have (`cli._claude_has_workbench`: the mod not listed, no `workbench` in either root's `known_marketplaces.json`), which is pulled and rebased alone, claude on PATH or not, its line `updated clone a..b (N commit(s)); OpenCode loads its plugin from this clone: restart OpenCode if it doesn't pick it up` (it refused without claude, and with claude failed on a marketplace it doesn't know, #1321's findings 4 and 15). After an update that moved HEAD, the updated copy's `bin/wb completion --refresh` (a subprocess: the new parser), which rewrites only those of the completion files and man page already there whose text changed, its line printed (*Shell completion and the man page*); then, while the web app's unit runs (`chat.unit_active`), the updated copy's `bin/wb server restart` (`cli._restart_chat_after_update`, 2026-12-04: now, where the server's own watch, `chat.watch_code`, restarts it once the code has settled), its line, or `couldn't restart the web app (wb server restart): <why>`, never a failed update; nothing inside the unit (`cli.in_service("wb-chat.service")`: another service's, a scheduled backlog's, restarts it), as the restart would kill the update and the watch restarts it there; never with `--check` or when HEAD didn't move. On any clone, Claude Code's marketplace clone too (#1479), last, `ocplugin.refresh`'s lines: OpenCode's entry moved to the copy of the pulled `opencode-plugin/` (#1321's finding 16). Refuses while a runner lives (`cli._running`, `_whose`), naming `--when-idle` (#1720: no question to relay); `--when-idle` instead queues it (`cli._queue_update`: a detached `wb update --idle-wait`, its output in `$WB_HOME/update-when-idle.log`, its record `update-when-idle.json`, one waiter at a time; `update queued: it runs once the running tasks finish (…); wb update --stop runs it now`), which waits until no runner is alive (looked at every 30 s, `cli._idle_wait`) and updates; every refusing check, a patch's conflict too, runs before `--stop` stops anything (#775). The fetch (`_fetch_origin`, the upstream's remote `branch.<name>.remote`, #875) never prompts: `GIT_TERMINAL_PROMPT=0`, `SSH_ASKPASS_REQUIRE=never`, `FETCH_SECS` 60, the user's `GIT_SSH_COMMAND`/`GIT_SSH`/`core.sshCommand` kept, else `BatchMode`. Its progress and outcome are lines of the operator's log, src `update`, whoever runs it (`cli.cmd_update` around `cli._update`, 2026-12-06: a queued one's failure lay in update-when-idle.log, which nothing reads; *What each part logs*). One update runs at a time: the one that runs holds `$WB_HOME/locks/update.lock` (never a check, never the queued waiter while it waits), and another exits 1, `wb update: an update is already running: the log says its steps (wb logs)` (`cli.UPDATE_RUNS`). Run by the web app's own child (the Console's Update, *The Console*) an update that is no check is the owner's alone, runs every check that refuses at once, detaches `wb --asked-by <who> update [--stop] [--when-idle]` and answers `cli.UPDATE_SOON`; the hidden top-level `--asked-by web\|web:<name>` goes only with that call, `wb server restart` and `wb server boot`. |
 | `wb patch init` | `--dir DIR` (else patches.json's `source` when it is another clone of the marketplace clone's origin, `wb setup --opencode`'s or an earlier init's, `patches._noted_source`, as the mod's gate reads it: one was passed over and a second clone split the patches, #1321's finding 14; else `WB_SOURCE`, else `~/.local/share/workbench/source`: `patches.source_dir`) | *Local patches*. On a clone install a note (`patches.clone_note`, naming `git switch -c local --track origin/main`) and `track_upstream`'s line, exit 0. Refuses, changing nothing: `claude` not on PATH, a running task (`cli._running`), DIR inside Claude Code's marketplaces directory, a non-empty DIR that isn't a clone of the same origin (or, without `local`, has uncommitted changes), carried changes with no git identity. Saves the marketplace clone's changes (`rescued/`), clones (or fetches into the reused DIR), makes `local` at the marketplace clone's merge-base with its upstream (the code doesn't change; `origin/<branch>` when the clone lacks it), tracking `origin/<that clone's branch>`, then `git am --3way` the commits and `git apply --index` the uncommitted diff, committed as `CARRIED` (`Local changes carried over from the marketplace clone`). A failure removes a DIR it cloned, puts a reused one back on its branch without `local`, and leaves the install as it was. A DIR with `local` already is kept and nothing carried (a rerun goes on from there), given an upstream when it has none (`track_upstream`). Then, from DIR: `claude plugin marketplace add DIR`, `DIR/bin/wb setup --force`, `claude plugin update workbench@workbench`, and when OpenCode's plugin loads from the marketplace clone or runs its wb (`ocplugin.loaded_from`, read before the switch deletes it) `DIR/bin/wb setup --opencode --no-service` (#1321's finding N2; its failure: `… finish OpenCode's side by hand: DIR/bin/wb setup --opencode`), each failure saying what is done and how to finish; writes `patches.json`; `workbench runs from DIR now, branch local tracking origin/<b>; N patch(es) carried over …`, HEAD's merges (head.bundle), the index's own versions (staged.diff), stashes and other branches named as kept only in `rescued/`, and `/reload-plugins` (with `; OpenCode loads its plugin from it too` after the OpenCode step). |
 | `wb patch list` | | A clone: `<root>: branch B, tracking U` (warned off `local`), one row per patch oldest first `<short>  <subject>  [<Scope> \| no Scope trailer]`, ending ` (no test)` for one that touches no test file (`patches.has_test`, `is_test`: under `tests/`, or a `test_*.py`, `*.test.ts`, `*.test.tsx` anywhere; `wb patch check` can't judge it), `uncommitted: …`, `upstream branch pr/<slug>  <worktree \| (no worktree)>`. A marketplace install: why it can't keep patches, its local changes, `wb patch init`. |
 | `wb patch drop <commit>` | | A clone on `local`, tracked files clean, the commit one of `@{u}..HEAD`: `rebase --onto <c>^ <c>` in a scratch worktree (a later patch that no longer applies: `without <c>, the later patch <x> doesn't apply: nothing changed`), `check_move`, the ignored files it would write over copied to `rescued/` first (`save_in_the_way`; a copy that fails refuses, `couldn't save the files the drop would write over, so nothing changed: …`), `move_branch`; `wb update refreshes the mod`, then `the drop wrote over files of yours git doesn't track (<paths>): a copy of each is in <dir>` (a patch that stopped tracking the user's file and ignored it, dropped, put upstream's back over theirs: #1789's second review). |
@@ -15870,7 +16734,8 @@ ALSO. Text is escaped for troff (`_roff`: `\e`, a non-ASCII character as `\[uXXX
 before a leading `.` or `'`; a choice list's commas may break, `\:`; each usage line left-aligned, `.na`/`.ad`), so `groff -ww -z -man` renders it with no warning.
 
 `completion.install` (wb setup; `refresh=True` for wb update, only files already there) writes each of `wanted()` whose
-text differs through `store.replace_bytes`; `completion.doctor_line` is wb doctor's line. `targets()` follows the shells'
+text differs through `store.replace_bytes` (each file a verbose line of the operator's log, src `completion`, one that could not be written a
+normal one; console.py is imported inside `install` alone, so `wb complete`, this module's top and `completion.live` load no log); `completion.doctor_line` is wb doctor's line. `targets()` follows the shells'
 own lookups: `bash_dir()` is bash-completion 2's (`$BASH_COMPLETION_USER_DIR`, else `$XDG_DATA_HOME`), fish's is under
 `$XDG_CONFIG_HOME`; the tests' `Base` clears those, `ZDOTDIR` too, so a temp HOME holds every write. The page is rendered
 with each parser's `color` off: Python 3.14's argparse colours usage on a terminal, and `wb man` there wrote escape
@@ -15941,7 +16806,7 @@ $WB_HOME (~/.local/state/workbench)
   speed-api.json  speed-api.lock each API model's write speeds and times to first token (the account's, #1017)
   gpu.lock gpu.json gpu.admit gpu.load   the GPU lease: lock, holders/waiters, admission, one model load at a time; in models.lease_dir():
                                  $WB_GPU_DIR, /var/lib/workbench/gpu when accounts share it (#393), machines/<machine>/ on a network FS (#849)
-  machines/<machine>/            on a network FS, one machine's own (store.machine_dir): GPU lease, optimize.json/.log, boxes.json, wsl-gpus.json, speed.json
+  machines/<machine>/            on a network FS, one machine's own (store.machine_dir): GPU lease, optimize.json/.log, boxes.json, wsl-gpus.json, speed.json, logs/
   gpu-<host>-<port>.{lock,json,admit,load}   the same for a remote server's models (models.pool)
   scout.json  watch.json         the weekly model check; the watch list
   settings-offered.json          {ts}: the newest web settings change `wb settings offers --if-due` said (#1334)
@@ -15977,6 +16842,12 @@ $WB_HOME (~/.local/state/workbench)
                                  said more, compared at its prices: a provider row at its metered, a usage.cost one as booked, #1165, #1234), source opencode, prices?}; an old checkin row (the half-cap check-in, gone in #1322) is ignored
   update.json                    wb update's last check
   update-when-idle.json          wb update --when-idle's waiter (#1720): {pid, start, at}; its output in update-when-idle.log
+  logs/wb.log  wb.log.1          the operator's log (console.py, *The console log*): one line an event, `<ISO local time with ms and offset> <N|V> <src>[<pid>] <text> k=v …`,
+                                 2,000 characters at most, 0600 in a 0700 directory made only where the state directory is; wb.log.1 the one older file, after 2 MiB.
+                                 In store.machine_dir() (machines/<machine>/logs on a network FS); never watched (cli.LOG_DIRS), outside every lane
+  logs/level.json                the log's level: {level: "normal"|"verbose", by, ts}; missing or unreadable is normal (wb logs level, Settings' Log level)
+  logs/rotate.lock               a flock for the rename to wb.log.1 alone, never held across a write
+  logs/ensure.json               chat.ensure's last outcome, {state, port, why}, written when it changes: a blocked port is one line of the log, not one a minute (chat.ENSURE_LAST)
   merge-offered.json             wb accept's offer to merge every accept, said once ever (#1720): {at}
   update-told.json               the update line the hosts last toasted (UPDATE_TOLD, #1720)
   schedules/<name>/              wb schedule (#1204): schedule.json {name, file | flow, params [K=V…], budget_usd (a flow's, #1295), repo, at {said, calendar (OnCalendar), launchd
@@ -16056,7 +16927,7 @@ $WB_HOME (~/.local/state/workbench)
   optimize.json  optimize.log    wb optimize: {pid, start, began, done, stopped, hardware ([name, vram] per GPU, then ["remote", root, [[name, size]…]] per remote Ollama), secs_per_load,
                                  models: {<id>: {window, fits, spill, clamped, cpu? (nothing in VRAM), applied?, digest? (its weights'), tried: [{window, size, vram, served}], ts}},
                                  skipped: {<id>: {outcome (busy|failed|unreachable), why, ts, retry_after}}, made: {<provider>/<name>: <source id>} (unregistered variant)}
-  imports/<slug>/                wb skill import's fetches, for Claude to read
+  imports/<slug>/                wb skill import's fetches, for Claude to read (the slug from the URL without any login, query or fragment)
   images/<YYYYmmdd-HHMMSS>/      wb image's candidates (unless --out), .json sidecars, engine.log
   audio/<YYYYmmdd-HHMMSS>/       wb audio's clips: .wav, .json sidecar, .png spectrogram, engine.log
   videos/<YYYYmmdd-HHMMSS>/      wb video's clips (#1652): .mp4 (or the container's own suffix), .json sidecar, .png frames strip, engine.log
@@ -16114,6 +16985,7 @@ $WB_HOME (~/.local/state/workbench)
   locks/workflows.lock           one `wb deepmode --moved` at a time: two hosts loading at once say the 2.1 move once (cli.deepmode_moved, #1507)
   locks/skills.lock              one skill-library change at a time, add to commit (skills._library_lock)
   locks/scout.lock               one `wb scout --if-due` at a time: the weekly check's offer said once (#1334)
+  locks/update.lock              held by the wb update that runs, one at a time; never a check, never the queued waiter while it waits (cli._update_lock, 2026-12-06)
   locks/settings-offered.lock    one `wb settings offers --if-due` moving settings-offered.json's mark (settings.offers, #1334)
   locks/schedule-<name>.fire.lock   held by a schedule's fire for its life: the next fire skips while it is (schedule.lock_path, #1204)
   locks/config-<key>.lock        not here: store.config_lock_dir ($XDG_RUNTIME_DIR/workbench, else 0700 workbench-<uid> in the temp dir, else here),
@@ -16303,7 +17175,7 @@ mod's `absolutePath` does the same for `WB_HOME`, `CLAUDE_CONFIG_DIR`, `WB_BIN` 
 - `write_json`: an exclusively created `.<name>.<pid>.<random>.tmp` beside the file, fsynced (`store._synced`, `write_through` too), renamed
   (renamed unsynced, a power loss could leave `task.json` empty, #475); it replaces a symlink with a plain file. `replace_bytes` does
   the same for whole non-JSON rewrites (results.jsonl in `mark_trials` and `mark_not_chosen`, notify.jsonl in gc, `acked`, notes.md: unsynced, a crash could empty the history or every notice, #734).
-- The user's config files: `edit_config(path, read, change)` under `config_lock(path)`, through `write_through`:
+- The user's config files: `edit_config(path, read, change='', what='')` (`what`: the operator's log's label for the write, *The console log*) under `config_lock(path)`, through `write_through`:
   `writable_target` follows a symlink (refused when the target isn't writable: a Nix store), temp file beside the
   target, 0600, given its mode; nothing written when `change` raises; a file whose inode, mtime or size changed
   meanwhile is left alone ("changed while wb was editing it; nothing was written: run the command again", #939).
@@ -17407,11 +18279,11 @@ back by `key_for` as its key and value, reads, dry runs and combined lines none,
 "terminal"` with wb's line and a no-op not, `web`, `claude` (its `WB_ACTOR=web` too) and `opencode` by who runs it, a
 refusal logging nothing; `LearnedRoles`, #1733: a learned change said on its role's card with an Undo, none on a
 role the user set, Settings' Undo putting the row back and logged, a driver's `wb settings set` of busy or an undo
-refused without the user's words; `AlwaysOnRows`, #1748: the Web app group's Start at boot always drawn
+refused without the user's words; `AlwaysOnRows`, #1748: Start at boot (the Console's since 2026-12-06) always drawn
 (2026-12-04), Carry on after a restart and Live Claude conversations drawn once a token dispatches (the last with
 tmux and a Claude dispatch token too), each read back from chat.json and its `wb server` line (the old `wb chat` one
-too); `RestartRow`, 2026-12-04: Restart the web app's action runs `wb server restart` as the web's child, which
-detaches the delayed restart and answers at once, logged once by `web`, a server run by hand refused at the click, a
+too); `RestartRow`, 2026-12-04: Restart the web app's action, in the Console since 2026-12-06, runs `wb server restart` as the web's child, which
+detaches the delayed restart (with `--asked-by web`) and answers at once, no row of the change log, a server run by hand refused at the click, a
 model's shell gated as the old form is); `fake_opencode.py`, `capture_llm.py`, `e2e_chat.mts`. The tests' own
 `HTTPServer`/`ThreadingHTTPServer` (`_Listens`, 0.02 s tick) listen at once: http.server's looked the name up first, 35 s
 on macOS runners (#950), and the fake's `serve --stdio` server too, whose lookup outlasted `model_list`'s 30 s and
@@ -17720,7 +18592,7 @@ outages, reloads and a SIGSTOP past the 40 s watchdog; settings (no away setting
 `Can't reach the computer: messages wait` while the server is down, `listening` once it is back (#1415), the thread
 in no live region (a presence change re-adds no row's line, and a focused `Copy` keeps the focus; a reply said once,
 whole, in `#say`, #1408, #1409; *send again* pressable again once its copy landed), the message box's focus ring at 3:1 on the page (#1411), text in the green, amber and accent, and secondary text, at 4.5:1 or more on what is under it in each theme, OpenCode dark, Claude light and Claude dark (`textContrast`, #1556, #1560, #1719), the page opening in OpenCode dark (its `data-theme`, background and one theme-color meta, as served) and Settings' Theme row worn at once on the click, before wb answers, chat.json written and the next page served in it (#1719), a lead-in line and its bullets as a paragraph and a list
-(#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist (a take kept reads `Kept` after a reload too), the image shortlist (numbered tiles, 2 across on a phone, pixel art at a whole-number scale, a 200 px sprite a whole row at 1x, Keep, Reply about these), the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
+(#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist (a take kept reads `Kept` after a reload too), the image shortlist (numbered tiles, 2 across on a phone, pixel art at a whole-number scale, a 200 px sprite a whole row at 1x, Keep, Reply about these), a button pressed in the thread while the box has the focus (the thread 40 px short of its end stays there through the page's timers until the release, and the click lands), the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
 shown with its name and its reply through `/api/wait`, that reply named `Claude to <agent>` and
 never counted unread (#1128), its state without the user's, a 25-task backlog's strip at most three lines on a phone, the queued counted apart
 (#1097), the task sheet's summary, diff and log of a real worktree drawn as text (a report's and a diff's markup never
@@ -17923,6 +18795,65 @@ rather than wait, but not on its own turn to ask; none, one already moved (`fall
 role's own provider, one that can't take it, a repo made local-only or a `--local-only` task, and a keyhole that can't
 start (task.json put back) leave the provider's stop. Each guard was deleted in a copy and a test failed.
 
+**The console log's tests** (2026-12-06, *The console log*): one new file a part, `tests/test_console*.py`, each on
+`test_workbench.Base`'s temp `WB_HOME`, deterministic (a wait ends on the event, never a sleep), every line pinned to its
+level, and every path that takes outside text carrying a canary that must not reach the file. They build on
+`test_console.py`'s `Log`: `lines(*srcs)` and `bodies(*srcs)` read one part's lines (a test counts its own src's lines,
+never the whole log, since every part writes there), `text()` the whole file, which the canary checks read.
+`test_console.py` (the foundation): `Scrubbed` (no canary reaches the file from any call at verbose; each layer; a
+secret pair under every name; `argv`, `err`, `foreign`, `where`, `size`; the drift guard,
+`test_the_shapes_cover_keyholes_chats_patches_and_the_runners`, which compares console.py's copied shapes with their
+owners'; the scrubber's time bounded generously, 30 s for about 1 s of work), `Written` (one line whatever it is given, `detail` only at verbose and
+the level cache following a change, nothing on stdout or stderr, a log that can't be written never raising and making
+no state directory, a shared state directory keeping each machine's log apart, a look at the level never asking the
+mount table, rotation and its races, tail's cursor), `Commands` (the record: a state change normal and a read verbose,
+a refusal with its message, a command's text never in it, what the hosts poll a read, an exit status that is an answer
+no refusal, who ran it, `wb complete` logging nothing and importing no log, a crash, a long-lived command's start),
+`Logs` (`wb logs`, a reader that quit, `level` said and set with one normal line, an agent's shell refused, `-f` woken
+by the line itself, which skips without inotify, `wb events` never woken by a log line) and `Lane` (no agent's lane
+reads or writes the log directory: `private_paths`, `lane_refusal`, `writable`, `readable`, `read_rules`; the lists, not
+the kernel, as the suite's `WB_HOME` sits under the temp root every lane writes whole).
+`test_console_cli.py`: `Inside` (what cli.py logs inside its commands), `Sites` (what a line never holds, each through
+the command that could carry it: a commit's message, other commits' subjects, a prompt and an engine's key, a URL's
+password, a setting's value, a notice's text), `Never` (the canary run of a task's life at verbose).
+`test_console_corea.py`: `Store`, `Models`, `Drivers`, `Hardware`, `Router`, `Routes`, `Completion`, `Stops` (a stop raised
+inside a log wrapper is never swallowed: `store.LINE_ERRORS`) and `Canary`; its lease tests wait on a `Watch` stand-in for
+`models.Watcher`, so none can hang. `test_console_coreb.py`: `Quiet`, `Git`, `Lane`, `Meter`, `Results`, `Skills`.
+`test_console_runner.py`: `Runner`, `KeyholeLog` (sharing `_KeyholeTest`), `AskRelay`, `Sessions`, `Small`, `Rounds`.
+`test_console_runs.py`: `Runs`, `Driven` (one run driven for real on the fake OpenCode), `Schedules` (a fake systemctl,
+systemd-analyze and claude on the test's PATH), `Decides` (its setUp clears `decide._SAID`), `Drivers`, `Cards`.
+`test_console_upstream.py`: `Children` (the choke points, `child_said`, `err_said`), `Sends` (wb patch against the fake
+gh, a real conflict), `Outbox`, `Tools`, `Studio`, `Who` (every `by=`: `patches.ran_by` held equal to `cli._ran_by`, and
+no `by=store.caller_kind()` in the four modules). `test_console_media.py`: `Engines`, `Services` (the process's memory
+forgotten between calls, and one test of two real child processes, for the read-path rule), `Optimize`, `Bench`,
+`Verify`, `Plugin`, `Top` (a made-up nvidia-smi: dead, once, live), `Completion`. `test_console_server.py`: `Status`,
+`Tail`, `Stream`, `WhoMayRead`, `Requests`, `Refusals`, `Tokens`, `Controls` (in-process servers), `Lifecycle`, `Quieted`,
+`Listener` (no server) and `RealServer` (a real `wb chat serve`). `test_console_settings.py`: `Rows` (the six rows, their
+buttons and each one's wb command), `StopAndStart`, `Recorded`, `Lines`, `Boot`, `Restart`, `Update` (the lock, the
+click's refusals, `--asked-by` on every detached call). `test_console_headless.py`: `Turns` (a real driver process
+with the fake claude), `Pieces` (choke points, decisions and the fixed leaks alone), `Asked` and `Server` (the prompt
+tool, in process and as its real stdio process), `Hosts` (the fake tmux), `Service` (the fake's OpenCode service),
+`Push`, `Views`. `test_settings.py`'s `RestartRow` follows the move: Restart is an action in the Console, Start at boot
+always shows, and a click detaches the restart with `--asked-by web`, answers at once and is no row of the change log.
+The browser's part is `e2e_settings.mts`'s Console check, on stand-ins made in the page: `mockConsole(fn)` answers the
+page's `GET /api/console` and its stream (`window.__wbConsole`; a stream answered 200 stays open, pinged every 5 s,
+`__wbConsoleFeeds`), `sendConsole(event, data)` writes an event down every open one, and `__wbConsoleAt` lists each
+console call the page made with its time, where the check reads the gaps between dials. It holds the section, card and
+status line, the bar's order, text-only lines, Follow, the scroll and the focus through a redraw, a bar row asked for by
+key, a press with its answer and `detail`, a refusal in the Console's words, a lost press, which status keys read the
+rows again, `reset` and the 2,000-line cap with a reader kept on their line, the computer away said once, leaving and
+coming back from the cursor, a refused read, paging while an answer holds 500 lines, a refused stream with the status
+kept, and the redial backoff; not the silent-line watchdog (`CON_SILENT_MS`: it needs a mocked clock). A second check
+has no stand-in: the page against the run's own server (its status line, a line another process writes coming down the
+open stream, Stop and Start as the switch). Stop empties the listening session's claim (`chat.set_on`) and Start writes
+none, so the check writes `listener.json` again as it stood and waits for the header to say what it said: the chat's
+checks after it read that claim (left gone, the phones' backlog strip and WebKit's image shortlist failed, CI's browsers,
+2026-12-07).
+One of them locally, by name, in a PID namespace with scratch on disk: `TMPDIR=$HOME/.cache/wb-scratch timeout -s KILL
+600 unshare --user --map-current-user --pid --fork --mount-proc --kill-child python3 -m unittest tests.test_console -k
+<name>` (python is pid 1 there and ignores SIGTERM, so a plain `timeout` cannot stop a hung run; node must not be pid 1
+for the browser test: `… bash -c 'node tests/e2e_chat.mts; exit $?'`).
+
 **Conventions for a new test.** Names read as sentences; one class per feature, a one-line docstring; end to end through
 `self.start`/`wait_phase`/`run_wb`, asserting the phrases Claude reads and the state files; real processes and servers
 on port 0 (only Hardware's probes are mocked); a regression test cites the incident and date; task
@@ -17936,7 +18867,8 @@ its fake `claude` records a `claude -p` fire, and `tests/fake_opencode.py` (FAKE
 OpenCode one: its argv before the prompt (`argv`: a dropped `--standalone` drops the fire's rules), agent, cwd and
 `PWD`, config content and environment's names (2026-12-02); a fire's session a thread `from schedule <name>`, one
 per session, its `resume` listed and printed by attach, a terminal's resume of it an `attach` (#1711);
-reuse helpers by import or assignment, never by subclassing a class with tests; new classes above `__main__`.
+reuse helpers by import or assignment, never by subclassing a class with tests; new classes above `__main__`;
+a test of the operator's log reads its own part's lines (`Log.lines(*srcs)`), never a count of the whole file.
 
 **Not hermetic.** The real HOME (the lane tests' `~/.wb-sec-test-*`, `~/.wb-lane-test-*`,
 `~/.wb-sock-*`; `/tmp/wb-run-*`), OpenCode's own session storage, 127.0.0.1:11434, real hardware. Never the real state
@@ -18719,6 +19651,59 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **A model name** → never in code or the skill: OpenCode's config, the router, the weekly check.
 - **A runner guard** (`out["guard"]`: `repeat`, `errors`, `no_edit`, `round`, `silence`, `think`, `handovers`, `spend`) → `stats.ts`'s `GUARD_WORDS`, *Stats recording*'s list.
 - **The spend stop** (#1019): `meter.request_floor` ↔ `Meter.room`'s worst (#1150: the start's refusal and `_go_on`'s look ahead keep room's margin; its input `runner.first_tokens` ↔ what `run_round` sends: status `live_used`, `handoff_prompt`, `PROMPT_ARG_MAX`, #1173; status `images` ↔ `meter.IMAGE_TOKENS` ↔ `meter.body_tokens`, #1199's review; `keyhole.by_reference` ↔ `keyhole.input_worst` (`meter`'s, re-exported: the room and a cut's estimate, the `Handler`'s `tokens`) ↔ `keyhole.ref_window` ↔ `extra.catalog_limit`, #1809) ↔ `meter.stop_reason` ↔ `runner._go_on` (#1017, before each `continue` in `drive`) ↔ `runner._spend_guard` ↔ the keyhole's `close(reason)` and `room` hook (`Meter.hooks()`, which `runner.start_keyhole` passes to `keyhole.start`) ↔ status `api_stop` (the keyhole's `quota` stop writes it too, #1020; `_ProviderWait.stop` consumes it, keeping its `worst` for `runner._spend_lead` ↔ `meter.stop_text(task, worst)`, #1150, and `Meter.begin` clears it at each round's start, whatever its guard). `events.normalize`'s step `cost` ↔ `tests/fake_opencode.py`'s `part.cost` (`FAKE_STEP_COST`) ↔ `meter.step_tokens`. A `spend` notice's `cause` ↔ the mod's `SPEND_NEXT`; its `guard` `agents` (`runner.AGENTS`) ↔ the mod's `AGENTS_NEXT`, and `routes.AGENTS_GPU` ↔ `runner._agents_gpu`'s stop, which `routes.AGENTS_STOPS`, the change line's clause (`routes._agents_part`), promises (#1213). The way off API (#1218): `routes.off_api` ↔ `routes.effective_via` and `busy_api` ↔ its users, `meter._ask`, `meter.stop_text`, `privacy.local_only_line`, `privacy.standing_refusal` (#1227), `runner.provider_remedy` and `routes.cant_run` under Agents API: a new remedy that offers the GPU asks it.
+- **The console log** (`workbench/console.py`, *The console log*): **`keyhole.KEYLIKE`, `chat.MIRROR_SECRETS`,
+  `patches.TOKEN`, `runner.USERINFO`, `privacy.SECRET_ENV` and `ENV_KEEP`, `chat.token_path`, chat's token prefixes,
+  session cookie and proof header** → console.py's copies (`KEYLIKE`, `MIRROR_SECRETS`, `TOKEN`, `USERINFO`, `SECRET_ENV`,
+  `ENV_KEEP`, `_token_path`, `_SHAPES`), since it imports nothing of theirs: `tests/test_console.py`'s drift guard fails
+  until a shape added there is added here (`privacy.SECRET_ENV`'s pattern starts with console's; `USERINFO` is used with
+  `(?<!\w)` before it); **a new `wb` command** → `cli.READS` when it only looks (else its record is a normal line; the
+  hosts poll most reads), `cli.ANSWERS` when a non-zero exit is its answer to a poll, `cli.LONG_LIVED` when it runs
+  for as long as something watches; **a new flag whose value is a name, an id or a path** → `cli.RECORD_SHOWN` (else
+  its value shows as `<N chars>`), **a new positional that is text even as one word** → `cli.RECORD_TEXT`; **a new flag
+  of a child that takes text and whose name does not say so** → `console.VALUE_FLAGS`, **a new child program whose
+  one-letter flags mean something else** → `console.PROGRAM_FLAGS`; **a new `src` word** → *What each part logs* and its
+  part's test file; **a field's name** never holds token, secret, passw, credential, `api_key` or signature nor ends
+  `_key`, `_pass`, `_pwd`, `_dsn`, `_jwt` or `_pat` (its value is replaced: `ttft_samples=`, not `first_token_samples=`);
+  **`logs/`** ↔ `cli.LOG_DIRS` and `EVENT_SKIP`, never `live.HOME_FILES`, never a lane's lists (`Lane`'s test); **a new
+  place gitops raises `GitError` for a failed git call** → its `argv=` and `err=` (else the record falls back to the
+  hard-scrubbed message), and a caller that catches `GitError` as its answer passes `quiet=True`; **`cli._SUBJECTS`** ↔
+  the wording `commit(s) … (` of `gitops.put_on_branch`'s and `gitops.merge`'s refusals that list commits (`Sites`' test
+  uses the real sentence); **`skills.fetch`'s naming of an import's copy after its URL** → no line names the copy
+  (`cli._rmtree_said(d, what, under=)`); **a new log wrapper on a polled path** → `store.LINE_ERRORS`, never `except
+  Exception` (`Stops`' test), and `store.news` for a line that repeats; **a line from a read path** (anything `wb models
+  --json`, a picker, a listing or Settings reaches) → verbose, never normal behind an in-process memo; **an event
+  another part already says** (a task's phase and notice: `store`; a model's children and a provider's health: `models`;
+  the switch, the port, a server started or stopped, a restart's outcome: chat.py) → no second normal line; **a new
+  child process** in patches.py, upstream.py, toolupdates.py or studio.py → `patches.log_child`, **a new `by=`** there →
+  `patches.ran_by` (the rule of `cli._ran_by`, `Who`'s test; `chat.ran_by` is the same rule's third copy), **a request's
+  or a probe's exception** → `console.err`, or `patches.err_said`; **a new engine child** → `said=` to `media.run_group`
+  (else its line names the program alone), `src=None` when its caller says it; **a `RuntimeError` in the media modules
+  whose message quotes a reply, an output or a file name** → `media.refusal`; **a module `completion.live` reaches**
+  imports console inside the function that logs (`wb complete` loads no log: `Commands`' and `Completion`'s tests);
+  **console.py itself**, loaded late by store ↔ `runner.CHILD_CODE`, and a long-lived process loads it up front
+  (`runner.load_up_front` imports `cli`, which imports it); **a new stream route of the server** sets `self.logged`
+  and writes its own `stream opened` and `stream closed` before it releases its slot, **a handler that writes its own
+  headers** calls `self._log_request(code)`, **a new field taken from a header or a path** goes through `chat._said` or
+  is left out, and **a new control over the API** (a function that takes `by`) says one normal line after it succeeded.
+- **The Console** (*The Console*): **`settings.CONSOLE_KEYS`, its rows' keys and their buttons' values** ↔ settings.ts's
+  `CON_ORDER`, `CON_ROWS`, `CON_START`, `CON_STOP` and `CON_SAYS`, `settings._argv` and `key_for`, and `tests/test_settings.py`'s
+  `expected()`; **`chat.OWNER_KEYS`** ↔ those three row keys ↔ docs/chat-api.md and .yaml; **`chat.console_status`'s
+  keys** ↔ docs/chat-api.yaml's `ConsoleStatus` ↔ wire.d.ts's `ConsoleStatus` ↔ settings.ts's `conDrawStatus` and
+  `CON_ROWS_FROM` (`settings._update_row`'s text names the version, hence `version` there: the rows must be current by
+  the time a status event is sent); **`console.tail`'s line and cursor** ↔ `chat.CONSOLE_CURSOR` ↔ wire.d.ts's
+  `ConsoleLine` and `ConsoleLines`; **`chat.CONSOLE_MAX`** ↔ settings.ts's `CON_PAGE`; **`chat.PING_EVERY`** ↔
+  `CON_SILENT_MS` (three of them); **`ConsoleFeed`** reads `console.LEVEL` and `console.LEVEL_SECS`; **`cli.STOPPED_HERE`,
+  `STARTED_HERE`, `BOOT_SOON`, `UPDATE_SOON`, `RESTART_SOON` and the refusals `RESTART_STOPPED`, `BOOT_STOPPED` and
+  `UPDATE_RUNS`** are the `said` the page shows, never with a link in them; **`settings.page_line`'s lead** (`<label>
+  wasn't changed`, the label `label_of(key)`) ↔ settings.ts's `pressRefused`, which cuts it off for a Console press;
+  **`settings.NOT_RECORDED`** (`console-`, `web-restart`) ↔ what the mod tells the driver of a `by: "web"` row
+  (`settingSaid`): a button recorded would be said as a setting changed; **`settings.change_said`** ↔ the mod's
+  `settingSaid`, the same words (`test_console_settings.py` pins both); **`settings.LOGGED`** ↔ `cli._setting_write`'s
+  tuple (`logs` in both); **`settings.CHECK_TIMEOUT_S`** ↔ `cli.FETCH_SECS`, and app.ts's `POST_MS` (15 s: a Check that
+  outlasts it is the page's lost-press line, so the check's end must be a line of the log); **`cli.RESTART_DELAY`** is
+  the boot detach's delay too; **`cli._restart_ends_it`** ↔ `chat._restart`'s own-server branch (it reads serve.pid as
+  that does); **`cli._ASKED`** (`--asked-by`) ↔ `cli._ran_by` and the calls that pass it on (`_detached_wb`,
+  `_queue_update`, the update's own restart).
 - **Shell completion and the man page** (`completion.py`): a command or dest that takes task, run, flow, card, role,
   model, skill or schedule names → `completion.KINDS` (the test fails on a key the parser lacks; a new one missing only
   goes without live names); README's opening line → `completion.PITCH` (word for word, `Completion`'s test);
