@@ -4938,6 +4938,36 @@ def cmd_hide(a):
           + (f"; not from {', '.join(off)}, whose lane is off (--path '*')" if off else ""))
 
 
+def cmd_profiles(a):
+    """`wb profiles` (2026-12-07): the sandbox profiles (profiles.py: a sandboxed agent with
+    exactly one MCP server, `mail`, `browse`), each a file in ~/.config/workbench/profiles/.
+    Bare, the verify command: a line per profile, `mail: ok` or `mail: cannot run: <what is
+    missing> (<the fix>)`, then its description; exit 0 when every profile can run, 1 otherwise
+    (its answer, never a refusal: nothing is said on stderr). `--json`: the list GET
+    /api/v1/thread/new answers as `profiles`. `add` writes one file, the user's alone to decide:
+    refused in an agent's shell and where nobody is at the computer (a headless conversation, a
+    scheduled run); a driver runs it on the user's word, having shown them the file first. What
+    that holds and what it does not: profiles.py's "what the user confirmed"."""
+    from . import profiles
+    if a.profiles_cmd == "add":
+        if store.caller_kind() == "agent":
+            die("wb profiles add: a sandbox profile is the user's to add, never an agent's", 3)
+        if refused := user_decides("a sandbox profile is added",
+                                   f"wb profiles add {a.name} --server <name> --model {a.model}"):
+            die(refused, 3)
+        try:
+            p, replaced = profiles.add(a.name, a.server, a.model, role=a.role, socket=a.socket,
+                                       description=a.description, force=a.force, by=_ran_by())
+        except profiles.Refused as e:
+            die(f"wb profiles add: {e}", e.code)
+        print(profiles.wrote_line(p, replaced))
+        return
+    found = profiles.verdicts()
+    print(json.dumps(profiles.report(found)) if a.json else "\n".join(profiles.lines(found)))
+    if not all(ok for _, ok, _ in found):
+        sys.exit(1)
+
+
 def cmd_steer(a):
     """A note to a running agent: delivered when its current run ends, or at once with --now."""
     task = need(a.name)
@@ -14222,6 +14252,9 @@ def cmd_doctor(a):
         elif off := _lanes_off():
             line(False, f'commands.json "hidden" ({n}) hides nothing from {", ".join(off)}: '
                         "its lane is off (--path '*')")
+    from . import profiles
+    for good, said in profiles.doctor_lines():  # wb profiles' own lines, only when a profile file exists
+        print(f"--  {said}") if good is None else line(good, said)
     for name, where in _mcp_named().items():  # the user's MCP servers for agents (#1202)
         why = context.mcp_servers([name])[1]
         line(not why, why[0] if why else f"MCP server {name} (commands.json): the agents of {where}")
@@ -14330,6 +14363,7 @@ READS = {
                          or a.studio_cmd == "page" and a.set_file is None
                          or a.studio_cmd in ("limit", "updates", "level") and a.value is None),
     "services": lambda a: a.services_cmd is None,
+    "profiles": lambda a: a.profiles_cmd is None,  # the verify command; its exit 1 is its answer (no die)
     "skill": lambda a: a.action in ("list", "show", "scan"),
     "settings": lambda a: a.action in (None, "offers", "help") or a.dry_run,
     # --json is how the show is printed, never what makes a call one: `wb route cap 5 --json`
@@ -14402,7 +14436,7 @@ RECORD_SHOWN = frozenset("""
     copy cwd default dir effort engine file files flow follows from_ generator gpu group id image item
     kind lyrics mode model name new_file new_under old_file order origin out palette param path pick
     pick_as price provider ref repo role run schema session set_file sibling size skill skill_from
-    skills skip source spec stage task thread to tool turn url viewport voice wait""".split())
+    skills skip socket source spec stage task thread to tool turn url viewport voice wait""".split())
 SAID_MAX = 300    # characters of a refusal in its record
 SAID_READ = 2000  # and of its message that are looked at: scrubbing is work per character
 
@@ -15179,6 +15213,33 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--remove", metavar="PATH", help="take one off the list: the user's own, in "
                    "their terminal")
     s.set_defaults(f=cmd_hide)
+    s = sub.add_parser("profiles", help="the sandbox profiles (a sandboxed agent with exactly one MCP "
+                       "server: mail, browse), each a file in ~/.config/workbench/profiles/: a line per "
+                       "profile, `mail: ok` or `mail: cannot run: <what is missing> (<the fix>)`, then its "
+                       "description; exit 0 when every one can run, 1 otherwise")
+    s.add_argument("--json", action="store_true", help="[{profile, ok, why, description}]: what the web "
+                   "app's API lists as `profiles`")
+    ss = s.add_subparsers(dest="profiles_cmd")
+    x = ss.add_parser("add", help="write one profile's file. The user's to decide: refused in an agent's "
+                      "shell, a headless conversation and a scheduled run; a driver runs it on the user's "
+                      "word, after showing them the file it will write (the one line it prints says what "
+                      "was written)")
+    x.add_argument("name", metavar="profile", help="the profile's name, which is its file's and "
+                   "emacs-os-mcp's launcher's: 1 to 32 of A-Z a-z 0-9 _ . -, not starting with . or -")
+    x.add_argument("--server", required=True, metavar="NAME", help="its one MCP server's name (letters, "
+                   "digits, hyphens): the agent's tools are <NAME>_*")
+    x.add_argument("--model", required=True, choices=["local", "any"], help="local: only a model server on "
+                   "this machine (what the agent reads never leaves it); any: the role's model as it is set")
+    x.add_argument("--role", metavar="ROLE", help="the role whose model it runs on (default: significant)")
+    x.add_argument("--socket", metavar="PATH", help="the server's unix socket (default: emacs-os-mcp's, "
+                   "$XDG_RUNTIME_DIR/emacs-os-mcp-profiles/<profile>/s/mcp.sock, up when its launcher's "
+                   "descriptor says so and it answers a ping; a profile for any other server names its "
+                   "socket, in a directory of its own outside that one, and is up when it answers a ping)")
+    x.add_argument("--description", metavar="SENTENCE", help="one plain sentence shown where the user "
+                   "picks a profile (mail and browse have emacs-os-mcp's own by default)")
+    x.add_argument("--force", action="store_true", help="replace the profile's file when it has one, "
+                   "which also confirms it again")
+    s.set_defaults(f=cmd_profiles)
     s = sub.add_parser("steer", help="a note to a running agent: at the end of its current run, "
                        "or --now to interrupt it")
     s.add_argument("name")

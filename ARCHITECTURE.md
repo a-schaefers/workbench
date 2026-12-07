@@ -117,7 +117,8 @@ wb-python` against a second hand-over; with none, exit 78 and one line (the chat
 | a run's driver | `runs.spawn` (`wb run start`, `resume`, `feed`) | `python -X utf8 -m workbench.runs drive <run>`, cwd and `PYTHONPATH` the repo root (`context.detached_env`, the session's `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` kept: its items are the session's), its own session (`cli.detach`); each item a `wb start` subprocess, `python -X utf8 -P -m workbench.cli` (`runs._wb`: cwd where the run was started, `PYTHONPATH` the package root, `context.detached_env`; `-P` keeps the cwd off `sys.path`, as a repo's own top-level `workbench/` ran in its place, as the user, outside the lane, the review of #1278) |
 | the ask server | OpenCode, the layer's `mcp.servers.workbench` | `[sys.executable, <root>/bin/wb-ask-mcp]` |
 | the git shim | the agent's shell (`<rules>/bin/git`) | a `/bin/sh` wrapper exec'ing `<python> -I -c` (quoted: a shebang splits at a space) with `sys.path.insert` |
-| the lane | the runner (`context.lane_wrap`) | `python -I lane.py …`, standard library only; on macOS it execs `/usr/bin/sandbox-exec -p <profile> -D… -- …` |
+| the lane | the runner (`context.lane_wrap`; a sandbox profile's turn, Phase 4's, `context.profile_wrap`) | `python -I lane.py …`, standard library only; on macOS it execs `/usr/bin/sandbox-exec -p <profile> -D… -- …` |
+| a sandbox profile's MCP shim | OpenCode, a profile's layer (`context.profile_server`, *Sandbox profiles*) | `[sys.executable, -I, -S, <root>/workbench/mcp_shim.py, <socket>]`: a file, standard library only, nothing of the package |
 | a scheduled fire | the user's systemd timer or launchd agent (`wb schedule add`), or `wb schedule run` | `[sys.executable, -X, utf8, <root>/bin/wb, schedule, fire, <name>]` by full path (`schedule.fire_argv`), from OpenCode's install the newest generation's (`schedule._NEWEST`, #1497), with the PATH it was added under |
 | a headless conversation's driver | `headless.start` (`chat.start_headless`: a send held for the thread, New chat) | `python -X utf8 -m workbench.headless <thread>`, cwd the package root, `cli.detach`ed and kept awake, its environment `headless.env` (`WB_HEADLESS`, no driver's marks), output to `turn.log` |
 | the asks server of a headless `claude -p` | a headless turn's or a fire's `claude -p`, its `--mcp-config` (`permit.claude_flags`, while the web app answers prompts) | `[sys.executable, -X, utf8, -m, workbench.permit, …]`, `PYTHONPATH` the package root and wb's path variables in its `env` |
@@ -3148,7 +3149,8 @@ deliberately hostile process.
   home is granted whole, as on the GPU. The agent's environment
   already drops the matching variables (`SECRET_ENV`).
 - *The kernel's side* (`lane.py`, Landlock, no root): the runner starts OpenCode as `python -I
-  lane.py --write P… [--reads --read P…] [--unix P…] [--deny-port N…] -- opencode …`; it restricts itself and execs,
+  lane.py --write P… [--reads --read P…] [--unix P…] [--deny-port N…] -- opencode …` (a sandbox
+  profile's lane also `--only-ports [--only-port N…] --need-abi N --no-list`: *Sandbox profiles*); it restricts itself and execs,
   so everything below inherits. Handled: writes, removes, every make, refer (ABI 2), truncate
   (ABI 3), reads with `--reads`, and from ABI 9 connecting to a UNIX socket made outside the lane,
   allowed only beneath `--unix` (`context.unix_paths`): the `SYSTEM_SOCKETS` that exist, which
@@ -3166,7 +3168,8 @@ deliberately hostile process.
   snap-confine, so no snap runs; `wb start` and `wb next` refuse a snap `--test` (`cli._snap_test`,
   #1271), `wb doctor` names those on PATH) is set on every Linux, Landlock or not. Free: listing
   directories, binding, the network but
-  the denied ports (*What TCP reaches*), and metadata (chmod, chown, utimes, xattrs on
+  the denied ports (*What TCP reaches*; a profile's lane closes listings and all but its own ports,
+  *Sandbox profiles*), and metadata (chmod, chown, utimes, xattrs on
   outside files: only the patterns). A rule's `O_PATH` fd is closed once added, but on a mount whose
   inodes don't outlast their dentry (`lane.UNSTABLE_INODES`: 9p, so WSL2's drvfs on `/mnt/c`;
   `unstable_devices` reads `/proc/self/mountinfo`) it stays open and inheritable into the exec
@@ -3180,7 +3183,8 @@ deliberately hostile process.
   rejects as `EBADFD` (a pipe or socket, nothing a rule grants) is left out instead (#1308); an
   exec failure is `workbench lane: can't run <cmd> (<reason>)`, 127 not found, else 126. Without
   Landlock (an old kernel, an architecture off
-  `lane.UNIFIED`, whose syscall numbers it knows) it execs unrestricted but for no-new-privileges;
+  `lane.UNIFIED`, whose syscall numbers it knows) it execs unrestricted but for no-new-privileges
+  (a lane with `--only-ports`, `--need-abi` or `--no-list` it can't hold exits 126 instead, `lane.Unheld`);
   macOS has its own (next).
   Older ABIs hold less: before ABI 3 truncation outside isn't refused; ABI 1 fails
   cross-directory moves and links even inside (EXDEV); before 4 no TCP port is refused; before 6 signals, before 9 sockets aren't
@@ -3249,6 +3253,8 @@ deliberately hostile process.
   `LANDLOCK_RULE_NET_PORT` rule for every port 0-65535 but those (65,530 rules and
   `restrict_self` in 0.05 s on ABI 10), so a test suite's own servers on any other port still
   connect; binding and UDP stay unhandled, and the ruleset attr is 16 bytes for ABI 4-5, 24 from 6.
+  (A sandbox profile's lane is the other way round, `--only-ports`: a rule for each port it may
+  reach and none other, UDP refused by a strict filter: *Sandbox profiles*.)
   The rule sees TCP sockets only: an MPTCP one (`socket(AF_INET, SOCK_STREAM, 262)`, curl
   `--mptcp`) connected to a denied port and carried a request and its reply (Linux 7.2, ABI 10,
   #1197's review). So with ports to refuse the lane also installs a seccomp filter
@@ -4071,6 +4077,193 @@ decision 1, writing slices like significant).
   writer that only reads, after one nudge), `NUDGE`, the ask server, handovers, feedback and resume (plain review
   notes), the lessons (Claude's raw material, never handed to an agent by role), and the spend
   sums (`savings.py`).
+
+## Sandbox profiles
+
+A *profile* (2026-12-07, Phase 3a of the plan of 2026-12-06, its 4.1) is a sandboxed agent with
+exactly one MCP server, reached over a unix socket: `mail`, `browse`. The user picks a profile;
+"lane" stays the kernel sandbox alone. 3a is the profile files, `wb profiles` and its doctor lines,
+the profile's lane and layer, and the shim. The conversation that runs a turn on them (a headless
+thread on a hidden backing task, `profile` on POST thread/new, `profiles=1`) is Phase 4: until then
+nothing but the tests calls `context.profile_wrap`, `profile_layer` or `runner.profile_ports`.
+Nothing here is about Emacs but the socket's default path: any server that speaks emacs-os-mcp's
+wire on a socket can back a profile.
+
+**The file** (`profiles.py`). `~/.config/workbench/profiles/<profile>.json`, `profiles.directory()`,
+beside routes.json (`$WB_ROUTES` moves both, so a test's roles file brings its own profiles). The
+file's name is the profile's, by emacs-os-mcp's launcher's rule exactly, since C1's directory is
+named by it: 1 to 32 of `A-Z a-z 0-9 _ . -`, not starting with `.` or `-` (`profiles.NAME_RE`,
+`context.PROFILE_NAME`, always a fullmatch; not the task-name rule, which is lowercase: Phase 4 maps
+one to the other). Keys: `version` (1), `server` (letters, digits and hyphens; never a name
+workbench keeps or denies, nor the first word of an OpenCode tool's, since the layer allows
+`<server>_*`: `context.profile_server_refusal`), `model` (`local`: a model server on this machine;
+`any`: the role's model as it is set), and optional `role` (default `significant`), `socket`
+(absolute, at most 100 bytes) and `description` (one plain sentence of at most 200 characters, shown
+where the user picks: no control or format character, nor U+2028 or U+2029). Nothing else: the
+Emacs's network, frame and data are the launcher's settings. Left out, `socket` is C1's layout,
+`$XDG_RUNTIME_DIR` by its real path (as the launcher's `readlink -f` writes it)
+`/emacs-os-mcp-profiles/<profile>/s/mcp.sock`; with no runtime directory the profile says so.
+`load(name)` and `listed()` never raise: a file wb cannot follow (no JSON object, no plain file,
+over 64 KB, another version, an unknown key, a wrong type, or a server name another file has in
+either casing: both refused) is that profile's `ok: False` with its sentence, never another
+profile's problem. A file whose name is no profile name is listed by the file's name, never as a
+profile (no mark, no `--json` row: no client could address it).
+
+**Ready** (`profiles.ready(p)`, `STEPS`: file, machine, descriptor, socket, model). The first step
+that fails is the reason, always `<what is missing> (<the fix>)` without the profile's name (the
+line names it once). The machine: `context.profile_refusal` (below; a commands.json that does not
+parse is the plain line `wb can't tell whether this machine can hold its agent: …`). The socket's
+place decides what "up" means (`profiles.layout`, the directory by its real path, the last name
+never followed): at the profile's own place in C1's layout the launcher stands behind it and its
+descriptor (C1, `<runtime>/emacs-os-mcp-profiles/<profile>/descriptor.json`, outside `s/`, which the
+sandbox cannot write) must say it is up: there, readable, parsed, version 1, this profile's, this
+socket's (the path wb dials is the profile file's; the descriptor only says "up"), with a live pid
+of this user's not used again (used again: begun over `PID_SLACK`, 2 s, after `started` and its
+command line lacks the profile's `<base>/<name>/s`, which the launcher's bwrap or pasta always
+carries: /proc's boot time moves with the wall clock). Anywhere else under
+`<runtime>/emacs-os-mcp-profiles/` it is refused and never dialled (the launcher's tree). Outside
+it, it is another server's profile, no descriptor read: up when it answers, else `it is not started:
+nothing is at its socket <path> (start the server that serves it there)`. Then one MCP `ping` by
+C2's wire within `PING_SECS` (3 s): one connection, `POST /mcp` with a Content-Length and no token
+or Origin, never a half-close, the answer read by its Content-Length up to 64 KB, a 200 with a
+JSON-RPC result of id 1. The socket is dialled as the shim dials it (an `O_PATH|O_NOFOLLOW`
+descriptor through `/proc/self/fd/N`: a link or plain file there is refused), and a full listen
+queue (`EAGAIN` at once under a timeout) is a busy server, asked again every 50 ms, never one not
+running. Last the model: the role must be one of the user's and resolve as `wb start`'s does
+(`routes.resolve`); `local` also needs a GPU-side model served on this machine (`models`' loopback
+and own-address test: no API model, no server on another box), since what the agent reads goes where
+its model is. It starts nothing.
+
+**Who writes it.** `wb profiles add` alone, the user's (refused in an agent's shell,
+`store.caller_kind() == "agent"`, and in a headless conversation or a scheduled run,
+`cli.user_decides`, exit 3; a driver runs it on the user's word, having shown them the file). It
+writes through `store.edit_config` (atomic, under the config lock; a new file 0600 in a new 0700
+directory, an existing one keeps its mode: the file holds no secret and no lane can write it) and
+records the written bytes' sha256 in `$WB_HOME/profiles.json`. A headless or scheduled driver has no
+lane and could write a file by hand, so `wb profiles` marks a file not as add wrote it (the bytes
+the profile was read from, `Profile.sha256`; an unreadable record: every file unconfirmed). A mark
+and no more (the plan's section 5): such a process could write the record too.
+
+**Doctor and the log.** `wb doctor`, only when a profile file exists and never in an agent's shell,
+says `wb profiles`' lines under `sandbox profiles (wb profiles):`: `ok` for one that can run, `BAD`
+for a file wb cannot follow, `--` for one that cannot run now (its server not started is the
+everyday state). Console: `profiles profile added|replaced name= model= role= file= by=` at normal,
+`profiles can run|cannot run name= step= model=` at verbose; never a description or a server's name.
+
+**What this machine must hold** (`context.profile_refused(profile)`: `(rule, sentence)` or None;
+`profile_refusal`, its sentence). Fail closed, never a weaker lane, `PROFILE_RULES` in order:
+`macos` (Seatbelt's lane has no network rule here), `no-lane`, `lane-off` (`"paths": ["*"]`),
+`no-tcp-rule` (Landlock below ABI 4), `old-landlock` (below `PROFILE_ABI` 9, where a UNIX socket
+made outside the lane is not held), `server-name`, `socket` (`profile_socket_refusal`, below),
+`local-net`: a profile whose model is not `any` is refused until `profile_net_closed()` is true, the
+agent's own network namespace with the model bridged in (Phase 3b; False now), so `mail` does not
+start yet. Neither function logs (`wb profiles`, doctor and `ready` ask often). `profile_lane` and
+`profile_layer` raise `ProfileRefused` (`.rule` one of those or `port`) for a turn refused, with the
+normal line `lane a profile's lane refused task= profile= rule=` once a process for each task and
+rule, never the sentence.
+
+**The lane** (`context.profile_lane`, run through `profile_wrap`). Empty, not a task's: it reads the
+system (`PROFILE_SYSTEM`: `READABLE` less macOS's roots, `/proc` whole), split around the user's
+hidden list and OpenCode's managed config (`PROFILE_UNREAD`, `/etc/opencode`, which 2.4.1 reads
+before the layer), entry by entry with a link among them left out (`/etc/resolv.conf` leads into
+`/run`); the device nodes a program opens (`PROFILE_DEVICES`); OpenCode's install (the binary, or an
+npm wrapper's package and interpreter); the Python that runs the shim and its prefixes;
+`workbench/mcp_shim.py` alone; the task's rules directory. Nothing of the home, no repository, no
+grant of commands.json (paths, ports, `mcp`), no tool root of the PATH. It writes only the task's
+OpenCode home and `/dev/null`. HOME, every XDG base, `TMPDIR` and `XDG_RUNTIME_DIR` move into that
+home (`profile_home_env`; temp and runtime `tasks/<t>/opencode/tmp`, `PROFILE_TMP`, never a
+`wb-run-*` in `/tmp`, which every task's lane reads and writes), and turns run in its empty `work/`
+(`profile_workdir`). Listing a directory outside the reads is refused too (`--no-list`). Its one
+UNIX socket grant is the socket's directory, to connect only; no `SYSTEM_SOCKETS`, so libc resolves
+names from `/etc/hosts` alone. That directory must be the socket's own (`profile_socket_refusal`):
+by name, not `/`, `/run`, `/var/run`, `/tmp`, `/var/tmp`, `/dev`, `/dev/shm`
+(`PROFILE_SHARED_DIRS`), the home, the temp or the runtime directory, and under
+`<runtime>/emacs-os-mcp-profiles/` only the profile's own `<name>/s/` (the rest holds the other
+profiles' sockets and the launcher's `tmux.sock`); then by what it is (`profile_socket_dir_refusal`,
+looked at again when a turn's lane is drawn): a real directory of the user's, written by no group or
+other user, holding no socket but the profile's, which has one name (`st_nlink` 1). Run in a real
+lane (ABI 11): a symlink planted there to another socket or its directory is refused (Landlock
+checks the socket reached); a hard link connects, and the launcher's bind mount keeps one from being
+made (`link(2)` never crosses it, EXDEV). The grant is the directory, never the socket's file:
+lane.py opens a grant following links, outside the lane.
+
+**Its network** (`lane.py --only-ports`, each `--only-port`). Allow-only: a Landlock connect rule
+for each port named and none other: `runner.profile_ports`, the keyhole's port when the task has
+one, else the model server's only when its host is loopback (`localhost`, a loopback address, or
+`0.0.0.0` and `::`; no name looked up). An API model's 443 is never opened (the rule sees the port
+alone: it would open every HTTPS server); the turn has no port and fails instead. A port of
+`context.daemon_ports` is a refusal. With an allow-only set the seccomp filter is strict
+(`lane.stream_filter(strict=True)`, `STRICT_FAMILIES`): an IPv4 or IPv6 socket is a TCP stream
+(protocol 0 or `IPPROTO_TCP`) or refused (UDP, ICMP, raw, SCTP: the 3a review saw an SCTP INIT and
+an ICMP echo leave the lane, beside UDP and DNS), no family but UNIX, IPv4, IPv6 and netlink, and
+`socketcall` is ENOSYS. A task's lane keeps its filter byte for byte, UDP and all. What stays open
+until 3b's namespace: the allowed port on any host (the TCP rule has no address) and netlink.
+lane.py refuses to run (exit 126, `lane.Unheld`) where the kernel cannot hold an allow-only set
+(below ABI 4), the lane's floor (`--need-abi`, `PROFILE_ABI`) or `--no-list`, and `lane.wrap(None,
+…)` with any of them is a ValueError, never the command unwrapped. `opencode run` as a round runs it
+can't work here (2.4.1): its client dials a private server on a port the kernel picks. So the
+server, `opencode serve --stdio`, runs inside the lane (binding is not refused) and `opencode run
+--server <url>` outside it with `OPENCODE_PASSWORD` set (`ProfileRealOpenCode`); Phase 4's turn
+runner is to work that way.
+
+**The layer** (`context.profile_layer`). Its rules (`profile_rules`): deny `*` first, allow
+`<server>_*` and `doom_loop`, then deny `DENIED_TOOLS` and OpenCode's underscored tools
+(`OPENCODE_UNDERSCORED`: `apply_patch`, `structured_output`, `external_directory`,
+`experimental_image_generate`) again, so no server name lifts one; a server named `workbench`,
+`opencode` or the first word of one of those (`apply`, `structured`, `external`, `experimental`,
+`doom`) is refused. The one server (`profile_server`) is local, `[the runner's Python, -I, -S,
+mcp_shim.py, <socket>]`, the socket from the profile file and never the descriptor, with no
+environment, no header, `timeout` `PROFILE_TOOL_MS` (startup 15 s, execution 120 s). Every server of
+the user's OpenCode config is stubbed off, commands.json's `mcp` is not read; no instruction file,
+no skill, no model or provider (Phase 4's turn writer adds those), wb's agent made afresh and the
+OpenCode plugin removed. OpenCode 2.4.1 lists its `skill` tool whatever the rules say; a call is
+denied and there is no skill to load.
+
+**The shim** (`workbench/mcp_shim.py`). OpenCode speaks MCP over stdio or TCP, never a socket file,
+so the layer's command is `python3 -I -S mcp_shim.py SOCKET`, run inside the agent's lane with its
+rights (`-S`: the empty lane need not read site-packages). Like `lane.py` it runs as a file on the
+standard library, importing nothing of the package; it keeps no state, writes no file, logs nothing
+and reads no environment variable. Toward OpenCode: one JSON-RPC message a line on stdin and
+stdout, nothing else on stdout; one stderr line and exit 2 only for a refused start (no argument, a
+relative path, over 100 bytes). Toward the socket, the server's wire (emacs-os-mcp's README, *An
+Emacs on its own: solo, on a unix socket*; its `tools/mcp-test.py`): one connection a message,
+`POST /mcp HTTP/1.1`, `Host: localhost`, a Content-Length and the line as the body; no
+Authorization (the socket's permissions and the lane's grant are the check), no Origin (403), never
+a half-close; the answer read by its Content-Length, 200 written as one line, 202 silence. Messages
+go in parallel, a thread and a connection each (a call may take 55 s while a cancel must get in), at
+most `PARALLEL` (24) requests plus `RESERVED` (4) connections for what is owed no answer; past that
+stdin is left unread. A full listen queue (`EAGAIN`) is retried within `SEND_SECS` (10). At stdin's
+end it waits `DRAIN_SECS` (5), then exits 0. A request gets a JSON-RPC error (-32000, its id, the
+shim's sentence) for any other status (body unread), a body not JSON, a head over 64 KB, a body over
+16 MB (refused unread), chunked or no Content-Length, a closed connection, a 202, or no answer in
+`ANSWER_SECS` (70). A refused connect or missing socket is "not running", not retried, and for
+`tools/call` a tool result with `isError`, so the model reads a tool's failure; the path is looked
+at each connection, so a profile started later is reached. A notification, a line that is no JSON
+object, an id no string or finite number, a line over 16 MB (read past, never kept) and a request
+OpenCode cancelled in flight get nothing. Nothing from the socket is trusted past the wire: an
+answer is parsed (`NaN`, `Infinity` are not JSON), must be this request's (same id, a result object
+or an error with code and message, no method) and is written again as one ASCII line of those parts
+alone, so a server never calls its client (no sampling, elicitation or notification); one answer
+over `BIG` (256 KB) is parsed at a time (a 16 MB body of empty objects cost 440 MB). The socket is
+reached by the file checked: opened `O_PATH|O_NOFOLLOW`, required a socket, connected through
+`/proc/self/fd/N` (by name, a link swapped in reached another socket in 398 of 3,000 pings); a link
+in an intermediate directory is still followed, and the lane's rule is the boundary.
+
+**The tests.** `test_profiles.py` (`ProfileFiles`, `Ready`, `Command`; `context.profile_refusal`
+stubbed, so every kernel says the same; its own stand-in server, and emacs-os-mcp's
+`tools/solo-emacs` from `$EMACS_OS_MCP_HOME`, else a clone beside this one, where there is an Emacs).
+`test_profile_lane.py` (`ProfileRefusals`, `ProfileLaneLists`, `ProfileLayer`, `LaneHeldOrNotRun`;
+`ProfileLaneKernel`, a real lane over a home of canaries where Landlock is new enough;
+`ProfileRealOpenCode`, a turn on OpenCode 2.4.1 as above, only `<server>_*` offered).
+`test_mcp_shim.py` (`TheWire`, `WhatGoesWrong`, `NotRunning`, `StdinsLines`, `StdinsEnd`,
+`TheFileItself`, `TheFake`) against `tests/fake_mcp_socket.py`, a threaded stand-in keeping what it
+received and the real server's checks (Origin 403, the 33rd connection closed, a half-closed client
+dropped; `fail(kind, arg, on=…)`, `release()`, `busy()`/`idle()`; `python3
+tests/fake_mcp_socket.py DIR` serves until SIGTERM), and `ARealEmacs`, a throwaway `emacs -Q` from
+`tools/solo-emacs` (`$EMACS_OS_MCP_HOME`, else `~/repos/emacs-os-mcp`; skipped without, as in CI).
+The shim runs as OpenCode runs it; where its own wait or a moment inside it is tested, the file is
+loaded as a module and that one number shortened or call watched. No test sleeps: each waits on
+what the fake saw, a line, the exit or a hook.
 
 ## Talking to a running agent
 
@@ -16342,9 +16535,9 @@ check. Every line with `task=<name>`.
   tallies and tips. `router`, verbose only: `chose` or `no GPU model can take it` with candidates
   and records, speeds recorded, limits and knobs fixed.
 
-#### Git, the lane, money, results and skills: `git`, `lane`, `meter`, `results`, `skills`
+#### Git, the lane, money, results and skills: `git`, `lane`, `profiles`, `meter`, `results`, `skills`
 
-`git` is gitops.py; `lane` context.py and privacy.py; `results` results.py, savings.py, spend.py and stats.py;
+`git` is gitops.py; `lane` context.py and privacy.py; `profiles` profiles.py; `results` results.py, savings.py, spend.py and stats.py;
 `skills` skills.py and lessons.py.
 - `git`: every git child passes `gitops._run` or one of the three that stream (`git_hash`,
   `_feed_some`, `_bounded`). Verbose: one line a child (`console.argv` with the program git, the
@@ -16363,10 +16556,15 @@ check. Every line with `task=<name>`.
   those kinds: never a command pattern, the user's or the driver's own word) and `standing grant,
   for every task`, a granted path the lane refuses, the lane off for a task, MCP servers kept from
   the agent as one line `n= of=` (no names: keys of the user's config), `experiment set name= value=
-  was=<on|off>`, an OpenCode skill turned on or off for agents (`off=<how many are off>`, no name).
+  was=<on|off>`, an OpenCode skill turned on or off for agents (`off=<how many are off>`, no name),
+  `a profile's lane refused task= profile= rule=` (a sandbox profile's turn, once a process for a task
+  and rule, never the sentence: *Sandbox profiles*).
   Verbose: `drawn` (the lane as `lane_wrap` built it: kind, counts of writable, readable or rules,
   sockets, refused ports, hidden files as a count), `layer built`, the user's AGENTS.md by path and
-  bytes, privacy's verdicts. A repeated finding is said once a process (`_once`).
+  bytes, privacy's verdicts, `a profile's lane drawn` (counts, `only_ports=`, the socket's directory
+  through `console.where`) and `a profile's layer built` (counts only). A repeated finding is said once a process (`_once`).
+- `profiles`, normal: `profile added|replaced name= model= role= file= by=`. Verbose: `can run|cannot run
+  name= step= model=` (`ready`'s verdict). Never a description (the user's text) nor a server's name.
 - `meter`, normal: the task's next request must not go out (`stop_reason`'s verdict, on a change),
   a request refused for room (once), the ledger not written, `day cap set by wb`, a dead runner's
   in-flight requests booked. Verbose: `booked` per ledger row (numbers only), `room` per request,
@@ -16562,6 +16760,8 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb progress [on\|off]` | `--after MIN` (default the task's typical length on its model; refused with `off` or while off, #602, and unless finite and positive, #1401; `0` clears) | The opt-in to *Progress checks*. |
 | `wb decide [off\|record\|suggest\|via WHERE\|hosted on\|off\|ask]` | `--url URL` (a server root gets `/v1/systemone`), or `--command CMD` (a program that speaks it, e.g. `"tureen decide"`: this machine's; an agent's exit 3), `--model NAME`, `--images ollama\|media\|assets`, `--provider ID` (the OpenCode provider whose stored key goes to a hosted url: exit 3 under a model), with a mode; `ask --state TEXT\|@FILE --question JSON [--image PATH]…` | *The decision model*: bare, one line (`decide: off (the default)`, or the mode, url as `shown_url`, model, `reachable` or why not, `hosted on`) and per point its decisions, graded and agreed (`flow`: by pick, verified, confirmed and refuted); a mode sets decide.json (`--url` off this machine exit 3 unless hosted is on, and always under a model); `hosted on` exit 3 under a model or for an agent (the user's: it sends text off the machine), `off` anyone; `ask` one raw request, the answers as JSON, recorded nowhere. Bare, a mode or `via` end with `decide.missing`'s line while an on model can't ask (`on, no endpoint: Settings › Decision model runs on …`). `via gpu\|jev\|tureen\|url` (no flags) sets where it runs (decide.json `via`): `gpu` exit 3 unless `decide.gpu_room`, `tureen` exit 3 off PATH or for an agent and sets the command `tureen decide` itself, `jev` sets `images: assets` and `hosted` only off a model (*Setting it up*). Settings' Decision model row's command (`wb decide <mode>`), and Decision model runs on's (`wb decide via <where>`). |
 | `wb hide [<path>]` | `--remove PATH` | *The user's hidden list* (2026-12-06): commands.json `hidden`, the places every agent's lane hides for reading and writing beyond the credentials, mail and browser files it hides by name. Bare, the list (`hidden from every agent's lane (commands.json "hidden"):`, an entry `(not there yet: kept)`, `NOT HIDDEN: <why>`, `context.hidden_unmet`, or `BREAKS TASKS: <why>`, `context.hidden_breaking`; `nothing on the hidden list: …` when empty; where the list hides nothing, the heading says so, `on the hidden list (commands.json "hidden"), which hides NOTHING here: <no lane on this machine \| "paths": ["*"]>:`, `cli._hide_gap`, and a last line names each open task whose own lane is off, `not hidden from <tasks>: its lane is off (--path '*')`). `<path>` adds one, read as a shell reads it (`~` expands, a relative path from the current directory) and kept with `~` for the home: `hidden: <path>, from every agent's lane (each task's next round)` (`; not there yet: kept for when it is`; `; <tasks> keeps its own repository inside it until it closes`), `already on the hidden list: <path>`; `, on the list, which hides NOTHING here: <why>` in place of the lane's words where there is no lane, and `; not from <tasks>, whose lane is off (--path '*')`; refused with why, `; nothing changed`, for what no lane could honour (`hidden_place`, `hidden_unmet_why`: no such user, the whole of `/` or the home or a place holding it, a temp directory, an open task's worktree or git directory, what git tracks in a repository; an untracked path in a repository is taken) and for what every lane must read (`hidden_breaks`: workbench's own package or state, the Python that runs it, OpenCode's configuration, OpenCode, git, the shell, a system directory, a directory on PATH, or a place holding one). The user's or a driver's: hiding more is never the dangerous direction. `--remove PATH` takes one away by the place it names, however it was written (`no longer on the hidden list: <path>, from each task's next round`, and `; every lane still hides it as one of its own …` for a credential or Emacs's directory; `<path> isn't on the hidden list`): the user's alone, exit 3 in a model's shell (`store.under_model`, `HIDE_REMOVE_REFUSED`) and for an unattended turn (`user_decides`). An agent's shell (`store.caller_kind`) is refused all three, exit 3. Written by `context.set_hidden` under the file's lock, its other keys kept (`store.edit_config`, as `wb allow --always`); the key goes with its last entry. |
+| `wb profiles` | `--json` (`[{profile, ok, why, description}]`, `why` and `description` left out when empty: `profiles.report`, the list Phase 4's GET /api/v1/thread/new answers as `profiles`; a file whose name is no profile name has no row) | *Sandbox profiles* (2026-12-07), the verify command: a line per profile file, `mail: ok` or `mail: cannot run: <what is missing> (<the fix>)` (the profile named once: no reason, `context.profile_refusal`'s included, names it again), a file not as `wb profiles add` wrote it marked `(its file changed since you confirmed it: wb profiles add mail … again confirms it)` or `(its file was written by hand and you never confirmed it: …)`, then its description indented; a file whose name is no profile name said by that name, `file "<name>.json": cannot run: …`, unmarked; no file: `no profile file in <dir>: wb profiles add <profile> --server <name> --model local\|any writes one (…)`. Exit 0 when every line says ok (or there is none), 1 otherwise, `--json` the same: its answer, never a refusal, nothing on stderr. A read (`cli.READS`). |
+| `wb profiles add <profile>` | `--server NAME` (required), `--model local\|any` (required), `--role ROLE` (default `significant`), `--socket PATH` (default C1's, from the name), `--description "<one sentence>"` (`mail` and `browse` default to emacs-os-mcp's own sentences, its README's *Two templates*: `profiles.DEFAULT_DESCRIPTIONS`), `--force` | Writes `~/.config/workbench/profiles/<profile>.json` (`store.edit_config`) and records its sha256 in `$WB_HOME/profiles.json`; prints `wrote <file>: profile mail, server emacs-mail, model local, role significant (the default), socket <path> (the default, from its name); description: "…"; wb profiles says whether it can run` (`replaced` with `--force`). Refused, nothing written: a name (`profiles.NAME_RE`), server, socket, role or description the file couldn't be followed with (exit 2); a server name another profile has, or a file there without `--force` (exit 1); an agent's shell or, `cli.user_decides`, a headless conversation or a scheduled run (exit 3). A driver runs it on the user's word, having shown them the file. Its record shows `--server` and `--description` as `<N chars>`, `--socket` as a path (`cli.RECORD_SHOWN`). |
 | `wb steer <task> --text "…" \| --message <file>` | `--now`, `--step` (opens with `runner.STEP_NOTE`: a `smaller` intervention after a progress check, else a `hint`; delivered, status `step_note`: no auto-fix or self-review until Claude's next wb feedback or wb next, #1300) | Queued/running/testing/asking with a live runner only. steer.jsonl, delivered when the run ends, before the tests; `--now` at once. |
 | `wb note <task> --text "…"` | | A `captain` event. |
 | `wb splash [on\|off]` | | `$WB_HOME/splash.json`: the pane's opening (#963). |
@@ -16699,7 +16899,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb upstream drop [id…]` | | Deletes posts unsent (all, or those ids): `dropped <ids>`. The `outbox` row's Drop all. |
 | `wb upstream ask` | `--json` (`{mode, repo, items: [{…, line}]}`) | The hosts' daily question: the posts to ask about now, once a day (`upstream.ask`: only in `daily`, only while one waits; the day marked asked first, under a lock). |
 | `wb driver [beat]` | `--session ID` (that session's, the plugin's RPC; else the caller's `OPENCODE_SESSION_ID`, else every live one), `--model REF` (with `--session`: the model the session runs on next, `provider/id#variant`, over its beat's: the TUI's selection, `driver.selected`, exit 1 for a ref that isn't one; without it: a conversation's model from its next turn, as `POST /api/driver`, `""` clears it), `--effort LEVEL` (that conversation's effort, `""` clears it; exit 1 `wb driver: <level> is no effort level here: …`), `--thread T` (the conversation set, default the caller's own, `chat.writer_thread`, else exit 1; one stood by or closed, which no host applies, exit 1 with `not_registered`'s line, nothing written: the driver's nineteenth review; from a headless conversation's or scheduled fire's shell (`store.unattended`) a setting for any conversation but its own (`chat.writer_thread`) exit 1 with `cli.user_decides`'s line (`setting another conversation's model`, as `wb chat interrupt`'s), nothing written: the driver's twentieth review; alone it shows its model, effort and levels), never in an agent's shell (exit 1), no dialog under a model (*Setting the driver's model and effort*), `--once` (each note said once, `drivers/said.json`), `--json` | *The driver*: `driver: <id> (GPU\|API) · session <id>` and a `note:` line each; from a terminal every session that drove in `DRIVER_HOLD` and the `pin:` line; under Claude Code `driver: Claude Code · Model: <m> · effort: <e> (…)` for its conversation while it is on, else (none, or stood by or closed) `driver: Claude Code (fixed)`; a setting `<thread>: Model: <m> · effort: <e>, from the next turn` (`--json`: POST's answer). `beat` (no flag): the plugin's heartbeat on stdin, written by `driver.write_beat` (exit 1 `no heartbeat written: …`) |
-| `wb doctor` | | `ok`/`BAD` set the exit code, `--` informs: opencode (`runner.OPENCODE_TESTED`), git (`gitops.GIT_FLOOR` 2.34), models (an Ollama cloud one: `--  <id> is an Ollama cloud model, an API model now: set a role to use it`, #1013), `limit.context`, the roles (`BAD <path> can't be read (…)`, else `--  roles: <summary> (wb route)` once any is set, #1014; then each role on API, `ok  <role> role: <id> ready` or `BAD` with wb start's own refusal, `routes.resolve` and `routes.cant_run`: no key, a key wb can't hold, gone from the catalog, out of credit, no price, the day cap, `cli._api_role_lines`, #1067; with a role on API, the keys, `cli.api_key_lines`); with every role on API, no local model and no OpenCode config read `--` (`--  0 local model(s): every role runs on API`), not `BAD`, `optimize.advice`, `router.thinking_stall`, the state dir (2 GB, `store.host_drive`), `idle_line` (`IDLE_DAYS` 3), `models.unheld_loaded`, the lane (`context.interop_gap`, `context.home_gap`: doctor's alone, #1322; `lane.gaps`, what the lane breaks for the agent's tools; from ABI 4 `_tcp_refused`'s `local daemons' TCP ports are out of the lane (N ports)`, *What TCP reaches*), commands.json (with `BAD commands.json "hidden": <entry> is not hidden: <why> (wb hide lists them)` for each hidden-list entry no lane can honour, `context.hidden_unmet`, none for one that only isn't there yet; `BAD commands.json "hidden": <entry> breaks tasks: <why> (wb hide --remove <entry>)` for one written by hand that hides what every lane must read, `context.hidden_breaking`; and where the list hides nothing, `BAD commands.json "hidden" (N places) hides nothing here: <this machine draws no lane … \| commands.json "paths": ["*"] turns every lane off>` or `… hides nothing from <tasks>: its lane is off (--path '*')`: *The user's hidden list*), each MCP server it names (`ok  MCP server <name> (commands.json): the agents of every task|<repos>`, else `BAD` with wb start's refusal, `cli._mcp_named`, #1202; `--  MCP server '<name>' names <path>, in the repo …` for one whose command names a path in a repo its tasks run in, `context.mcp_checkout_notes`, with a lane on), what the agents get (`cli.setup_lines` over `context.agent_setup` and `setup_said`, *What reaches the agent, listed*, #1295: `--  agents get <each source that reaches, its size; a plugin's tools>: about NK tokens with OpenCode's own, before a task's project files and spec (wb start counts those)` and `--  kept from agents: N skills kept out by name (Claude's, ~/.agents and workbench's own), <each dropped or denied source>`), `context.TOOLCHAINS`, `wb` on PATH (the plugin's launcher, `cli.plugin_launcher`, said as such and never as another copy; not on PATH with the mod installed, a `--` line for the user's own terminal, not BAD, #1190; nor on the OpenCode path alone, the mod not listed and the OpenCode plugin installed or wb run from OpenCode's install, `--  wb isn't on this shell's PATH: OpenCode's plugin runs its own (its line below says which); for your own terminal, …` (a clone's and `bin/wb setup --opencode` from OpenCode's install, else `wb setup --opencode`'s link), #1321's finding 26) and which wb the mod runs (`the mod runs WB_BIN=…`, `it by name` with `, else ~/.local/bin/wb where its PATH has no wb` when that link is there, or off PATH `~/.local/bin/wb (wb setup's link)`: `cli.mod_wb`, #1200), wb's shell completion and man page (`completion.doctor_line`: `ok  shell completion (<the shells on PATH>) and man page wb(1) are current`, with `; zsh's fpath lacks ~/.local/share/zsh/site-functions` when `completion.zsh_unset` and `; bash never loads it: add . <file> to ~/.bashrc` when `completion.bash_unloaded`, else `--  shell completion and man page: missing: …; out of date: … (wb setup writes them)`, never BAD), `cli.logout_stops`, the web app (`cli.chat_line`: `ok`, `--` off, or `BAD web app down: …`, *The web chat*), each schedule (`schedule.doctor_lines`: `ok  schedule <name> (<when>): last <its last run>`, `BAD` with claude (a backlog's: a flow's needs none, `schedule.needs`, #1295) or opencode not on the unit's PATH, the wb its unit runs gone (`schedule.newest_wb`: `its wb is gone (<path>): wb schedule rm <name>, then add`, the unit's and not this wb's, #1497) or its unit gone, #1204, or, from before #1797, its old unit another profile's (`its unit fires another profile's <name> (wb schedule rm <name>, then add)`), or on macOS a repo, backlog or wb in a protected folder until a fire has run, `schedule.privacy_note`, #1539; on WSL with a schedule or the web app on, `--  ` + `schedule.WSL_IDLE`, #1511), each token that may dispatch (`headless.doctor_lines`: `ok  headless conversations for <name> (<driver>)`, else `BAD` with why: its driver not on PATH, OpenCode's orchestrator model unnamed or local, `claude --help` missing a flag a turn passes; none without such a token, #1710), the boot line (`cli.boot_lines`, #1748), tmux's (`headless.tmux_line`, #1748's PR 5: `ok  tmux <ver>: Claude's headless conversations run live (wb attach joins them)` with `wb server live` on and tmux found, else a `--` line, while a token dispatches to Claude Code or it is on; never BAD), `cli.awake_line`, `webpush.has_cas` (with push subscriptions or any API role: the keyhole's context is `webpush.tls()`, #1080), the mod (`cli._mod_behind`; #1061's note on Claude's own files went, #1322: the release notes carry it), each install of the OpenCode plugin and the wb it runs (`ocplugin.doctor_lines`, *The OpenCode plugin*; with the plugin, or wb run from OpenCode's install, and no Claude Code mod, a missing `skills/workbench` is a `--` line, not BAD), then `patches.doctor_lines` (from OpenCode's install instead `ok  install: OpenCode's, at P: OpenCode updates it (…)`, `ocplugin.updated_by`): `ok  install: marketplace at P`, `your own clone at P, branch B (wb patch init)` (on `local`, or patches.json's `source`) or `developer clone at P, branch B`; `--  local patches: N (scopes)` (a clone on `local`; on `local` tracking nothing, `--  local patches: branch local tracks no upstream: git -C P branch -u origin/main local (wb update sets it)`, #1327; a marketplace clone: its local changes and `wb patch init`); `gh: ready as L over P` (`ok`) or `--  gh: <state>: <hint>`, asked only with patches or a `wb patch upstream` branch that hasn't landed upstream (`held`, `_landed_pr`, by the local refs alone); none sets the exit code. Then each experiment. |
+| `wb doctor` | | `ok`/`BAD` set the exit code, `--` informs: opencode (`runner.OPENCODE_TESTED`), git (`gitops.GIT_FLOOR` 2.34), models (an Ollama cloud one: `--  <id> is an Ollama cloud model, an API model now: set a role to use it`, #1013), `limit.context`, the roles (`BAD <path> can't be read (…)`, else `--  roles: <summary> (wb route)` once any is set, #1014; then each role on API, `ok  <role> role: <id> ready` or `BAD` with wb start's own refusal, `routes.resolve` and `routes.cant_run`: no key, a key wb can't hold, gone from the catalog, out of credit, no price, the day cap, `cli._api_role_lines`, #1067; with a role on API, the keys, `cli.api_key_lines`); with every role on API, no local model and no OpenCode config read `--` (`--  0 local model(s): every role runs on API`), not `BAD`, `optimize.advice`, `router.thinking_stall`, the state dir (2 GB, `store.host_drive`), `idle_line` (`IDLE_DAYS` 3), `models.unheld_loaded`, the lane (`context.interop_gap`, `context.home_gap`: doctor's alone, #1322; `lane.gaps`, what the lane breaks for the agent's tools; from ABI 4 `_tcp_refused`'s `local daemons' TCP ports are out of the lane (N ports)`, *What TCP reaches*), commands.json (with `BAD commands.json "hidden": <entry> is not hidden: <why> (wb hide lists them)` for each hidden-list entry no lane can honour, `context.hidden_unmet`, none for one that only isn't there yet; `BAD commands.json "hidden": <entry> breaks tasks: <why> (wb hide --remove <entry>)` for one written by hand that hides what every lane must read, `context.hidden_breaking`; and where the list hides nothing, `BAD commands.json "hidden" (N places) hides nothing here: <this machine draws no lane … \| commands.json "paths": ["*"] turns every lane off>` or `… hides nothing from <tasks>: its lane is off (--path '*')`: *The user's hidden list*), the sandbox profiles (`profiles.doctor_lines`, only when a profile file exists, never in an agent's shell: `wb profiles`' lines under `sandbox profiles (wb profiles):`, `ok` one that can run, `BAD` a file wb cannot follow, `--` one that cannot run now, *Sandbox profiles*), each MCP server it names (`ok  MCP server <name> (commands.json): the agents of every task|<repos>`, else `BAD` with wb start's refusal, `cli._mcp_named`, #1202; `--  MCP server '<name>' names <path>, in the repo …` for one whose command names a path in a repo its tasks run in, `context.mcp_checkout_notes`, with a lane on), what the agents get (`cli.setup_lines` over `context.agent_setup` and `setup_said`, *What reaches the agent, listed*, #1295: `--  agents get <each source that reaches, its size; a plugin's tools>: about NK tokens with OpenCode's own, before a task's project files and spec (wb start counts those)` and `--  kept from agents: N skills kept out by name (Claude's, ~/.agents and workbench's own), <each dropped or denied source>`), `context.TOOLCHAINS`, `wb` on PATH (the plugin's launcher, `cli.plugin_launcher`, said as such and never as another copy; not on PATH with the mod installed, a `--` line for the user's own terminal, not BAD, #1190; nor on the OpenCode path alone, the mod not listed and the OpenCode plugin installed or wb run from OpenCode's install, `--  wb isn't on this shell's PATH: OpenCode's plugin runs its own (its line below says which); for your own terminal, …` (a clone's and `bin/wb setup --opencode` from OpenCode's install, else `wb setup --opencode`'s link), #1321's finding 26) and which wb the mod runs (`the mod runs WB_BIN=…`, `it by name` with `, else ~/.local/bin/wb where its PATH has no wb` when that link is there, or off PATH `~/.local/bin/wb (wb setup's link)`: `cli.mod_wb`, #1200), wb's shell completion and man page (`completion.doctor_line`: `ok  shell completion (<the shells on PATH>) and man page wb(1) are current`, with `; zsh's fpath lacks ~/.local/share/zsh/site-functions` when `completion.zsh_unset` and `; bash never loads it: add . <file> to ~/.bashrc` when `completion.bash_unloaded`, else `--  shell completion and man page: missing: …; out of date: … (wb setup writes them)`, never BAD), `cli.logout_stops`, the web app (`cli.chat_line`: `ok`, `--` off, or `BAD web app down: …`, *The web chat*), each schedule (`schedule.doctor_lines`: `ok  schedule <name> (<when>): last <its last run>`, `BAD` with claude (a backlog's: a flow's needs none, `schedule.needs`, #1295) or opencode not on the unit's PATH, the wb its unit runs gone (`schedule.newest_wb`: `its wb is gone (<path>): wb schedule rm <name>, then add`, the unit's and not this wb's, #1497) or its unit gone, #1204, or, from before #1797, its old unit another profile's (`its unit fires another profile's <name> (wb schedule rm <name>, then add)`), or on macOS a repo, backlog or wb in a protected folder until a fire has run, `schedule.privacy_note`, #1539; on WSL with a schedule or the web app on, `--  ` + `schedule.WSL_IDLE`, #1511), each token that may dispatch (`headless.doctor_lines`: `ok  headless conversations for <name> (<driver>)`, else `BAD` with why: its driver not on PATH, OpenCode's orchestrator model unnamed or local, `claude --help` missing a flag a turn passes; none without such a token, #1710), the boot line (`cli.boot_lines`, #1748), tmux's (`headless.tmux_line`, #1748's PR 5: `ok  tmux <ver>: Claude's headless conversations run live (wb attach joins them)` with `wb server live` on and tmux found, else a `--` line, while a token dispatches to Claude Code or it is on; never BAD), `cli.awake_line`, `webpush.has_cas` (with push subscriptions or any API role: the keyhole's context is `webpush.tls()`, #1080), the mod (`cli._mod_behind`; #1061's note on Claude's own files went, #1322: the release notes carry it), each install of the OpenCode plugin and the wb it runs (`ocplugin.doctor_lines`, *The OpenCode plugin*; with the plugin, or wb run from OpenCode's install, and no Claude Code mod, a missing `skills/workbench` is a `--` line, not BAD), then `patches.doctor_lines` (from OpenCode's install instead `ok  install: OpenCode's, at P: OpenCode updates it (…)`, `ocplugin.updated_by`): `ok  install: marketplace at P`, `your own clone at P, branch B (wb patch init)` (on `local`, or patches.json's `source`) or `developer clone at P, branch B`; `--  local patches: N (scopes)` (a clone on `local`; on `local` tracking nothing, `--  local patches: branch local tracks no upstream: git -C P branch -u origin/main local (wb update sets it)`, #1327; a marketplace clone: its local changes and `wb patch init`); `gh: ready as L over P` (`ok`) or `--  gh: <state>: <hint>`, asked only with patches or a `wb patch upstream` branch that hasn't landed upstream (`held`, `_landed_pr`, by the local refs alone); none sets the exit code. Then each experiment. |
 | `wb completion bash\|zsh\|fish` | (`--refresh`, hidden: `wb update`'s, no shell) | *Shell completion and the man page*. Prints the script, generated from `cli.parser()` (`completion.script`); no shell: `wb: which shell: wb completion bash, zsh or fish`, exit 2. |
 | `wb man` | | The troff page wb(1) from the parser (`completion.man_page`): `man -l <(wb man)`. |
 | `wb complete <kind> [prefix]` | | Hidden (no parser entry: neither the help nor the scripts list it). The scripts' live names, one a line, sorted, starting with `prefix`: `tasks` (`tasks/` entries with a `status.json`), `runs`, `flows`, `roles`, `cards`, `models` (the OpenCode config's and hosted.json's ids, never `discover()`), `skills`, `schedules`. State files only, exit 0 always, nothing printed on any error or an unknown kind, a name outside `completion.SAFE` dropped. `bin/wb` runs it before `cli` is imported (`completion.live`, about 25 ms a TAB; `cli.main` too, for `python3 -m`). |
@@ -16762,6 +16962,8 @@ $WB_HOME (~/.local/state/workbench)
   experiments.json  .lock        wb experiment: {<name>: "on"|"off"}; probe's old levels adaptable|moderate|aggressive, or true: on; else off
   probe-languages.json           {probe (real path), version, languages, at} from `probe search --help`; re-read when path or version differs (context.probe_languages)
   progress.json                  progress checks' opt-in: {on, after?, ts}; none: off
+  profiles.json  locks/profiles.lock   each sandbox profile file's fingerprint as wb profiles add wrote it (*Sandbox profiles*): {<profile>:
+                                 {sha256, ts, by}}, 0600; unreadable, every profile file reads as unconfirmed (wb profiles marks it)
   decide.jsonl  .lock            the decision model's ledger (decide.py, #1722): {ts, kind: "decision", point: image|flow, key, mode, model, pick, p,
                                  probs?, takes? (image), run?, stage?, threshold?, dropped? (flow), ms?, by? {model, host} (a command's report; model then its)} and {ts, kind: "outcome", point, key, actual (image: a take id; flow: confirmed|refuted)};
                                  hashes, ids, choices and probabilities only (decide._plain hashes any other text)
@@ -17113,6 +17315,10 @@ $WB_HOME (~/.local/state/workbench)
                                  unreadable: daily, never auto; "ask" (no Settings stop, written by hand) keeps the dialog per send.
                                  Written by wb upstream mode: the user's, or the driver's on their words (#1720), never an
                                  agent's (upstream.set_mode); and by wb studio ask github; both hosts deny an edit
+  profiles/<profile>.json        beside routes.json: a sandbox profile (*Sandbox profiles*): {"version": 1, "server", "model": "local"|"any",
+                                 "role"?, "socket"?, "description"?}, no other key; the file's name the profile's (emacs-os-mcp's launcher's
+                                 rule); written by wb profiles add (store.edit_config: a new one 0600 in a new 0700 directory, an existing
+                                 one keeps its mode), never by an agent's lane
 ~/.config/systemd/user/wb-chat.service (wb setup's link to systemd/wb-chat.service) and wb-chat.service.d/10-wb-setup.conf
                                  (cli.SERVICE_DROPIN: a comment, [Service], Environment="PATH=…" and each set store.PATH_VARS, cli.service_env;
                                  rewritten by each wb setup, #1342, #1343); macOS: ~/Library/LaunchAgents/workbench.chat.plist (the shipped plist
@@ -18284,7 +18490,7 @@ refused without the user's words; `AlwaysOnRows`, #1748: Start at boot (the Cons
 tmux and a Claude dispatch token too), each read back from chat.json and its `wb server` line (the old `wb chat` one
 too); `RestartRow`, 2026-12-04: Restart the web app's action, in the Console since 2026-12-06, runs `wb server restart` as the web's child, which
 detaches the delayed restart (with `--asked-by web`) and answers at once, no row of the change log, a server run by hand refused at the click, a
-model's shell gated as the old form is); `fake_opencode.py`, `capture_llm.py`, `e2e_chat.mts`. The tests' own
+model's shell gated as the old form is); `test_profiles.py`, `test_profile_lane.py`, `test_mcp_shim.py` and its stand-in `fake_mcp_socket.py` (sandbox profiles, 2026-12-07: *Sandbox profiles*, its *The tests*); `fake_opencode.py`, `capture_llm.py`, `e2e_chat.mts`. The tests' own
 `HTTPServer`/`ThreadingHTTPServer` (`_Listens`, 0.02 s tick) listen at once: http.server's looked the name up first, 35 s
 on macOS runners (#950), and the fake's `serve --stdio` server too, whose lookup outlasted `model_list`'s 30 s and
 failed every catalog read on macOS (nightly run 45454423406); not patched suite-wide, so `WebChat` still catches
@@ -19247,6 +19453,21 @@ doc needs its own `!/` line).
   reads=True)` keeps the lane's reads, as the runner's lane does; a server in its own venv, one that dies at its start; one in an API task's repo: no root, `wb start`'s and `wb doctor`'s note, none with no lane, `lane.abi` mocked either way so a Mac's CI runs both), the fake's MCP start (`FAKE_MCP_LOG`, its OpenCode log lines), `wb doctor`.
   OpenCode's log line for an MCP connection (`runner.MCP_LOG_LINE`, `MCP_LOG_ERROR`) → the fake's lines and that real test.
   `execute` taken out of `DENIED_TOOLS` → `mcp_servers` (a server without `codemode: false` would then go behind it).
+- **Sandbox profiles** (`profiles.py`, `mcp_shim.py`, `context.profile_*`; *Sandbox profiles*): **the shim's numbers**
+  follow emacs-os-mcp's wire (`emacs-os-mcp-http.el`): the socket name's 100 bytes, a head's 64 KB, a body's 16 MB,
+  the 10 s a request has to arrive (`SEND_SECS`), the 55 s a call may take (`ANSWER_SECS` 70 outlasts it), and its
+  32 connections (since its c5ee907 also its listen backlog, a connection counted only until its answer is sent;
+  before it, 2 of 400 slow calls were lost at 32): the shim keeps `PARALLEL` 24 + `RESERVED` 4 under it, room for an
+  older emacs-os-mcp and the launcher's own ping. `tests/fake_mcp_socket.py` repeats the first three and the cap; a
+  change of the wire changes both files and `profiles.ping`, and `ARealEmacs` says so first. **The shim's way of connecting** (`O_PATH|O_NOFOLLOW`, then
+  `/proc/self/fd/N`; `python3 -I -S`) → the layer's command (`context.profile_server`) and the lane's grant
+  (`context.profile_lane`: the socket's directory, `/proc` read, the shim's file and its Python). **OpenCode's
+  built-in tool names with an underscore** → `context.OPENCODE_UNDERSCORED` (denied after the allow, and their first
+  words refused as server names: `profile_server_refusal`); re-read on an OpenCode update. **Profile names** →
+  emacs-os-mcp's launcher's rule (`profiles.NAME_RE`, `context.PROFILE_NAME`, `wb profiles add`'s help), and C1's
+  layout (`<runtime>/emacs-os-mcp-profiles/<name>/s/mcp.sock`, `descriptor.json` beside `s/`) → `profiles.default_socket`,
+  `descriptor_path`, `layout`, `profiles.C1_DIR` and `context.PROFILES_RUNTIME` (the same name twice), `profile_socket_refusal`. **`PROFILE_RULES`** → `wb
+  profiles`' sentences and the tests' list; **`profile_net_closed`** (Phase 3b) → the `local-net` rule.
 - **The lane** (`context.writable`, `readable`, `SECRETS`, `lane.py`) → the Lane and RealOpenCode tests on Landlock, Seatbelt's
   on the nightly macOS job; `readable`'s walk → `read_rules` with it (the Lane tests compare the two); what Seatbelt can't hold → `SEATBELT_GAPS`; the
   handbook's lane line. What it leaves writable that runs later outside it (`TOOL_HOMES`, `NOT_WRITABLE`), what WSL's interop
@@ -19255,7 +19476,7 @@ doc needs its own `!/` line).
   tool opens at every start (helm, k6) → its path in `agent_env`. The ports it refuses (`context.DAEMON_PORTS`,
   `emacs_mcp_ports`, read together as `daemon_ports`, never `DAEMON_PORTS` alone; `deny_ports`) → `wb allow --port`'s refusal, the `port` PERMISSION notice, doctor's count, driving.md's *Ports it asks for*,
   *What TCP reaches*; the tests' own registry (`Base`'s `emacs_mcp_registries`, so no test follows the Emacs running on the machine); how emacs-os-mcp lays out its registry or writes an entry (`<front door>/<name>.json`, its `port`: `emacs-os-mcp-registry.el`) → `emacs_mcp_ports`, `_emacs_mcp_entry_port`; a daemon's login or token file → `SECRETS` with its port (the copies an editor or a tool leaves beside it go with it by rule, `COPY_TAIL`; a compiled form, Wanderlust's `.wl.elc`, by name); a new tail in `COPY_TAIL` or entry in `SECRETS`, `EMACS_DIRS` or `EMACS_KEPT` → *Reads* (*Emacs's directory, mail files and copies*), the Lane tests' lists (`EMACS_HIDDEN`, `MAIL_HIDDEN`, `EMACS_READ`); `EMACS_KEPT` → `EMACS_WHY`, which names each tree (built from it), and driving.md's *Directories it asks for*; `EMACS_WHY`, `HIDDEN_WHY` → every refusal that would name a grant (`lane_refusal`, `ask_mcp.notice`, `no_grant_why`'s three readers in the runner), the Lane test that spells both out; commands.json `hidden` → `commands_conf`'s check, `hidden_place`, `user_hidden` (in `secret_paths`, so every reader of that hides it; `lane_hidden(task)` in the read walk; `_hidden`, made or not, in the write lane's split and `split_points`; Seatbelt's deny of one not there yet, `_read_walk`), `set_hidden`, `wb hide`, `hidden_unmet` and `hidden_breaking` (doctor, wb hide), `hidden_tracked` (wb start's note), `cli._lane_fits`, `cli._lane_off_refused` (`--path '*'`), `cli._hide_gap` and `_lanes_off` (where it hides nothing), `instruction_files` and `import_files` (never loaded or copied), *Files and formats*, *The user's hidden list*, driving.md and SKILL.md; what every lane must read (a new program a round starts, a new place wb runs from) → `lane_needs`, which `wb hide` refuses; a new place wb copies a file to for the lane to read (`rules/<task>/imports`, `checkout`, `project-rules`) → only what a file the agent can't write names (`import_files`' `named`, `_checkout_copies`' own-path rule), the Lane test of the worktree's imports and links; a file an API lane hides (`API_HIDDEN`) → its copies by `COPY_TAIL` with it (`_api_hidden_tools`), not in wb start's note; a central place an editor or the desktop keeps copies of any file (a trash, a swap or undo directory, a local history) → `SECRETS`, the Lane test of the Trash, *Emacs's directory, mail files and copies*; a new lane caller goes through `context.lane_wrap` (`runner.lane_ports` as its `ports` in a
-  runner); Seatbelt refuses no port (`lane.SEATBELT_GAPS`). A new
+  runner), a sandbox profile's through `context.profile_wrap` (`runner.profile_ports`); Seatbelt refuses no port (`lane.SEATBELT_GAPS`). A new
   `lane.UNIFIED` architecture → its `AUDIT_ARCH` and `socket(2)` number in `lane.SOCKET_NR` (else its sockets pass the filter).
 - **`wb update`'s flags or output** (`--check --if-due`; `update available…`, `updated …`) → register.tsx's `checkUpdate`
   (toasts only `update available` and `LOCAL_CHANGES`, the opening of `patches.CHECK_LINE`) and `UPDATE` (reloads only

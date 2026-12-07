@@ -13,6 +13,7 @@ import configparser
 import contextlib
 import ctypes
 import hashlib
+import ipaddress
 import json
 import os
 import queue
@@ -29,6 +30,7 @@ import threading
 import time
 import tomllib
 import traceback
+import urllib.parse
 import uuid
 import zlib
 from collections import deque
@@ -3104,6 +3106,40 @@ def lane_ports(task: store.Task) -> list[int]:
     m, kh = CURRENT.get("model"), keyhole_of(task)
     return context.deny_ports(task, keep=[context.url_port(m.base_url) if m else None,
                                           kh.port if kh else None])
+
+
+def profile_ports(task: store.Task) -> list[int]:
+    """The only TCP ports a sandboxed conversation's lane connects to (context.profile_lane's
+    ``ports``, 2026-12-07): the keyhole's when the turn has one, since the agent's OpenCode then
+    talks to the keyhole alone and the provider's own port (443, on every host) stays refused;
+    else its model server's, only where that server is on this machine's loopback. The lane's
+    TCP rule sees the port alone, so an API model's port without its keyhole would open 443 to
+    every server there is (the 3a review, 2026-12-07): none then, and the turn fails, as it
+    does while neither is known. No port at all, never every port."""
+    kh = keyhole_of(task)
+    if kh:
+        return [kh.port] if kh.port else []
+    m = CURRENT.get("model")
+    url = getattr(m, "base_url", None) or ""
+    port = context.url_port(url)
+    return [port] if port and _loopback(url) else []
+
+
+def _loopback(url: str) -> bool:
+    """Whether ``url``'s host is this machine's loopback: `localhost`, or an address that is
+    loopback (or 0.0.0.0 and ::, which a connect takes to the same). No name is looked up: the
+    profile's lane resolves from /etc/hosts alone, and a LAN name could be any host."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    if host.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host.split("%")[0])
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified
 
 
 def run_in_lane(task: store.Task, cmd: str, limit: int,
