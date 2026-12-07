@@ -18619,7 +18619,9 @@ class Lane(Base):
         with self.assertRaises(SystemExit) as stop:
             main(argv[3:], code=65)
         self.assertEqual(stop.exception.code, 126)
-        self.assertIn("workbench lane: macOS refused the lane (sandbox-exec: profile rejected); "
+        # how the trial ended, then what it said (lane.trial_said, Phase 3m: a first Mac run's
+        # refusal said nothing, run 47925040773)
+        self.assertIn("workbench lane: macOS refused the lane (exit 65: sandbox-exec: profile rejected); "
                       "not running true", err.getvalue())
         with self.assertRaises(SystemExit) as stop:      # 127, as Landlock's side says it
             main(lane.wrap([str(work)], ["wb-no-such-command"])[3:])
