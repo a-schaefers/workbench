@@ -688,7 +688,7 @@ way. Asked why a profile can't run, `wb profiles` names what is missing and the 
 **Asking a sandbox profile: the door.** To have a profile's agent read for you ("check my mail and
 tell me what needs an answer"), start a report task on a door card, a role card that names the
 profile (shipped: `mail-triage`, `browse-report`; `wb card check <card>` says whether one can run):
-`wb start <name> --card mail-triage --spec - <<< "<the question>"`, then `wb wait <name>`. Its agent
+`wb start <name> --card mail-triage --spec - <<< "<the question>"`, then wait for its notice as for any task. Its agent
 runs in the profile's sandbox, and one object checked against the card's schema is all that comes
 back (`wb report <name>`): `wb accept` keeps it, `wb discard` drops it, and nothing reaches its
 agent (no feedback, steer, takeover or watch). Mail, and any profile that holds the user's data,
