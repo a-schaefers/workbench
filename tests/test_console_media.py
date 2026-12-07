@@ -1212,7 +1212,9 @@ class Top(Log):
                                           "top nvidia-smi stream started every_ms=30000 again=yes retry_s=60"])
         # one that had given rows for SMI_RETRY_MAX or more was well: its end is news again
         t.smi.proc.wait()
-        t.smi.rows[0] = (t.smi_since + top.SMI_RETRY_MAX + 1, {"index": 0})
+        # + 1.5, never + 1: (since + 61) - since is 60.99… for some monotonic clocks' since, and
+        # gave_rows_s is its int (CI, PR #1875, 2026-12-07)
+        t.smi.rows[0] = (t.smi_since + top.SMI_RETRY_MAX + 1.5, {"index": 0})
         self.again(t, waited=0)
         self.assertEqual(len(self.said()), 2)
         self.assertIn(" exit=3 gave_rows_s=61 retry_s=60", self.said()[1])

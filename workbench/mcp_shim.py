@@ -50,8 +50,10 @@ no file, logs nothing, and opens nothing but the one socket, whose name must be 
 on Linux the name is opened once, without following a link (O_PATH | O_NOFOLLOW), checked to be
 a socket by that descriptor, and connected to through /proc/self/fd/N, so the socket reached is
 the one checked. A link planted beside it that leads to another socket is refused here by name,
-and by the lane's Landlock rule by the file reached. Built 2026-12-07 with the profiles' first
-version."""
+and by the lane's Landlock rule by the file reached. On macOS, with no O_PATH, the name is looked
+at before and after the connect and the connection's peer must be bound by this very name
+(getpeername), which a link or a hard link to another socket can't fake (Phase 3m). Built
+2026-12-07 with the profiles' first version."""
 from __future__ import annotations
 
 import errno
@@ -94,6 +96,7 @@ DOWN = ("This profile's server is not running: nothing answers on its socket. It
 CLOSED = "The profile's server closed the connection without an answer."
 USAGE = "usage: python3 -I -S mcp_shim.py SOCKET (an absolute path of at most 100 bytes)"
 NOT_SOCKET = "The profile's socket path does not name a socket (a link or a file is there): refused."
+NOT_OURS = "The profile's socket path reached a socket bound by another name (a link): refused."
 
 _O_PATH = getattr(os, "O_PATH", None)  # Linux's: a descriptor of the name itself, opened for nothing
 _pause = time.sleep  # a name of its own: the test of a full queue waits on this call, not on a clock
@@ -137,7 +140,8 @@ def _dial(path: str, deadline: float) -> socket.socket:
     reached is the inode checked. Looking at the name and then connecting to it by name could be
     raced: a server that can write its socket's directory swapped in a link to another socket
     between the looks, and 398 of 3,000 pings reached that other socket (2026-12-07 review).
-    Without O_PATH (macOS, where profiles do not run) the name is looked at before and after."""
+    Without O_PATH (macOS) the name is looked at before and after, and the peer's bound name
+    decides (_dial_by_name)."""
     if _O_PATH is None:
         return _dial_by_name(path, deadline)
     try:
@@ -158,6 +162,15 @@ def _dial(path: str, deadline: float) -> socket.socket:
 
 
 def _dial_by_name(path: str, deadline: float) -> socket.socket:
+    """Without O_PATH (macOS; Phase 3m, 2026-12-07): the name looked at before and after the
+    connect, and then the connection asked whose socket it reached. Looking twice is racy by
+    nature (a link swapped in and back between the looks passes both), and Darwin has no way to
+    connect by a descriptor (no O_PATH, no connectat), so what decides is the peer's own bound
+    name (getpeername: the path its server bound, kept by the kernel with the socket): it must
+    be this socket's name, its directory by its real path. A link to another socket, swapped in
+    or not, and a hard link to one (a second name; a stat of it can't tell) reach a socket bound
+    elsewhere, refused before a byte is sent. A server that bound by a relative path or any
+    other spelling is refused too: refused where it could have run, never the other way."""
     named = os.lstat(path)
     if not stat.S_ISSOCK(named.st_mode):
         raise Fault(NOT_SOCKET)
@@ -166,10 +179,28 @@ def _dial_by_name(path: str, deadline: float) -> socket.socket:
         now = os.lstat(path)
         if not stat.S_ISSOCK(now.st_mode) or (now.st_dev, now.st_ino) != (named.st_dev, named.st_ino):
             raise Fault("The profile's socket was replaced while connecting: refused.")
+        if not _bound_here(sock, path):
+            raise Fault(NOT_OURS)
     except BaseException:
         sock.close()
         raise
     return sock
+
+
+def _bound_here(sock: socket.socket, path: str) -> bool:
+    """Whether ``sock``'s peer is a socket bound by the name ``path`` (or by the same name in
+    its directory's real path: /var is /private/var on macOS). The directory is resolved here,
+    the last name never: a link planted at the name must not make another socket's name ours."""
+    try:
+        peer = sock.getpeername()
+    except OSError:
+        return False
+    if isinstance(peer, bytes):
+        peer = os.fsdecode(peer)
+    if not isinstance(peer, str) or not peer.startswith("/"):
+        return False
+    own = {path, os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))}
+    return peer in own or os.path.join(os.path.realpath(os.path.dirname(peer)), os.path.basename(peer)) in own
 
 
 def _connect(where: str, deadline: float) -> socket.socket:

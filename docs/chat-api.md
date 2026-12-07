@@ -253,7 +253,7 @@ too (an unsupported method, a malformed request line):
 | 409 | `profile_model` | a profile whose role has no model that fits its rule; `POST /api/driver` setting a sandboxed conversation's model outside its profile's rule |
 | 409 | `profile_model_unreachable` | an `"any"` profile whose role's model its lane can't reach (another machine's, an Ollama cloud model, one with no key) |
 | 409 | `profile_lane_unknown` | Workbench can't tell whether this machine can hold a profile's agent (commands.json doesn't parse) |
-| 409 | `profile_macos` | a profile on macOS, whose lane has no network rule yet |
+| 409 | `profile_macos` | a profile on a Mac without `/usr/bin/sandbox-exec` (with it, the lane is Seatbelt's sealed profile) |
 | 409 | `profile_no_lane` | a profile on a machine with no lane |
 | 409 | `profile_lane_off` | a profile while commands.json turns every lane off (`"paths": ["*"]`) |
 | 409 | `profile_no_tcp_rule` | a profile on a kernel whose Landlock has no TCP rule (below ABI 4) |

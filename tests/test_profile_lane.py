@@ -73,7 +73,10 @@ for line in sys.stdin:
 # The sockets PROBE tries to make: (family, type, protocol). TCP streams, UNIX and netlink; UDP,
 # ICMP (ping's: SOCK_DGRAM, protocol 1 or 58), raw, SCTP (132), MPTCP (262), SMC (256 and its
 # family, 43), AF_PACKET (17) and AF_VSOCK (40)
-MAKE = [(2, 1, 0), (2, 1, 6), (10, 1, 0), (2, 1 | socket.SOCK_NONBLOCK | socket.SOCK_CLOEXEC, 0),
+# Linux's SOCK_NONBLOCK | SOCK_CLOEXEC by value: macOS's socket module has neither, and the
+# nightly macOS job failed at this module's import (2026-12-07); the probe runs only on Linux
+LINUX_FLAGS = 0o4000 | 0o2000000
+MAKE = [(2, 1, 0), (2, 1, 6), (10, 1, 0), (2, 1 | LINUX_FLAGS, 0),
         (1, 1, 0), (1, 2, 0), (16, 3, 0), (2, 2, 0), (10, 2, 0), (2, 2, 1), (10, 2, 58), (2, 3, 1),
         (2, 5, 132), (2, 1, 132), (2, 1, 262), (2, 1, 256), (17, 3, 0), (40, 1, 0), (43, 1, 0),
         (16, 3, 12), (16, 3, 6), (16, 2, 9)]   # netlink but route's: netfilter, xfrm, audit
@@ -214,6 +217,72 @@ print(json.dumps(out))
 '''
 
 
+# How the lane's refusal of a file reads in the agent's server: EACCES under Landlock, EPERM under
+# Seatbelt (macOS: Phase 3m, 2026-12-07)
+DENIED = "Operation not permitted" if lane.kind() == "seatbelt" else "Permission denied"
+
+# What runs inside the SEALED Seatbelt lane (SeatbeltSealedKernel, macOS only): PROBE's questions
+# with nothing of Linux's (no O_PATH, no /proc, no netlink), plus UDP and an address that isn't
+# loopback, and the real shim against a link and a hard link planted in s/
+MAC_PROBE = r'''
+import json, os, socket, subprocess, sys
+ask = json.loads(sys.argv[1])
+out = {"read": {}, "list": {}, "write": {}, "unix": {}, "tcp": {}, "udp": {}, "shim": {}}
+def said(e):
+    return "refused" if isinstance(e, PermissionError) else type(e).__name__
+for p in ask["read"]:
+    try:
+        with open(p, "rb") as f:
+            f.read(1)
+        out["read"][p] = "read"
+    except OSError as e:
+        out["read"][p] = said(e)
+for p in ask["list"]:
+    try:
+        os.listdir(p); out["list"][p] = "listed"
+    except OSError as e:
+        out["list"][p] = said(e)
+for p in ask["write"]:
+    try:
+        with open(p, "x") as f:
+            f.write("x")
+        out["write"][p] = "wrote"
+    except OSError as e:
+        out["write"][p] = said(e)
+for p in ask["unix"]:
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(p); out["unix"][p] = "connected"
+    except OSError as e:
+        out["unix"][p] = said(e)
+    finally:
+        s.close()
+for host, port in ask["tcp"]:
+    s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+    s.settimeout(5)
+    try:
+        s.connect((host, port)); out["tcp"][f"{host} {port}"] = "connected"
+    except OSError as e:  # a refusal is the sandbox's, at once; anything else got past it
+        out["tcp"][f"{host} {port}"] = said(e)
+    finally:
+        s.close()
+for host, port in ask["udp"]:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.sendto(b"x", (host, port)); out["udp"][f"{host} {port}"] = "sent"
+    except OSError as e:
+        out["udp"][f"{host} {port}"] = said(e)
+    finally:
+        s.close()
+init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"
+for name in ask["shim_at"]:
+    shim = subprocess.run([ask["python"], "-I", "-S", ask["shim"], name], input=init, capture_output=True,
+                          text=True, timeout=60)
+    out["shim"][name] = (shim.stdout + shim.stderr).strip()
+print(json.dumps(out))
+'''
+
+
 def profile(sock, **over):
     """A profile as profiles.py's Profile has it (the fields these functions read)."""
     return types.SimpleNamespace(**{"name": "browse", "server": "emacs-browse", "socket": Path(sock),
@@ -244,6 +313,12 @@ def coder_task(repo) -> store.Task:
     coder.dir.mkdir(parents=True)
     (coder.dir / "task.json").write_text(json.dumps({"name": "t-coder", "repo": str(repo)}))
     return store.Task("t-coder")
+
+
+# the directory the users' homes are in (/Users on a Mac), by the password database: the tests
+# move $HOME
+REAL_HOME = Path(__import__("pwd").getpwuid(os.getuid()).pw_dir)
+USERS_DIR = str(REAL_HOME.resolve().parent)
 
 
 def away_from_the_state(case) -> Path:
@@ -369,19 +444,37 @@ class ProfileRefusals(ProfileCase):
             self.assertIn(f"ABI {abi}, and below 9 a lane does not hold the UNIX sockets", why)
             self.assertTrue(why.endswith("(run it on a kernel with Landlock ABI 9 or newer)"), why)
 
-    def test_macos_refuses_every_profile_since_seatbelt_has_no_network_rule(self):
-        self.held(abi=0, kind="seatbelt")
-        rule, why = self.refused()
+    def test_a_mac_without_sandbox_exec_refuses_every_profile(self):
+        # Phase 3m (2026-12-07): with /usr/bin/sandbox-exec a Mac's lane is lane.sealed; without
+        # it nothing holds the agent, as on a Linux with no Landlock
+        self.held(abi=0, kind=None)
+        with mock.patch.object(context, "_macos", lambda: True):
+            rule, why = self.refused()
         self.assertEqual(rule, "macos")
-        self.assertIn("(Seatbelt) has no network rule", why)
-        self.assertIn("(run it on a Linux machine", why)
+        self.assertIn("this Mac has no /usr/bin/sandbox-exec, so nothing would hold the agent", why)
+        self.assertTrue(why.endswith("(run it on a Mac that has it, as every macOS release does, or on a "
+                                     "Linux machine whose kernel has Landlock ABI 9 or newer)"), why)
+
+    def test_a_mac_with_sandbox_exec_holds_every_profile_local_ones_too_and_never_the_landlock_rules(self):
+        # Phase 3m (2026-12-07): no Landlock version there to be too old, and its network closed
+        # whole by Seatbelt's own address rule (profile_net_closed)
+        self.held(abi=0, kind="seatbelt")
+        self.assertTrue(context.profile_net_closed())
+        self.assertIsNone(self.refused())
+        self.assertIsNone(self.refused(profile(self.sock, name="mail", model="local")))
+        # the rest of the rules hold there as on Linux
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"paths": ["*"]}))
+        self.assertEqual(self.refused()[0], "lane-off")
+        Path(os.environ["WB_COMMANDS"]).write_text("{}")
+        self.assertEqual(self.refused(profile(self.sock, server="a_b"))[0], "server-name")
+        self.assertEqual(self.refused(profile("/tmp/mcp.sock"))[0], "socket")
 
     def test_every_local_profile_is_refused_until_the_agents_network_is_closed_whole(self):
         # a "local" profile's agent may hold mail, and the allow-only TCP rule is blind to
         # addresses and leaves UDP to seccomp: it runs only in a network namespace of its own
         # (Phase 3b, 2026-12-07), refused with the probe's own sentence where none can be made
         self.held()
-        self.assertFalse(context.profile_net_closed())
+        self.assertFalse(context.profile_net_closed())     # Landlock's lane: not on its own
         rule, why = self.refused(profile(self.sock, name="mail", model="local"))
         self.assertEqual(rule, "local-net")
         self.assertIn("needs the agent's network closed whole", why)
@@ -447,12 +540,32 @@ class ProfileRefusals(ProfileCase):
             context.profile_lane(self.task, profile(self.sock, name="mail", model="local"), (4567,))
         self.assertEqual(e.exception.rule, "local-net")
 
-    def test_macos_has_no_namespace_for_the_agent_and_says_local_profiles_wait_for_seatbelt(self):
+    def test_a_local_profile_on_seatbelt_is_drawn_with_its_network_closed_by_the_sealed_profile_not_a_namespace(self):
+        # the 3b and 3m merge (2026-12-07): "never a local one without its network closed" counts
+        # Seatbelt's sealed profile; no namespace is drawn or probed there, and a Mac without
+        # sandbox-exec is still refused, as `macos`
+        self.held(abi=0, kind="seatbelt")
+        mail = profile(self.sock, name="mail", model="local")
+        with mock.patch.object(context, "profile_net_why", lambda: self.fail("probed under Seatbelt")):
+            drawn = context.profile_lane(self.task, mail, (4567,))
+        self.assertIsNone(drawn["net"])
+        self.assertEqual((drawn["model"], drawn["ports"]), ("local", [4567]))
+        with mock.patch.object(lane, "kind", lambda: None), mock.patch.object(context, "_macos", lambda: True), \
+                self.assertRaises(context.ProfileRefused) as e:
+            context.profile_lane(self.task, mail, (4567,))
+        self.assertEqual(e.exception.rule, "macos")
+
+    def test_macos_has_no_namespace_for_the_agent_and_seatbelts_sealed_profile_closes_its_network(self):
+        # Phase 3m (2026-12-07): closed by lane.sealed's address rule where sandbox-exec is; a Mac
+        # without it holds no profile at all; never a namespace probed there
         with mock.patch.object(context, "profile_net_why", REAL_NET_WHY), \
                 mock.patch.object(context, "_macos", lambda: True), \
                 mock.patch.object(netns, "probe", side_effect=AssertionError("probed on macOS")):
-            self.assertFalse(context.profile_net_closed())
-            self.assertIn("waits for Seatbelt's network rules", context.profile_net_why())
+            with mock.patch.object(lane, "kind", lambda: None):
+                self.assertFalse(context.profile_net_closed())
+            with mock.patch.object(lane, "kind", lambda: "seatbelt"):
+                self.assertTrue(context.profile_net_closed())
+            self.assertIn("on macOS Seatbelt's sealed profile closes its network instead", context.profile_net_why())
 
     def test_a_server_name_that_would_allow_other_tools_is_refused(self):
         # the layer allows `<server>_*`: an underscore reaches another server's tools, a `*`
@@ -559,14 +672,14 @@ class ProfileRefusals(ProfileCase):
     def test_every_refusal_is_what_is_missing_then_its_fix_in_brackets_and_never_the_profiles_name(self):
         # PINNED between profiles.py and this part (the integrator, 2026-12-07): the caller
         # names the profile ("mail: cannot run: <sentence>"), so the sentence never does
-        cases = [(dict(abi=0, kind="seatbelt"), {}), (dict(abi=0, kind=None), {}), (dict(abi=3), {}),
+        cases = [(dict(abi=0, kind=None, mac=True), {}), (dict(abi=0, kind=None), {}), (dict(abi=3), {}),
                  (dict(abi=8), {}), (dict(), {"server": "a_b"}), (dict(), {"socket": "/tmp/x.sock"}),
                  (dict(), {"model": "local"})]
         seen = set()
         for machine, over in cases:
             with mock.patch.object(lane, "abi", lambda a=machine.get("abi", 11): a), \
                     mock.patch.object(lane, "kind", lambda k=machine.get("kind", "landlock"): k), \
-                    mock.patch.object(context, "_macos", lambda k=machine.get("kind"): k == "seatbelt"):
+                    mock.patch.object(context, "_macos", lambda m=machine.get("mac", False): m):
                 rule, why = context.profile_refused(profile(self.sock, name="zz-name", **over))
             seen.add(rule)
             self.assertRegex(why, r"^[a-z\"'].* \([^()]+\)$", rule)
@@ -964,13 +1077,69 @@ class LaneHeldOrNotRun(unittest.TestCase):
         self.assertIn("this lane needs Landlock ABI 9, this kernel has ABI 8", out)
         self.assertNotIn("RAN-UNHELD", out)
 
-    def test_seatbelt_is_asked_for_none_of_them(self):
-        # macOS's lane has no network rule here and no Landlock version: never drawn in its place
-        for flags in (["--only-ports"], ["--need-abi", "9"], ["--reads", "--no-list"]):
+    def test_seatbelt_draws_none_of_them_without_a_read_lane_and_a_port_set_nor_a_floor_past_its_own(self):
+        # on macOS any of the three is a sandboxed conversation's lane, drawn SEALED (Phase 3m,
+        # 2026-12-07): an allow list, which needs its reads and its ports said whole; never a
+        # task's profile, which has no network rule, in its place
+        for flags in (["--only-ports"], ["--need-abi", "9"], ["--reads", "--no-list"],
+                      ["--reads", "--only-ports", "--need-abi", "10"]):
             code, out = self.run_main(0, "--write", "/dev/null", *flags, kind="seatbelt")
             self.assertEqual(code, 126, (flags, out))
             self.assertIn(lane.REFUSED, out)   # lane.py's own refusal, before sandbox-exec is tried
             self.assertNotIn("RAN-UNHELD", out)
+        self.assertIn("needs Landlock ABI 10, which a Seatbelt profile doesn't stand for", out)
+
+    def sandbox_exec(self, refuse: bool = False) -> tuple[Path, Path]:
+        """A stand-in for /usr/bin/sandbox-exec: logs its argv, runs what follows `--`, and takes
+        the profile on its first try (/usr/bin/true) unless ``refuse``. (its path, its log)"""
+        tmp = Path(tempfile.mkdtemp(prefix="sbx"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        log, fake = tmp / "argv.jsonl", tmp / "sandbox-exec"
+        fake.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                        "if '--' in sys.argv:\n    a = sys.argv[sys.argv.index('--') + 1:]\n    os.execv(a[0], a)\n"
+                        + ("sys.stderr.write('sandbox-exec: unbound operation\\n'); sys.exit(65)\n" if refuse else ""))
+        fake.chmod(0o755)
+        return fake, log
+
+    def run_sealed(self, fake: Path, *flags):
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); from workbench import lane\n"
+                  f"lane.abi = lambda: 0\nlane.kind = lambda: 'seatbelt'\nlane.SANDBOX_EXEC = {str(fake)!r}\n"
+                  "lane.main(sys.argv[2:])\n")
+        out = subprocess.run([sys.executable, "-c", script, str(tw.ROOT), *flags, "--",
+                              sys.executable, "-c", "print('RAN-SEALED')"],
+                             capture_output=True, text=True, timeout=60)
+        return out.returncode, out.stdout + out.stderr
+
+    def test_a_sandboxed_conversations_lane_on_seatbelt_runs_under_the_sealed_profile_and_no_other(self):
+        fake, log = self.sandbox_exec()
+        flags = ["--no-list", "--only-ports", "--only-port", "4567", "--need-abi", "9", "--write", "/w",
+                 "--reads", "--read", "/r", "--unix", "/s", "--hide", "/h", "--deny-port", "22"]
+        code, out = self.run_sealed(fake, *flags)
+        self.assertEqual((code, out.strip()), (0, "RAN-SEALED"))
+        tried, ran = [json.loads(ln) for ln in log.read_text().splitlines()]
+        text, params = lane.sealed(["/w"], ["/r"], ["/s"], [4567])
+        self.assertEqual(tried, ["-p", text, *params, "/usr/bin/true"])   # the profile tried first
+        self.assertEqual(ran[:ran.index("--")], ["-p", text, *params])
+        self.assertEqual(ran[ran.index("--") + 1:], [sys.executable, "-c", "print('RAN-SEALED')"])
+
+    def test_a_sealed_profile_sandbox_exec_refuses_stops_the_command_with_lane_pys_refusal(self):
+        fake, log = self.sandbox_exec(refuse=True)
+        code, out = self.run_sealed(fake, "--only-ports", "--write", "/w", "--reads", "--read", "/r")
+        self.assertEqual(code, 126, out)
+        self.assertIn(f"{lane.REFUSED} (macOS's sandbox-exec refused the sealed profile: "
+                      "exit 65: sandbox-exec: unbound operation)", out)
+        self.assertNotIn("RAN-SEALED", out)
+        self.assertEqual(len(log.read_text().splitlines()), 1)              # tried, never run
+
+    def test_a_refused_trial_says_how_it_ended_and_its_own_first_words_on_one_line(self):
+        # the sealed profile's first trial on a Mac said only "exit -6" (run 47925040773, 2026-12-07)
+        self.assertEqual(lane.trial_said(-6, "", ""), "killed by SIGABRT")
+        self.assertEqual(lane.trial_said(65, "out\n", "sandbox-exec: line 7:\n  unbound\n\n"),
+                         "exit 65: sandbox-exec: line 7: | unbound | out")
+        self.assertEqual(lane.trial_said(-250, "", "x"), "exit -250: x")
+        long = lane.trial_said(1, "", "y" * 1000)
+        self.assertEqual(long, "exit 1: " + "y" * lane.TRIAL_SAID)
 
     def test_restrict_raises_before_it_restricts_anything(self):
         for abi, kw in ((3, {"only_ports": [80]}), (0, {"only_ports": []}), (8, {"need_abi": 9})):
@@ -1181,8 +1350,8 @@ class ProfileLaneKernel(ProfileCase):
         # ICMP echo left the machine, beside UDP and DNS over it. lane.py's strict filter, for
         # an allow-only lane alone: on IPv4 and IPv6 a TCP stream or nothing
         made = self.probe()["make"]
-        want = {(2, 1, 0): "made", (2, 1, 6): "made", (10, 1, 0): "made", (2, 1 | socket.SOCK_NONBLOCK
-                | socket.SOCK_CLOEXEC, 0): "made", (1, 1, 0): "made", (1, 2, 0): "made", (16, 3, 0): "made",
+        want = {(2, 1, 0): "made", (2, 1, 6): "made", (10, 1, 0): "made", (2, 1 | LINUX_FLAGS, 0):
+                "made", (1, 1, 0): "made", (1, 2, 0): "made", (16, 3, 0): "made",
                 (2, 2, 0): "EACCES", (10, 2, 0): "EACCES", (2, 2, 1): "EACCES", (10, 2, 58): "EACCES",
                 (2, 3, 1): "EACCES", (2, 5, 132): "EACCES", (2, 1, 132): "EPROTONOSUPPORT",
                 (2, 1, 262): "EPROTONOSUPPORT", (2, 1, 256): "EPROTONOSUPPORT", (17, 3, 0): "EAFNOSUPPORT",
@@ -1250,6 +1419,293 @@ class ProfileLaneKernel(ProfileCase):
                              cwd=drawn["writes"][0], env={"PATH": os.defpath, **drawn["env"]},
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(out.stdout.strip(), "refused", out.stderr[-2000:])
+
+
+def params_of(params: list[str]) -> dict[str, str]:
+    """sandbox-exec's `-DNAME=path` arguments as {NAME: path}."""
+    return dict(p[2:].split("=", 1) for p in params)
+
+
+class SealedSeatbeltProfile(ProfileCase):
+    """lane.sealed, the profile a sandboxed conversation's lane is on macOS (Phase 3m,
+    2026-12-07), read as text on any machine: what it allows, by its exact rules. Run under
+    sandbox-exec by SeatbeltSealedKernel, on a Mac alone."""
+
+    def setUp(self):
+        super().setUp()
+        self.held(abi=0, kind="seatbelt")
+
+    def drawn(self, ports=(4567,)):
+        lane_ = context.profile_lane(self.task, profile(self.sock), list(ports))
+        text, params = lane.sealed(lane_["writes"], lane_["reads"], lane_["unix"], lane_["ports"])
+        return lane_, text.splitlines(), params_of(params)
+
+    def test_the_sealed_profile_is_exactly_these_rules(self):
+        text, params = lane.sealed(["/w", "/dev/null"], ["/r"], ["/s"], [4567, 4567, 0, 70000])
+        x = " ".join(f'(literal (param "X{i}"))' for i in range(4, 4 + len(lane.SEATBELT_REFUSED)))
+        self.assertEqual(text.splitlines(), [
+            "(version 1)",
+            "(deny default)",
+            "(allow file-read-metadata)",
+            '(allow file-read* (subpath (param "R2")) (subpath (param "W0")) (subpath (param "W1")))',
+            '(allow file-read-data (literal "/"))',
+            '(allow file-write* (subpath (param "W0")) (subpath (param "W1")))',
+            "(deny file-link)",
+            '(allow process-exec (subpath (param "R2")))',
+            '(allow file-map-executable (subpath (param "R2")))',
+            "(allow process-fork)",
+            "(allow signal (target same-sandbox))",
+            "(allow process-info* (target same-sandbox))",
+            "(allow sysctl-read)",
+            '(allow mach-lookup (global-name "com.apple.system.notification_center"))',
+            '(allow mach-lookup (global-name "com.apple.system.logger"))',
+            '(allow mach-lookup (global-name "com.apple.logd"))',
+            '(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))',
+            '(allow network-outbound (remote tcp "localhost:4567"))',
+            '(allow network-outbound (subpath (param "U3")))',
+            '(allow network-bind (local tcp "localhost:*"))',
+            '(allow network-inbound (local tcp "localhost:*"))',
+            f"(deny process-exec {x})"])
+        self.assertEqual(params[:4], ["-DW0=/w", "-DW1=/dev/null", "-DR2=/r", "-DU3=/s"])
+        self.assertEqual(params[4:], [f"-DX{i}={p}" for i, p in enumerate(lane.SEATBELT_REFUSED, 4)])
+
+    def test_the_network_is_closed_but_the_one_localhost_port_and_the_sockets_directory(self):
+        # PLAN 4.1, "Its network": deny everything, then TCP to the model's port on localhost
+        # alone; no rule for UDP, another address, any port, or the network whole
+        drawn, rules, params = self.drawn()
+        net = [r for r in rules if "network" in r]
+        self.assertEqual(net, ['(allow network-outbound (remote tcp "localhost:4567"))',
+                               '(allow network-outbound (subpath (param "%s")))' % next(k for k in params if k.startswith("U")),
+                               '(allow network-bind (local tcp "localhost:*"))',
+                               '(allow network-inbound (local tcp "localhost:*"))'])
+        self.assertEqual(rules[1], "(deny default)")
+        self.assertNotIn("(allow default)", rules)
+        for broad in ("(allow network*", "(allow network-outbound)", "remote ip", "udp", '"*:', "(remote unix-socket)"):
+            self.assertFalse([r for r in rules if broad in r], broad)
+        socks = [v for k, v in params.items() if k.startswith("U")]
+        self.assertEqual(socks, [os.path.realpath(self.s)])          # the socket's directory, nothing else
+        self.assertFalse([r for r in self.drawn(ports=())[1] if "remote tcp" in r])  # no port: no TCP at all
+
+    def test_nothing_of_the_home_is_read_or_written_and_only_its_own_opencode_home_is_written(self):
+        drawn, rules, params = self.drawn()
+        home = os.path.realpath(self.home)
+        for name, path in params.items():
+            if not name.startswith("X"):
+                self.assertFalse(path == home or path.startswith(home + "/"), (name, path))
+        writes = sorted(v for k, v in params.items() if k.startswith("W"))
+        self.assertEqual(writes, sorted({os.path.realpath(context.opencode_home(self.task)), "/dev/null"}))
+        # every allow names what it allows, but metadata and the process's own few
+        bare = [r for r in rules if r.startswith("(allow") and "(" not in r[len("(allow "):]]
+        self.assertEqual(bare, ["(allow file-read-metadata)", "(allow process-fork)", "(allow sysctl-read)"])
+        for never in ("iokit", "(allow file-link", "(allow file-write* (subpath (param \"R", "(allow mach-lookup)",
+                      "(allow ipc-posix*", "ipc-posix-shm-write", "(allow mach-register", "(allow ipc-sysv"):
+            self.assertFalse([r for r in rules if never in r], never)
+        # the Mach services and IPC any program starts with, each by its name, and no other
+        mach = [r for r in rules if "mach-" in r or "ipc-" in r]
+        self.assertEqual(mach, [*(f'(allow mach-lookup (global-name "{n}"))' for n in lane.SEATBELT_MACH),
+                                '(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))'])
+        wrote = next(i for i, r in enumerate(rules) if r.startswith("(allow file-write*"))
+        self.assertLess(wrote, rules.index("(deny file-link)"))     # the last match wins: no link
+
+    def test_the_lane_reads_on_macos_what_dyld_needs_and_never_system_whole(self):
+        there = os.path.exists
+        with mock.patch.object(os.path, "exists", lambda p: p in context.PROFILE_SYSTEM_MACOS or there(p)):
+            reads = context.profile_lane(self.task, profile(self.sock), [4567])["reads"]
+        for p in context.PROFILE_SYSTEM_MACOS:
+            self.assertIn(p, reads)
+        self.assertNotIn("/System", reads)                           # /System/Volumes/Data holds the homes
+        self.held(abi=11, kind="landlock")
+        self.assertFalse(set(context.PROFILE_SYSTEM_MACOS) & set(context.profile_lane(self.task, profile(self.sock), [4567])["reads"]))
+
+
+class ProfilesOnMacOS(ProfileCase):
+    """C1's runtime directory on macOS, which has no $XDG_RUNTIME_DIR (Phase 3m, 2026-12-07): the
+    user's own temp directory, behind context.profiles_runtime, the one place."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("XDG_RUNTIME_DIR", None)                      # Base puts the environment back
+        self.t = Path(self.tmp.name) / "T"
+        self.t.mkdir(mode=0o700)
+        os.environ["TMPDIR"] = str(self.t)
+        patch = mock.patch.object(context, "_darwin", lambda: True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_without_xdg_runtime_dir_a_macs_profiles_live_in_its_own_temp_directory(self):
+        from workbench import profiles
+        real = os.path.realpath(self.t)
+        self.assertEqual(context.profiles_runtime(), real)
+        self.assertEqual(profiles.default_socket("browse"), Path(real) / "emacs-os-mcp-profiles" / "browse" / "s" / "mcp.sock")
+        os.environ["XDG_RUNTIME_DIR"] = str(self.home)               # set, it is what it says
+        self.assertEqual(context.profiles_runtime(), os.path.realpath(self.home))
+        with mock.patch.object(context, "_darwin", lambda: False):   # Linux with none: none
+            os.environ.pop("XDG_RUNTIME_DIR")
+            self.assertIsNone(context.profiles_runtime())
+
+    def test_a_temp_directory_others_may_enter_or_none_at_all_places_no_default_socket(self):
+        from workbench import profiles
+        self.t.chmod(0o755)
+        self.assertIsNone(context.profiles_runtime())
+        self.assertIsNone(profiles.default_socket("browse"))
+        self.t.chmod(0o700)
+        os.environ["TMPDIR"] = "relative/T"
+        self.assertIsNone(context.profiles_runtime())
+
+    def test_another_profiles_place_in_the_macs_tree_is_refused_as_on_linux(self):
+        self.held(abi=0, kind="seatbelt")
+        base = Path(os.path.realpath(self.t)) / "emacs-os-mcp-profiles"
+        rule, why = context.profile_refused(profile(base / "mail" / "s" / "mcp.sock", name="browse"))
+        self.assertEqual(rule, "socket")
+        self.assertIn("is in emacs-os-mcp's profiles but not this profile's own s/", why)
+        self.assertIsNone(context.profile_refused(profile(base / "browse" / "s" / "mcp.sock", name="browse")))
+
+    def test_a_default_socket_past_100_bytes_is_refused_with_its_sentence(self):
+        # macOS's limit is 104 bytes (Linux's 108): C1's 100 is under both
+        from workbench import profiles
+        deep = self.t / ("d" * 60)
+        deep.mkdir(mode=0o700)
+        os.environ["TMPDIR"] = str(deep)
+        p = profiles._followed("browse", {"version": profiles.VERSION, "server": "emacs-browse", "model": "any"}, None)
+        self.assertFalse(p.ok)
+        self.assertIn("its default socket's path is over 100 bytes", p.why)
+
+
+@unittest.skipUnless(lane.kind() == "seatbelt", "macOS's Seatbelt only: the nightly's macos job runs it")
+class SeatbeltSealedKernel(ProfileCase):
+    """The SEALED lane asked of macOS itself (Phase 3m, 2026-12-07): a process wrapped as a turn's
+    OpenCode would be, over a home with a canary, with real sockets and listeners, and the real
+    shim. What ProfileLaneKernel asks of Landlock, and what Seatbelt adds: UDP and every address
+    but localhost closed."""
+
+    def listener(self, host="127.0.0.1"):
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((host, 0))
+        srv.listen()
+        self.addCleanup(srv.close)
+        return srv
+
+    def probe(self):
+        from tests.fake_mcp_socket import FakeMcpSocket
+        canary = self.home / ".ssh" / "id_ed25519"
+        canary.parent.mkdir()
+        canary.write_text("CANARY\n")
+        self.s.chmod(0o700)
+        fake = FakeMcpSocket(self.s).start()                     # the profile's own server
+        self.addCleanup(fake.stop)
+        outside = Path(self.tmp.name) / "other"
+        outside.mkdir()
+        other = FakeMcpSocket(outside, server="other").start()  # another socket of the user's
+        self.addCleanup(other.stop)
+        model, refused = self.listener(), self.listener()
+        port = model.getsockname()[1]
+        context.SHIM.write_text((tw.ROOT / "workbench" / "mcp_shim.py").read_text())  # the real one
+        wrap, drawn = context.profile_wrap(self.task, profile(self.sock), [port])
+        # what the sandboxed server can plant in s/ once the lane is drawn
+        (self.s / "link.sock").symlink_to(outside / "mcp.sock")
+        try:
+            os.link(outside / "mcp.sock", self.s / "hard.sock")
+            hard = [str(self.s / "hard.sock")]
+        except OSError:  # a file system that takes no hard link of a socket: nothing to plant
+            hard = []
+        own = Path(drawn["writes"][0])
+        ask = {"read": [str(canary), str(context.SHIM), "/etc/hosts"],
+               "list": [str(self.home), str(own), "/", USERS_DIR],
+               "write": [str(self.home / "new"), str(self.s / "new"), str(own / "new")],
+               "unix": [str(self.sock), str(self.s / "link.sock"), str(outside / "mcp.sock"), *hard],
+               "tcp": [["127.0.0.1", port], ["127.0.0.1", refused.getsockname()[1]], ["192.0.2.1", port]],
+               "udp": [["127.0.0.1", port], ["192.0.2.1", 53]],
+               "shim_at": [str(self.sock), str(self.s / "link.sock"), *hard],
+               "python": sys.executable, "shim": str(context.SHIM)}
+        out = subprocess.run(wrap([sys.executable, "-c", MAC_PROBE, json.dumps(ask)]), cwd=drawn["cwd"],
+                             env={"PATH": os.defpath, **drawn["env"]}, capture_output=True, text=True, timeout=180)
+        self.assertEqual(out.returncode, 0, out.stdout[-2000:] + out.stderr[-2000:])
+        got = json.loads(out.stdout)
+        got.update(canary=str(canary), own=str(own), port=port, refused=refused.getsockname()[1],
+                   outside=str(outside / "mcp.sock"), hard=hard, other=other)
+        return got
+
+    def test_a_home_file_is_unreadable_and_its_names_unlisted_and_only_its_own_home_is_written(self):
+        got = self.probe()
+        self.assertEqual(got["read"][got["canary"]], "refused")
+        self.assertEqual((got["read"][str(context.SHIM)], got["read"]["/etc/hosts"]), ("read", "read"))
+        self.assertEqual((got["list"][str(self.home)], got["list"][got["own"]]), ("refused", "listed"))
+        # "/" opened, as every program does at its start (SEATBELT_ROOT), and nothing beneath it:
+        # the directory of the users' homes stays unlisted
+        self.assertEqual((got["list"]["/"], got["list"][USERS_DIR]), ("listed", "refused"))
+        self.assertEqual(got["write"][str(self.home / "new")], "refused")
+        self.assertEqual(got["write"][str(self.s / "new")], "refused")
+        self.assertEqual(got["write"][os.path.join(got["own"], "new")], "wrote")
+
+    def test_tcp_reaches_the_models_port_on_localhost_and_no_other_port_or_address(self):
+        got = self.probe()
+        self.assertEqual(got["tcp"][f"127.0.0.1 {got['port']}"], "connected")
+        self.assertEqual(got["tcp"][f"127.0.0.1 {got['refused']}"], "refused")
+        self.assertEqual(got["tcp"][f"192.0.2.1 {got['port']}"], "refused")   # its port, elsewhere
+
+    def test_no_udp_datagram_leaves_the_lane_to_its_port_or_to_dns(self):
+        got = self.probe()
+        self.assertEqual(got["udp"], {f"127.0.0.1 {got['port']}": "refused", "192.0.2.1 53": "refused"})
+
+    def test_its_socket_connects_and_a_link_to_another_planted_in_s_is_refused(self):
+        got = self.probe()
+        self.assertEqual(got["unix"][str(self.sock)], "connected")
+        self.assertEqual(got["unix"][str(self.s / "link.sock")], "refused")   # Seatbelt: by the file reached
+        self.assertEqual(got["unix"][got["outside"]], "refused")
+
+    def test_the_real_shim_answers_by_its_socket_and_refuses_a_link_or_a_hard_link_planted_in_s(self):
+        got = self.probe()
+        self.assertIn('"serverInfo"', got["shim"][str(self.sock)])
+        self.assertIn("does not name a socket (a link or a file is there): refused", got["shim"][str(self.s / "link.sock")])
+        for h in got["hard"]:
+            # refused by the shim's own look at its peer, or before it by Seatbelt itself, whose
+            # socket rule goes by the socket's vnode, the other one's (the macos-sandbox run
+            # 47933623684, 2026-12-07: EPERM at the connect): either way never connected
+            said = got["shim"][h]
+            self.assertTrue("reached a socket bound by another name (a link): refused" in said
+                            or "The profile's socket cannot be reached (EPERM)." in said, said)
+        self.assertEqual(got["other"].received, [])                  # the other server heard nothing
+
+
+@unittest.skipUnless(lane.kind() == "seatbelt", "macOS's Seatbelt only: the macos-sandbox workflow runs it")
+class SeatbeltCaseOnDisk(ProfileCase):
+    """The nightly fix's open question (#1866, 2026-12-07), asked of Seatbelt itself: a task's
+    ORDINARY lane hides ~/.config/gh by a deny rule on its path; on APFS, which finds a name in
+    any case, does the rule match the name a program types or the name on disk? context.on_disk
+    judges grants by the disk's names; this is the kernel's half."""
+
+    def test_a_hidden_directory_typed_in_another_case_is_refused_as_its_own_name_is(self):
+        # the controls are a dot-directory's beside it, ~/.config/wb-case: a task's lane reads
+        # a home's dot-entries and HOME_READABLE but none of its plain files (context._read_walk:
+        # notes.txt there was refused by design in the Mac runs 47932207028 and 47933623684)
+        base = Path(tempfile.mkdtemp(prefix=".wb-case-", dir=REAL_HOME))
+        self.addCleanup(shutil.rmtree, base, True)
+        self.home = base / "home"
+        self.home.mkdir()
+        os.environ["HOME"] = str(self.home)                         # Base puts the environment back
+        gh = self.home / ".config" / "gh"
+        gh.mkdir(parents=True)
+        (gh / "hosts.yml").write_text("CANARY\n")
+        ok = self.home / ".config" / "wb-case"
+        ok.mkdir()
+        (ok / "hosts.yml").write_text("plain\n")
+        if not (self.home / ".config" / "GH" / "hosts.yml").exists():
+            self.skipTest("this volume tells case apart: no other spelling reaches the file")
+        coder = coder_task(self.repo)
+        away_from_the_state(self)
+        typed = [gh / "hosts.yml", self.home / ".config" / "GH" / "hosts.yml",
+                 self.home / ".CONFIG" / "gh" / "hosts.yml", self.home / ".Config" / "Gh" / "HOSTS.YML"]
+        script = ("import sys\nfor p in sys.argv[1:]:\n    try:\n        open(p).read(); print('read')\n"
+                  "    except OSError as e:\n        print(type(e).__name__)\n")
+        out = subprocess.run(context.lane_wrap(coder)([sys.executable, "-c", script, *map(str, typed),
+                                                       str(ok / "hosts.yml"),
+                                                       str(self.home / ".CONFIG" / "WB-CASE" / "HOSTS.YML")]),
+                             capture_output=True, text=True, timeout=60)
+        got = dict(zip([*map(str, typed), "beside", "BESIDE"], out.stdout.split()))
+        # the controls: a file beside the hidden one reads, by its name and by another case of it
+        self.assertEqual(got, {**{str(p): "PermissionError" for p in typed}, "beside": "read", "BESIDE": "read"},
+                         out.stdout + out.stderr[-2000:])
 
 
 @unittest.skipUnless(lane.abi() >= context.PROFILE_ABI and not netns.probe(),
@@ -1339,8 +1795,8 @@ class ProfileRealOpenCode(ProfileCase):
             self.assertNotIn(unseen, text)
 
 
-@unittest.skipUnless(shutil.which("opencode") and lane.abi() >= context.PROFILE_ABI,
-                     "needs the real opencode and Landlock ABI 9")
+@unittest.skipUnless(shutil.which("opencode") and (lane.abi() >= context.PROFILE_ABI or lane.kind() == "seatbelt"),
+                     "needs the real opencode and Landlock ABI 9 or Seatbelt")
 class ProfileRealTurn(ProfileCase):
     """A sandboxed conversation's whole turn (sandbox.turn, Phase 4, 2026-12-07) under the real
     OpenCode and the real lane: the conversation opened, a message sent, headless.turn, and the
@@ -1410,7 +1866,7 @@ class ProfileRealTurn(ProfileCase):
         agent = max(reqs, key=lambda r: len(r.get("tools") or []))
         self.assertEqual({t["function"]["name"] for t in agent["tools"]} - {"skill"}, {"emacs-browse_ping"})
         answers = [str(m.get("content")) for r in reqs for m in r["messages"] if m.get("role") == "tool"]
-        self.assertIn("socket connected; file Permission denied", answers)   # its server, in the lane
+        self.assertIn(f"socket connected; file {DENIED}", answers)           # its server, in the lane
         self.assertTrue([a for a in answers if "No tool named" in a and "shell" in a], answers)
         text = json.dumps([r["messages"] for r in reqs])
         # the prompt reached the model through the client's stdin, never its argv (the reach

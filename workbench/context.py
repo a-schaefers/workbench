@@ -5586,6 +5586,12 @@ PROFILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")  # emacs-os-mcp's
 # command line is read there, never its environment, memory or files (Landlock refuses a
 # ptrace-checked read of a process outside the lane).
 PROFILE_SYSTEM = tuple(p for p in READABLE if p not in ("/Library", "/System", "/Applications"))
+# and on macOS (Phase 3m, 2026-12-07), what dyld and the system's libraries are read from: the
+# frameworks and the dyld cache (in a cryptex from macOS 13, which the kernel may name by
+# /private/preboot, the same volume), and the time zones /etc/localtime leads to. Never /System whole: /System/Volumes/Data is the volume the homes are on. Each only
+# where it is, so on Linux none
+PROFILE_SYSTEM_MACOS = ("/System/Library", "/System/Cryptexes", "/System/Volumes/Preboot/Cryptexes",
+                        "/private/preboot/Cryptexes", "/private/var/db/dyld", "/private/var/db/timezone")
 # split out of those: OpenCode's managed config (2.4.1 reads /etc/opencode/opencode.json(c) before
 # the layer, as an administrator's), which could add servers or rules to a profile's agent (the
 # 3a review, 2026-12-07). A task's lane still reads it, as the user's OpenCode does
@@ -5650,11 +5656,11 @@ def profile_net_why() -> str:
     2026-12-06 plan, built 2026-12-07). Asked of the kernel, never assumed: a fresh `netns.py
     --probe` makes one and asks its loopback, and its verdict is kept in NET_CACHE for this
     boot and the switches that decide it (netns.key: a user who turns one is asked again). Not
-    on macOS, which has no network namespace: a "local" profile waits there for Seatbelt's
-    network rules."""
+    on macOS, which has no network namespace: Seatbelt's own rule closes the network there
+    (lane.sealed, profile_net_closed: Phase 3m)."""
     if _macos() or not sys.platform.startswith("linux"):
-        return ("this system has no network namespace for the agent (a \"local\" profile waits for "
-                "Seatbelt's network rules on macOS; run it on Linux)")
+        return ("this system has no network namespace for the agent (on macOS Seatbelt's sealed "
+                "profile closes its network instead; elsewhere run it on Linux)")
     key, path = netns.key(), store.home() / NET_CACHE
     got = store.read_json(path, None)
     if isinstance(got, dict) and got.get("key") == key and isinstance(got.get("why"), str):
@@ -5675,8 +5681,14 @@ def profile_net_closed() -> bool:
     profile whose model is "local" may run at all (profile_refused's `local-net`). Without it an
     "any" profile runs on the lane's allow-only TCP rule alone, as Phase 4 built it: that rule is
     blind to addresses and leaves UDP to seccomp, which an agent holding the user's mail may not
-    have."""
-    if _macos():  # no namespace there (Phase 3m's Seatbelt rule goes here: the Linux part stays below)
+    have. On macOS it holds by Seatbelt's own rules, with no namespace: lane.sealed names the
+    address with the port (`remote tcp "localhost:PORT"`) and gives UDP and every other address
+    no rule at all (Phase 3m, 2026-12-07)."""
+    # Phase 3m, its own branch first: where the lane drawn is Seatbelt's, a profile's is always
+    # lane.sealed (lane.py draws it or runs nothing). profile_lane's `net` stays Linux's alone
+    if lane.kind() == "seatbelt":
+        return True
+    if _macos():  # a Mac without sandbox-exec: no lane at all (profile_refused's `macos`)
         return False
     return not profile_net_why()
 
@@ -5719,14 +5731,13 @@ def profile_socket_refusal(sock, must_exist: bool = False, name: str | None = No
     if not raw or not os.path.isabs(raw) or raw.endswith(os.sep):
         return "the socket is not an absolute path to a socket file (fix `socket` in the profile's file)"
     parent = os.path.realpath(os.path.dirname(os.path.normpath(raw)))
-    shared = {os.path.realpath(p) for p in (
-        *PROFILE_SHARED_DIRS, Path.home(), tempfile.gettempdir(), f"/run/user/{os.getuid()}",
-        *filter(os.path.isabs, [os.environ.get("XDG_RUNTIME_DIR") or ""]))}
+    runtimes = (f"/run/user/{os.getuid()}", *filter(os.path.isabs, [os.environ.get("XDG_RUNTIME_DIR") or ""]),
+                *filter(None, [profiles_runtime()]))
+    shared = {os.path.realpath(p) for p in (*PROFILE_SHARED_DIRS, Path.home(), tempfile.gettempdir(), *runtimes)}
     if parent in shared:
         return (f"the socket's directory, {parent}, is shared with other programs' sockets, and "
                 "the lane grants the directory (give the socket a directory of its own)")
-    for run in {os.path.realpath(r) for r in (
-            f"/run/user/{os.getuid()}", *filter(os.path.isabs, [os.environ.get("XDG_RUNTIME_DIR") or ""]))}:
+    for run in {os.path.realpath(r) for r in runtimes}:
         base = os.path.join(run, PROFILES_RUNTIME)
         if parent == base or _under(parent, base):
             rest = os.path.relpath(parent, base).split(os.sep)
@@ -5739,6 +5750,40 @@ def profile_socket_refusal(sock, must_exist: bool = False, name: str | None = No
                         f"launcher's tmux socket (leave `socket` out of the profile's file, or "
                         f"make it {own})")
     return profile_socket_dir_refusal(raw, must_exist)
+
+
+def _darwin() -> bool:
+    return sys.platform == "darwin"
+
+
+def profiles_runtime() -> str | None:
+    """C1's <runtime>, where emacs-os-mcp keeps its profiles' directories (profiles.runtime_dir
+    reads it here: the one place, so a change of C1's layout is one line), by its real path:
+    $XDG_RUNTIME_DIR, else on macOS, which has none, the user's own temp directory
+    (DARWIN_USER_TEMP_DIR, /private/var/folders/…/T: what $TMPDIR is in a login), when it is a
+    directory of this user's that no one else may enter (0700), as /run/user/<uid> is. None
+    otherwise: no default socket (Phase 3m, 2026-12-07; emacs-os-mcp decides C1 on macOS, and
+    this follows it)."""
+    raw = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if os.path.isabs(raw):
+        return os.path.realpath(raw)
+    if not _darwin():
+        return None
+    try:  # confstr first: a $TMPDIR a test or a tool set is not where the launcher looks
+        raw = os.confstr("CS_DARWIN_USER_TEMP_DIR") or ""
+    except (ValueError, OSError):
+        raw = ""
+    raw = raw or os.environ.get("TMPDIR") or ""
+    if not os.path.isabs(raw):
+        return None
+    real = os.path.realpath(raw)
+    try:
+        st = os.lstat(real)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        return None
+    return real
 
 
 def profile_socket_dir_refusal(sock: str, must_exist: bool = False) -> str:
@@ -5794,8 +5839,8 @@ PROFILE_RULES = ("macos", "no-lane", "lane-off", "no-tcp-rule", "old-landlock", 
 def profile_refused(profile, net_why: str | None = None) -> tuple[str, str] | None:
     """(rule, sentence) for why this machine cannot hold ``profile``'s agent, or None: the
     fail-closed rules of a sandboxed conversation, each with its own sentence and the way out.
-    Never a weaker lane instead: with no lane, or the lane turned off for everything; on macOS,
-    whose Seatbelt lane has no network rule here; below Landlock ABI 4 (no TCP rule) or 9 (a
+    Never a weaker lane instead: with no lane, or the lane turned off for everything; on a Mac
+    without sandbox-exec (with it, the lane is lane.sealed: Phase 3m); below Landlock ABI 4 (no TCP rule) or 9 (a
     UNIX socket made outside the lane is not held); a server name or socket the layer and the
     lane can't take as they are; and a "local" profile until its network is closed whole
     (profile_net_closed: its own namespace). Each sentence is "<what is missing> (<the fix>)" and names no profile:
@@ -5804,23 +5849,25 @@ def profile_refused(profile, net_why: str | None = None) -> tuple[str, str] | No
     line when a turn is refused (the integrator's rule, 2026-12-07). ``net_why``: profile_net_why's
     answer as the caller read it, so a turn decides on one read (profile_lane: two reads of the
     probe's cache could say yes, then no, and a "local" profile ran with no namespace, the review
-    of 2026-12-07)."""
-    if _macos():
-        return "macos", ("macOS's lane (Seatbelt) has no network rule here, so the agent would have "
-                         "the whole network (run it on a Linux machine whose kernel has Landlock "
-                         f"ABI {PROFILE_ABI} or newer)")
+    of 2026-12-07); "" where Seatbelt's sealed profile closes the network (Phase 3m)."""
+    seatbelt = lane.kind() == "seatbelt"
+    if _macos() and not seatbelt:
+        # Phase 3m (2026-12-07): a Mac's lane is lane.sealed, under /usr/bin/sandbox-exec
+        return "macos", (f"this Mac has no {lane.SANDBOX_EXEC}, so nothing would hold the agent "
+                         "(run it on a Mac that has it, as every macOS release does, or on a Linux "
+                         f"machine whose kernel has Landlock ABI {PROFILE_ABI} or newer)")
     version = lane.abi()
-    if lane.kind() is None or not version:
+    if not seatbelt and (lane.kind() is None or not version):
         return "no-lane", ("this machine has no lane (its kernel has no Landlock), so nothing would "
                            f"hold the agent (run it on a kernel with Landlock ABI {PROFILE_ABI} or newer)")
     if not lane_on():
         return "lane-off", ("the lane is off for everything, and a sandboxed conversation never runs "
                             f'without it (take "*" out of "paths" in {commands_path()})')
-    if version < NET_ABI:
+    if not seatbelt and version < NET_ABI:
         return "no-tcp-rule", (f"this kernel's Landlock is ABI {version}, which has no TCP rule (ABI "
                                f"{NET_ABI}), so the agent's network could not be closed to all but its "
                                f"model (run it on a kernel with Landlock ABI {PROFILE_ABI} or newer)")
-    if version < PROFILE_ABI:
+    if not seatbelt and version < PROFILE_ABI:
         return "old-landlock", (f"this kernel's Landlock is ABI {version}, and below {PROFILE_ABI} a lane "
                                 "does not hold the UNIX sockets made outside it, your session bus, your "
                                 "SSH and GPG agents, another profile's socket (run it on a kernel with "
@@ -5999,11 +6046,15 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     Nothing of commands.json: no `paths`, `ports` or `mcp`, and "*" there is a refusal. No
     repository, no tool root of the user's PATH. Of the home, only what running OpenCode and
     the shim reads of their own installs, where those are under it."""
-    net_why = "macos" if _macos() else profile_net_why()  # read once: the refusal's and `net`'s
+    # read once: the refusal's and `net`'s. Seatbelt's sealed profile closes the network itself,
+    # with no namespace (Phase 3m: profile_net_closed); a Mac without it is refused as `macos`
+    seatbelt = lane.kind() == "seatbelt"
+    net_why = "" if seatbelt else "macos" if _macos() else profile_net_why()
     if why := profile_refused(profile, net_why=net_why):
         raise _turn_refused(task, profile, *why)
-    net = str(task.dir / PROFILE_NET) if not net_why else None
-    if getattr(profile, "model", None) != "any" and net is None:  # never a "local" one without it
+    net = str(task.dir / PROFILE_NET) if not net_why and not seatbelt else None
+    if getattr(profile, "model", None) != "any" and net is None and not seatbelt:
+        # never a "local" one without its network closed: its namespace, or Seatbelt's profile
         raise _turn_refused(task, profile, "local-net", 'model "local" needs the agent\'s own network '
                             "namespace, which this machine didn't make (wb profiles)")
     if why := profile_socket_refusal(profile.socket, must_exist=True, name=profile.name):
@@ -6027,7 +6078,9 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     #    OpenCode's managed config (PROFILE_UNREAD). A link among a split's entries is left out:
     #    lane.py grants what it reaches, and /etc/resolv.conf reaches into /run, which the
     #    directory granted whole never gave (Landlock checks the file a link leads to)
-    for p in (*PROFILE_SYSTEM, *PROFILE_DEVICES):
+    #    On macOS the system's frameworks and dyld cache too (PROFILE_SYSTEM_MACOS: Phase 3m)
+    mac = PROFILE_SYSTEM_MACOS if lane.kind() == "seatbelt" else ()
+    for p in (*PROFILE_SYSTEM, *mac, *PROFILE_DEVICES):
         if os.path.exists(p):
             reads += [q for q in _split(p, unread) if q == p or not os.path.islink(q)]
     # 2. OpenCode's install: the program a turn execs (_run_roots: the binary's file alone; for
@@ -6071,6 +6124,10 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     # /proc/self/fd/N (a link swapped in between its checks and its connect reached another
     # socket, the shim's review): /proc is read whole above, and the connect is the socket's own
     # path to Landlock, so the grant holds it, and a link opened that way is no socket.
+    # On macOS (Phase 3m, 2026-12-07) the same directory is lane.sealed's one UNIX-socket rule;
+    # there is no O_PATH, so the shim looks at the name before and after its connect and then
+    # asks the connection whose socket it reached (its peer's bound name), which neither a
+    # swapped link nor a hard link can fake (mcp_shim._dial_by_name).
     unix = [os.path.dirname(os.path.normpath(os.fspath(profile.socket)))]
     # The network namespace (netns.py, Phase 3b, 2026-12-07), where this Linux makes one (never by
     # profile_net_closed alone, which a Mac's own network rule may make true): the

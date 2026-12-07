@@ -3241,7 +3241,8 @@ deliberately hostile process.
   review: split around it, every tool's first folder there but a listed few was refused; the
   file tools' `edit` is denied there too, `read_only`), and the per-user cache beside the
   temp directory (`context.darwin_cache`, `/var/folders/…/C`: clang's module cache, xcrun's).
-  Fails closed: a profile sandbox-exec refuses prints `workbench lane: macOS refused the lane
+  A sandboxed conversation's lane is the other way round, `lane.sealed` (`(deny default)`: *Sandbox
+  profiles*, *On macOS*). Fails closed: a profile sandbox-exec refuses prints `workbench lane: macOS refused the lane
   (<stderr>); not running <cmd>` and exits 126; a command not on PATH is `can't run <cmd>`, 127.
   Denials are EPERM, "Operation not permitted", which `runner.REFUSAL` reads. `wb doctor`'s probe
   is the same (`ok  agents write only in their lane (Seatbelt)`), and `lane.gaps("seatbelt")`
@@ -4132,7 +4133,12 @@ workbench keeps or denies, nor the first word of an OpenCode tool's, since the l
 where the user picks: no control or format character, nor U+2028 or U+2029). Nothing else: the
 Emacs's network, frame and data are the launcher's settings. Left out, `socket` is C1's layout,
 `$XDG_RUNTIME_DIR` by its real path (as the launcher's `readlink -f` writes it)
-`/emacs-os-mcp-profiles/<profile>/s/mcp.sock`; with no runtime directory the profile says so.
+`/emacs-os-mcp-profiles/<profile>/s/mcp.sock`; on macOS, which has no runtime directory, the user's
+own temp directory (`DARWIN_USER_TEMP_DIR`, `/private/var/folders/…/T`, from `confstr`, else
+`$TMPDIR`) in its place when it is the user's and 0700 (Phase 3m; emacs-os-mcp decides C1 there,
+and `context.profiles_runtime`, which `profiles.runtime_dir` reads, is the one place to follow it);
+with no runtime directory the profile says so. A default past 100 bytes is refused with its
+sentence (macOS's own limit is 104, Linux's 108).
 `load(name)` and `listed()` never raise: a file wb cannot follow (no JSON object, no plain file,
 over 64 KB, another version, an unknown key, a wrong type, or a server name another file has in
 either casing: both refused) is that profile's `ok: False` with its sentence, never another
@@ -4186,7 +4192,7 @@ lane's port rule). Console: `profiles profile added|replaced name= model= role= 
 
 **What this machine must hold** (`context.profile_refused(profile)`: `(rule, sentence)` or None;
 `profile_refusal`, its sentence). Fail closed, never a weaker lane, `PROFILE_RULES` in order:
-`macos` (Seatbelt's lane has no network rule here), `no-lane`, `lane-off` (`"paths": ["*"]`),
+`macos` (a Mac without `/usr/bin/sandbox-exec`: nothing would hold the agent), `no-lane`, `lane-off` (`"paths": ["*"]`),
 `no-tcp-rule` (Landlock below ABI 4), `old-landlock` (below `PROFILE_ABI` 9, where a UNIX socket
 made outside the lane is not held), `server-name`, `socket` (`profile_socket_refusal`, below),
 `local-net`: a profile whose model is not `any` is refused where `profile_net_closed()` is false, the
@@ -4194,7 +4200,10 @@ agent's own network namespace with the model bridged in (*Its own network namesp
 `profile_net_why`'s sentence: what refuses it (`kernel.unprivileged_userns_clone` 0,
 `kernel.apparmor_restrict_unprivileged_userns` 1 on Ubuntu 24.04 and later, a zero
 `user.max_user_namespaces` or `max_net_namespaces`, else the kernel's own word: `netns.refusal`) and
-its fix; on macOS, none (a `"local"` profile waits for Seatbelt's network rules). Neither function logs (`wb profiles`, doctor and `ready` ask often). `profile_lane` and
+its fix. On a Mac with sandbox-exec (`lane.kind() == "seatbelt"`, Phase 3m) the three Landlock rules
+don't apply and `profile_net_closed()` is True with no namespace: the lane there is `lane.sealed`
+(*On macOS*, below), whose network rule names the address with the port, so `local` profiles run
+(doctor's line: `the agents' network: Seatbelt's sealed profile, …`). Neither function logs (`wb profiles`, doctor and `ready` ask often). `profile_lane` and
 `profile_layer` raise `ProfileRefused` (`.rule` one of those or `port`; `profiles.rule_code` makes
 either the API's code, `port` `profile_model_unreachable`) for a turn refused, with the
 normal line `lane a profile's lane refused task= profile= rule=` once a process for each task and
@@ -4206,7 +4215,11 @@ is refused `local-net` as the lane is drawn, and the lane says `model` so the tu
 right before its server starts (`sandbox._serve_and_run`).
 
 **The lane** (`context.profile_lane`, run through `profile_wrap`). Empty, not a task's: it reads the
-system (`PROFILE_SYSTEM`: `READABLE` less macOS's roots, `/proc` whole), split around the user's
+system (`PROFILE_SYSTEM`: `READABLE` less macOS's roots, `/proc` whole; under Seatbelt also
+`PROFILE_SYSTEM_MACOS`, each where it is: `/System/Library`, `/System/Cryptexes`,
+`/System/Volumes/Preboot/Cryptexes` and `/private/preboot/Cryptexes` (dyld's cache from macOS 13,
+one volume by two names), `/private/var/db/dyld`,
+`/private/var/db/timezone`; never `/System` whole, whose `Volumes/Data` holds the homes), split around the user's
 hidden list and OpenCode's managed config (`PROFILE_UNREAD`, `/etc/opencode`, which 2.4.1 reads
 before the layer), entry by entry with a link among them left out (`/etc/resolv.conf` leads into
 `/run`); the device nodes a program opens (`PROFILE_DEVICES`); OpenCode's install (the binary, or an
@@ -4319,10 +4332,71 @@ namespace and sees its first child as pid 1, drops its capabilities)
 and its verdict is kept in `$WB_HOME/netns.json` (`NET_CACHE`: `{key, ok, why, ts}`) for `netns.key()`,
 this boot's id and the switches above, so a user who turns one is asked again; a verbose line `lane
 the agent's network namespace probed ok= err=`. An `"any"` profile runs on the lane alone where it
-can't be made (Phase 4's turn); a `"local"` one doesn't start. Not on macOS. `wb sandbox-run` runs
+can't be made (Phase 4's turn); a `"local"` one doesn't start. Not on macOS, where Seatbelt's sealed profile closes the network
+instead (*On macOS*). `wb sandbox-run` runs
 a calling program in one the same way, its one bridged port the web app's: the same PID namespace
 (nothing it starts outlives it), idle cut and ^C handling, and its lane's strict seccomp filter
-(no namespace of its own, route netlink alone).
+(no namespace of its own, route netlink alone); refused on macOS for now.
+
+**On macOS** (Phase 3m, 2026-12-07: the same features as on Linux, Workbench's side only; a
+sandboxed MCP server on a Mac is the server's own business). `profile_wrap` hands lane.py the same
+lists; on Seatbelt any of `--only-ports`, `--need-abi`, `--no-list` makes `main` draw
+`lane.sealed(writes, reads, unix, ports)` instead of a task's profile, or nothing: it needs
+`--reads` and `--only-ports` said (`lane.sealed_unheld`) and a floor no higher than
+`lane.SEATBELT_HOLDS` (9: what the sealed profile stands for), else `REFUSED`, exit 126. The
+profile: `(deny default)`; `file-read-metadata` anywhere (stat and realpath, which Landlock leaves
+free too); `file-read-data` of `/` itself, a literal (`lane.SEATBELT_ROOT`: dyld and libSystem open
+the root as any program starts and die by SIGABRT when refused, the macos-sandbox run 47932207028's
+one denial; its names are every Mac's, nothing beneath it is read); `file-read*`, `process-exec` and `file-map-executable` beneath the reads (and reads and
+writes beneath the writes); `file-write*` beneath the writes, `(deny file-link)` after; `process-fork`,
+`sysctl-read`, signals and `process-info*` within the sandbox; `(allow network-outbound (remote tcp
+"localhost:PORT"))` for each allowed port; `network-outbound` beneath the socket's directory (the
+bare path filter a task's profile uses for UNIX sockets); `network-bind` and `network-inbound` on
+`(local tcp "localhost:*")`, so the turn's `opencode serve` listens for the client outside;
+what libSystem asks for as any program starts, by name: `mach-lookup` of `lane.SEATBELT_MACH`
+(Darwin notifications, the system log) and `ipc-posix-shm-read-data` of
+`apple.shm.notification_center`, as Apple's `system.sb` grants them (the first Mac run's
+`/usr/bin/true` was killed at its start, run 47925040773); `SEATBELT_REFUSED`'s `process-exec`
+denied last. No rule names UDP, another address, another Mach service, other IPC or IOKit, so
+none is allowed. Every path is a `-D` parameter, as in a task's profile.
+`_sandbox_exec` tries it on `/usr/bin/true` first: a macOS that refuses a rule, or a trial killed
+at its start, prints `REFUSED (macOS's sandbox-exec refused the sealed profile: <how it ended>:
+<what it said>)` and exits 126 (`lane.trial_said`: `exit N` or `killed by SIGABRT`, then the first
+`TRIAL_SAID` (400) characters of its stderr and stdout on one line; the first Mac run said only
+`exit -6`, run 47925040773) into serve.log, and exits 126. The turn reports it as a refused lane
+with a fixed sentence (`sandbox.LANE_SAID`: "macOS's sandbox-exec refused the sealed profile",
+code `profile_lane_unknown`): serve.log is the server's to write too, so what sandbox-exec said stays
+in that file, the backing task's, never in the row or the console (3b's rule).
+**A "local" profile on a Mac** runs without a namespace: Seatbelt's sealed profile is its network
+closed (`profile_net_closed` True there), so `profile_lane` passes `net_why=""` and draws no `net`,
+and both of 3b's guards ("never a local one without its network closed": `profile_lane`'s and
+`sandbox._serve_and_run`'s) count Seatbelt; a Mac without sandbox-exec is refused as `macos`. The
+turn's keyless keyhole in front of a local model (`runner.start_local_keyhole`, a Python proxy) runs
+there as on Linux, and the sealed profile's one TCP port is the keyhole's. The turn's client
+(`opencode run --server`) runs under `lane.sealed` too (`profile_wrap`'s client lane: no UNIX
+socket, TCP to the server's localhost port alone), which holds what the client's namespace holds on
+Linux: no other address, no redirect followed elsewhere. What a Mac doesn't have: netns.py's
+namespaces (network and PID: there what the server starts is ended by `sandbox._end_serve`, its
+group and the descendants it saw, not by a namespace; a driver killed mid-turn can leave them), lane.py's seccomp filter (Seatbelt's `(deny default)` has no
+socket-family rule but names none it allows beyond TCP to localhost and the socket's directory).
+`wb sandbox-run` is refused on macOS for now. The shim there has no `O_PATH`: it looks at the name before and after
+connecting, then requires the connection's peer to be bound by this very name (`getpeername`, its
+directory by its real path, `mcp_shim._bound_here`), which a link swapped in and back, or a hard
+link to another socket, can't fake: `NOT_OURS`, before a byte is sent (under the sealed profile Seatbelt
+refuses a hard link's connect first, EPERM, its socket rule going by the other socket's vnode: run 47933623684). Not proven from Linux, so
+each is a test on the nightly's macOS job (`SeatbeltSealedKernel`, `ProfileRealTurn`,
+`test_mcp_shim.ByNameAsOnMacOS`; `SeatbeltCaseOnDisk` asks whether a task's Seatbelt deny of
+`~/.config/gh` also refuses `~/.config/GH`, #1866's open question, beside `~/.config/wb-case`, which reads: a
+task's lane reads a home's dot-entries, never its plain files) and alone, by hand, on
+`.github/workflows/macos-sandbox.yml` (by hand, or a push to a branch but main touching `lane.py`, `mcp_shim.py`,
+the probe or the workflow; 20 minutes): first
+`tests/seatbelt_probe.py`, which tries the sealed profile on `/usr/bin/true` and Python, then the
+same with one more kind of rule each (all file reads, all code mapping, the basic Mach services,
+`ipc-posix*`, `system*`, `process*`, Apple's `bsd.sb` or `system.sb`, `(allow default)`; without `SEATBELT_ROOT`, then with one candidate place read
+each; `sysctl-read` narrowed to names, emacs-os-mcp's launcher's among them), so a
+failure names what it lacked, and prints the cryptex paths and the newest crash report; then the
+sandbox's denials from `log show` (`sender == "Sandbox"`), and those tests. Where a rule doesn't
+hold as written there, the profile is refused or the connect fails, never run wider.
 
 **The layer** (`context.profile_layer`). Its rules (`profile_rules`): deny `*` first, allow
 `<server>_*` and `doom_loop`, then deny `DENIED_TOOLS` and OpenCode's underscored tools
@@ -4365,19 +4439,25 @@ alone, so a server never calls its client (no sampling, elicitation or notificat
 over `BIG` (256 KB) is parsed at a time (a 16 MB body of empty objects cost 440 MB). The socket is
 reached by the file checked: opened `O_PATH|O_NOFOLLOW`, required a socket, connected through
 `/proc/self/fd/N` (by name, a link swapped in reached another socket in 398 of 3,000 pings); a link
-in an intermediate directory is still followed, and the lane's rule is the boundary.
+in an intermediate directory is still followed, and the lane's rule is the boundary. Without
+`O_PATH` (macOS) by name, looked at before and after, and its peer's bound name must be the
+socket's own (`_dial_by_name`, `_bound_here`: *On macOS*).
 
 **The tests.** `test_profiles.py` (`ProfileFiles`, `Ready`, `Listing` (the list at once under one deadline, its verdicts kept briefly), `Command`; `context.profile_refusal`
 stubbed, so every kernel says the same; its own stand-in server, and emacs-os-mcp's
 `tools/solo-emacs` from `$EMACS_OS_MCP_HOME`, else a clone beside this one, where there is an Emacs).
-`test_profile_lane.py` (`ProfileRefusals`, `ProfileLaneLists`, `ProfileLayer`, `LaneHeldOrNotRun`;
-`ProfileLaneKernel`, a real lane over a home of canaries where Landlock is new enough, and
-`ProfileLaneKernelInItsNamespace`, the same answers with the lane inside the agent's namespace and
-the model bridged; a `ProfileCase` makes no namespace (`NO_NET`, Phase 4's turn) unless its class
-says `NETNS`;
-`ProfileRealOpenCode`, a turn on OpenCode 2.4.1 as above, only `<server>_*` offered; `ProfileRealTurn`,
-*Sandboxed conversations*).
-`test_mcp_shim.py` (`TheWire`, `WhatGoesWrong`, `NotRunning`, `StdinsLines`, `StdinsEnd`,
+`test_profile_lane.py` (`ProfileRefusals`, `ProfileLaneLists`, `ProfileLayer`, `LaneHeldOrNotRun`
+(with a stand-in `sandbox-exec`, the sealed profile tried then run, or refused);
+`SealedSeatbeltProfile`, `lane.sealed`'s exact rules read as text on any machine; `ProfilesOnMacOS`,
+C1's runtime directory on a Mac; `ProfileLaneKernel`, a real lane over a home of canaries where
+Landlock is new enough, and `ProfileLaneKernelInItsNamespace`, the same answers with the lane inside
+the agent's namespace and the model bridged; a `ProfileCase` makes no namespace (`NO_NET`, Phase 4's
+turn) unless its class says `NETNS`; `SeatbeltSealedKernel`, the sealed lane asked of Seatbelt on a
+Mac alone (a home file, another localhost port, `192.0.2.1`, UDP, a link in `s/`, the real shim at a
+link and a hard link); `ProfileRealOpenCode`, a turn on OpenCode 2.4.1 as above, only `<server>_*`
+offered; `ProfileRealTurn`, *Sandboxed conversations*, on Landlock ABI 9 or Seatbelt).
+`test_mcp_shim.py` (`TheWire`, `WhatGoesWrong`, `NotRunning`, `ByNameAsOnMacOS` (no `O_PATH`: a
+hard link, a link swapped in and back, a linked directory), `StdinsLines`, `StdinsEnd`,
 `TheFileItself`, `TheFake`) against `tests/fake_mcp_socket.py`, a threaded stand-in keeping what it
 received and the real server's checks (Origin 403, the 33rd connection closed, a half-closed client
 dropped; `fail(kind, arg, on=…)`, `release()`, `busy()`/`idle()`; `python3
@@ -4667,7 +4747,7 @@ fake_opencode.py`, since the turn's environment is made from nothing). `test_pro
 `ProfileRealTurn`: a whole turn (its prompt on stdin) and a compaction under the real OpenCode and the real lane, the
 model `capture_llm.py` on loopback, in the agent's own network namespace where this machine makes one
 (every model request through the bridge's end, to the model's one address); skipped below Landlock
-ABI 9 or without opencode. `SandboxNetns` (where `netns.probe()` holds): the fake's server in a
+ABI 9 (but under Seatbelt) or without opencode. `SandboxNetns` (where `netns.probe()` holds): the fake's server in a
 namespace not the test's, the client in one of its own (neither the test's nor the server's), no
 TCP listener on the host, a compaction and an interrupt through the bridge, a killed driver leaving
 no relay, server, client or the `setsid` grandchild the fake leaves (`FAKE_LEAVE`), and `net/` empty
@@ -18931,7 +19011,10 @@ handbook and the release checklist, so a change to any runs it all, as does ever
 `nightly.yml`, daily: `check`, the suite on the newest Claude Code (red: a new Claude Code broke the mod, not main) in three
 shards, each `scripts/suite.sh K/3 4`, the mod's test in shard 1 only, plus `macos` and `wsl`, which run only the platform tests,
 the workflow's `PLATFORM_TESTS` (`tests.test_portable` and `test_workbench`'s `Watch`, `GitGuard`, `Lane`, `Hardware`, `KeepAwake`,
-`RealOpenCode`, `RealOpenCodeRun`: paths, signals and process groups, the shell shim, Seatbelt, inotify or its polling, real OpenCode),
+`RealOpenCode`, `RealOpenCodeRun`; a sandboxed conversation's on Seatbelt, `test_profile_lane`'s `SeatbeltSealedKernel`,
+`ProfileRealTurn` and `SeatbeltCaseOnDisk`, `test_mcp_shim`'s `ByNameAsOnMacOS` and `NotRunning`, which skip where neither lane
+holds them; `macos-sandbox.yml` runs the Seatbelt ones alone, by hand, after `tests/seatbelt_probe.py`:
+paths, signals and process groups, the shell shim, Seatbelt, inotify or its polling, real OpenCode),
 one job each, one `python3 -X faulthandler -m unittest -v` process. They ran the whole suite (five and three shards) until
 2026-12-05, when each night a different timing-sensitive test failed on a slow runner, mostly a macOS shard (run 47452329315), and the
 owner asked for CI stripped "so that things pass more often"; the rest is platform-neutral and runs on Linux. `macos`: Apple silicon,
@@ -18947,6 +19030,11 @@ flakes ("i cant afford you fixing nightly jobs for hours every single night", 20
 a test that flakes twice, a `Flaky test` warning or red then green on one commit, is made deterministic or
 deleted the same day (CLAUDE.md); until then only jobs GitHub never gave a machine were retried (macOS arm64 at capacity, 2026-12-04). The event
 policy needs nothing new: `workflow_dispatch` is allowed.
+`macos-sandbox.yml` (`workflow_dispatch`, and a push to any branch but main that touches `workbench/lane.py`,
+`workbench/mcp_shim.py`, `tests/seatbelt_probe.py` or the workflow, since GitHub dispatches only a workflow main has;
+`macos-latest`, 20 minutes, 3.11, the nightly macOS job's OpenCode): a
+sandboxed conversation's Seatbelt tests alone, after `tests/seatbelt_probe.py` and the sandbox's `log show` denials (*Sandbox
+profiles*, *On macOS*); never required.
 `opencode.yml`: the suite daily on the newest OpenCode (the highest release, not GitHub's "Latest"), then the kernel's Bun goldens on it. Sharding:
 `tests/__init__.py`'s `load_tests` deals the i-th test of discovery's sorted order to shard i mod N, once, by the
 outermost `load_tests` (nested, it sharded twice); `python3 -m unittest tests` is sharded too, named modules, classes or
@@ -20213,16 +20301,19 @@ doc needs its own `!/` line).
   words refused as server names: `profile_server_refusal`); re-read on an OpenCode update. **Profile names** →
   emacs-os-mcp's launcher's rule (`profiles.NAME_RE`, `context.PROFILE_NAME`, `wb profiles add`'s help), and C1's
   layout (`<runtime>/emacs-os-mcp-profiles/<name>/s/mcp.sock`, `descriptor.json` beside `s/`) → `profiles.default_socket`,
-  `descriptor_path`, `layout`, `profiles.C1_DIR` and `context.PROFILES_RUNTIME` (the same name twice), `profile_socket_refusal`. **`PROFILE_RULES`** → `wb
-  profiles`' sentences and the tests' list; **`profile_net_closed`** (Phase 3b) → the `local-net` rule, `profile_lane`'s
-  `net` and doctor's `net_line`, read once a turn (`profile_lane` → `profile_refused(net_why=)`). **The namespace**
+  `descriptor_path`, `layout`, `profiles.C1_DIR` and `context.PROFILES_RUNTIME` (the same name twice), `profile_socket_refusal`;
+  C1's `<runtime>` on macOS (emacs-os-mcp's to decide) → `context.profiles_runtime` alone. **`PROFILE_RULES`** → `wb
+  profiles`' sentences and the tests' list; **`profile_net_closed`** (Phase 3b; its Seatbelt branch first, Phase 3m) → the `local-net` rule, `profile_lane`'s
+  `net` (Linux's alone), `sandbox._serve_and_run`'s guard (Seatbelt counts) and doctor's `net_line`, read once a turn (`profile_lane` → `profile_refused(net_why=)`). **The namespace**
   (`netns.py`): its order (unshare, listeners, the death signal, the fork; the helper's PID namespace and `capset`,
   the reaper, then the fork that execs lane.py) and the server's fixed port inside (`netns.serve_port`, the turn's
   `--port`) ↔ `sandbox._serve_and_run`, which swaps the server's URL for `CLIENT_PORT`'s, the client's in its own
   namespace (`client_wrap`, `sandbox.client_argv`, `drawn["client"]` for any other client); the sockets' names
   (`model_sock`, `SERVE`) ↔ `netns.Bridges` and `sandbox._post`'s socket; `REFUSED` on `--report` ↔ `sandbox._report`,
-  lane.py's in serve.log ↔ `_lane_refused`'s `LANE_SAID`; the switches `SYSCTLS` ↔ `netns.key` and `refusal`'s
-  sentences. **lane.py's strict filter** (`NS_NR`, per architecture) ↔ `ProfileLaneKernel`'s namespace answers.
+  lane.py's in serve.log ↔ `_lane_refused`'s `LANE_SAID` (`_sandbox_exec`'s sealed-profile sentence too); the switches `SYSCTLS` ↔ `netns.key` and `refusal`'s
+  sentences. **lane.py's strict filter** (`NS_NR`, per architecture) ↔ `ProfileLaneKernel`'s namespace answers. **`lane.sealed`** (a profile's lane on macOS) → `SealedSeatbeltProfile`'s exact
+  text, `SeatbeltSealedKernel`, `.github/workflows/macos-sandbox.yml` and the nightly's `PLATFORM_TESTS`, `lane.SEATBELT_HOLDS`
+  against `PROFILE_ABI`.
 - **Sandboxed conversations** (`sandbox.py`, `chat.sandboxed`, `sandbox_may`; *Sandboxed conversations*): **C3's
   words**, pinned 2026-12-06 with the emacs-os commander, which is built to them → `chat.py` and the commander's client:
   `profiles=1` on the GETs that return threads or their text (thread/new, state,
@@ -20268,7 +20359,7 @@ doc needs its own `!/` line).
   tool opens at every start (helm, k6) → its path in `agent_env`. The ports it refuses (`context.DAEMON_PORTS`,
   `emacs_mcp_ports`, read together as `daemon_ports`, never `DAEMON_PORTS` alone; `deny_ports`) → `wb allow --port`'s refusal, the `port` PERMISSION notice, doctor's count, driving.md's *Ports it asks for*,
   *What TCP reaches*; the tests' own registry (`Base`'s `emacs_mcp_registries`, so no test follows the Emacs running on the machine); how emacs-os-mcp lays out its registry or writes an entry (`<front door>/<name>.json`, its `port`: `emacs-os-mcp-registry.el`) → `emacs_mcp_ports`, `_emacs_mcp_entry_port`; a daemon's login or token file → `SECRETS` with its port (the copies an editor or a tool leaves beside it go with it by rule, `COPY_TAIL`; a compiled form, Wanderlust's `.wl.elc`, by name); a new tail in `COPY_TAIL` or entry in `SECRETS`, `EMACS_DIRS` or `EMACS_KEPT` → *Reads* (*Emacs's directory, mail files and copies*), the Lane tests' lists (`EMACS_HIDDEN`, `MAIL_HIDDEN`, `EMACS_READ`); `EMACS_KEPT` → `EMACS_WHY`, which names each tree (built from it), and driving.md's *Directories it asks for*; `EMACS_WHY`, `HIDDEN_WHY` → every refusal that would name a grant (`lane_refusal`, `ask_mcp.notice`, `no_grant_why`'s three readers in the runner), the Lane test that spells both out; commands.json `hidden` → `commands_conf`'s check, `hidden_place`, `user_hidden` (in `secret_paths`, so every reader of that hides it; `lane_hidden(task)` in the read walk; `_hidden`, made or not, in the write lane's split and `split_points`; Seatbelt's deny of one not there yet, `_read_walk`), `set_hidden`, `wb hide`, `hidden_unmet` and `hidden_breaking` (doctor, wb hide), `hidden_tracked` (wb start's note), `cli._lane_fits`, `cli._lane_off_refused` (`--path '*'`), `cli._hide_gap` and `_lanes_off` (where it hides nothing), `instruction_files` and `import_files` (never loaded or copied), *Files and formats*, *The user's hidden list*, driving.md and SKILL.md; what every lane must read (a new program a round starts, a new place wb runs from) → `lane_needs`, which `wb hide` refuses; a new place wb copies a file to for the lane to read (`rules/<task>/imports`, `checkout`, `project-rules`) → only what a file the agent can't write names (`import_files`' `named`, `_checkout_copies`' own-path rule), the Lane test of the worktree's imports and links; a file an API lane hides (`API_HIDDEN`) → its copies by `COPY_TAIL` with it (`_api_hidden_tools`), not in wb start's note; a central place an editor or the desktop keeps copies of any file (a trash, a swap or undo directory, a local history) → `SECRETS`, the Lane test of the Trash, *Emacs's directory, mail files and copies*; a new lane caller goes through `context.lane_wrap` (`runner.lane_ports` as its `ports` in a
-  runner), a sandbox profile's through `context.profile_wrap` (`runner.profile_ports`); Seatbelt refuses no port (`lane.SEATBELT_GAPS`). A new
+  runner), a sandbox profile's through `context.profile_wrap` (`runner.profile_ports`); a task's Seatbelt profile refuses no port (`lane.SEATBELT_GAPS`), a sandbox profile's is `lane.sealed` (its rules ↔ `SealedSeatbeltProfile`'s exact text, and `SeatbeltSealedKernel` on the nightly's macOS job). A new
   `lane.UNIFIED` architecture → its `AUDIT_ARCH` and `socket(2)` number in `lane.SOCKET_NR` (else its sockets pass the filter).
 - **`wb update`'s flags or output** (`--check --if-due`; `update available…`, `updated …`) → register.tsx's `checkUpdate`
   (toasts only `update available` and `LOCAL_CHANGES`, the opening of `patches.CHECK_LINE`) and `UPDATE` (reloads only

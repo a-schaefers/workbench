@@ -77,7 +77,7 @@ def gone(pid: int, wait: float = 30) -> bool:
     return ended
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "a profile runs on Linux alone (macOS: profile_macos)")
+@unittest.skipUnless(sys.platform.startswith("linux"), "pidfd waits are Linux's (a turn under Seatbelt: test_profile_lane.ProfileRealTurn)")
 class SandboxCase(pl.ProfileCase):
     """A profile `browse` on a machine that holds one, a sandboxed conversation opened on it, and
     the fake OpenCode; the lane is drawn (context.profile_lane) but not entered."""
@@ -736,6 +736,24 @@ class SandboxReview(SandboxCase):
         self.assertEqual(mine[-1]["code"], "profile_no_tcp_rule")
         kept = store.read_jsonl(self.task.dir / "turns.jsonl")[0]
         self.assertEqual(kept[-1]["why"], row["why"])
+
+    def test_a_sealed_profile_sandbox_exec_refuses_answers_its_fixed_sentence_and_none_of_what_it_said(self):
+        # Phase 3m with 3b's rule (2026-12-07): lane.py's line carries what sandbox-exec's trial
+        # said (lane.trial_said), and serve.log is the server's to write as well, so the turn says
+        # its own fixed sentence; what was said stays in serve.log, never in the row or the console
+        self.routed(self.gpu())
+        line = f"{__import__('workbench.lane', fromlist=['x']).REFUSED} (macOS's sandbox-exec refused the sealed " \
+               "profile: killed by SIGABRT: SECRET-SAID); not running opencode"
+        stand_in = [sys.executable, "-c", f"import sys; print({line!r}, file=sys.stderr); sys.exit(126)"]
+        real = context.profile_lane
+        with mock.patch.object(context, "profile_wrap", lambda task, q, ports=(): (lambda cmd, **kw: stand_in,
+                                                                                    real(task, q, ports))):
+            row = self.turn()
+        self.assertEqual((row["outcome"], row["code"]), ("error", "profile_lane_unknown"), row)
+        self.assertIn("refused the sandbox's lane (macOS's sandbox-exec refused the sealed profile)", row["why"])
+        self.assertNotIn("SECRET-SAID", row["why"])
+        self.assertNotIn("SECRET-SAID", console.path().read_text())
+        self.assertIn("SECRET-SAID", (self.task.dir / "serve.log").read_text())   # the operator's file
 
     def namespaced(self, stand_in: list[str]):
         """The turn's server is ``stand_in`` run as netns.py would (its argv's `--report N`

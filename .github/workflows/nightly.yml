@@ -33,7 +33,11 @@ permissions:
   contents: read
 
 env:
-  # the platform tests, `macos`'s and `wsl`'s (2026-12-05, above): one list for both
+  # the platform tests, `macos`'s and `wsl`'s (2026-12-05, above): one list for both. The last
+  # five are a sandboxed conversation's on macOS (Phase 3m, 2026-12-07; macos-sandbox.yml runs
+  # them alone): Seatbelt's sealed lane asked of macOS itself, a real turn under it, a hidden
+  # path's case under a task's Seatbelt lane, and the shim's way without O_PATH; each skips
+  # where its lane isn't there (WSL's kernel below Landlock ABI 9)
   PLATFORM_TESTS: >-
     tests.test_portable
     tests.test_workbench.Watch
@@ -43,6 +47,11 @@ env:
     tests.test_workbench.KeepAwake
     tests.test_workbench.RealOpenCode
     tests.test_workbench.RealOpenCodeRun
+    tests.test_profile_lane.SeatbeltSealedKernel
+    tests.test_profile_lane.ProfileRealTurn
+    tests.test_profile_lane.SeatbeltCaseOnDisk
+    tests.test_mcp_shim.ByNameAsOnMacOS
+    tests.test_mcp_shim.NotRunning
 
 concurrency:
   group: nightly-${{ github.ref }}

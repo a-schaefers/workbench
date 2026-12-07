@@ -431,7 +431,13 @@ def _end_serve(serve: subprocess.Popen, drain: threading.Thread | None = None) -
 # What a refused lane says, by lane.py's own words, each as the turn says it: a fixed sentence, never
 # the text serve.log holds after the mark (the server's own stderr: a poisoned one writes whatever
 # it likes there, and its words were the API's `why`, the review of 2026-12-07)
-LANE_SAID = (("TCP port", "no-tcp-rule", "its Landlock has no TCP rule"),
+LANE_SAID = (  # macOS's first (Phase 3m): its sentences name Landlock too ("a Seatbelt profile doesn't
+             # stand for" ABI N). What sandbox-exec said of a refused trial (lane.trial_said) stays
+             # in serve.log alone, the backing task's file: the server writes there too, so no word
+             # of it reaches the user or the console (the 3b review's rule, 2026-12-07)
+             ("sandbox-exec refused the sealed profile", "", "macOS's sandbox-exec refused the sealed profile"),
+             ("Seatbelt", "", "its Seatbelt profile can't hold what the lane asks"),
+             ("TCP port", "no-tcp-rule", "its Landlock has no TCP rule"),
              ("Landlock ABI", "old-landlock", "its Landlock is older than the profile needs"),
              ("needs Landlock", "no-lane", "it has no Landlock"))
 
@@ -528,8 +534,10 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
     own whose one address (netns.CLIENT_PORT) is carried to the server's serve.sock, and in the
     profile's lane with that one port (``wrap(cmd, client_port=…)``); this process's own POSTs go
     to serve.sock itself. Without `net` the client gets the lane alone, its one port the server's.
-    A profile whose model is not "any" never runs without `net`: refused here again, right before
-    its server would start (the review of 2026-12-07).
+    A profile whose model is not "any" never runs without its network closed, `net` or on a Mac
+    Seatbelt's sealed profile (Phase 3m): refused here again, right before its server would start
+    (the review of 2026-12-07). On a Mac both the server and the client run under lane.sealed,
+    the client's one TCP port the server's, with no namespace.
 
     ``turn(url, env, drawn) -> dict``: the client side in place of a conversation's one run, its
     fields merged into the row (the orchestrator's door, door.py, 2026-12-07: its runs and its
@@ -540,7 +548,9 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
     tid, session = t.get("thread"), t["session"]
     who = t.get("who") or {"thread": headless._name(tid)}
     net, ports = drawn.get("net"), list(drawn.get("ports") or ())
-    if not net and drawn.get("model") != "any":
+    # its network closed: its namespace, or on a Mac Seatbelt's sealed profile, which names the
+    # address with the port and has no rule for UDP (Phase 3m: context.profile_net_closed)
+    if not net and lane.kind() != "seatbelt" and drawn.get("model") != "any":
         console.say(SRC, "turn refused", **who, code=profiles.rule_code("local-net"))
         why = ('model "local" needs the agent\'s own network namespace, which this turn didn\'t get '
                "(wb profiles says what this machine can hold)")

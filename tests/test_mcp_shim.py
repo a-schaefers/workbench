@@ -682,6 +682,95 @@ class NotRunning(ShimCase):
         self.assertEqual(len(self.talk(request(1, "ping"), path="/" + "x" * 99)), 1)  # 100 bytes: not running, not refused
 
 
+class ByNameAsOnMacOS(ShimCase):
+    """The shim's way without O_PATH (macOS, Phase 3m, 2026-12-07): the name looked at before and
+    after its connect, and then the connection's peer must be bound by this very name. Run on
+    Linux with O_PATH taken away from a loaded copy of the file, and on macOS as it is (the
+    nightly's PLATFORM_TESTS), where getpeername is Darwin's own."""
+
+    def by_name(self):
+        mod = shim_module()
+        mod._O_PATH = None  # what macOS has
+        return mod
+
+    def other(self):
+        os.mkdir(os.path.join(self.dir, "other"))
+        other = FakeMcpSocket(os.path.join(self.dir, "other"), server="other").start()
+        self.addCleanup(self.stopped, other)
+        return other
+
+    def test_its_own_socket_by_name_answers_as_on_linux(self):
+        got = self.inside(self.by_name(), [request(1, "initialize", {})])
+        self.assertEqual(got[0]["result"]["serverInfo"]["name"], "fake")
+        self.assertEqual(self.fake.connections, 1)
+
+    def test_a_hard_link_at_the_name_to_another_socket_is_refused_before_a_byte_is_sent(self):
+        # a second name of another socket: its lstat is a socket's, the same before and after,
+        # and only the peer's bound name tells it is another server's
+        other = self.other()
+        name = os.path.join(self.dir, "named.sock")
+        os.link(other.path, name)
+        got = self.inside(self.by_name(), [request(1, "initialize", {}), call(2, "echo", text="x")], path=name)
+        self.assertEqual(sorted(a["id"] for a in got), [1, 2])
+        refused = "The profile's socket path reached a socket bound by another name (a link): refused."
+        self.assertEqual({a["id"]: a.get("error", {}).get("message") or a["result"]["content"][0]["text"] for a in got},
+                         {1: refused, 2: refused})
+        self.assertEqual(other.received, [])                     # it heard nothing
+
+    def test_a_link_swapped_in_and_back_between_the_two_looks_is_refused_by_the_peers_name(self):
+        # what looking twice can't catch: the name is the socket at the first look, a link to
+        # another socket at the connect, and the socket again at the second look (the 2026-12-07
+        # review's race, made at once with no race to win)
+        other = self.other()
+        name, aside = self.fake.path, os.path.join(self.dir, "aside.sock")
+        looks = []
+
+        def lstat(path, *args, **kwargs):
+            if path == name and len(looks) == 1:               # the second look: put it back
+                os.rename(aside, name)
+            got = os.lstat(path, *args, **kwargs)
+            if path == name:
+                looks.append(got)
+                if len(looks) == 1:                            # after the first: swap the link in
+                    os.rename(name, aside)
+                    os.symlink(other.path, name)
+            return got
+
+        class Os(types.ModuleType):
+            def __getattr__(self, attr):
+                return getattr(os, attr)
+        watched = Os("os")
+        watched.lstat = lstat
+        mod = self.by_name()
+        mod.os = watched
+        got = self.inside(mod, [request(1, "initialize", {})])
+        self.assertEqual(got[0]["error"]["message"],
+                         "The profile's socket path reached a socket bound by another name (a link): refused.")
+        self.assertEqual(len(looks), 2)
+        self.assertEqual((looks[0].st_ino, os.stat(name).st_ino), (looks[1].st_ino, looks[1].st_ino))  # passed both looks
+        self.assertEqual((other.received, self.fake.received), ([], []))
+
+    def test_a_link_at_the_name_is_refused_by_name_with_no_connection_made(self):
+        other = self.other()
+        link = os.path.join(self.dir, "link.sock")
+        os.symlink(other.path, link)
+        got = self.inside(self.by_name(), [request(1, "initialize", {})], path=link)
+        self.assertEqual(got[0]["error"]["message"],
+                         "The profile's socket path does not name a socket (a link or a file is there): refused.")
+        self.assertEqual(other.connections, 0)
+
+    def test_its_socket_reached_through_a_linked_directory_is_its_own_by_the_directorys_real_path(self):
+        # /var is /private/var on macOS: the launcher may bind by one spelling and the profile's
+        # file name the other; the directory is resolved, the socket's own name never
+        alias = os.path.join(self.dir, "alias")
+        os.mkdir(os.path.join(self.dir, "real"))
+        late = FakeMcpSocket(os.path.join(self.dir, "real")).start()
+        self.addCleanup(self.stopped, late)
+        os.symlink(os.path.join(self.dir, "real"), alias)
+        got = self.inside(self.by_name(), [request(1, "initialize", {})], path=os.path.join(alias, "mcp.sock"))
+        self.assertEqual(got[0]["result"]["serverInfo"]["name"], "fake")
+
+
 class StdinsLines(ShimCase):
     def test_a_line_that_is_no_message_is_passed_over_and_the_next_is_served(self):
         answers = self.talk(b"not json\n", b"[1, 2]\n", b'"text"\n', b"\n", b"   \n", b'{"id": 1, "method": NaN}\n',
@@ -798,8 +887,11 @@ class TheFileItself(ShimCase):
         attrs = {(n.value.id, n.attr) for n in ast.walk(tree)
                  if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
         # one socket, stdin's lines, stdout's bytes, one line on stderr: no file, no process, no log
+        # (fsdecode and os.path: macOS's peer check names its socket's directory by its real path,
+        # Phase 3m, 2026-12-07: realpath reads links, never a file)
         self.assertEqual({a for m, a in attrs if m == "os"},
-                         {"write", "open", "fstat", "close", "O_NOFOLLOW", "O_CLOEXEC", "lstat", "fsencode", "_exit"})
+                         {"write", "open", "fstat", "close", "O_NOFOLLOW", "O_CLOEXEC", "lstat", "fsencode",
+                          "fsdecode", "path", "_exit"})
         self.assertEqual({a for m, a in attrs if m == "sys"}, {"stdin", "argv"})
 
 

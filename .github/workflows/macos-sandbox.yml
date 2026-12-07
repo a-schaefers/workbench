@@ -1,0 +1,73 @@
+# A sandboxed conversation's lane on macOS, alone and fast (Phase 3m, 2026-12-07): the sealed
+# Seatbelt profile (lane.sealed) asked of a real Mac, which nothing here can ask from Linux. The
+# nightly's `macos` job runs the same tests among its platform tests; this one runs only them, on
+# demand, with what a refusal needs to be read: tests/seatbelt_probe.py tries the sealed profile
+# and one more kind of rule at a time on /usr/bin/true and Python (its first run on a Mac died by
+# SIGABRT with nothing said: nightly run 47925040773), and on a failure the sandbox's own denials
+# from the system log. Run by hand (workflow_dispatch), and on a push to any branch but main that
+# changes the lane or this probe: GitHub dispatches only a workflow main already has, so the first
+# branch that brought this file could never run it by hand (2026-12-07).
+
+name: macos-sandbox
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - workbench/lane.py
+      - workbench/mcp_shim.py
+      - tests/seatbelt_probe.py
+      - .github/workflows/macos-sandbox.yml
+
+permissions:
+  contents: read
+
+jobs:
+  seatbelt:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      # the nightly macos job's OpenCode and its Apple silicon asset's hash
+      OPENCODE_VERSION: '2.3.0'
+      OPENCODE_SHA256: '7907df2b12720a840fbb49c5b978b9b82925b6bf75479a5fd216afa8932b6702'
+      WB_TEST_HANG_SECS: '300'
+      SUITE_DEADLINE: '900'
+      # the sealed lane asked of macOS, a real turn under it, the shim's way without O_PATH, and
+      # how Seatbelt matches a hidden path's case in a task's lane
+      SANDBOX_TESTS: >-
+        tests.test_profile_lane.SeatbeltSealedKernel
+        tests.test_profile_lane.ProfileRealTurn
+        tests.test_profile_lane.SeatbeltCaseOnDisk
+        tests.test_mcp_shim.ByNameAsOnMacOS
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - run: python3 --version && sw_vers
+      - run: |
+          git config --global user.name "workbench CI"
+          git config --global user.email "ci@invalid"
+      - run: scripts/install-opencode.sh "$OPENCODE_VERSION" "$OPENCODE_SHA256" >> "$GITHUB_PATH"
+      - name: Seatbelt
+        run: |
+          python3 -c 'from workbench import lane; print("lane:", lane.kind() or "none here: the Seatbelt tests skip")'
+      # what sandbox-exec makes of the sealed profile, one more kind of rule at a time: never fails
+      - name: Probe the sealed profile
+        run: |
+          python3 tests/seatbelt_probe.py || true
+          echo "--- the sandbox's denials while probing"
+          log show --last 2m --style compact --predicate 'sender == "Sandbox"' | tail -80 || true
+          echo "--- of those, the probe's own programs'"
+          log show --last 2m --style compact --predicate 'sender == "Sandbox"' \
+            | grep -E ' (true|python3[.0-9]*|Python)\([0-9]+\) deny' | sed -E 's/.*Sandbox: //; s/\([0-9]+\)//' | sort | uniq -c | head -60 || true
+      # SANDBOX_TESTS unquoted: one name a word
+      - run: python3 -X faulthandler -m unittest -v $SANDBOX_TESTS
+      - name: The sandbox's denials
+        if: failure()
+        run: |
+          log show --last 5m --style compact --predicate 'sender == "Sandbox"' | tail -120 || true
+          ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -5 || true
