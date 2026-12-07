@@ -632,6 +632,34 @@ class Ready(Profiles):
             self.assertIn("(wb route writing gpu puts the role on this machine's models", why)
             self.assertEqual(profiles.ready(browse), (True, ""))
 
+    def test_a_profile_on_an_api_role_is_checked_against_the_catalog_as_cached_however_old(self):
+        # 2026-12-07: OpenCode's catalog read takes about 4 s, past `wb profiles`' 3 s deadline, so
+        # once hosted.json was 10 minutes old the rebuild never finished and browse read "busy"
+        # at every listing; the model found in the cache as it is answers, a miss reads it again
+        self.up("browse", model="any")
+        from workbench import meter, models
+        api = models.Model(id="zen/coder", provider="zen", name="coder", base_url="https://zen.invalid/v1",
+                           engine="server", label="zen/coder (API)", kind="api", key="stored")
+        asked = []
+
+        def lookup(mid, cached=False):
+            asked.append((mid, cached))
+            return api if cached == found else None
+
+        routes.path().write_text(json.dumps({"roles": {"significant": {"via": "api", "api": "zen/coder"}}}))
+        for found, want in ((True, [("zen/coder", True)]), (False, [("zen/coder", True), ("zen/coder", False)])):
+            asked.clear()
+            with mock.patch.object(models, "lookup", lookup), mock.patch.object(meter, "refusal", lambda *a, **k: ""), \
+                    mock.patch.object(profiles, "reach_why", lambda *a: ""):
+                self.assertEqual(profiles.ready(profiles.load("browse")), (True, ""))
+            self.assertEqual(asked, want)
+        # wb start's own resolve still reads the catalog as before
+        asked.clear()
+        found = False
+        with mock.patch.object(models, "lookup", lookup), mock.patch.object(meter, "refusal", lambda *a, **k: ""):
+            routes.resolve("significant", routes.role_and_size("significant", None)[1], None)
+        self.assertEqual(asked, [("zen/coder", False)])
+
     def test_a_role_that_resolves_to_no_model_or_is_none_of_the_users_stops_either_kind(self):
         self.up("browse", model="any", role="reader")
         ok, why = profiles.ready(profiles.load("browse"))
