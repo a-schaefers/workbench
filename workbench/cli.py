@@ -4973,6 +4973,35 @@ def cmd_profiles(a):
         sys.exit(1)
 
 
+# A program given a token and run in a lane (2026-12-07, the builders' pathways): the user's own act,
+# in their terminal. From a model's or an agent's shell (store.under_model), a headless conversation or
+# a scheduled run (store.unattended) it is refused in one line, as minting a delegate's token is
+# (AS_USER_REFUSED): an agent that could run a program of its choosing with a token would hand that
+# token on, and nobody would have chosen the program.
+SANDBOX_RUN_REFUSED = ("wb sandbox-run: a program is given a token and run in a lane only by the user, in "
+                       "their own terminal, never from a model's or an agent's shell")
+
+
+def cmd_sandbox_run(a):
+    """`wb sandbox-run [--token NAME] [--dir DIR] [--read PATH]... -- PROGRAM [ARGS...]`
+    (sandbox_run.py): the program in an empty lane whose network is the web app's port alone;
+    exits with its status. Refused (exit 3, nothing run) under a model or unattended, where the
+    lane can't hold, or for a token that can't be given."""
+    from . import sandbox_run
+    if store.under_model() or store.unattended():
+        die(SANDBOX_RUN_REFUSED, 3)
+    argv = a.argv[1:] if a.argv[:1] == ["--"] else a.argv
+    if not argv:
+        die("wb sandbox-run [--token NAME] [--dir DIR] [--read PATH]... -- PROGRAM [ARGS...]", 2)
+    if a.token_file and not a.token:
+        die("--token-file goes with --token NAME", 2)
+    try:
+        code = sandbox_run.run(argv, token=a.token, token_file=a.token_file, workdir=a.dir, reads=a.read)
+    except sandbox_run.Refused as e:
+        die(f"wb sandbox-run: {e}", sandbox_run.REFUSED_EXIT)
+    sys.exit(code)
+
+
 def cmd_steer(a):
     """A note to a running agent: delivered when its current run ends, or at once with --now."""
     task = need(a.name)
@@ -14494,7 +14523,8 @@ LONG_LIVED = {
 # shown only when it reads as a name, an id, a number or a path (_NAMELIKE): JSON, quotes and
 # text with spaces never.
 RECORD_TEXT = {("image", "prompt"), ("video", "prompt"), ("audio", "text"), ("studio", "text"),
-               ("studio", "lines"), ("notes", "args"), ("settings", "value")}
+               ("studio", "lines"), ("notes", "args"), ("settings", "value"),
+               ("sandbox-run", "argv")}  # a program's arguments may hold anything: one `<N chars>`
 RECORD_WORDS = frozenset({"on", "off", "true", "false", "yes", "no", "none", "auto", "default", *console.LEVELS})
 _NAMELIKE = re.compile(r"(?!-)[A-Za-z0-9_./:@+~,=%\-]{1,120}")
 _NUMBER = re.compile(r"[-+]?\$?\d[\d.,]*%?")
@@ -15311,6 +15341,20 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--force", action="store_true", help="replace the profile's file when it has one, "
                    "which also confirms it again")
     s.set_defaults(f=cmd_profiles)
+    s = sub.add_parser("sandbox-run", help="run a program that calls Workbench (a bot, a script, another "
+                       "agent) in an empty lane: it reads the system and its own files, writes only an empty "
+                       "home of its own (and --dir), and connects only to the web app's port, given "
+                       "WORKBENCH_URL and, with --token, WORKBENCH_TOKEN; its exit status is the program's")
+    s.add_argument("--token", metavar="NAME", help="give it this token of wb server token's (an agent's or "
+                   "a delegate's), read from ~/.workbench-tokens/NAME and checked against the one Workbench keeps")
+    s.add_argument("--token-file", metavar="FILE", help="read --token's secret from this file instead")
+    s.add_argument("--dir", metavar="DIR", help="one directory it may read and write, its working directory "
+                   "(default: its own empty home)")
+    s.add_argument("--read", action="append", default=[], metavar="PATH", help="a file or directory it may "
+                   "read too, such as its interpreter's library (repeatable)")
+    s.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- PROGRAM [ARGS...]",
+                   help="the program and its arguments, after --")
+    s.set_defaults(f=cmd_sandbox_run)
     s = sub.add_parser("steer", help="a note to a running agent: at the end of its current run, "
                        "or --now to interrupt it")
     s.add_argument("name")

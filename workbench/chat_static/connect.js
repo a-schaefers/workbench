@@ -73,6 +73,9 @@
         mcp: t('The Model Context Protocol: an MCP client starts a small server and calls its tools. Workbench\'s is one Python script that calls the HTTP API.'),
         a2a: t('Agent2Agent, an open protocol: AI tools find each other through an Agent Card, a JSON file at a well-known path, and hand each other tasks over JSON-RPC.'),
         skill: t('A folder with a SKILL.md that an AI tool reads when a job fits it. Claude Code, OpenCode and other tools that read skills pick it up on their own.'),
+        // the builders' pathways (2026-12-07): the two words the Sandboxes cards lean on
+        lane: t('The kernel\'s sandbox (Landlock, on Linux): what a process may read, write and connect to, which nothing it runs can lift. A sandboxed agent\'s lane is empty: none of your files, no shell, one tool server.'),
+        profile: t('A file of yours naming one MCP server, reached over a unix socket, that a sandboxed agent may use, and where its model may run. Any server that speaks MCP on a socket can be one.'),
     };
     let bubbleN = 0;
     // the `?` and its paragraph: the caller puts the button beside the word and the paragraph under it
@@ -233,6 +236,7 @@
             'the wb CLI': d.blocks.wb, 'the Claude Code mod': d.blocks.mod, 'the OpenCode plugin': d.blocks.opencode_plugin,
             ...(d.blocks.driver_curl ? { 'the model and effort': d.blocks.driver_curl } : {}),
             ...(d.blocks.controls_curl ? { 'the controls': d.blocks.controls_curl } : {}),
+            ...(d.blocks.sandbox_curl ? { 'a sandboxed conversation': d.blocks.sandbox_curl, 'a sandbox profile': `${d.blocks.profile_server}\n${d.blocks.profile_add}`, 'wb sandbox-run': d.blocks.sandbox_run } : {}),
         };
         if (way === 'A2A')
             lines.push(`- **Agent Card:** ${d.a2a.card} (no token); its endpoint ${d.a2a.endpoint}: SendMessage, SendStreamingMessage, GetTask, CancelTask`);
@@ -246,6 +250,13 @@
         // neither named: a scoped token's own project, as interrupt_target picks (the batch's third review, 2026-12-05)
         if (way === 'the controls')
             lines.push('- **Controls:** each takes `repo=<the project\'s absolute path>` (or `thread=<id>`, or neither: a token scoped to one project, that one\'s; one scoped to several names one, else 400; else the conversation listening). `GET /api/v1/usage` answers `{thread, context: {used, limit, percent}|null, limits: [{kind, percent, resets_at}]|null}` (`kind` the host\'s own name for a rate-limit window: show it as given); `GET /api/v1/activity` `{thread, state: "idle"|"working"|"waiting", line, tool, what, since}`; `GET /api/v1/mode` `{thread, mode, modes, settable}`; `POST /api/v1/mode` `{repo|thread, mode}` switches it from the next prompt where `settable` (OpenCode\'s agent; a program token only to build, plan or workbench, the Workbench agent: 403 `user_only`; Claude Code 409 `not_settable`), and on OpenCode the conversation stays reachable on the agent it switched to (only a switch made in its terminal takes it out: then its messages wait and these routes answer 404 `no_thread` until the user types there on the Workbench agent); `POST /api/v1/compact` `{repo|thread, instructions?}` answers `{thread, compacted, applies: "now"|"next_turn"}`. The stream sends `event: usage` and `event: activity` as they change. 409 `not_here`: wb runs that conversation itself; 409 `no_answer`: its host didn\'t answer (it may predate this). A Workbench older than this answers 404 `not_found` (403 `agent_forbidden` to a program token).');
+        // the builders' pathways (2026-12-07): the shapes in full, as the model and effort's
+        if (way === 'a sandboxed conversation')
+            lines.push('- **Sandboxed conversations:** `GET /api/v1/thread/new` lists `profiles: [{profile, ok, why?, code?, description?}]`. `POST /api/v1/thread/new` with `{repo, driver: "opencode", text, cid?, profile}` opens a conversation whose agent runs in that profile\'s empty lane with its one MCP server, answered `{message, thread, routed: "headless", resume: null}`: only with the user\'s own key or a token that speaks as the user (the one that opened it is then the only token that reaches it; a program token gets 403 `agent_forbidden`). Later messages: `POST /api/v1/send` `{thread, text}`, text only. Read it only with `profiles=1` on `GET /api/v1/state`, `/stream`, `/wait` and `/thread/state`: without the flag it is left out. A profile that can\'t run is 409 with its `code` (`profile_not_started`, `profile_no_answer`, `profile_model`, `profile_model_unreachable`, `profile_local_net`, `profile_old_landlock`, …) and `why`, the fix in its words; the same code ends a refused turn\'s error row. Its replies are ordinary rows (`from: "claude"`); a push of one says only `a reply from sandbox: <profile>`. The MCP server and the skill\'s script can\'t open or read one: use this API.');
+        if (way === 'a sandbox profile')
+            lines.push('- **A profile:** `wb profiles add <name> --server <server> --model any|local [--socket PATH] [--role ROLE] [--description "<one sentence>"]` writes `~/.config/workbench/profiles/<name>.json` (the user\'s to run, in their terminal); `wb profiles` (or `--json`) says whether each can run. The server speaks MCP on a unix socket, one connection a message: `POST /mcp` with a Content-Length and the JSON-RPC message, answered 200 with one JSON-RPC message and its Content-Length (202 for a notification), no token, no Origin. The socket is in a directory of its own (the user\'s, mode 700, no other socket in it; never /tmp, /run, the home or the runtime directory itself). The agent sees its tools as `<server>_<tool>` and nothing else. It runs only on Linux with Landlock ABI 9 or newer and the lane on; `local` only where the agent gets a network namespace of its own (`profile_local_net` elsewhere).');
+        if (way === 'wb sandbox-run')
+            lines.push('- **The calling program in a lane:** `wb sandbox-run [--token NAME] [--token-file FILE] [--dir DIR] [--read PATH]... -- PROGRAM [ARGS...]`, run by the user in their own terminal (refused from a model\'s or an agent\'s shell), runs PROGRAM where it reads the system and its own files, writes only an empty home of its own and `--dir`, and connects only to the web app\'s port. Its environment: PATH, LANG, HOME, TMPDIR, `WORKBENCH_URL`, and with `--token` `WORKBENCH_TOKEN` (read from ~/.workbench-tokens/NAME, checked against the one Workbench keeps). Exit 3 where the lane can\'t hold (no Landlock ABI 9, macOS, the lane off), else the program\'s own status.');
         if (way === 'the MCP server')
             lines.push(`- **Tools:** ${d.tools.filter(t => t.tier === 'agent' || tier === 'user').map(t => `${t.name} (${t.says})`).join('; ')}`);
         lines.push('- **Example:**', '', '```', fill(ex[way] || d.blocks.curl), '```', '', 
@@ -261,6 +272,12 @@
             : t('Not listening. Start {app} {listen}.', { app: drv.app, listen: drv.listen });
     };
     const nothing = () => { }; // a way the token check covers: Check a token says it, once
+    // whether this computer holds a sandbox's lane (the server's `found.sandbox`: null when it does)
+    const sandboxLive = (d, out) => {
+        const why = d.found.sandbox;
+        out.className = `cn-check ${why ? 'cn-none' : 'cn-ok'}`;
+        out.textContent = why ? t('This computer can\'t hold a sandbox: {why}', { why }) : t('This computer can hold a sandbox.');
+    };
     // `label` names the way in the handoff, which an AI tool reads: English, as the handoff is
     const WAYS = [
         { key: 'http', title: t('HTTP API'), label: 'the HTTP API', for: t('For scripts and services that make HTTP calls, such as a bot or a CI job.'),
@@ -329,6 +346,39 @@
                 // a token scoped to several projects gets a 400 with nothing named, never "its own" (the batch's fourth review, 2026-12-05)
                 out.textContent = l ? t('Listening: these answer for it when nothing is named, unless your token is scoped: to one project, that one\'s; to several, name one.') : t('Nothing is listening now: name a conversation by its project or thread.');
             } },
+        // The builders' pathways (2026-12-07; the owner: "you just provide the architecture and pathways for
+        // builders"): a sandboxed agent from any client, any MCP server as its one tool server, and the
+        // calling program held too. Generic on purpose: the Emacs commander is one client among those built
+        { key: 'sandboxed', title: t('Talk to a sandboxed agent'), info: 'lane', label: 'a sandboxed conversation', shown: d => !!d.blocks.sandbox_curl,
+            for: t('For a client that lets you talk to an agent with one tool server and nothing else of yours.'),
+            can: () => [
+                para('', t('`{post}` with `{profile}` opens a conversation whose agent runs in that profile\'s empty lane: it reads none of your files, has no shell, file or web tool, and reaches only its model and the profile\'s one MCP server. `{get}` lists the profiles, each `ok` or why not, with a `code` such as `{code}`. Later messages go to `{send}` with its `thread`, text only.', { post: 'POST /api/v1/thread/new', profile: 'profile', get: 'GET /api/v1/thread/new', code: 'profile_not_started', send: 'POST /api/v1/send' })),
+                para('', t('Read it with `{flag}` on `{routes}`: without the flag a sandboxed conversation is left out as if it weren\'t there, so a client from before them never shows its words without care. A push of one says only `{push}`.', { flag: 'profiles=1', routes: 'GET /api/v1/state, /stream, /wait, /thread/state', push: 'a reply from sandbox: <profile>' })),
+                para('', t('Who reaches it: your own key, and the one token that speaks as you that opened it. Never a program token, never another token: a program speaking as you, or any agent with a shell, that read its words would be an unsandboxed model reading what the sandbox keeps in. A route that refuses it answers as for a conversation that isn\'t there.')),
+                para('', t('The MCP server and the skill\'s script can\'t open one or read it: they send neither `{profile}` nor `{flag}`. Use the HTTP API, or this web app\'s own chat. Where this computer gives the agent a network of its own (a namespace with nothing but its loopback), every profile runs there, and one whose model is `{local}` runs at all; elsewhere `{any}` runs on the lane alone and `{local}` is refused with `{code}`.', { profile: 'profile', flag: 'profiles=1', any: 'any', local: 'local', code: 'profile_local_net' })),
+            ],
+            setup: d => [block(t('The profiles, one opened in this project, its replies: yours in place of {p} and {m}', { p: '<profile>', m: '<message id>' }), fill(d.blocks.sandbox_curl || ''), t('the requests'))],
+            live: (d, out) => sandboxLive(d, out) },
+        { key: 'profile', title: t('Serve any MCP server as a profile'), info: 'profile', label: 'a sandbox profile', shown: d => !!d.blocks.profile_add,
+            for: t('For your own MCP server, or anyone\'s, that a sandboxed agent should use: a mail reader, a browser, a database.'),
+            can: () => [
+                para('', t('A profile is a file of yours, `{file}`: a sandboxed agent with exactly one MCP server, reached over a unix socket. `{add}` writes one. `{any}` runs its agent on the role\'s model as set, which the lane must reach: Workbench\'s key proxy, or a model server on this computer\'s loopback. `{local}` keeps it to a model on this computer, and runs only where the agent can have a network of its own.', { file: '~/.config/workbench/profiles/<name>.json', add: 'wb profiles add <name> --server <server> --model any|local', any: '--model any', local: '--model local' })),
+                para('', t('The server speaks MCP on the socket, one connection a message: `{post}` with a Content-Length, answered with one JSON-RPC message and its own Content-Length (202 for a notification). No token: the socket\'s mode and the lane are the check. The example below is a whole one, standard library only.', { post: 'POST /mcp' })),
+                para('', t('The socket sits in a directory of its own: yours, mode 700, holding no other socket; never `{dirs}`, your home or your runtime directory itself, since the lane grants the directory. The agent sees its tools as `{tools}` and nothing else.', { dirs: '/tmp, /run', tools: '<server>_<tool>' })),
+                para('', t('`{wb}` says whether each can run: its file, this computer (Linux with Landlock ABI 9 or newer and the lane on; never macOS), its socket answering a ping, and its model. A refusal says what is missing and how to fix it: nothing runs on less.', { wb: 'wb profiles' })),
+            ],
+            setup: d => [block(t('A server: save it as my_server.py'), d.blocks.profile_server || '', t('the server')),
+                block(t('Start it, add the profile, check it'), d.blocks.profile_add || '', t('the commands'))],
+            live: (d, out) => sandboxLive(d, out) },
+        { key: 'sandboxrun', title: t('Sandbox the program that calls in'), label: 'wb sandbox-run', shown: d => !!d.blocks.sandbox_run,
+            for: t('For a bot, a script or another agent you give a token: run it where it reaches Workbench and nothing else.'),
+            can: d => [
+                para('', t('`{cmd}` runs the program in an empty lane: it reads the system and its own files, writes only an empty home of its own (and `{dir}`), and connects to one TCP port, this web app\'s: where this computer makes one, from a network of its own that has nothing but its loopback, where that port is carried to this web app alone. Its environment is built from nothing: PATH, LANG, HOME, TMPDIR, `{url}`, and with `{token}` the token as `{tvar}`, the names the skill\'s script and the MCP server read.', { cmd: 'wb sandbox-run -- PROGRAM', dir: '--dir', url: 'WORKBENCH_URL', token: '--token NAME', tvar: 'WORKBENCH_TOKEN' })),
+                para('', t('The token is one you made here or with `{add}`, read from `{file}` and checked against the one Workbench keeps. The program gets the token, never the file, and it is never printed. Its exit status is the program\'s.', { add: 'wb server token add', file: fill(d.token_file) })),
+                para('', t('It runs only from your own terminal: from an agent\'s or a model\'s shell it is refused, so no agent hands a token to a program of its own choosing. Where the lane can\'t hold, it refuses and runs nothing. Where no network of its own can be made, it says so in one line and runs on the lane\'s port rule alone, which sees the port and not the address: then this web app\'s port on any host stays open.')),
+            ],
+            setup: d => [block(t('The skill\'s script, then your own bot, in the lane'), fill(d.blocks.sandbox_run || ''), t('the commands'))],
+            live: (d, out) => sandboxLive(d, out) },
     ];
     // ---- drawing ----
     // The sections (sections.ts; the owner, 2026-12-04: "The connect tab also needs a top bar menu and
@@ -343,13 +393,15 @@
             blurb: t('Pick the way that fits the program: each card says what it can do and how to set it up on this computer.') },
         { id: 'agent', title: t('The orchestrator agent'), ways: ['cli', 'mod', 'opencode', 'driver', 'controls'],
             blurb: t('It runs in Claude Code or OpenCode on this computer, through their plugins. The wb command works from your own shell, with no token. Any program with a token can set the model it runs on and its effort.') },
+        { id: 'sandbox', title: t('Sandboxes'), ways: ['sandboxed', 'profile', 'sandboxrun'],
+            blurb: t('An agent that holds one tool server and nothing else of yours, any MCP server as that tool server, and the program that calls in held too. The ways above stay as they are, unsandboxed: the orchestrator agent and your programs run as before.') },
     ];
     function drawHead(at, d) {
         at.append(el('h1', 'cn-title', t('Connect')));
         const intro = para('cn-intro', t('Let scripts and AI tools talk to the orchestrator agent. The setup below is filled in for this machine, at `{url}`.', { url: d.url }));
         at.append(intro);
         const links = el('p', 'cn-links small');
-        links.append(t('Docs:') + ' ', link(t('the HTTP API'), d.links.api), ' · ', link(t('its OpenAPI file'), d.links.openapi), ' · ', link(t('the skill'), d.links.skill), ' · ', link('A2A', d.links.a2a), ' · ', link(t('how the web app works'), d.links.architecture));
+        links.append(t('Docs:') + ' ', link(t('the HTTP API'), d.links.api), ' · ', link(t('its OpenAPI file'), d.links.openapi), ' · ', link(t('the skill'), d.links.skill), ' · ', link('A2A', d.links.a2a), ' · ', link(t('how the web app works'), d.links.architecture), ...(d.links.builders ? [' · ', link(t('building on the sandbox'), d.links.builders)] : []));
         at.append(links);
     }
     function drawCheck(at) {
