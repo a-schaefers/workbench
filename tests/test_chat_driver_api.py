@@ -199,6 +199,7 @@ class DriverApi(Served):
         def stream(agent=None):
             h = type("Stream", (), {})()
             h.hub, h.agent, h.delegate = hub, agent, None
+            h.knows_profiles = False  # the handler's `profiles=1` (2026-12-07): every Handler has it
             h._listening = lambda version: chat.Handler._listening(h, version)
             return h
         v = 10 ** 9

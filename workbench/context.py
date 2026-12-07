@@ -4479,7 +4479,13 @@ def mcp_project(d: str, home: str) -> str | None:
 
 def rules_dir(task: store.Task) -> Path:
     """Where the agent's rules live (its OpenCode config, its instructions, the git shim): out
-    of its lane, so it can't rewrite them for its next round."""
+    of its lane, so it can't rewrite them for its next round. A sandboxed conversation's backing
+    task keeps them in its own directory (`sandbox/<name>/rules`, Phase 4, 2026-12-07): everything
+    of the conversation under one place, which no lane reads (private_paths)."""
+    if isinstance(task, store.SandboxTask):
+        d = task.dir / "rules"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
     d = store.home() / "rules" / task.name
     d.mkdir(parents=True, exist_ok=True)
     return d

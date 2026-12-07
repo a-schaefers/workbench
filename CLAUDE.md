@@ -114,7 +114,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `verify.py`, `optimize.py`, `top.py` (API tasks under RUNNING, never in rack or queue), `images.py`, `audio.py`, `videos.py` (`media.py`, what
   those share; `services.py`, online services as engines): their `wb` commands. `progress.py`, `stats.py`, `lessons.py`: progress checks, the web
   app's Stats, lessons.jsonl. `transcript.py`: `wb watch`, and the runner's session `export`. `completion.py`: `wb completion`, `wb man`, `wb complete` (bin/wb's fast path), from the parser. `watch.py`:
-  inotify and pidfd waits. `chat.py` + `chat_static/`, `webpush.py`: the web chat (`headless.py`: headless threads, #1710; `permit.py`, their asks; `live.py`, its refresh); `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
+  inotify and pidfd waits. `chat.py` + `chat_static/`, `webpush.py`: the web chat (`headless.py`: headless threads, #1710; `sandbox.py`, a sandboxed one's turns; `permit.py`, their asks; `live.py`, its refresh); `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
   its admin rows and their wb calls (*The admin table*). `try/`:
   `wb try`'s sample. `schedule.py`: `wb schedule` (a backlog on a timer, its driver headless: `claude -p` or `opencode run`; or a flow's run).
   `studio.py`: `wb studio`, what the driver can use for media (found.json, found in its shell only), How you work, the
@@ -122,7 +122,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `decide.py`: `wb decide`, an optional decision model (off by default) ranking image takes and flow findings (*The decision model*).
 - `agent/HANDBOOK.md`: in every agent prompt, so keep it short (prefill time). `agent/WRITING.md`:
   the writing role's, in its place in every writing prompt: keep it short too (under 3,000 bytes).
-- `skill/workbench/`: the `/workbench` procedure; `skill/agents/ask-workbench/`: other agents' skill for the chat's API, either driver (`ask_workbench.py`; `mcp_server.py`, the same over MCP, loopback only; `claude-workbench/`, its old path, forwards). `mod/`: the plugin (`hooks/register.tsx`, with
+- `skill/workbench/`: the `/workbench` procedure; `skill/agents/ask-workbench/`: other agents' skill for the chat's API, either driver (`ask_workbench.py`; `mcp_server.py`, the same over MCP, loopback only). `mod/`: the plugin (`hooks/register.tsx`, with
   the consent gates on sends to upstream and on the roles; `plugin.json` has no version, so installs track main).
   `kernel/`: the PureScript kernel (`BOUNDARY.md`, its contract), built by `scripts/kernel.py` (its toolchain
   fetched by hash into `~/.cache/workbench/kernel`) into the committed `mod/hooks/kernel.js`, imported only by

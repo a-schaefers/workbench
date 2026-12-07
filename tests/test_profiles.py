@@ -44,11 +44,14 @@ class StandIn:
     """A unix-socket server that speaks C2's wire for one method, ping: a connection per request,
     POST /mcp with a Content-Length, one answer, then it closes. ``how``: "ok" (200 and the
     result), a status ("403"), "junk" (200 and no JSON), "error" (200 and a JSON-RPC error) or
-    "silent" (the request is read and never answered). ``seen``: each request as (its head's
-    lines, its body parsed)."""
+    "silent" (the request is read and never answered) or "gate" (answered as "ok" only once
+    every stand-in sharing ``gate``, a threading.Barrier, has read its request: asked one after
+    another, none is ever answered). ``seen``: each request as (its head's
+    lines, its body parsed); ``at``: when each was read (time.monotonic)."""
 
-    def __init__(self, path, how: str = "ok"):
-        self.path, self.how, self.seen, self.held = str(path), how, [], []
+    def __init__(self, path, how: str = "ok", gate: threading.Barrier | None = None):
+        self.gate = gate
+        self.path, self.how, self.seen, self.held, self.at = str(path), how, [], [], []
         self.stopping = False
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -75,13 +78,20 @@ class StandIn:
                 parsed = json.loads(body)
             except ValueError:
                 parsed = None
+            self.at.append(time.monotonic())
             self.seen.append((head.decode().split("\r\n"), parsed))
+            if self.how == "gate":
+                try:
+                    self.gate.wait(10)
+                except threading.BrokenBarrierError:
+                    self.held.append(conn)
+                    continue
             if self.how == "silent":
                 self.held.append(conn)
                 continue
-            if self.how in ("ok", "junk", "error"):
+            if self.how in ("ok", "junk", "error", "gate"):
                 out = {"ok": json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}), "junk": "<html>hello</html>",
-                       "error": json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "no"}})}[self.how]
+                       "error": json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "no"}})}[self.how.replace("gate", "ok")]
                 conn.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\n\r\n{out}".encode())
             else:
                 conn.sendall(f"HTTP/1.1 {self.how} No\r\nContent-Length: 0\r\n\r\n".encode())
@@ -153,11 +163,11 @@ class Profiles(tc.Log):
         path.write_text(json.dumps({k: v for k, v in doc.items() if v is not None}))
         return path
 
-    def up(self, name: str = "mail", how: str = "ok", **keys) -> StandIn:
+    def up(self, name: str = "mail", how: str = "ok", gate: threading.Barrier | None = None, **keys) -> StandIn:
         """Profile ``name`` with its file, its descriptor and a stand-in server on its socket."""
         self.write(name, **keys)
         self.descriptor(name)
-        server = StandIn(profiles.default_socket(name), how)
+        server = StandIn(profiles.default_socket(name), how, gate)
         self.addCleanup(server.close)
         return server
 
@@ -602,14 +612,18 @@ class Ready(Profiles):
                       "runs only on a model server on this machine", why)
         self.assertIn("(wb route significant --gpu <a model on this machine>, or another role: "
                       "wb profiles add mail … --role <role> --force)", why)
-        self.assertEqual(profiles.ready(browse), (True, ""))  # "any": the role's model as it is set
+        # "any": the role's model as it is set, but one its lane can reach (the integrator's code,
+        # 2026-12-07): another box's server is none, so it can't run either, with its own code
+        ok, why = profiles.ready(browse)
+        self.assertEqual((ok, browse.code), (False, profiles.MODEL_UNREACHABLE))
+        self.assertIn(f"its role significant's model {box} is served from another machine", why)
         # a role of its own that is on this machine: the file's `role` is the one resolved
         routes.path().write_text(json.dumps({"roles": {"significant": {"via": "gpu", "gpu": box},
                                                        "writing": {"via": "gpu", "gpu": "ollama/qwen3.8-27b"}}}))
         self.write("mail", model="local", role="writing")
         self.assertEqual(profiles.ready(profiles.load("mail")), (True, ""))
         # an API model, as routes.resolve answers one
-        api = types.SimpleNamespace(id="zen/coder", kind="api", remote=False, cloud=False)
+        api = types.SimpleNamespace(id="zen/coder", kind="api", remote=False, cloud=False, key="stored")  # a keyed one: the keyhole's
         with mock.patch.object(routes, "resolve", return_value=(api, {}, "", {"via": "api", "role": "writing"})):
             ok, why = profiles.ready(profiles.load("mail"))
             self.assertEqual(ok, False)
@@ -727,6 +741,61 @@ class Ready(Profiles):
         self.assertEqual(tc.wb("profiles"), (0, f"mail: ok\n  {MAIL}\n", ""))
 
 
+class Listing(Profiles):
+    """GET thread/new's and `wb profiles`' list (profiles.verdicts): every profile at once."""
+
+    def test_the_list_asks_every_profile_at_once_so_each_waits_on_the_others(self):
+        # the turn review (2026-12-07): three busy profiles took 9 s one after another, past the
+        # 5 s the Emacs commander waits for GET thread/new, and even a plain /new said no answer.
+        # Each stand-in answers only once all three have been asked: one after another, the first
+        # never is. No clock in it (the owner, 2026-12-05: no flaky tests).
+        names = ("mail", "browse", "docs")
+        gate = threading.Barrier(len(names))
+        servers = [self.up(n, how="gate", gate=gate) for n in names]
+        with mock.patch.object(profiles, "PING_SECS", 20.0):
+            rows = profiles.report()
+        self.assertEqual(sorted(r["profile"] for r in rows), sorted(names))
+        self.assertEqual({(r["ok"], r.get("code")) for r in rows}, {(True, None)}, rows)
+        self.assertEqual([len(x.seen) for x in servers], [1, 1, 1])
+
+    def test_the_list_gives_every_profile_one_deadline_and_uses_its_verdict_again_briefly(self):
+        names = ("mail", "browse", "docs")
+        servers = [self.up(n, how="silent") for n in names]
+        deadlines, real_ping = [], profiles.ping
+
+        def ping(path, secs=None, launcher=True):  # what each ping was given: the one listing's deadline
+            deadlines.append(getattr(profiles._LISTING, "deadline", None))
+            return real_ping(path, profiles._ping_secs(), launcher)
+        with mock.patch.object(profiles, "PING_SECS", 1.0), mock.patch.object(profiles, "ping", ping):
+            rows = profiles.report()
+            self.assertEqual(len(deadlines), 3)
+            self.assertIsNotNone(deadlines[0])
+            self.assertEqual(len(set(deadlines)), 1)       # one deadline for the three, never three of them
+            self.assertEqual({(r["ok"], r["code"]) for r in rows}, {(False, "profile_no_answer")})
+            asked = [len(x.seen) for x in servers]
+            self.assertEqual(asked, [1, 1, 1])
+            self.assertEqual(profiles.report(), rows)      # again at once: no socket asked again
+            self.assertEqual([len(x.seen) for x in servers], asked)
+            # a fresh check is ready()'s, never the list's: POST thread/new and a turn ask the socket
+            self.assertFalse(profiles.ready(profiles.load("mail"))[0])
+            self.assertEqual(len(servers[0].seen), 2)
+
+    def test_the_lists_verdict_is_asked_again_once_it_is_old_or_its_file_changed(self):
+        self.up("mail")
+        self.assertTrue(profiles.report()[0]["ok"])
+        self.write("mail", description="another sentence")   # its file changed: judged again
+        self.assertEqual(profiles.report()[0]["description"], "another sentence")
+        with mock.patch.object(profiles, "ready", return_value=(False, "now it can't")) as asked:
+            self.assertTrue(profiles.report()[0]["ok"])      # within LIST_CACHE_SECS: as it was
+            asked.assert_not_called()
+            later = time.monotonic() + profiles.LIST_CACHE_SECS + 1
+            with mock.patch.object(profiles.time, "monotonic", return_value=later):
+                self.assertFalse(profiles.report()[0]["ok"])
+            asked.assert_called_once()
+        os.unlink(profiles.descriptor_path("mail"))             # stopped: its descriptor gone, judged again
+        self.assertFalse(profiles.report()[0]["ok"])
+
+
 class Command(Profiles):
     """`wb profiles`, `wb profiles add` and doctor's lines."""
 
@@ -760,9 +829,12 @@ class Command(Profiles):
             self.assertEqual((code, err), (1, ""))
             rows = json.loads(out)
             self.assertEqual([(r["profile"], r["ok"], sorted(r)) for r in rows],
-                             [("broken", False, ["ok", "profile", "why"]), ("browse", False, ["ok", "profile", "why"]),
+                             [("broken", False, ["code", "ok", "profile", "why"]),
+                              ("browse", False, ["code", "ok", "profile", "why"]),
                               ("mail", True, ["description", "ok", "profile"])])
             self.assertTrue(rows[1]["why"].startswith("it is not started: no descriptor at "))
+            # each refusal its own code (2026-12-07): a file wb can't follow, an Emacs not started
+            self.assertEqual([r.get("code") for r in rows], ["profile_file", "profile_not_started", None])
         # a read: its exit 1 is its answer, so no line at normal (cli.READS)
         self.assertEqual(self.lines("wb"), [])
 

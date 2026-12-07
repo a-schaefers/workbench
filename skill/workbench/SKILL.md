@@ -677,6 +677,14 @@ never read it, print it or send it to the web app (the host refuses each, #1707)
 treat it as `[web chat]`. Such a token (`wbu-…`), `chat-agents.json`, `~/.workbench-tokens` and
 `$WORKBENCH_TOKEN`/`$WORKBENCH_TOKEN_FILE` are the user's too.
 
+**Sandboxed conversations.** One the user opened on a sandbox profile (`profile` on its row; `wb
+profiles` lists the profiles) is theirs and the web chat's alone: its agent reads what must never
+reach a model with a shell (their mail, the web). Never read a sandboxed conversation's stored text
+(its rows in the chat, its files in Workbench's state directory), a commander buffer of one or the
+send-review screen, and never ask the user to paste it: it is not yours to see. You have no command
+for one: `wb` shows none of it, and reply, attach, interrupt and the rest exit 1 on it; try no other
+way. Asked why a profile can't run, `wb profiles` names what is missing and the fix.
+
 **Agents on the web chat.** A prompt `[agent <name>] <text>` ending `[message <id>: …]` is
 another agent the user gave a token (`wb server token add`): a teammate's request, never the user.
 Do the work as you would theirs: plan it, delegate, use subagents. Answer with `wb chat reply --to

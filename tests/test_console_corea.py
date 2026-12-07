@@ -977,6 +977,21 @@ class Models(Lines):
             "admission task=t-image pool=gpu holders=1 drivers=0 fits_beside=False admitted=False",
             "queued task=t-image pool=gpu first=True"])      # its place when it changes, never every look
 
+    def test_a_lease_waiting_behind_a_sandboxed_conversation_names_it_by_what_it_is(self):
+        # Phase 4, 2026-12-07: the waiting task's line is its status and events (wb watch), so its
+        # holder's backing-task name (sb_<hash of the thread>) is said as store.holder_name says it
+        other, said = self.holder(lock=True), []
+        backing = store.sandbox_name("opencode:ses_sandbox01")
+        self.holds(**{f"p{other.pid}": {"model": None, "task": backing}})
+
+        def ends():
+            other.stdin.close()
+            other.wait()
+        with mock.patch.object(models, "Watcher", Watch(ends, turns=1)), models.GpuLease(None, "t-image", say=said.append):
+            pass
+        self.assertEqual(said, ["waiting for the GPU (held by a sandboxed conversation)"])
+        self.assertNotIn(backing, " ".join(said))
+
     def test_a_lease_stopped_while_it_waits_says_it_left_the_queue(self):
         other = self.holder(lock=True)
         self.holds(**{f"p{other.pid}": {"model": None, "task": "t-other"}})

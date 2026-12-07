@@ -16,6 +16,10 @@
   'use strict'
   const K = { token: 'wb-chat-token', proof: 'wb-chat-proof', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint', grant: 'wb-chat-grant' }
   const BACKOFF = [500, 1000, 2000, 4000, 8000, 15000, 30000]
+  // the page knows sandboxed conversations (sandbox phase 4, PLAN 4.1's C3, 2026-12-07): said on every
+  // GET that returns threads or their text (state, stream, thread/new), so the server lists them to
+  // it. A page without it is shown none: it would draw a sandboxed reply's links
+  const PROFILES = 'profiles=1'
   let viewing: string | null = null, sweeping = false  // the photo the viewer shows; a sweep of object URLs queued (#746)
   let nearView: IntersectionObserver | null = null  // loads the thread's thumbnails as they near the view (#754)
   const nearLater = new Set<HTMLElement>()  // thumbnails seen near the view before the server's thread was in
@@ -217,7 +221,7 @@
   let seen = new Set<string>(load(K.seen, null) || [])  // Claude's messages already shown in full
   let firstVisit = load(K.seen, null) === null  // the backlog shows whole; what comes after flows
   const nodes = new Map<string, HTMLElement>()                       // key → row element
-  const flows = new Map<string, { text: string; shown: number; el: HTMLElement }>()                       // message id → {text, shown, el}
+  const flows = new Map<string, { text: string; shown: number; el: HTMLElement; plain?: boolean }>()      // message id → {text, shown, el, plain}
   let unread = 0
   let curView: string | null = null                            // the view shown (#1284): 'chat', 'stats', 'studio', 'connect' or 'settings'
 
@@ -269,6 +273,14 @@
       parent.append(el); i = re.lastIndex
     }
     if (i < text.length) parent.append(text.slice(i))
+  }
+  // a reply's body: rich (code, bold, lists, links), or for a sandboxed conversation's plain text,
+  // made by textContent alone: no link, no markdown (sandbox phase 4, PLAN 4.1, 2026-12-07). Its agent
+  // reads pages or mail it was handed, so a URL in its reply is theirs, and a tap on it is no one's
+  // to make easy
+  function body(el: HTMLElement, text: string, plain: boolean) {
+    if (plain) { el.textContent = text; return }
+    rich(el, text)
   }
   function rich(el: HTMLElement, text: string) {
     el.replaceChildren()
@@ -330,7 +342,7 @@
     if (!f) return
     flows.delete(id)
     f.el.classList.remove('flowing')
-    rich(f.el, f.text)
+    body(f.el, f.text, !!f.plain)
     say(f.text)
     seen.add(id); save(K.seen, [...seen].slice(-500))
     if (threadsOn()) drawThreads()  // its conversation's unread (#1703)
@@ -515,7 +527,7 @@
       w.disabled = true
       const r = await post('/api/withdraw', { id: m.id }).catch(() => null)
       const j = r ? await r.json().catch(() => ({})) : {}
-      if (r && r.ok) { if (j.state) apply(j.state); return }
+      if (r && r.ok) { if (j.state) apply(withSandboxed(j.state)); return }
       w.disabled = false
       toast(j.error ? t(j.error) : t("Not withdrawn: the computer didn't take it."), { error: true })
     })
@@ -884,6 +896,11 @@
   const openThread = () => thView && threadsOn() && threadOf(thView) ? thView : ''
   // a row's conversation: its own, else (the user's or an agent's message) the one whose receipt it has
   const rowThread = (m: Msg) => m.thread || (m.received && m.received.thread) || ''
+  // a sandboxed conversation (sandbox phase 4, 2026-12-07): the server lists one, with its `profile`,
+  // only to a request that says `profiles=1` (every GET of the page's does). Keyed on the THREAD, never
+  // on the row's kind: every row of one is plain text, a note or a mirror's too
+  const sandboxed = (id: string) => !!id && !!threadOf(id)?.profile
+  const plainRow = (m: Msg) => sandboxed(rowThread(m))
   // the rows shown: All's every one; a conversation's its own, and while it listens the messages
   // still on their way to it (sent here, not yet read: they go to whichever session listens)
   function inView<T extends Msg>(list: T[]): T[] {
@@ -1015,21 +1032,28 @@
       const n = unreadIn(th.thread), driver = DRIVER_NAMES[th.driver] || th.driver
       // a headless one (#1710): said so, with what its turns cost (spend, outside the day cap)
       const spent = th.headless ? [t('in the background'), th.spend_usd ? '$' + th.spend_usd.toFixed(2) : ''] : []
-      const parts = [mk('span', 'th-sub', [TH_STATUS[th.status] || th.status, repoName(th.repo), driver, ...spent, th.muted ? t('muted') : ''].filter(Boolean).join(' · '))]
+      // a sandboxed one says its profile (sandbox phase 4, 2026-12-07)
+      const box = th.profile ? t('sandbox: {profile}', { profile: th.profile }) : ''
+      const parts = [mk('span', 'th-sub', [box, TH_STATUS[th.status] || th.status, repoName(th.repo), driver, ...spent, th.muted ? t('muted') : ''].filter(Boolean).join(' · '))]
       if (n && !th.muted) parts.unshift(mk('span', 'th-n', n > 99 ? '99+' : String(n)))
-      const c = chip(th.thread, th.title, parts, `${th.title}, ${TH_STATUS[th.status] || th.status}, ${driver}${th.repo ? ' ' + t('in {repo}', { repo: repoName(th.repo) }) : ''}`
+      const c = chip(th.thread, th.title, parts, `${th.title}${box && box !== th.title ? ', ' + box : ''}, ${TH_STATUS[th.status] || th.status}, ${driver}${th.repo ? ' ' + t('in {repo}', { repo: repoName(th.repo) }) : ''}`
         + `${n && !th.muted ? ', ' + t('{n} unread', { n }) : ''}${th.muted ? ', ' + t('muted') : ''}`)
       c.classList.add('st-' + th.status)
+      if (th.profile) { c.classList.add('sandboxed'); c.dataset.profile = th.profile }
       chips.push(c)
     }
     list.replaceChildren(...chips)
     if (had != null) chips.find(c => c.dataset.thread === had)?.focus()
     const head = $('th-head'), th = threadOf(open), back = $('th-resume')
     head.hidden = !th
-    back.hidden = !th || !th.resume
-    back.querySelector('code')!.textContent = th && th.resume || ''
+    // a sandboxed one never has a way into it in a terminal (the server sends it no `resume`; the
+    // page shows none even so: sandbox phase 4, 2026-12-07)
+    const back_ = th && !th.profile ? th.resume || '' : ''
+    back.hidden = !back_
+    back.querySelector('code')!.textContent = back_
     if (th) {
-      head.querySelector('.th-head-text')!.textContent = [th.repo.replace(/^\/home\/[^/]+/, '~'), DRIVER_NAMES[th.driver] || th.driver,
+      head.querySelector('.th-head-text')!.textContent = [th.profile ? t('sandbox: {profile}', { profile: th.profile }) : '',
+        th.repo.replace(/^\/home\/[^/]+/, '~'), DRIVER_NAMES[th.driver] || th.driver,
         TH_STATUS[th.status] || th.status].filter(Boolean).join(' · ')
       const m = $('th-mute')
       m.textContent = th.muted ? t('Unmute') : t('Mute'); m.setAttribute('aria-pressed', String(!!th.muted))
@@ -1098,7 +1122,7 @@
   async function openNewChat() {
     ncDlg ||= newChatDom()
     try {
-      const r = await keyedFetch('/api/thread/new', { cache: 'no-store' })
+      const r = await keyedFetch('/api/thread/new?' + PROFILES, { cache: 'no-store' })
       if (!r.ok) throw new Error(String(r.status))
       ncOpts = await r.json() as NewChatOptions
     } catch { toast(t("New chat: the computer didn't answer. Try again."), { error: true }); return }
@@ -1143,7 +1167,7 @@
       if (!r.ok) { if (j.code === 'cid_reused') delete start.dataset.cid; toast(j.error ? t(j.error) : t('Not started.'), { error: true }); return }
       delete start.dataset.cid; delete start.dataset.ask; box.value = ''
       ncDlg!.close()
-      if (j.state) apply(j.state, { reply: true })
+      if (j.state) apply(withSandboxed(j.state), { reply: true })
       if (j.thread) toThread(j.thread)
       // the project and driver the server opened it in, as its message and conversation say (#1796)
       const where = (j.message && j.message.repo) || repo, ran = (j.thread || '').split(':')[0] || driver
@@ -1172,6 +1196,11 @@
     let anchor = $('intro')
     for (const w of want) {
       let el = nodes.get(w.key)
+      // a row drawn before its conversation was known as sandboxed (a state that didn't list it yet)
+      // is made again: one drawn rich kept its links (sandbox phase 4, 2026-12-07)
+      if (el && w.m && el.dataset.plain !== (plainRow(w.m) ? '1' : '')) {
+        flows.delete(w.m.id); el.remove(); nodes.delete(w.key); el = undefined
+      }
       if (!el) {
         if (w.day) { el = span('day', w.day); el.className = 'day' }
         else el = makeRow(w.m!)
@@ -1394,17 +1423,19 @@
         : t('The turn failed ({code}): send it again.', { code: m.code || 'unknown' })))
     }
     if (m.files && m.files.length) row.append(makeFiles(m.files))
+    const plain = plainRow(m)
+    row.dataset.plain = plain ? '1' : ''
     if (m.from === 'user' || m.role === 'agent') b.textContent = m.text
     else if (m.mirror || m.note) {  // a turn's answer from the terminal (#1706), a host's note: quiet, never counted, read out or paced
-      rich(b, m.text)
+      body(b, m.text, plain)
       seen.add(m.id); save(K.seen, [...seen].slice(-500))
     } else if (seen.has(m.id) || firstVisit || document.hidden || reduced.matches) {
       if (!seen.has(m.id) && !firstVisit && document.hidden && news(m)) { unread++; drawTitle() }
-      rich(b, m.text)
+      body(b, m.text, plain)
       if (!seen.has(m.id) && !firstVisit) say(m.text)
       seen.add(m.id); save(K.seen, [...seen].slice(-500))
     } else {
-      b.classList.add('flowing'); flows.set(m.id, { text: m.text, shown: 0, el: b })
+      b.classList.add('flowing'); flows.set(m.id, { text: m.text, shown: 0, el: b, plain })
       if (!flowTimer) flowTimer = setInterval(flowTick, FLOW_MS)
     }
     if (m.mirror) row.append(folded(m, b))
@@ -1573,7 +1604,13 @@
     const sl = typeof s.lang === 'string' ? s.lang : s.build ? 'auto' : undefined
     if (sl !== undefined) { if (langKept === undefined) langKept = sl; else if (sl !== langKept) { if (reloadOnce('lang:' + sl)) return; langKept = sl } }
     live = true; reachable = true
-    if (!quiet) save(K.thread, (s.messages || []).slice(-50))  // a patch without messages: no rewrite (#755)
+    // a patch without messages: no rewrite (#755). A sandboxed conversation's rows are never kept on
+    // the device: its text stays in Workbench's state alone (PLAN 4.1), and a row drawn from this copy
+    // before the server's list said whose it is was drawn rich, its links live (sandbox phase 4, 2026-12-07)
+    if (!quiet) {
+      const boxes = new Set((s.threads || []).filter(th => th.profile).map(th => th.thread))
+      save(K.thread, (s.messages || []).filter(m => !boxes.has(rowThread(m))).slice(-50))
+    }
     state = { messages: s.messages || [], push: s.push || {}, listener: s.listener || null, spend: s.spend || null, expire: s.expire || 0, uploads: s.uploads || null, tasks: s.tasks || [], runs: s.runs || [], commands: s.commands || [], dictate: !!s.dictate,
       driver: s.driver || null, settings: s.settings || null, ...(s.threads ? { threads: s.threads } : {}),
       ...(s.new_chat ? { new_chat: true } : {}),
@@ -1598,6 +1635,19 @@
     const gone = new Set(d.drop || []), put = new Map((d.put || []).map(r => [r.id, r] as [string, Msg]))
     const out = list.filter(r => !gone.has(r.id)).map(r => { const n = put.get(r.id); put.delete(r.id); return n || r })
     return out.concat([...put.values()])
+  }
+  // A POST's answer carries a state built without `profiles=1` (C3: the POSTs take no flag), so it
+  // lists no sandboxed conversation and none of its rows. Taken whole, it took them off the page, and
+  // the stream never put them back: its patches send only what changed since ITS last state. So they
+  // are kept from the page's own state, each where it was, until the stream says otherwise (sandbox
+  // phase 4, 2026-12-07)
+  function withSandboxed(s: Snapshot): Snapshot {
+    const boxes = (state.threads || []).filter(th => th.profile)
+    if (!boxes.length) return s
+    const ids = new Set(boxes.map(th => th.thread)), had = new Set((s.messages || []).map(m => m.id))
+    const listed = new Set((s.threads || []).map(th => th.thread)), threads = [...(s.threads || [])]
+    ;(state.threads || []).forEach((th, i) => { if (th.profile && !listed.has(th.thread)) threads.splice(Math.min(i, threads.length), 0, th) })
+    return { ...s, threads, messages: [...(s.messages || []), ...state.messages.filter(m => ids.has(rowThread(m)) && !had.has(m.id))] }
   }
   const applyPatch = (p: Patch) => apply({ ...p, messages: merge(state.messages, p.messages) },
     { quiet: !p.messages })
@@ -1687,7 +1737,7 @@
     const dialTimer = setTimeout(() => ctrl.abort(), CONNECT_MS)
     if (failures) banner(t('Reconnecting…'))
     try {
-      const r = await keyedFetch('/api/stream', { signal: ctrl.signal, cache: 'no-store' })
+      const r = await keyedFetch('/api/stream?' + PROFILES, { signal: ctrl.signal, cache: 'no-store' })
       clearTimeout(dialTimer)
       if (r.status === 401) { conn = null; refused(); return }
       if (!r.ok || !r.body) throw new Error('HTTP ' + r.status)
@@ -2620,7 +2670,7 @@
           if (!(j.message && j.message.cid === o.cid)) again = true
           else if (o === held) sentHeld()
           else { forgetFiles(o); drop(o.cid) }
-          if (j.state) apply(j.state, { reply: true }); else render()
+          if (j.state) apply(withSandboxed(j.state), { reply: true }); else render()
           continue
         }
         if (r.status === 401) { refused(); break }
@@ -3208,7 +3258,7 @@
 
   async function firstState() {  // at once, without waiting for a stream slot to free up
     try {
-      const r = await keyedFetch('/api/state', { cache: 'no-store' })
+      const r = await keyedFetch('/api/state?' + PROFILES, { cache: 'no-store' })
       if (r.ok && !live) apply(await r.json(), { reply: true })  // the stream's, if it came first, is newer
     } catch {}
   }

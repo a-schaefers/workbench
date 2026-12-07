@@ -29,6 +29,10 @@ URL must name this machine (localhost, 127.*, ::1), or every tool refuses
 and sends nothing; the chat refuses an agent token from any other machine anyway. It calls the
 chat's /api/v1/ paths (docs/chat-api.yaml), so it needs workbench 2.1 or later. Standard library
 only.
+
+An agent's token never reaches a sandboxed conversation (2026-12-07; docs/chat-api.md, Sandboxed
+conversations): it is in no state of this token's, and every tool that names one gets the answer
+for an unknown conversation, since a program with a shell reading its words would undo the sandbox.
 """
 from __future__ import annotations
 

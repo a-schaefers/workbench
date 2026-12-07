@@ -31,6 +31,7 @@ runs the new scripts.
 - [An agent's view](#an-agents-view)
 - [An MCP server](#an-mcp-server)
 - [A2A](#a2a)
+- [Sandboxed conversations](#sandboxed-conversations)
 - [Endpoints](#endpoints)
 - [Rows: messages](#rows-messages)
 - [The stream's events](#the-streams-events)
@@ -151,6 +152,8 @@ runs the new scripts.
     - `wb server token list` names the agents; `wb server token revoke <name>` ends one at once
       (the next request is 401 `token_revoked`; a held wait answers it too and an open stream
       closes).
+    - It never reaches a sandboxed conversation (*Sandboxed conversations*): every route answers
+      as for an id that is no conversation, and none is in its state or stream.
   - **A delegate's** (`wb server token add <name> --as-user`, or the web app's Connect page;
     `wbu-…`, kept as an agent's is): speaks as the user, for a client of the user's own (a script,
     Hermes, another Claude Code or OpenCode used as a client). It reaches every route the user's
@@ -160,6 +163,7 @@ runs the new scripts.
     `[web chat] (via <name>) …` and treats them as the user's, and they never mark the user away.
     A Settings change it makes is recorded `by: "web", via: "<name>"`, and a prompt it answers
     (`POST /api/ask`) `via: "<name>"` too, the page's card saying "Answered by <name> (as you)".
+    A sandboxed conversation it reaches only when it opened it itself (*Sandboxed conversations*).
     Give one only to a client you trust as your own terminal: its words are your yes. It never lifts a repo's
     local-only, the day cap or a paid limit: those are the user's settings, which hold for the user
     too. Only the user makes one: `--as-user` is refused in a model's shell (Claude Code's, an
@@ -169,7 +173,7 @@ runs the new scripts.
     directory covers the ones under it): its sends reach only them (*Where a send goes*), and one
     that names no project goes to its only one. `wb server token lend <name> --thread <id>` (the
     user's alone: refused in a model's shell) lets an agent's token name that conversation
-    (`thread`); `wb server token unlend` takes it back. `wb chat thread list` names the conversations,
+    (`thread`), never a sandboxed one; `wb server token unlend` takes it back. `wb chat thread list` names the conversations,
     `wb server token list` each token's `repos` and the conversations lent to it.
   - Either kind can be read from a file: `WORKBENCH_TOKEN_FILE=<path>` (`~` expanded) in place of
     `WORKBENCH_TOKEN`, for `ask_workbench.py` and the MCP server, so a client's config names the
@@ -225,24 +229,38 @@ too (an unsupported method, a malformed request line):
 | 400 | `name_the_project` | a send naming no project from a token that may make them and reaches no one repository |
 | 409 | `cannot_create` | a new project git won't make (no git identity, or `wb init`'s refusal): nothing was made |
 | 409 | `no_thread` | a scoped token's project where no conversation can take its message now, nor does the listener work there: try later |
-| 404 | `no_thread` | `POST /api/interrupt`, `GET` or `POST /api/driver`, `POST /api/compact`, `GET /api/usage`, `GET /api/activity`, `GET` or `POST /api/mode` with no such live conversation, none live in that project, or nothing listening; `GET /api/thread/state` for an unknown id or one the token can't read |
+| 404 | `no_thread` | `POST /api/interrupt`, `GET` or `POST /api/driver`, `POST /api/compact`, `GET /api/usage`, `GET /api/activity`, `GET` or `POST /api/mode` with no such live conversation, none live in that project, or nothing listening; `GET /api/thread/state` for an unknown id or one the token can't read; any of them for a sandboxed conversation the caller may not reach (*Sandboxed conversations*) |
 | 400 | `bad_model` | `POST /api/driver` with an empty model, one that isn't a string, over 200 characters, with control characters or spaces around it, with `<` or `>` (a placeholder left in, as the Connect page's `<model>`), or on OpenCode not `provider/id` |
 | 400 | `bad_effort` | `POST /api/driver` with an effort that isn't a string or a level the model doesn't take |
 | 400 | `no_effort` | `POST /api/driver` with an effort for a model that has no effort levels, or isn't known yet |
 | 409 | `not_registered` | `POST /api/driver` for a conversation that listens but isn't on the roster yet (the seconds after it starts, before an OpenCode session's first prompt; one outside workbench mode or with the web chat off never registers): nothing is set; set it again once it is |
 | 403 | `new_chat_off` | `POST /api/thread/new` while Settings' New chat is off (the default) |
 | 400 | `unknown_project` | `POST /api/thread/new` naming a project Workbench doesn't know (*GET /api/thread/new*) |
-| 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local) |
+| 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local); with `profile`, a Workbench that can't run a sandboxed conversation |
 | 409 | `too_late` | `POST /api/ask` answering a headless conversation's ask after it closed unanswered: it was refused, nothing allowed |
 | 409 | `too_long` | `POST /api/ask` with `reply: "once"` on a card marked `cut`: too long to show in full, so only Reject from here (the terminal allows it) |
-| 400 | `bad_instructions` | `POST /api/compact` with instructions that aren't text of up to 2,000 characters |
+| 400 | `bad_instructions` | `POST /api/compact` with instructions that aren't text of up to 2,000 characters, or any for a sandboxed conversation |
 | 400 | `bad_mode` | `POST /api/mode` naming a mode the conversation doesn't list |
 | 403 | `user_only` | `POST /api/mode` from an agent's token, to a mode beyond OpenCode's `build` and `plan` and the Workbench agent (`workbench`) |
-| 409 | `not_here` | `POST /api/compact` or `/api/mode` on a conversation Workbench runs headless: no host to ask |
+| 409 | `not_here` | `POST /api/compact` or `/api/mode` on a conversation Workbench runs headless: no host to ask; `POST /api/mode` on a sandboxed conversation |
 | 409 | `no_answer` | `POST /api/compact` or `/api/mode` that no host answered in 5 seconds (one older than the route, or none) |
 | 409 | `refused` | `POST /api/compact` or `/api/mode` its host refused: the line says why |
 | 409 | `not_settable` | `POST /api/mode` on Claude Code (press Shift+Tab in its terminal), or a host that listed no modes |
-| 409 | `cid_reused` | `POST /api/thread/new` with a `cid` sent before for another project, driver or message: an edited request takes a new `cid` |
+| 409 | `cid_reused` | `POST /api/thread/new` with a `cid` sent before for another project, driver, profile or message: an edited request takes a new `cid`; `POST /api/thread/new` or `/api/send` with a `cid` whose message is in a sandboxed conversation the caller can't reach |
+| 409 | `profile_file` | a sandbox profile whose file is missing, one Workbench can't follow, or a server name two files share (`POST /api/thread/new`'s `profile`, and the same `code` on `GET /api/thread/new`'s row and a refused turn's error row: *Sandboxed conversations*) |
+| 409 | `profile_not_started` | a profile whose launcher says it isn't up: start its Emacs (or server) |
+| 409 | `profile_no_answer` | a profile whose socket doesn't answer |
+| 409 | `profile_model` | a profile whose role has no model that fits its rule; `POST /api/driver` setting a sandboxed conversation's model outside its profile's rule |
+| 409 | `profile_model_unreachable` | an `"any"` profile whose role's model its lane can't reach (another machine's, an Ollama cloud model, one with no key) |
+| 409 | `profile_lane_unknown` | Workbench can't tell whether this machine can hold a profile's agent (commands.json doesn't parse) |
+| 409 | `profile_macos` | a profile on macOS, whose lane has no network rule yet |
+| 409 | `profile_no_lane` | a profile on a machine with no lane |
+| 409 | `profile_lane_off` | a profile while commands.json turns every lane off (`"paths": ["*"]`) |
+| 409 | `profile_no_tcp_rule` | a profile on a kernel whose Landlock has no TCP rule (below ABI 4) |
+| 409 | `profile_old_landlock` | a profile on a kernel below Landlock ABI 9 |
+| 409 | `profile_server_name` | a profile whose server name isn't letters, digits and hyphens, or is one Workbench keeps for itself |
+| 409 | `profile_socket` | a profile whose socket's directory other programs share, or isn't its own |
+| 409 | `profile_local_net` | a `"local"` profile: refused until the agent's network is closed whole |
 | 410 | `expired` | a message never passed to the driver (unread past 6 hours: send it again), or a screenshot pruned with its task |
 | 411 | `length_required` | an upload without its `Content-Length` |
 | 413 | `too_large` | a body, file or message over its limit (or a request line or headers too long) |
@@ -351,6 +369,8 @@ An agent's token reads only its own conversation:
   attach only its own uploads.
 - **403:** every path outside the allow-list (*Base URL and auth*): `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/task`, the admin endpoints (`/api/settings`, `/api/stats`,
   `/api/top`, `/api/console` and `/api/console/stream`), and the user's `POST`s (`/api/transcribe/<id>` among them).
+- **A sandboxed conversation** is never in its view: no row, no text, and every route naming one
+  answers as for an unknown id (*Sandboxed conversations*).
 - **`/api/health`** and the `listener` (in `/api/state`, `/api/wait`, `/api/send` and
   `/api/stream`) are as for the user, its `waiting` included (*GET
   /api/state*): an agent sees that the driver waits on a dialog in its terminal, and for what.
@@ -490,6 +510,10 @@ agent token's allow-list), and an A2A caller is an agent unless its token is a d
     it (a rate limit, a project out of the token's scope) is `-32602` with `data: {status, code,
     retry_after?}`, the API's own. A missing, revoked or foreign request is the API's HTTP 401 or
     403, before any JSON-RPC.
+  - A2A carries no `profiles=1`, so it never reaches a sandboxed conversation (*Sandboxed
+    conversations*), for any caller, the user's own token too: a `contextId` naming one is read as
+    an unknown one (the send goes where one naming nothing goes), `metadata.thread` naming one is
+    `-32602` with `data.status` 404, and `GetTask` of a request to one is `-32001`.
 
 ```sh
 curl -sS http://localhost:8090/.well-known/agent-card.json
@@ -499,6 +523,72 @@ curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" -H "C
 # {"jsonrpc": "2.0", "id": 1, "result": {"task": {"id": "1795436900218-c2fe2e", "contextId": "workbench",
 #  "status": {"state": "TASK_STATE_SUBMITTED", …}, "history": […], "metadata": {"workbench": {…}}}}}
 ```
+
+## Sandboxed conversations
+
+A sandboxed conversation (2026-12-07) is a headless OpenCode conversation whose agent runs in a
+sandbox profile's lane: the kernel lets it read nothing of the user's, write only its own OpenCode
+home and reach only its model and one MCP server (the profile's: the `browse` Emacs, say), with no
+shell, file or web tool. A profile is a file of the user's, `wb profiles` lists them, and the user
+opens such a conversation from a client that knows profiles (the Emacs commander; Workbench's own
+page lists one, but starts none). Only `"any"` profiles run for now: a `"local"` one (mail) is
+refused, `profile_local_net`, until the agent's network is closed whole.
+
+- **Opening one:** `POST /api/thread/new` with `profile` (*POST /api/thread/new*), the only way:
+  the user's token, the page, or a delegate's token (which then reaches it too), never an agent's.
+  `GET /api/thread/new` lists the profiles, `ok` or not and why, with each refusal's `code`.
+- **What marks one:** `profile` (the profile's name) on its `threads` row and at the top of its
+  `GET /api/thread/state`. Its id is an ordinary `opencode:<ses_…>`: tell one by `profile`, never by
+  its id. Its title is the fixed `sandbox: <profile>`, and it has no `resume` and no `attach`: no
+  terminal can open, continue or take it over, since that would run it unsandboxed (`wb attach` and
+  every `wb chat` verb refuse it, and `wb` lists none of it).
+- **`profiles=1`:** a query flag on the GETs that return conversations or their text: `/api/state`,
+  `/api/stream`, `/api/wait`, `/api/thread/state` (and `/api/thread/new`, where it changes nothing:
+  `profiles` is always listed). Without it a sandboxed conversation, its rows and its replies are
+  left out, as if it were not there: a client from before profiles would print its replies with
+  none of the care they need. The POSTs, and `GET /api/driver`, `/api/usage`, `/api/activity` and
+  `/api/mode`, take no flag: they name a conversation by id. A POST's `state` is built without the
+  flag, so it lists neither the conversation nor its rows: a client that applies it keeps the
+  sandboxed conversation and rows it already holds (the page does). Workbench's page sends the flag
+  on `/api/state`, `/api/stream` and `/api/thread/new`.
+- **Who reaches it:** the user's own token or page, and the one delegate's token that opened it.
+  Never an agent's token, never another delegate's: another program speaking with the user's
+  authority would be an unsandboxed model with a shell reading the sandboxed agent's words. A route
+  that refuses it answers as for an id that is no conversation (`POST /api/send` `404 no
+  conversation <id>`, the controls and `GET /api/thread/state` `404 no_thread`, `GET /api/wait` `404
+  not_found`, `no such message`), so an agent can't tell one from none; it is in no agent's state or
+  stream, never lent (`wb server token lend` refuses it), and an upload or file on its rows is no
+  agent's to read. A send or a control that names a project, or nothing, never reaches one: only
+  its `thread` does.
+- **Its replies:** the agent's last words after its last tool call, as ordinary rows of that
+  conversation (`from: "claude"`, `driver: {tool: "opencode"}`), nothing else writing there. A turn
+  that can't run is an error row (*Rows*, `kind: "error"`) whose `code` is one of the `profile_*`
+  codes below (the profile's Emacs stopped, say: `profile_not_started`). A wait never crosses: one on
+  a sandboxed conversation's message answers only that conversation's replies, and one on any other
+  message never answers a sandboxed one's, with the flag or without. A push of one, and
+  `GET /api/latest`, say the fixed line `a reply from sandbox: <profile>`, never the reply.
+- **What it takes:** `POST /api/send` with its `thread`, text only (`files` or `about`: `400 a
+  sandboxed conversation takes text only`). `POST /api/interrupt` stops its turn (its OpenCode
+  server is told to stop the session, then ended). `POST /api/driver`: an effort the model its next
+  turn runs has (the profile's role's, or the set one; else `400 bad_effort`), and a model only
+  inside the profile's rule (`409 profile_model`, `sandbox: <profile>: <why>`). `POST /api/compact` is asked of its next turn (`200 {thread, compacted: true, applies:
+  "next_turn"}`; with no turn yet there is nothing to compact), and takes no `instructions` (`400
+  bad_instructions`: its OpenCode server's compaction takes none). `GET /api/activity`'s line names
+  the profile (`Working on it in sandbox: <profile>.`), never a path. No terminal or host reports a
+  model, effort or activity for it. `POST /api/mode` is refused whole,
+  `409 not_here` (`a sandboxed conversation has no permission prompts to set a mode for`, also
+  `GET /api/mode`'s `how`). There are no prompts to answer.
+- **Profile codes:** a profile that can't run says why in `why` (`<what is missing> (<the fix>)`)
+  and which in `code`, the same on `GET /api/thread/new`'s row, `POST /api/thread/new`'s 409 and a
+  refused turn's error row: `profile_file` (no file, one Workbench can't follow, or a server name
+  two files share), `profile_not_started` (its launcher says it isn't up), `profile_no_answer` (its
+  socket doesn't answer), `profile_model` (its role has no model that fits its rule),
+  `profile_model_unreachable` (its role's model is one the lane can't reach: on another machine, an
+  Ollama cloud model or one with no key; the lane reaches only Workbench's keyhole or a model server
+  on this machine's loopback), `profile_lane_unknown` (Workbench can't tell whether this machine can
+  hold the agent: commands.json doesn't parse), and what this machine lacks: `profile_macos`,
+  `profile_no_lane`, `profile_lane_off`, `profile_no_tcp_rule`, `profile_old_landlock`,
+  `profile_server_name`, `profile_socket`, `profile_local_net`.
 
 ## Endpoints
 
@@ -520,7 +610,9 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
 - `api`: this API's version (1).
 - `messages`: the thread's last 200 rows (*Rows*), each of the user's and agents' with
   `received` (the driver's receipt, or null) and `expired: true` once unread past `expire`. A notice
-  (a dialog waiting in the terminal) is left out once it settles.
+  (a dialog waiting in the terminal) is left out once it settles. A sandboxed conversation's rows
+  only with `?profiles=1`, and only to the user's own token or page or the delegate that opened it
+  (*Sandboxed conversations*): to anyone else the state reads as if it were not there.
 - `listener`: the listening session `{session, cwd, pid, start, machine?, parent?, busy, waiting?,
   driver}`, or null (`driver`: *The driver*). `waiting`, while its host has a dialog up in its
   terminal (the oldest one up 2 seconds or more; one answered sooner never shows): `{kind:
@@ -578,8 +670,9 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   own when there is a catalog for it, else English): an open page loads again when it moves.
 - `expire`: seconds a message waits before it is never passed on (21600).
 - `threads?` (workbench 2.6.3): the orchestrator conversations, only while two or more can take a
-  message, or one wb runs headless (absent with one, or none, that isn't): `[{thread, title, repo, driver: "claude"|"opencode", status,
-  live, listens?, muted?, resume?, headless?, spend_usd?}]`, the live ones first, then by when each opened; one that can't take a
+  message, or one wb runs headless, or a sandboxed conversation this caller sees has a row in
+  `messages` (absent with one, or none, that isn't): `[{thread, title, repo, driver: "claude"|"opencode", status,
+  live, listens?, muted?, resume?, headless?, spend_usd?, profile?}]`, the live ones first, then by when each opened; one that can't take a
   message now is listed only while a row of its own is in `messages`. `title` is its own, else
   OpenCode's session title, else the repository's name and a short id; `status` what it waits on:
   `terminal` (a dialog in its terminal), `working` (it works, a headless turn runs, or a task of its own runs), `gpu` or
@@ -587,8 +680,10 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   a message now). `listens`: the listener is this conversation (an unaddressed message goes to
   it), never one `gone`; `muted`: muted with `POST /api/thread`; `resume`: the command that
   continues it in a terminal (2.6.3, every one's; for a headless one, `cd <project> && wb attach`,
-  which takes it over first); `headless`, `spend_usd`: a headless conversation wb runs (below), and what wb's
-  turns in it cost (spend, outside the day cap). A user's or agent's message belongs to the
+  which takes it over first; none for a sandboxed one); `headless`, `spend_usd`: a headless conversation wb runs (below), and what wb's
+  turns in it cost (spend, outside the day cap; a sandboxed one's API turns as the day cap counts
+  them); `profile`: a sandboxed conversation's profile, its title `sandbox: <profile>`, its `repo`
+  the project it was opened from (*Sandboxed conversations*). A user's or agent's message belongs to the
   conversation its receipt names (`received.thread`).
 - `asks?` (workbench 2.6.3): OpenCode's permission asks and question forms, and a Claude Code
   session's permission prompts (`driver: "claude"`), the web may answer, only
@@ -610,6 +705,7 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
 
 ### `GET /api/stream`
 Server-sent events (`text/event-stream`): see *The stream's events*; an agent's carry its own view.
+`?profiles=1` as on `/api/state`: without it, no sandboxed conversation and none of its rows.
 At most 16 streams are open;
 a 17th makes the oldest give way, and waits 5 s for a place before `503 {"error": "too many open
 streams"}`. An agent's 17th never pushes another out: it is 503 at once. A client sends the bearer header, so it uses `fetch`, not `EventSource`.
@@ -622,6 +718,10 @@ A long poll for the driver's replies after the message `after` (a message's or a
 - It also returns at once when nobody is listening (`listener: null`), at the timeout, and when
   the driver comes to wait on the user during it (`waiting_on_user` turns true; one already true at
   the start doesn't return it again).
+- `profiles=1`: the client knows sandboxed conversations (*Sandboxed conversations*). A wait on a
+  sandboxed conversation's message needs it, and the user's own token or the delegate that opened
+  that conversation, else `404`; it answers only that conversation's replies. A wait on any other
+  message never answers a sandboxed conversation's, with the flag or without.
 - Response: `{"replies": [...], "done": bool, "listener": {...}|null, "waiting_on_user": bool}`.
   - `replies`: the driver's rows after `after` that are for the caller: their `to` names the agent,
     or, for the user's token, `to` names `"user"` or is absent.
@@ -656,7 +756,9 @@ long`):
 - `text`: 1 to 8,000 characters (may be empty with `files`).
 - `cid`: optional, 1 to 64 characters: your id for this send. A send whose `cid` the thread has
   returns that message again, so a retry never lands twice; one that another sender used is `409
-  {"error": "that cid is another sender's"}`.
+  {"error": "that cid is another sender's"}`; one whose message is in a sandboxed conversation the
+  caller can't reach is `409 {"error": "that cid was another request's: a new one takes a new cid",
+  "code": "cid_reused"}`, its message never returned.
 - `files`: optional, up to 10 upload ids (uploaded first; the same content twice is kept once).
 - `repo`: optional, the project, an absolute path (`~` allowed; a subdirectory names its
   repository), up to 4,096 characters: *Where a send goes*. Kept on the message as `repo` (its
@@ -684,7 +786,9 @@ for another sender's `cid`; 413 `too much for one message: …`; 422 `idempotenc
 for an agent over its limit; and for `repo` or `thread`: 400 `a send names repo or thread, not
 both`, `repo is an absolute path …`, `thread is a conversation's id …`, `this token reaches several
 repositories: name one with repo`, `bad_name`, `name_the_project`; 403 `not_yours`, `out_of_scope`,
-`not_allowed_here`; 404 `no conversation <id>`; 409 `no_thread`, `cannot_create`.
+`not_allowed_here`; 404 `no conversation <id>` (a sandboxed one the caller may not reach too); 409 `no_thread`,
+`cannot_create`. To a sandboxed conversation, text only: 400 `a sandboxed conversation takes text only` for
+`files` or `about`.
 
 #### Where a send goes
 
@@ -693,7 +797,10 @@ A message names its project or conversation, or neither (#1709). Decided when it
   roster knows; an agent's only one its request opened (a headless conversation started for it)
   or one the user lent it (`wb server token lend <name> --thread <id>`), else `403 not_yours`. A
   conversation that can't take a message now keeps it until it can (or it expires, as any message).
-- **`repo`**: the one conversation in that repository that can take a message now; of several,
+  A sandboxed conversation only for the user's own token or page and the delegate that opened it,
+  else `404` as an unknown one (*Sandboxed conversations*).
+- **`repo`**: the one conversation in that repository that can take a message now (never a
+  sandboxed one, whose `repo` is only where it was opened from); of several,
   the most recently active (its newest row, a model or effort change's note not counted, else
   when it last registered); none, whichever
   session listens, as before (`routed: "listener"`). A token the user lets dispatch (`wb server
@@ -739,6 +846,14 @@ conversation uses (it said only `not_found` before 2026-12-05). The fields:
 - `say`: one sentence for the user, naming that command, e.g. `Working on it in ~/repos/x (2 tasks
   running). At your computer: cd ~/repos/x && wb attach`. Relay it as written.
 - `since`, `tasks` (`[{name, phase}]`, not on the send's answer) and `spend_usd`.
+
+A sandboxed conversation's (*Sandboxed conversations*; `GET /api/thread/state?thread=<id>&profiles=1`,
+for the user's own token or page and the delegate that opened it, else `404 no_thread`) is
+`{thread, state, profile, host: "wb", live, say, since, tasks, spend_usd}`: `profile` at the top
+level, no `attach`, `created` or `tmux`, and `say` names the profile, never a project or a way in at
+the computer (`Working on it in sandbox: browse.`, `Done for now in sandbox: browse. Send more to
+carry on.`). A client that asked for one profile and reads another refuses to go on (the commander
+does).
 
 The answer says where: `thread` (the conversation's id, `null` for whichever listens), `routed`
 (`thread`, `listener` or `headless`) and `resume` (the command that opens that conversation in a
@@ -885,6 +1000,9 @@ anyone's message, never a reply a wait gets, pushed to no phone).
 - `400 bad_effort`: `<level> is no effort level here: low, medium, high, xhigh or max` (on OpenCode,
   the variants of the model the next turn runs once the setting is written, as `GET`'s `efforts`). `400 no_effort`: `<model> has no effort levels`. Each `error` reads well
   alone.
+- `409 profile_model`: a sandboxed conversation's model outside its profile's rule, `sandbox:
+  <profile>: <why>` (one its lane can't reach, one Workbench doesn't know; *Sandboxed
+  conversations*); nothing is set.
 - `409 not_registered`: "that conversation isn't on Workbench's roster: one registers when it runs
   in workbench mode with the web chat on (at its first prompt, or a few seconds after it starts):
   set it then", for one that listens with
@@ -934,7 +1052,10 @@ or a `/clear`). A compaction or a mode switch is
 asked of the conversation's host, which carries it out natively and answers within 5 seconds:
 `409 no_answer` when none does (a host older than these routes, or none; the request is
 withdrawn, never carried out after; a host whose plugin predates the routes answers every request so, until it is reloaded), `409 refused` with the host's reason, `409 not_here` for a conversation Workbench runs
-headless (no terminal hosts it: it compacts by itself when its context fills). A Workbench from
+headless (no terminal hosts it: it compacts by itself when its context fills). A sandboxed
+conversation (*Sandboxed conversations*) compacts at its next turn (`200 {thread, compacted: true,
+applies: "next_turn"}`; `instructions` are kept with the ask, not passed to its OpenCode) and
+refuses a mode whole (`409 not_here`). A Workbench from
 before these routes answers `404 not_found` to the user's or a delegate's token and `403
 agent_forbidden` to an agent's: read either as not supported.
 
@@ -1029,7 +1150,10 @@ What a push notification shows: `{now, messages: [the driver's last message for 
 open notice], listener, push: {test}}` (`listener` as in `/api/state`: its `driver` names a push
 whose row says none). A reply only to agents is never pushed, nor, while the state lists
 conversations, a muted one's; then the message is the newest no page has shown, else the
-newest, and its row's `thread` (then only) is the conversation a push opens.
+newest, and its row's `thread` (then only) is the conversation a push opens. A sandboxed
+conversation's row is there only for a caller that reaches it (the user's own token or page, or the
+delegate that opened it), its text replaced by the fixed line `a reply from sandbox: <profile>`,
+keeping only `id`, `ts`, `from`, `to`, `thread`, `driver` and `auto`: a push never shows the reply.
 
 ### `GET /api/shot?task=<task>&n=<n>&side=base|candidate` (user only)
 One side of a `wb shot` pair as a PNG (at most 16 MB). 410 `expired` once pruned with its task,
@@ -1130,12 +1254,20 @@ agent_forbidden`. A delegate's answers as the user, its answer recorded `via: "<
 
 ### `GET /api/thread/new` (user only)
 What the page's New chat offers (workbench 2.6.3, #1713) → `{on, projects: [{repo, name}], drivers:
-[{driver: "claude"|"opencode", ok, why?}], driver}`. `on`: Settings' New chat. `projects`: the ones
+[{driver: "claude"|"opencode", ok, why?}], driver, profiles: [{profile, ok, why?, code?,
+description?}]}`. `on`: Settings' New chat. `projects`: the ones
 Workbench knows, the most recently used first (the live conversations', the tasks' of the last 30
 days, then commands.json's `repos`; each an existing directory, its repository; at most 50).
 `drivers`: each installed here, `ok` when a headless conversation can run on it, else `why` (OpenCode's
 orchestrator model local: no second orchestrator on the GPU). `driver`: the one picked first, Claude
-Code when both can, null for none.
+Code when both can, null for none. `profiles` (2026-12-07): every sandbox profile of the user's
+(*Sandboxed conversations*), always, an empty list for none, with or without `profiles=1` (taken
+here, it changes nothing: the list holds no conversation and no text; a Workbench without the key
+knows no profiles): `ok` when it can run now, else `why` (`<what is missing> (<the fix>)`) and
+`code` (one of the `profile_*` codes); `description`, the profile file's own plain sentence, shown
+as plain text. Every profile's socket is asked at once in this request, 3 seconds in all: one with
+no answer by then is `profile_no_answer`; the list is used again for 5 seconds while no profile
+changed, so asking again is instant.
 
 ### `POST /api/thread/new` (user only)
 `{repo, driver, text, cid?}` (workbench 2.6.3, #1713): the user's New chat. Opens a headless
@@ -1149,6 +1281,17 @@ new `cid`; the web app takes one and sends again once). `403 new_chat_off` while
 New chat is off, `400 unknown_project`, `409 driver_unavailable` (with why); an agent token's is
 `403 agent_forbidden`, a delegate's goes as the user's (`via`). Later messages to it: `POST /api/send`
 with its `thread`.
+
+`{repo, driver: "opencode", text, cid?, profile}` (2026-12-07) opens a sandboxed conversation
+(*Sandboxed conversations*) on that profile, answered as above (`resume: null`; the answer's `state`,
+built without `profiles=1`, doesn't list it: read `GET /api/state?profiles=1`), opened only when the
+profile can run now: `400 bad_request` for another driver or a name that is no profile's, `409` with
+the profile's own `code` (as `GET`'s row says it; a `"local"` profile `profile_local_net`) and
+nothing opened, `409 driver_unavailable` for a Workbench that can't run one. `repo` is where it
+belongs, for listing; its agent never sees it. A delegate's token that opens one is the one
+delegate that reaches it besides the user: that token itself, so a delegate revoked and added again
+under the same name reaches none of what its old token opened. A `cid` sent again with another
+`profile`, or by a caller that can't reach the conversation it opened, is `409 cid_reused`.
 
 ### `POST /api/seen` (user only)
 `{ids: [up to 200 ids], endpoint?: this device's push URL}`: what a page showed, so no push is
@@ -1418,7 +1561,9 @@ A **message** (`messages`, `replies`, `message`):
   `session` or `claude_*`. A notice from OpenCode says `OpenCode is waiting for you in the
   terminal.` and carries `driver: {tool: "opencode"}`.
 - `kind?: "error"` (2026-12-05): the turn that held the message failed on its host (a usage or rate
-  limit, an outage, a refused key), and nothing more comes of it. Addressed as the turn's answer
+  limit, an outage, a refused key), and nothing more comes of it; for a sandboxed conversation's turn
+  that couldn't run, `code` is one of the `profile_*` codes (*Sandboxed conversations*), or
+  `usage_limit` for an API model at the user's day cap. Addressed as the turn's answer
   would be (`re`, `to`, `thread`), `auto: true`, with `code` (the host's own word: Claude Code's
   `rate_limit`, `usage_limit` (a rate-limit window full), `overloaded`, `server_error`,
   `authentication_failed`, `billing_error`, `invalid_request`, `model_not_found`,
@@ -1507,4 +1652,7 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   failed turn, and its waits run to their timeout); (workbench 2.6.5) `GET /api/console` and `GET
   /api/console/stream` (2026-12-06: an older Workbench answers `404 not_found`, or an agent's token
   `403 agent_forbidden`), and `403 forbidden` to a delegate's token for the Console's stop, start
-  and update on `POST /api/settings`.
+  and update on `POST /api/settings`; sandboxed conversations (2026-12-07): `profile` on `POST
+  /api/thread/new`, `profiles` on its `GET`, the `profiles=1` flag, `profile` on `threads` rows and
+  a conversation's state, and the `profile_*` codes (an older Workbench answers a `profile` with
+  `400 bad_request`, and its `GET /api/thread/new` has no `profiles`).

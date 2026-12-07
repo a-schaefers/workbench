@@ -145,7 +145,7 @@ async function run(engine: string, device?: string) {
       }
       let hold = false, lose = false
       try {
-        hold = !!sessionStorage.getItem('e2e-hold') && /\/api\/(state|stream)$/.test(String(u))
+        hold = !!sessionStorage.getItem('e2e-hold') && /\/api\/(state|stream)(\?|$)/.test(String(u))  // its profiles=1 (sandbox phase 4)
         lose = o?.method === 'POST' && sessionStorage.getItem('e2e-lose') === String(u)
         if (lose) sessionStorage.removeItem('e2e-lose')
       } catch {}
@@ -2227,6 +2227,92 @@ async function run(engine: string, device?: string) {
     wb('chat', 'reply', '--text', 'Threads done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Threads done.')
   })
+  await check('a sandboxed conversation: the page asks with profiles=1, says its profile on its chip and head, shows its replies as plain text with no link (as they flow in too), never its resume, keeps it through a POST\'s state, and keeps none of its rows on the device (sandbox phase 4, 2026-12-07)', async () => {
+    // The server's side stubbed by C3's fields alone (PLAN 4.1, pinned with the commander 2026-12-06):
+    // `profile` on a state's `threads` row, and a sandboxed thread's rows only to a GET that says
+    // profiles=1. A POST takes no flag, so its answer's state lists neither. Nothing reaches the
+    // real server's chat files: the page's own context, its state, stream, send and New chat answered here
+    const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+    const SB = 'opencode:ses_e2esandbox', PL = 'claude:e2e-plain', at = Date.now() / 1000, repo = '/home/u/project'
+    const url = 'https://example.test/page?q=1', url2 = 'https://example.test/next'
+    const plainTh = { thread: PL, title: 'Plain work', repo, driver: 'claude', status: 'you', live: true, resume: `cd ${repo} && claude --resume e2e-plain` }
+    const sbTh = { thread: SB, title: 'sandbox: browse', repo, driver: 'opencode', status: 'you', live: true, headless: true, profile: 'browse',
+      resume: 'never shown' }  // the server sends one none (lane A); the page shows none even so
+    const rows: any[] = [
+      { id: 'e2e-pl1', ts: at - 60, from: 'claude', text: `Plain says ${url}`, thread: PL },
+      { id: 'e2e-su1', ts: at - 50, from: 'user', text: 'Look it up.', thread: SB },
+      { id: 'e2e-sb1', ts: at - 40, from: 'claude', text: `Found **it** at ${url} and \`code\``, thread: SB }]
+    const snap = (threads: boolean, more: any[] = []) => ({ now: Date.now() / 1000, push: {}, listener: null, tasks: [], runs: [], commands: [],
+      new_chat: true, messages: [...rows, ...more], ...(threads ? { threads: [plainTh, sbTh] } : {}) })
+    const asked: string[] = []
+    let streamOn = false, more: any[] = [], answered = 0
+    await c.route((u: URL) => /^\/api\/(state|stream|send|thread\/new)$/.test(u.pathname), async (r: any) => {
+      const u = new URL(r.request().url()), get = r.request().method() === 'GET'
+      if (get) asked.push(u.pathname + u.search)
+      const json = (body: unknown) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(body) })
+      // the first state lists no conversation yet (its rows stamped): drawn rich, then made again plain
+      if (u.pathname === '/api/state') return json(snap(false))
+      if (u.pathname === '/api/stream') return streamOn
+        ? r.fulfill({ contentType: 'text/event-stream', body: `event: state\ndata: ${JSON.stringify(snap(true, more))}\n\n` }) : r.abort()
+      if (u.pathname === '/api/thread/new' && get) return json({ on: true, projects: [{ repo, name: 'project' }],
+        drivers: [{ driver: 'opencode', ok: true }], driver: 'opencode', profiles: [{ profile: 'browse', ok: true }] })
+      if (u.pathname === '/api/send') {
+        answered++
+        return json({ message: { id: 'e2e-sent', cid: r.request().postDataJSON().cid, thread: SB }, state: { ...snap(false), messages: rows.filter(m => m.thread === PL) } })
+      }
+      return r.continue()
+    })
+    const p = await c.newPage()
+    const bubbles = () => p.$$eval('#thread .row .bubble', (bs: HTMLElement[]) => bs.map(b => ({ text: b.textContent || '',
+      marks: b.querySelectorAll('a, strong, code').length, flowing: b.classList.contains('flowing') })))
+    const bubble = async (f: (b: { text: string; marks: number; flowing: boolean }) => boolean) => (await bubbles()).find(f)
+    const sub = (id: string) => p.$eval(`#th-list .th[data-thread="${id}"] .th-sub`, (e: HTMLElement) => e.textContent).catch(() => null)
+    try {
+      await p.goto(base + '#token=' + token)
+      await until(async () => (await bubble(b => b.text.startsWith('Found it at ')))?.marks === 3)
+        .catch(async () => { throw new Error('first draw: ' + JSON.stringify(await bubbles())) })
+      streamOn = true
+      // listed as sandboxed: its reply made again as the plain text it is, the other conversation's still rich
+      await until(async () => (await bubble(b => b.text === rows[2].text))?.marks === 0)
+        .catch(async () => { throw new Error('made again: ' + JSON.stringify(await bubbles())) })
+      if (!((await bubble(b => b.text.startsWith('Plain says ')))?.marks)) throw new Error('the plain conversation lost its link')
+      await until(async () => (await sub(SB) || '').startsWith('sandbox: browse · '))
+        .catch(async () => { throw new Error('chip: ' + await sub(SB)) })
+      if ((await sub(PL) || '').includes('sandbox')) throw new Error('chip: ' + await sub(PL))
+      if (!(await p.getAttribute(`#th-list .th[data-thread="${SB}"]`, 'aria-label') || '').includes('sandbox: browse')) throw new Error('aria')
+      // its head says it, and no way into it in a terminal; the other's way in still shows
+      await p.click(`#th-list .th[data-thread="${SB}"]`)
+      await until(async () => (await p.textContent('#th-head .th-head-text') || '').startsWith('sandbox: browse · '))
+      if (await p.locator('#th-resume').isVisible()) throw new Error('resume: ' + await p.textContent('#th-resume'))
+      await p.click(`#th-list .th[data-thread="${PL}"]`)
+      await until(async () => await p.locator('#th-resume').isVisible() && (await p.textContent('#th-resume code')) === plainTh.resume)
+      await p.click(`#th-list .th[data-thread="${SB}"]`)
+      await until(async () => (await p.evaluate(() => location.hash)) === '#t/' + SB)
+      // a new reply flows in, then stays plain text
+      more = [{ id: 'e2e-sb2', ts: Date.now() / 1000, from: 'claude', text: `Next: **see** ${url2}`, thread: SB }]
+      await until(async () => { const b = await bubble(x => x.text === more[0].text); return b && !b.flowing && b.marks === 0 })
+        .catch(async () => { throw new Error('flowed: ' + JSON.stringify(await bubbles())) })
+      // a send from its view: the POST's answer is a state without it, which takes nothing off the page
+      // (the stream refused meanwhile, so no state of its own puts it back)
+      streamOn = false
+      await p.fill('#input', 'One more.')
+      await p.click('#send')
+      await until(async () => answered === 1 && !(await p.locator('#thread .row.pending').count()))
+      if ((await sub(SB) || '').indexOf('sandbox: browse') !== 0) throw new Error('the chip went with the POST\'s state')
+      if (!(await bubble(b => b.text === rows[2].text)) || (await p.evaluate(() => location.hash)) !== '#t/' + SB)
+        throw new Error('its rows went with the POST\'s state: ' + JSON.stringify(await bubbles()))
+      // none of its rows in the device's copy of the thread; the other conversation's there
+      const kept = await p.evaluate(() => localStorage.getItem('wb-chat-thread') || '')
+      if (/e2e-s[ub]\d|Look it up|example\.test\/next/.test(kept) || !kept.includes('e2e-pl1')) throw new Error('kept: ' + kept)
+      // New chat asks with the flag too, and the list of profiles changes nothing the page offers
+      await p.click('#newchat')
+      await until(async () => await p.locator('#nc').isVisible())
+      await p.click('#nc .nc-cancel')
+      const gets = asked.filter(a => /^\/api\/(state|stream|thread\/new)/.test(a))
+      if (!gets.includes('/api/thread/new?profiles=1') || gets.some(a => !a.endsWith('?profiles=1'))) throw new Error('asked: ' + [...new Set(gets)].join())
+      for (const want of ['/api/state?profiles=1', '/api/stream?profiles=1']) if (!gets.includes(want)) throw new Error('asked: ' + [...new Set(gets)].join())
+    } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
+  })
   await check('a message from a conversation\'s own view goes to it; from All the box asks which; one not read can be withdrawn; a gone one\'s view says it can\'t take one (#1704)', async () => {
     const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
     const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
@@ -2442,7 +2528,7 @@ async function run(engine: string, device?: string) {
     const slow = await ctx.newPage()
     await slow.addInitScript(() => {
       const real = window.fetch
-      window.fetch = (u, o) => /\/api\/(state|stream)$/.test(String(u)) ? new Promise(r => setTimeout(r, 1500)).then(() => real(u, o)) : real(u, o)
+      window.fetch = (u, o) => /\/api\/(state|stream)(\?|$)/.test(String(u)) ? new Promise(r => setTimeout(r, 1500)).then(() => real(u, o)) : real(u, o)
     })
     try {
       open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
@@ -3245,6 +3331,12 @@ await check("a push from one of two conversations opens it (#t/<id>) under its o
   await click(shown[0].data)
   if (JSON.stringify(sent) !== '[{"kind":"view","view":"t/opencode:ses_b"},{"kind":"view","view":"chat"}]'
       || JSON.stringify(opened) !== '["/#t/opencode:ses_b"]') throw new Error(JSON.stringify({ sent, opened }))
+})
+
+await check("a push for a sandboxed conversation's reply says the fixed line /api/latest gives in its place, never the reply, and opens that conversation (sandbox phase 4, 2026-12-07)", async () => {
+  // the line is the server's (chat.latest, lane A: the push carries no payload); the worker says it as given
+  const got = await swSays({ now: 300, push: {}, messages: [{ id: 'r9', ts: 260, from: 'claude', text: 'a reply from sandbox: browse', thread: 'opencode:ses_sb' }] })
+  if (got.body !== 'a reply from sandbox: browse' || got.thread !== 'opencode:ses_sb') throw new Error(JSON.stringify(got))
 })
 
 try {
