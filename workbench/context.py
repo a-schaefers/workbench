@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 from pathlib import Path
 
@@ -1730,8 +1731,14 @@ def lane_paths(task: store.Task) -> list[str]:
     "*" turns the lane off."""
     out = []
     for p in [*commands_conf().get("paths", []), *(grants(task).get("paths") or [])]:
-        if p == "*" or not lane_refusal(p):
+        if p == "*":
             out.append(p)
+        elif not lane_refusal(p):
+            # by the name on disk where the disk finds another spelling (on_disk): every split
+            # and hide of the lane compares listed names, so a grant of `~/.NPMRC` beside an
+            # API lane's hidden ~/.npmrc would reach it (2026-12-07)
+            real = on_disk(Path(p).expanduser())
+            out.append(p if real == os.path.realpath(Path(p).expanduser()) else real)
         elif _once("refused", task.name, str(p)):  # a path of the user's or a grant's, left out
             console.say("lane", "a granted path stays out of the lane: the whole home, or a place "
                         "that holds credentials or workbench's own state", task=task.name,
@@ -1742,19 +1749,72 @@ def lane_paths(task: store.Task) -> list[str]:
 def lane_refusal(raw: str) -> str | None:
     """Why `raw` can't join an agent's lane, or None: the whole machine or home, or a place in a
     secret or workbench's own (its state: rules, notices, other tasks; its config: the chat
-    token). A place that holds one is granted around it (writable), so it isn't refused."""
-    real = os.path.realpath(Path(raw).expanduser())
-    if real in ("/", os.path.realpath(Path.home())):
+    token). A place that holds one is granted around it (writable), so it isn't refused. Judged
+    by the names on disk (on_disk), so another spelling of a hidden name is refused with it."""
+    real = on_disk(Path(raw).expanduser())
+    if real in ("/", os.path.realpath(Path.home()), on_disk(Path.home())):
         return f"{raw}: not the whole of / or your home; name the directory the task needs"
     if real in secret_sockets():
         return None
-    if why := hidden_why(raw):  # the hidden class says what it is and what to do instead
+    if why := hidden_why(real):  # the hidden class says what it is and what to do instead
         return f"{raw}: {why}"
     for h in secret_paths() | private_paths() | {os.path.realpath(skills.library())}:
         if real == h or _under(real, h):
             return (f"{raw}: in {h}, which holds credentials or workbench's own state and stays "
                     "out of every lane; take what the task needs from it yourself")
     return None
+
+
+def on_disk(path) -> str:
+    """``path``'s real path, each part that is there spelled as its directory lists it. On a
+    file system that finds a name in another case or Unicode form (APFS's default, a Windows
+    drive under WSL) `~/.AUTHINFO` opens `~/.authinfo` and `.authinfo.BAK` the copy listed as
+    `.authinfo.bak`, while every check of the lane is by the listed name: macOS's nightly took
+    a grant of `.authinfo.BAK` beside a hidden `.authinfo.bak` (2026-12-07), and a grant reaches
+    the file by whichever name it gives. A part not there, and the rest, stay as written."""
+    real = os.path.realpath(path)
+    parts = [n for n in real.split(os.sep) if n]
+    out = os.sep
+    for i, name in enumerate(parts):
+        here = os.path.join(out, name)
+        try:
+            st = os.lstat(here)
+        except OSError:
+            return os.path.join(out, *parts[i:])
+        if _folds(out, name, st):
+            try:
+                names = os.listdir(out)
+            except OSError:
+                names = [name]
+            if name not in names:
+                want = _fold(name)
+                for n in names:
+                    if _fold(n) == want:
+                        with contextlib.suppress(OSError):
+                            if os.path.samestat(os.lstat(os.path.join(out, n)), st):
+                                name = n
+                                break
+        out = os.path.join(out, name)
+    return out
+
+
+def _fold(name: str) -> str:
+    return unicodedata.normalize("NFD", name).casefold()
+
+
+def _folds(directory: str, name: str, st: os.stat_result) -> bool:
+    """Whether ``name`` in ``directory`` may be listed under another spelling: it is not ASCII
+    (a Unicode form), or its directory finds it by its other case too. A name with no letter, or
+    a directory that tells case apart (Linux's own), costs one stat and no listing."""
+    if not name.isascii():
+        return True
+    other = name.swapcase()
+    if other == name:
+        return False
+    try:
+        return os.path.samestat(os.lstat(os.path.join(directory, other)), st)
+    except OSError:
+        return False
 
 
 def private_paths() -> set[str]:
@@ -2118,7 +2178,7 @@ def kept_out(raw: str) -> str | None:
     splits out, an active Python environment or a NOT_WRITABLE place, made or not. `wb allow
     --path ~/.cargo/bin` was saved and the agent told to run it again, and its retry was refused
     the same way (#912, the third 2026-11-21 audit)."""
-    real = os.path.realpath(Path(raw).expanduser())
+    real = on_disk(Path(raw).expanduser())
     for h in sorted(set(python_envs()) | not_writable(made_only=False)):
         if real == h or _under(real, h):
             return (f"{raw}: in {h}, which the lane always keeps out (what is there runs later "
@@ -2790,14 +2850,17 @@ def _copies(paths) -> list[Path]:
     a directory that isn't there or can't be listed has none."""
     names: dict[str, set[str]] = {}
     for p in paths:
-        names.setdefault(os.path.dirname(str(p)), set()).add(os.path.basename(str(p)))
+        names.setdefault(os.path.dirname(str(p)), set()).add(_fold(os.path.basename(str(p))))
     out: list[Path] = []
     for d, mine in names.items():
         try:
             there = os.listdir(d)
         except OSError:
             continue
-        out += [Path(d) / n for n in there if n not in mine and copied_names(n) & mine]
+        # by the folded name: on a disk that finds a name in any case (on_disk) `.AUTHINFO.bak`
+        # is the copy `.authinfo.bak` opens (2026-12-07); elsewhere hiding it costs nothing
+        out += [Path(d) / n for n in there if _fold(n) not in mine
+                and {_fold(c) for c in copied_names(n)} & mine]
     return out
 # The sockets inside a secret that a grant may still reach, to connect only (unix_paths): Docker
 # Desktop's, under ~/.docker beside the registry logins in config.json, so `wb allow --path` was
@@ -3407,12 +3470,13 @@ def _listed_secrets() -> set[str]:
                       ("XDG_STATE_HOME", ".local/state/")):
         if os.environ.get(var):
             paths += [Path(os.environ[var]) / h[len(base):] for h in SECRETS if h.startswith(base)]
-    paths += [Path(p).expanduser() for v in SECRET_VARS
+    # (the user's own spellings by the names on disk, as every check compares them: on_disk)
+    paths += [Path(on_disk(Path(p).expanduser())) for v in SECRET_VARS
               for p in (os.environ.get(v) or "").split(os.pathsep) if p]
     if db := os.environ.get("OPENCODE_DB"):  # the user's own OpenCode database, moved (#1010)
-        paths += [Path(db + x).expanduser() for x in ("", "-wal", "-shm")]
+        paths += [Path(on_disk(Path(db + x).expanduser())) for x in ("", "-wal", "-shm")]
     if os.environ.get("CARGO_HOME"):
-        paths += [Path(os.environ["CARGO_HOME"]) / n for n in ("credentials", "credentials.toml")]
+        paths += [Path(on_disk(Path(os.environ["CARGO_HOME"]) / n)) for n in ("credentials", "credentials.toml")]
     try:  # .claude.json's backups and temporary copies
         paths += [home / n for n in os.listdir(home) if n.startswith(".claude.json")]
     except OSError:
@@ -3472,8 +3536,8 @@ def user_hidden(task: store.Task | None = None) -> set[str]:
     2026-12-06); the read walk splits a kept checkout around what is hidden in it. What git
     tracks there is another matter, said by wb hide, wb doctor and wb start (hidden_unmet_why,
     hidden_tracked)."""
-    paths = [Path(p) for raw in commands_conf().get("hidden") or []
-             if (p := hidden_place(raw)[0])]
+    paths = [Path(on_disk(p)) for raw in commands_conf().get("hidden") or []
+             if (p := hidden_place(raw)[0])]  # as listed: `~/private` for ~/Private (on_disk)
     paths += _copies(paths)
     whole = {"/", os.path.realpath(Path.home())}
     real = {r for r in map(os.path.realpath, paths) if r not in whole}
@@ -3537,10 +3601,11 @@ def hidden_tracked(repo) -> list[tuple[str, int]]:
 def hidden_over(raw) -> str | None:
     """The hidden-list entry, as the user wrote it, that hides the path ``raw`` (it or a place
     it lies in; a copy beside an entry is that entry's), or None."""
-    real = os.path.realpath(Path(raw).expanduser())
+    real = on_disk(Path(raw).expanduser())
     for entry in commands_conf().get("hidden") or []:
         if not (p := hidden_place(entry)[0]):
             continue
+        p = on_disk(p)
         for h in {os.path.realpath(q) for q in (p, *_copies([p]))}:
             if real == h or _under(real, h):
                 return entry
@@ -3685,7 +3750,7 @@ def hidden_why(raw) -> str | None:
     user's hidden list (HIDDEN_WHY) or Emacs's own directory (EMACS_WHY); None for any other."""
     if entry := hidden_over(raw):
         return HIDDEN_WHY.format(entry=entry)
-    real = os.path.realpath(Path(raw).expanduser())
+    real = on_disk(Path(raw).expanduser())
     if any(real == d or _under(real, d) for d in emacs_dirs()):
         return EMACS_WHY
     return None
@@ -3742,10 +3807,12 @@ def _api_hidden_tools(copies: bool = True) -> dict[str, str]:
         tool = tool or API_HIDDEN_TOOL.get(f"{p.parent.name}/{p.name}") or API_HIDDEN_TOOL.get(p.name, "npm")
         rows.append((p, tool, var, None))
     if copies:
-        by = {(str(p.parent), p.name): (tool, var) for p, tool, var, _ in rows}
-        for c in _copies([p for p, *_ in rows]):
-            if of := next((n for n in sorted(copied_names(c.name)) if (str(c.parent), n) in by), None):
-                rows.append((c, *by[str(c.parent), of], of))
+        by = {(str(p.parent), _fold(p.name)): (tool, var, p.name) for p, tool, var, _ in rows}
+        for c in _copies([p for p, *_ in rows]):  # folded as _copies finds them
+            if of := next((k for n in sorted(copied_names(c.name))
+                           if (k := (str(c.parent), _fold(n))) in by), None):
+                tool, var, name = by[of]
+                rows.append((c, tool, var, name))
     out = {}
     for p, tool, var, of in rows:
         r = os.path.realpath(p)
@@ -3785,7 +3852,7 @@ API_HIDDEN_WHY = ("an API task's lane hides it (it holds a credential, which wou
 def api_hidden_refusal(task: store.Task, raw: str) -> str | None:
     """Why ``raw`` can't join ``task``'s lane when it is (in) a file its API lane hides
     (api_hidden, API_HIDDEN_WHY), else None."""
-    real = os.path.realpath(Path(raw).expanduser())
+    real = on_disk(Path(raw).expanduser())
     if any(real == h or _under(real, h) for h in api_hidden(task)):
         return f"{raw}: {API_HIDDEN_WHY}"
     return None
