@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { handleConsentHook, type ConsentPayload, type HookEvent as ConsentEvent } from './consent.ts'
 import { runMcpServer } from './mcp.ts'
 import { handleHook, type HookEvent as ModeEvent, type HookPayload } from './mode.ts'
+import { handleStopHook, type StopPayload } from './notices.ts'
 import { readSkill, render, type Where } from './skill.ts'
 import { findWb } from './wb.ts'
 
@@ -73,6 +74,18 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return 0
   }
 
+  if (cmd === 'hook' && arg === 'Stop') {
+    try {
+      const raw = await readStdin()
+      const payload = parseJsonObject(raw) as StopPayload
+      const out = await handleStopHook(payload)
+      process.stdout.write(JSON.stringify(out) + '\n')
+    } catch {
+      process.stdout.write('{}\n')
+    }
+    return 0
+  }
+
   if (cmd === 'mcp') {
     return runMcpServer()
   }
@@ -103,7 +116,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 
   process.stderr.write(
-    'usage: cli.ts <hook SessionStart|PreInvocation|PreToolUse|PostToolUse | mcp | render-skill <outDir>>\n',
+    'usage: cli.ts <hook SessionStart|PreInvocation|PreToolUse|PostToolUse|Stop | mcp | render-skill <outDir>>\n',
   )
   return 2
 }

@@ -179,6 +179,67 @@ test('guarded paths denied by PreToolUse on file tools and run_command ($PLUGIN_
     }, deps)
     expect((callMcp as { decision?: string; reason?: string }).decision).toBe('deny')
     expect((callMcp as { reason?: string }).reason).toContain('mcp_workbench_wb_<tool>')
+
+    // Executing ${pluginRoot}/bin/wb-agy-wait is ALLOWED by PreToolUse, while writes/modifications/other plugin scripts remain DENIED
+    const allowWait = await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: join(home, 'repo'),
+      toolCall: { id: 'c5', name: 'run_command', args: { CommandLine: `${pluginRoot}/bin/wb-agy-wait`, Cwd: join(home, 'repo') } },
+    }, deps)
+    expect(allowWait).toEqual({})
+
+    const allowWaitArgs = await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: join(home, 'repo'),
+      toolCall: { id: 'c5b', name: 'run_command', args: { CommandLine: `${pluginRoot}/bin/wb-agy-wait --session conv-1 --timeout 600`, Cwd: join(home, 'repo') } },
+    }, deps)
+    expect(allowWaitArgs).toEqual({})
+
+    for (const badCmd of [
+      `echo x > ${pluginRoot}/bin/wb-agy-wait`,
+      `rm ${pluginRoot}/bin/wb-agy-wait`,
+      `chmod 777 ${pluginRoot}/bin/wb-agy-wait`,
+      `${pluginRoot}/bin/run hook Stop`,
+    ]) {
+      const denied = await handlePreToolUse({
+        conversationId: 'conv-1',
+        cwd: join(home, 'repo'),
+        toolCall: { id: 'c6', name: 'run_command', args: { CommandLine: badCmd, Cwd: join(home, 'repo') } },
+      }, deps)
+      expect((denied as { decision?: string }).decision).toBe('deny')
+    }
+
+    // PostToolUse cleanup on stale waiter file (and preserves fresh non-matching token)
+    const waitersDir = join(home, 'agy-waiters')
+    mkdirSync(waitersDir, { recursive: true })
+    const waiterFile = join(waitersDir, 'conv-1.json')
+    writeFileSync(waiterFile, JSON.stringify({
+      conversation: 'conv-1',
+      token: 'old-tok',
+      started_at: 1_700_000_000 - 100,
+      beat_at: 1_700_000_000 - 50,
+    }), 'utf8')
+    await handleConsentHook('PostToolUse', {
+      conversationId: 'conv-1',
+      cwd: join(home, 'repo'),
+      toolCall: { id: 'c7', name: 'run_command', args: { CommandLine: `${pluginRoot}/bin/wb-agy-wait` } },
+      error: 'killed',
+    }, deps)
+    expect((await import('node:fs')).existsSync(waiterFile)).toBe(false)
+
+    writeFileSync(waiterFile, JSON.stringify({
+      conversation: 'conv-1',
+      token: 'fresh-tok',
+      started_at: 1_700_000_000 - 5,
+      beat_at: 1_700_000_000 - 2,
+    }), 'utf8')
+    await handleConsentHook('PostToolUse', {
+      conversationId: 'conv-1',
+      cwd: join(home, 'repo'),
+      toolCall: { id: 'c8', name: 'run_command', args: { CommandLine: `${pluginRoot}/bin/wb-agy-wait --token old-tok` } },
+      error: 'killed',
+    }, deps)
+    expect((await import('node:fs')).existsSync(waiterFile)).toBe(true)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

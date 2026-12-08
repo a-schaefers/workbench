@@ -20,7 +20,7 @@ forward() {
 
 if [ "$EVENT" = "PostToolUse" ]; then
   case "$INPUT" in
-    *mcp_workbench_wb_*|*call_mcp_tool*|*/tasks/*|*worktree*|*coding*)
+    *mcp_workbench_wb_*|*call_mcp_tool*|*/tasks/*|*worktree*|*coding*|*wb-agy-wait*|*agy-waiters*)
       forward
       ;;
     *)

@@ -16655,8 +16655,9 @@ with zero npm dependencies and strict ES2023 types checked via
 `BUN_BE_BUN=1 opencode check -p agy-plugin --no-pretty` (`tsconfig.json`, `env.d.ts`).
 
 - **Package & launcher** (`package.json` `agy-workbench`, `plugin.json` `workbench`, `assets/logo.svg`):
-  `hooks.json` declares flat `SessionStart` and `PreInvocation` command handlers invoking
-  `./bin/run hook <event>`. `bin/run` is a POSIX shell launcher that resolves the plugin root and
+  `hooks.json` declares `SessionStart`, `PreInvocation`, and `Stop` command handlers invoking
+  `./bin/run hook <event>`, plus `PreToolUse` and `PostToolUse` via `./bin/pretool-fast`. `bin/run`
+  is a POSIX shell launcher that resolves the plugin root and
   executes `cli.ts` with `bun`, else `BUN_BE_BUN=1 opencode`, else `node`; if invoked as `hook ...`
   with no JS/TS runtime on `PATH`, it emits `{}` and exits `0`.
 - **Always-on rule** (`rules/workbench.md`): `trigger: always_on` (< 450 bytes so it stays well
@@ -16705,12 +16706,18 @@ with zero npm dependencies and strict ES2023 types checked via
     `settings.json`, `transcript.jsonl`, `transcript_full.jsonl`, `.agents/`, `.agent/`, `_agents/`,
     `_agent/`, `.gemini/`, `bin/run`, `pretool-fast`, `cli.ts`), or `run_command` with
     shell/interpreter/network/file-mutating tokens or redirections; `PostToolUse` forwards only on
-    `mcp_workbench_wb_*`, `call_mcp_tool`, `/tasks/`, `worktree`, or `coding`.
+    `mcp_workbench_wb_*`, `call_mcp_tool`, `/tasks/`, `worktree`, `coding`, `wb-agy-wait`, or
+    `agy-waiters`.
   - **Typed `wb` MCP server & per-call ticket broker** (`mcp.ts`, `mcp_config.json`, `./bin/run mcp`):
-    exposes 11 eager stdio tools (`start`, `status`, `diff`, `feedback`, `accept`, `discard`, `wait`,
-    `route`, `settings_set`, `patch_send`, `upstream`) over newline-delimited JSON-RPC 2.0 and
+    exposes 12 eager stdio tools (`start`, `status`, `diff`, `feedback`, `accept`, `discard`,
+    `resume`, `wait`, `route`, `settings_set`, `patch_send`, `upstream`) over newline-delimited JSON-RPC 2.0 and
     `Content-Length:` framing, stripping `additionalProperties` from schemas (`tools.ts`'s
-    `START_INPUT` and `SPECS`) so `agy 1.5.21`'s injected `toolSummary` is never rejected. Both
+    `START_INPUT` and `SPECS`) so `agy 1.5.21`'s injected `toolSummary` is never rejected. On
+    successful `start`, `feedback`, and `resume`, when wakes are on (`WB_AGY_WAKE !== 'off'`) and
+    `isWaiterArmed` is `false`, `callTool` appends a one-line `rearmNote` pointing to
+    `<realpath(pluginRoot)>/bin/wb-agy-wait` (resolved through `~/.gemini/config/plugins/workbench`
+    to `~/.local/share/workbench/agy-plugin/…` because `agy 1.5.21 --sandbox` blocks
+    `~/.gemini/config/plugins/` inside `run_command`). Both
     `PreToolUse` and `tools/call` compute
     `callKey = sha256(JSON.stringify([shortToolName, canonicalArgsWithoutToolSummary]))` (with
     recursively sorted keys). The MCP server creates the `0700` gate directory under
@@ -16740,7 +16747,9 @@ with zero npm dependencies and strict ES2023 types checked via
     `EACCES`/invalid JSON denied; allows only `toolPermission` in `""`, `"request-review"`,
     `"proceed-in-sandbox"`, `"strict"`), and `transcriptPath` (denies missing/unreadable or
     `<USER_SETTINGS_CHANGE>` switching to `always-proceed`). Refuses `$PLUGIN_DATA` / `gate.sock`
-    reads and writes, `$PLUGIN_ROOT` writes/hook execution, `chatKeyUse`/`chat-token`/
+    reads and writes, `$PLUGIN_ROOT` writes/hook execution (allowing `run_command` execution of
+    `${pluginRoot}/bin/wb-agy-wait` only, while denying writes/removals/chmods to it; `PostToolUse`
+    cleans up stale or token-matched `agy-waiters/<conversationId>.json` markers), `chatKeyUse`/`chat-token`/
     `chat-agents.json`/`.workbench-tokens`, verifier-trusted `settings.json` / `config.json` /
     `--settings` files / `transcript*.jsonl` reads/writes/shell touches (`isVerifierTrustedPath`,
     `commandTouchesVerifierFiles`), `routes.json`/`*-ok*.json`/`upstream*.json`, `local_only`
@@ -16755,6 +16764,34 @@ with zero npm dependencies and strict ES2023 types checked via
     `gate.sock` and makes the real `PreToolUse` hook fail open could mint an approval; these rules
     stop mistakes and casual misuse, not a determined unsandboxed process running as the user, the
     same class as the mod's guarded `*-ok*.json` and `chatKeyUse` (`#1707`).
+- **Host vs Sandbox process boundary** (`agy-plugin`, #1977):
+
+  | Component | Process boundary | State / side effects |
+  | --- | --- | --- |
+  | `hooks.json` (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) & `mcp.ts` (`./bin/run mcp`) | Host `agy` process | Sees real host PIDs, `~/.config/workbench/agy-gate/`, `wb ack` / `wb start` / `wb feedback` / `wb resume` detached runners |
+  | `bin/wb-agy-wait` (invoked via `run_command` `WaitMsBeforeAsync: 500`) | `agy` sandbox (`--sandbox` / `auto`) | Pure POSIX `sh` (no Bun/Node needed); writes `$WB_HOME/agy-waiters/<conv>.json` with **zero sandbox PIDs**; runs `wb wait` with `ANTIGRAVITY_AGENT=1` |
+
+- **Waking the driver, exactly once** (`notices.ts`, `bin/wb-agy-wait`, `cli.ts hook Stop`, #1977):
+  - **Self-clearing waiter wrapper** (`bin/wb-agy-wait`): resolves conversation ID (`--session`, else
+    `ANTIGRAVITY_SOURCE_METADATA` `rootConversationId`, else `ANTIGRAVITY_CONVERSATION_ID`), writes
+    `$WB_HOME/agy-waiters/<conv>.json` atomically (`{conversation, token, started_at, beat_at}` —
+    zero sandbox PIDs), refreshes `beat_at` every `15` s (`WAITER_BEAT_S`) only while the token
+    matches, removes its own token-matched record on `EXIT`/`INT`/`TERM`/`HUP` before exiting so the
+    session immediately reads as unarmed, and executes `wb wait`. `isWaiterArmed` treats missing,
+    mismatched, or stale records (`now/1000 - beat_at > 45`, `WAITER_STALE_S`) as unarmed and
+    unlinks stale markers; `start`, `feedback`, and `resume` append `rearmNote` whenever unarmed.
+  - **`Stop` hook delivery** (`handleStopHook`, `hooks.json` `Stop`): exits `{}` immediately under
+    `WB_TASK`, `WB_AGY_WAKE=off`, `continuationActive: true` (strict no-loop guard), any
+    `terminationReason` other than `NO_TOOL_CALL`, invalid `conversationId`, or headless
+    conversations (`chat/headless/index.json`). Matches tasks (`driver.tool === 'agy'` and
+    `session === conversationId`, else no-session directory ownership via `owns`) and runs
+    (`run.json` `session_kind === 'agy'` and `session === conversationId`, else directory via
+    `owns`), evaluates due notices (`noticesDue`, `noticePlan`, `runNoticesDue`, `runNoticePlan`,
+    `rewakePlan`), and executes `wb ack <name> <ts>` (or `wb ack <run> <ts> --run`) **before**
+    returning `{"decision": "continue", "reason": ...}` (appending `AGY_AWAY_TAIL` when
+    `wb chat away` is `away`). Any non-zero `wb ack` exit (including `3` when already claimed by
+    `wb wait` or `1`/`127` on error) returns `{}` and never loops. When idle with no wakes,
+    `runIdleJobsIfDue` throttles `--if-due` background upkeep via `$WB_HOME/agy-jobs.json`.
 
 ## Adding a host
 
@@ -16771,11 +16808,11 @@ Every duty, where the shared part lives, and how each host does it:
 | Duty | Shared (one copy) | Claude Code | OpenCode | agy |
 |---|---|---|---|---|
 | Tell its calls apart | `store.caller_kind`, `store.under_model`; its marks in `runner.DRIVER_ENV`, `chat.CLAUDE_VARS`, `schedule.CLAUDE_MARKS` | `CLAUDECODE=1` | `OPENCODE_SESSION_ID` (`store.opencode_session`) | `ANTIGRAVITY_*` (`store.agy_session`, #1974) |
-| Own its tasks | `cli._owner_keys`, `store.driver_of`, `cli._owner_gone` | `session`, `claude_pid` | `driver.tool: opencode` | `driver.tool: agy` (#1976) |
-| Ask before a gated change | `wb route --dry-run --json` (`tests/fixtures/route_dry_run.json`), `store.approval_name`, `store.take_approval` | the mod's dialog, `route-ok.json` | its consent prompt, `route-ok.<session>.json` | `force_ask` plus its MCP server, `route-ok.<conversation>.json` (#1976) |
+| Own its tasks | `cli._owner_keys`, `store.driver_of`, `cli._owner_gone` | `session`, `claude_pid` | `driver.tool: opencode` | `driver.tool: agy`, `runs.py` `session_kind: agy` (#1976, #1977) |
+| Ask before a gated change | `wb route --dry-run --json` (`tests/fixtures/route_dry_run.json`), `store.approval_name`, `store.take_approval` | the mod's dialog, `route-ok.json` | its consent prompt, `route-ok.<session>.json` | `agy-plugin/{consent,mcp}.ts`: `force_ask` + `gate.sock` ticket broker, `route-ok.<conversation>.json` (#1976) |
 | The `/workbench` procedure | `skill/workbench/` | the files themselves | `opencode-plugin/skill.ts` (`HOST_LINES`) | `agy-plugin/skill.ts`, split for agy's size limits (#1975) |
 | Its words | `workbench/story.py` (`DRIVERS`, `HOSTS`), copied by `scripts/gen_story.py` | `mod/hooks/story.ts` | the same file | the same file |
-| Wake on a notice, once | the kernel (`noticePlan`, `rewakePlan`), `wb ack`, `wb wait` | `mod/hooks/register.tsx` | `opencode-plugin/notices.ts` | a Stop hook and a background `wb wait` (#1977) |
+| Wake on a notice, once | the kernel (`noticePlan`, `rewakePlan`), `wb ack`, `wb wait` | `mod/hooks/register.tsx` | `opencode-plugin/notices.ts` | `agy-plugin/notices.ts` (`Stop` hook) and `agy-plugin/bin/wb-agy-wait` (`agy-waiters/<conversation>.json`, #1977) |
 | Keep the mode across a compaction | the kernel (`modesPlan`, `tellPlan`) | the mod | the plugin | `agy-plugin/mode.ts` (#1975) |
 | Say the driver is alive | `wb driver beat`, `store.heartbeats` | none: its pid, `claude_pid` | `opencode-plugin/driver.ts` | #1980 |
 | The web chat | `chat.listener`, `wb chat thread` (`<host>:<session>`, #1704) | the mod | `opencode-plugin/chat.ts` | #1978 |
@@ -18381,6 +18418,9 @@ $WB_HOME (~/.local/state/workbench)
   logs/ensure.json               chat.ensure's last outcome, {state, port, why}, written when it changes: a blocked port is one line of the log, not one a minute (chat.ENSURE_LAST)
   merge-offered.json             wb accept's offer to merge every accept, said once ever (#1720): {at}
   update-told.json               the update line the hosts last toasted (UPDATE_TOLD, #1720)
+  agy-modes.json                 active Antigravity CLI conversations and per-conversation rule/compaction state (`agy-plugin/mode.ts`, #1975)
+  agy-waiters/<conversationId>.json   armed background `wb-agy-wait` marker (`{conversation, token, started_at, beat_at}`, zero sandbox PIDs): refreshed every `15` s, token-matched removal on `EXIT`/`INT`/`TERM`/`HUP`, aged out after `45` s (`WAITER_STALE_S`) by `isWaiterArmed` and `PostToolUse` (`agy-plugin/notices.ts`, #1977)
+  agy-jobs.json                  last idle background check timestamp (`{checkedAt}`, `JOBS_COOLDOWN_MS`, `agy-plugin/notices.ts`, #1977)
   schedules/<name>/              wb schedule (#1204): schedule.json {name, file | flow, params [K=V…], budget_usd (a flow's, #1295), repo, git_common? (real path: `schedule._repo_of` finds the live checkout via `gitops.repo_of` once a starting linked worktree is gone, #1946), workdir? (the main checkout when added from a linked worktree, used as the unit's `WorkingDirectory`), at {said, calendar (OnCalendar), launchd
                                  (StartCalendarInterval dicts, or null for an OnCalendar-only --at)}, unattended? (refuse|fail, #1710), max_turns and driver (a backlog's: claude|opencode,
                                  schedule.pick_driver, absent read as claude, 2026-12-02), env (the unit's PATH and the
@@ -21028,11 +21068,11 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   modeline.ts's words per state, its `LINK_STATES` and `linkDown` (OpenCode's panel's `linkOf`, pane.ts). **settings-changes.jsonl's row** (the web app's Settings) → `settingsTurns`,
   `settingSaid`, `SETTING_HELP`, and `settings.offers`, `change_said` (the OpenCode plugin's, the same words,
   #1334); **`settings.SETUP_DO`, `SETUP_ASK`** → register.tsx's copies (`SETTING_HELP`, `settingOffers`, #1720) and settings.ts's `helpSaid` (its `Offer to set it up` prefix: "will offer to set it up" or "will set it up"); a setting the conversation hears from `unsaid` → `SAID_ELSEWHERE`, and `settings.SAID_ELSEWHERE`.
-- **The notices' words and rules on both hosts** (#1313): register.tsx's `HEADLINE`, `NEXT`, `BATCH_NEXT`,
+- **The notices' words and rules on all hosts** (#1313, #1977): register.tsx's `HEADLINE`, `NEXT`, `BATCH_NEXT`,
   `SPEND_NEXT`, `AGENTS_NEXT`, `PROVIDER_HEADLINE`, `LOCAL_ONLY_HEADLINE`, `OUTSIDE_HEADLINE`, `OUTSIDE_NEXT`,
-  `MIDTURN_NOTE`, `MISSED_NOTE`, `headlineOf`, `nextOf` → opencode-plugin/notices.ts's (said to an OpenCode
-  driver); a new notice kind or `cause` changes both. The mod's `scoutIfDue` → `cli.scout_offer_due`
-  (`SCOUT_EVERY_DAYS`, `offered_at`). `wb ack`'s exit 3 → notices.ts's `take`. A new file
+  `MIDTURN_NOTE`, `MISSED_NOTE`, `headlineOf`, `nextOf` → `opencode-plugin/notices.ts`'s (said to an OpenCode
+  driver) and `agy-plugin/notices.ts`'s `handleStopHook` / `AGY_AWAY_TAIL` (Antigravity `Stop` hook, sharing `wakeText`/`headlineOf`/`nextOf` and `wb ack` claim-before-continue); a new notice kind or `cause` changes them together. The mod's `scoutIfDue` → `cli.scout_offer_due`
+  (`SCOUT_EVERY_DAYS`, `offered_at`). `wb ack`'s exit 3 → `opencode-plugin/notices.ts`'s `take` and `agy-plugin/notices.ts`'s `handleStopHook`. A new file
   core.ts imports joins the root package.json's `files`, which `ocplugin.shared_files` and the tests'
   `plugin_repo` read. **routes.json's
   `by` value `web`** → `readRoutes`' `web`.

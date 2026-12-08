@@ -10,6 +10,7 @@
         "feedback": { "eager": true },
         "accept": { "eager": true },
         "discard": { "eager": true },
+        "resume": { "eager": true },
         "wait": { "eager": true },
         "route": { "eager": true },
         "settings_set": { "eager": true },

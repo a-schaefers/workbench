@@ -1,7 +1,7 @@
 // Typed wb MCP server & fail-closed gate ticket broker for Antigravity CLI (#1976).
 // Runs via `./bin/run mcp` (`agy-plugin/mcp_config.json`):
-// - Exposes 11 eager stdio MCP tools (start, status, diff, feedback, accept, discard, wait,
-//   route, settings_set, patch_send, upstream), stripping `additionalProperties: false` so
+// - Exposes 12 eager stdio MCP tools (start, status, diff, feedback, accept, discard, resume,
+//   wait, route, settings_set, patch_send, upstream), stripping `additionalProperties: false` so
 //   agy 1.5.21's injected `toolSummary` never fails schema validation.
 // - Binds `0700` `$PLUGIN_DATA` / `0600` `$PLUGIN_DATA/gate.sock` (or `gate-<hostPid>.sock` when
 //   another live window already owns `gate.sock`) so `PreToolUse` registers `{key, conversationId,
@@ -17,6 +17,7 @@ import {
 } from 'node:fs'
 import { connect, createServer, type Server, type Socket } from 'node:net'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   ACCEPT_MS, RUN_MS as TOOL_RUN_MS, SPECS, START_INPUT, STOP_GRACE_MS, WAIT_MAX_MIN, WAIT_MIN,
   said as toolSaid, startCall, type Row,
@@ -30,8 +31,10 @@ import {
   UPSTREAM_AWAY, expandPath, places, postingMode, upstreamFile, upstreamMode,
 } from '../opencode-plugin/gates.ts'
 import { NOW_AWAY, NOW_NAME_POSTS, nowBeside, nowQuestion } from '../mod/hooks/shell.ts'
+import { isWaiterArmed, rearmNote } from './notices.ts'
 import { findWb, wbEnv, wbHome } from './wb.ts'
 
+export const DEFAULT_PLUGIN_ROOT = fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, '')
 export const TICKET_TTL_MS = 60_000
 export const HOOK_DRY_MS = 4_000
 export const GATE_SOCK_TIMEOUT_MS = 10_000
@@ -82,6 +85,7 @@ export type RunWb = (
 
 export interface McpDeps {
   readonly env: Record<string, string | undefined>
+  readonly pluginRoot?: string
   readonly home: () => string
   readonly now: () => number
   readonly read: (path: string) => string | undefined
@@ -274,6 +278,25 @@ export function mcpToolSchemas(): Array<{ name: string; description: string; inp
       inputSchema: withoutAdditionalProperties(START_INPUT),
     },
     {
+      name: 'resume',
+      description: 'Continue stopped or interrupted tasks in a fresh session (wb resume <tasks...> or --all). '
+        + 'It returns at once; a detached runner does the work.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'task names to resume (in start order)',
+          },
+          task: { type: 'string', description: 'single task name to resume' },
+          all: { type: 'boolean', description: 'resume every interrupted task in scope (--all)' },
+          repo: { type: 'string', description: 'with all: only tasks of a session started in DIR (--repo)' },
+          backlog: { type: 'string', description: 'with all: only tasks of this backlog (--backlog)' },
+        },
+      },
+    },
+    {
       name: 'route',
       description: 'Show or change the roles (wb route): which model each kind of work goes to, the day cap, '
         + 'the Agents switch. Change a role only when the user asks; their words are the yes. A change applies '
@@ -340,7 +363,7 @@ export function mcpToolSchemas(): Array<{ name: string; description: string; inp
   const byName = new Map<string, { name: string; description: string; inputSchema: object }>()
   for (const t of [...extra, ...fromSpecs]) byName.set(t.name, t)
   const order = [
-    'start', 'status', 'diff', 'feedback', 'accept', 'discard', 'wait',
+    'start', 'status', 'diff', 'feedback', 'accept', 'discard', 'resume', 'wait',
     'route', 'settings_set', 'patch_send', 'upstream',
   ]
   return order.map((n) => byName.get(n)!)
@@ -411,6 +434,7 @@ export function defaultMcpDeps(env: Record<string, string | undefined> = process
 
   return {
     env,
+    pluginRoot: env.PLUGIN_ROOT?.trim() ? expandPath(env.PLUGIN_ROOT.trim(), env, process.cwd()) : DEFAULT_PLUGIN_ROOT,
     home,
     now: () => Date.now(),
     read,
@@ -490,6 +514,24 @@ export class McpBroker {
     if (short === 'start') {
       const c = startCall(input)
       return { args: ['start', ...c.args], stdin: c.stdin, timeout: RUN_MS }
+    }
+    if (short === 'resume') {
+      const names: string[] = []
+      if (typeof input.task === 'string' && input.task.trim()) names.push(input.task.trim())
+      if (Array.isArray(input.tasks)) {
+        for (const t of input.tasks) {
+          const s = String(t).trim()
+          if (s && !names.includes(s)) names.push(s)
+        }
+      }
+      if (!names.length && input.all !== true) {
+        throw new Error('workbench: resume: name a task (task/tasks) or set all: true')
+      }
+      const args = ['resume', ...names]
+      if (input.all === true) args.push('--all')
+      if (typeof input.repo === 'string' && input.repo.trim()) args.push(`--repo=${input.repo.trim()}`)
+      if (typeof input.backlog === 'string' && input.backlog.trim()) args.push(`--backlog=${input.backlog.trim()}`)
+      return { args, timeout: RUN_MS }
     }
     if (short === 'route') {
       return { args: ['route', ...argsOf(input)], timeout: RUN_MS }
@@ -575,7 +617,8 @@ export class McpBroker {
       }
     }
 
-    const known = this.specByName.has(short) || ['start', 'route', 'settings_set', 'patch_send', 'upstream'].includes(short)
+    const known = this.specByName.has(short)
+      || ['start', 'resume', 'route', 'settings_set', 'patch_send', 'upstream'].includes(short)
     if (!known) {
       return { decision: 'deny', reason: `workbench: unknown tool ${short}` }
     }
@@ -808,7 +851,23 @@ export class McpBroker {
       if (r.code && r.code !== call.soft) {
         return { isError: true, text: `${toolSaid(r, call.soft)}\n(exit ${r.code})` }
       }
-      return { isError: false, text: toolSaid(r, call.soft) }
+      let text = toolSaid(r, call.soft)
+      if ((short === 'start' || short === 'feedback' || short === 'resume') && this.d.env.WB_AGY_WAKE !== 'off') {
+        const armed = isWaiterArmed(this.d.home(), entry.conversationId, this.d.now(), {
+          read: this.d.read,
+          unlink: this.d.unlink,
+        })
+        if (!armed) {
+          const pluginRoot = this.d.pluginRoot ?? (
+            this.d.env.PLUGIN_ROOT?.trim()
+              ? expandPath(this.d.env.PLUGIN_ROOT.trim(), this.d.env, entry.cwd)
+              : DEFAULT_PLUGIN_ROOT
+          )
+          const note = rearmNote(pluginRoot, this.d.env)
+          if (note) text += `\n${note}`
+        }
+      }
+      return { isError: false, text }
     } finally {
       if (approvalFile) this.d.unlink(approvalFile)
     }

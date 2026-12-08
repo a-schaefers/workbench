@@ -21,6 +21,9 @@
           { "type": "command", "command": "./bin/pretool-fast PostToolUse" }
         ]
       }
+    ],
+    "Stop": [
+      { "type": "command", "command": "./bin/run hook Stop" }
     ]
   }
 }

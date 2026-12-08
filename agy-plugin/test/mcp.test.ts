@@ -442,9 +442,9 @@ test('tests/fixtures/route_dry_run.json: route_normal_unasked, route_paid_limit_
 test('patch_send and upstream send gate in ask/daily modes, write send-ok/upstream-ok only on tools/call, and MCP schemas omit additionalProperties:false', async () => {
   const home = makeScratch('mcp-upstream')
   try {
-    // 11 tools, none with additionalProperties: false (so agy 1.5.21 toolSummary is accepted)
+    // 12 tools, none with additionalProperties: false (so agy 1.5.21 toolSummary is accepted)
     const schemas = mcpToolSchemas()
-    expect(schemas.length).toBe(11)
+    expect(schemas.length).toBe(12)
     for (const s of schemas) {
       expect('additionalProperties' in (s.inputSchema as Record<string, unknown>)).toBe(false)
     }
@@ -528,7 +528,7 @@ test('patch_send and upstream send gate in ask/daily modes, write send-ok/upstre
     const initResp = await handleJsonRpc(broker, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } })
     expect((initResp?.result as { protocolVersion: string }).protocolVersion).toBe('2025-03-26')
     const listResp = await handleJsonRpc(broker, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-    expect(((listResp?.result as { tools: unknown[] }).tools).length).toBe(11)
+    expect(((listResp?.result as { tools: unknown[] }).tools).length).toBe(12)
     expect(pluginDataDir({ HOME: '/u' })).toBe('/u/.gemini/antigravity-cli/plugin_data/workbench')
     expect(pluginDataDir({ HOME: '/u', PLUGIN_DATA: '/custom/pd' })).toBe('/custom/pd')
   } finally {
