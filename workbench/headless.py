@@ -792,6 +792,10 @@ def _claude_outcome(code: int, out: str, err: str) -> dict:
         result, calls = bench._self_result(_events(out))
     except ValueError:
         result = {}
+    if not isinstance(result, dict) or result.get("type") not in (None, "result"):
+        # A stream-json run killed right after its `system` `init` line leaves a single JSON
+        # object that _events() parses as a dict, not a list (#1918, 2026-12-08).
+        result = {}
     if not result:
         # Claude Code's own last words: its stderr, else what it printed plain on stdout (_plain),
         # with the credentials out. Never the tail of the stream: with nothing on stderr, 200
@@ -2034,6 +2038,10 @@ def _turn_began(tid: str, driver: str, host: str, msgs: list, resumed: bool, cut
     one of them), and the model and effort it runs with, as the names its row keeps. ``why``: an
     OpenCode turn's reason to run --standalone and not on the service (opencode_host's sentence).
     ``profile``: a sandboxed conversation's (its file's name: an id, Phase 4)."""
+    # Record the turn's actual driver in turn.json (#1918, 2026-12-08): a sandboxed thread's
+    # roster row names "opencode", while a claude-code role runs `claude -p`, so _from_events /
+    # _recover_turn must read turn.json's `driver` rather than t["driver"].
+    _mark(tid, driver=driver)
     console.say(SRC, "turn started", thread=_name(tid), driver=driver, host=host, msgs=len(msgs),
                 session="resumed" if resumed else "new", carries="a cut turn" if isinstance(cut, dict) else None,
                 model=_name(row.get("model") or model), effort=_name(row.get("effort")),
@@ -3061,6 +3069,7 @@ def _recover_turn(d: Path, cur: dict) -> str:
             chat.turn_ended(ids, by=t["session"], thread=tid)
         return gone("ended" if row.get("outcome") != "interrupted" else "cut")
     msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
+    drv = cur.get("driver") or t["driver"]
     # a turn on OpenCode's service (#1748) is the service's: its messages say how it ended
     if cur.get("host") == "service":
         settled = _service_settle(t, cur)
@@ -3079,17 +3088,17 @@ def _recover_turn(d: Path, cur: dict) -> str:
         settled = _from_events(d, t, cur)
         if settled.get("finished"):
             settled.pop("finished")
-            _close(t, {"ts": began, "ids": ids, "driver": t["driver"], "outcome": "error", **settled}, msgs, began)
+            _close(t, {"ts": began, "ids": ids, "driver": drv, "outcome": "error", **settled}, msgs, began)
             return gone("ended")
     phrase, names = _doing(tid)
     why = "restart" if other else "died"
     # what its steps cost the provider, as far as wb can tell (#1801: a cut service turn's row had none)
     spent = {k: settled[k] for k in ("usd", "opencode", "session") if k in settled}
-    store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t["driver"], **spent,
+    store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": drv, **spent,
                                            "outcome": "interrupted", "why": why,
                                            **({"doing": names} if names else {}), "end": store.now()})
     # `why` is wb's own word (restart, died); the tasks as a count, the messages never
-    console.say(SRC, "turn cut", thread=_name(tid), driver=_name(t["driver"]), host=_name(cur.get("host")),
+    console.say(SRC, "turn cut", thread=_name(tid), driver=_name(drv), host=_name(cur.get("host")),
                 outcome="interrupted", why=why, msgs=len(ids), tasks=len(names), usd=spent.get("usd"))
     # the quoted messages are the conversation's words: a sandboxed one's in its backing task
     store.write_json(words_dir(t) / CUT_FILE, {"why": why, "ts": store.now(), "ids": ids,
@@ -3122,7 +3131,10 @@ def _from_events(d: Path, t: dict, cur: dict) -> dict:
         out = events.read_text(errors="replace")
     except OSError:
         return {}
-    if t["driver"] == "opencode":
+    # A sandboxed thread's roster row always names "opencode", while a claude-code role runs
+    # `claude -p` and records "claude" in turn.json (#1918, 2026-12-08).
+    drv = cur.get("driver") or t["driver"]
+    if drv == "opencode":
         got = _opencode_outcome(0, out, "")
         done, last = False, None
         for line in out.splitlines():
@@ -3141,7 +3153,13 @@ def _from_events(d: Path, t: dict, cur: dict) -> dict:
         if done and got.get("outcome") == "ran":
             got["session"] = t["session"]
     else:
-        got = _claude_outcome(0, out, "")
+        if chat.sandboxed(t):
+            from . import claude_code
+            got = claude_code.outcome(0, out, "")
+            if got.get("outcome") == "ran":
+                got["session"] = t["session"]
+        else:
+            got = _claude_outcome(0, out, "")
         done = "claude" in got  # its `result` came
     return {**got, "finished": True} if done else {k: v for k, v in got.items() if k in ("usd", "opencode")}
 
