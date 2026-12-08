@@ -1,7 +1,7 @@
 // Typed wb MCP server & fail-closed gate ticket broker for Antigravity CLI (#1976).
 // Runs via `./bin/run mcp` (`agy-plugin/mcp_config.json`):
-// - Exposes 12 eager stdio MCP tools (start, status, diff, feedback, accept, discard, resume,
-//   wait, route, settings_set, patch_send, upstream), stripping `additionalProperties: false` so
+// - Exposes 13 eager stdio MCP tools (start, status, diff, feedback, accept, discard, resume,
+//   wait, route, settings_set, patch_send, upstream, chat_reply), stripping `additionalProperties: false` so
 //   agy 1.5.21's injected `toolSummary` never fails schema validation.
 // - Binds `0700` `$PLUGIN_DATA` / `0600` `$PLUGIN_DATA/gate.sock` (or `gate-<hostPid>.sock` when
 //   another live window already owns `gate.sock`) so `PreToolUse` registers `{key, conversationId,
@@ -31,6 +31,7 @@ import {
   UPSTREAM_AWAY, expandPath, places, postingMode, upstreamFile, upstreamMode,
 } from '../opencode-plugin/gates.ts'
 import { NOW_AWAY, NOW_NAME_POSTS, nowBeside, nowQuestion } from '../mod/hooks/shell.ts'
+import { ANSWER_ARGV, markExplicitReply, startListenerLifecycle } from './chat.ts'
 import { isWaiterArmed, rearmNote } from './notices.ts'
 import { findWb, wbEnv, wbHome } from './wb.ts'
 
@@ -359,12 +360,31 @@ export function mcpToolSchemas(): Array<{ name: string; description: string; inp
         },
       },
     },
+    {
+      name: 'chat_reply',
+      description: 'Reply to the user (or to another agent) in Workbench\'s web chat: for a [web chat] '
+        + 'message, briefly, and for what finishes or needs them while they are away. `to`: the ids of the '
+        + 'messages it answers (an agent\'s [message <id>]); none: the messages this turn took, the user\'s.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'the reply, plain text' },
+          to: { type: 'array', items: { type: 'string' }, description: 'message ids it answers, or "user"' },
+          files: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'optional image or audio files to post in the web chat alongside the text',
+          },
+        },
+        required: ['text'],
+      },
+    },
   ]
   const byName = new Map<string, { name: string; description: string; inputSchema: object }>()
   for (const t of [...extra, ...fromSpecs]) byName.set(t.name, t)
   const order = [
     'start', 'status', 'diff', 'feedback', 'accept', 'discard', 'resume', 'wait',
-    'route', 'settings_set', 'patch_send', 'upstream',
+    'route', 'settings_set', 'patch_send', 'upstream', 'chat_reply',
   ]
   return order.map((n) => byName.get(n)!)
 }
@@ -505,7 +525,7 @@ export class McpBroker {
     return this.d.away ? await this.d.away(session).catch(() => false) : false
   }
 
-  private buildCall(short: string, input: Row, cwd: string): CallSpec {
+  private buildCall(short: string, input: Row, cwd: string, conversationId: string): CallSpec {
     const spec = this.specByName.get(short)
     if (spec) {
       const c = spec.call(input)
@@ -563,6 +583,25 @@ export class McpBroker {
       const args = argsOf(input)
       return { args: ['upstream', ...args], timeout: args[0] === 'send' ? SEND_MS : RUN_MS }
     }
+    if (short === 'chat_reply') {
+      const text = String(input.text ?? '').trim()
+      const files = Array.isArray(input.files) ? input.files.map(String).filter(Boolean) : []
+      if (!text && !files.length) throw new Error('the reply is empty')
+      const to = Array.isArray(input.to) ? input.to.map(String).filter(Boolean) : []
+      if (files.length && !to.length) {
+        return {
+          args: ['chat', 'listen', ...files, ...(text ? [`--text=${text}`] : [])],
+          timeout: RUN_MS,
+        }
+      }
+      const fullText = files.length ? `${text}\n${files.join('\n')}`.trim() : text
+      const textArgs = fullText.length <= ANSWER_ARGV ? [`--text=${fullText}`] : ['--message', '-']
+      return {
+        args: ['chat', 'reply', '--thread', `agy:${conversationId}`, ...textArgs, ...to.map((t) => `--to=${t}`)],
+        stdin: fullText.length <= ANSWER_ARGV ? undefined : fullText,
+        timeout: RUN_MS,
+      }
+    }
     throw new Error(`workbench: unknown tool ${short}`)
   }
 
@@ -618,7 +657,7 @@ export class McpBroker {
     }
 
     const known = this.specByName.has(short)
-      || ['start', 'resume', 'route', 'settings_set', 'patch_send', 'upstream'].includes(short)
+      || ['start', 'resume', 'route', 'settings_set', 'patch_send', 'upstream', 'chat_reply'].includes(short)
     if (!known) {
       return { decision: 'deny', reason: `workbench: unknown tool ${short}` }
     }
@@ -829,7 +868,7 @@ export class McpBroker {
 
     let call: CallSpec
     try {
-      call = this.buildCall(short, args, entry.cwd)
+      call = this.buildCall(short, args, entry.cwd, entry.conversationId)
     } catch (e) {
       return { isError: true, text: e instanceof Error ? e.message : String(e) }
     }
@@ -850,6 +889,9 @@ export class McpBroker {
       })
       if (r.code && r.code !== call.soft) {
         return { isError: true, text: `${toolSaid(r, call.soft)}\n(exit ${r.code})` }
+      }
+      if (short === 'chat_reply') {
+        try { markExplicitReply(this.d.home(), entry.conversationId, { read: this.d.read }) } catch { /* ignore */ }
       }
       let text = toolSaid(r, call.soft)
       if ((short === 'start' || short === 'feedback' || short === 'resume') && this.d.env.WB_AGY_WAKE !== 'off') {
@@ -1161,8 +1203,10 @@ export async function runMcpServer(
 ): Promise<number> {
   const dataDir = gateDir(env)
   const host = findHostAgy()
-  const broker = new McpBroker(defaultMcpDeps(env))
+  const deps = defaultMcpDeps(env)
+  const broker = new McpBroker(deps)
   const gate = await startGateSocket(broker, { dataDir, hostPid: host?.pid })
+  const listener = startListenerLifecycle({ env, hostPid: host?.pid, run: deps.run, read: deps.read })
 
   let queue = Promise.resolve()
   const writeMsg = (resp: Record<string, unknown>, framed: boolean) => {
@@ -1186,7 +1230,7 @@ export async function runMcpServer(
     const stop = () => {
       if (finished) return
       finished = true
-      void queue.then(() => gate.close()).then(() => done())
+      void queue.then(() => listener.stop()).then(() => gate.close()).then(() => done())
     }
     process.stdin.on('data', feed)
     process.stdin.on('end', stop)

@@ -30,12 +30,30 @@ is_valid_id() {
 CONV=""
 HAS_SESSION=0
 GIVEN_TOKEN=""
+HAS_CHAT=0
+HAS_BACKLOG=0
+HAS_NAME=0
+EXPECT_VAL=0
+END_OPTS=0
 N=$#
 while [ "$N" -gt 0 ]; do
   N=$((N - 1))
   ARG="$1"
   shift
+  if [ "$EXPECT_VAL" -eq 1 ]; then
+    EXPECT_VAL=0
+    set -- "$@" "$ARG"
+    continue
+  fi
+  if [ "$END_OPTS" -eq 1 ]; then
+    HAS_NAME=1
+    set -- "$@" "$ARG"
+    continue
+  fi
   case "$ARG" in
+    --)
+      END_OPTS=1
+      ;;
     --session)
       if [ "$N" -gt 0 ]; then
         CONV="$1"
@@ -62,9 +80,33 @@ while [ "$N" -gt 0 ]; do
       GIVEN_TOKEN="${ARG#--token=}"
       continue
       ;;
+    --chat)
+      HAS_CHAT=1
+      ;;
+    --backlog)
+      HAS_BACKLOG=1
+      EXPECT_VAL=1
+      ;;
+    --backlog=*)
+      HAS_BACKLOG=1
+      ;;
+    --timeout|--repo)
+      EXPECT_VAL=1
+      ;;
+    --timeout=*|--repo=*|--all-sessions)
+      ;;
+    -*)
+      ;;
+    *)
+      HAS_NAME=1
+      ;;
   esac
   set -- "$@" "$ARG"
 done
+
+if [ "$HAS_NAME" -eq 0 ] && [ "$HAS_BACKLOG" -eq 0 ] && [ "$HAS_CHAT" -eq 0 ]; then
+  set -- --chat "$@"
+fi
 
 if [ -z "$CONV" ] && [ "$HAS_SESSION" -eq 0 ] && [ -n "${ANTIGRAVITY_SOURCE_METADATA:-}" ]; then
   META_FLAT="$(printf '%s' "$ANTIGRAVITY_SOURCE_METADATA" | tr -d '\n\r')"

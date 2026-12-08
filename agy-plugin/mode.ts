@@ -12,6 +12,11 @@ import { ACTIVE, NEEDS, freshInstall, modesPlan, owns, tellPlan, type Said } fro
 import { soloNote, soloOf, type Solo } from '../mod/hooks/modeline.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
 import type { StatusFile, TaskFile } from '../mod/types/wire.d.ts'
+import {
+  deliverInboundChat, quitHostChat, recordTurnBoundary, syncHostRegistration,
+  type ChatDeps, type ChatRun,
+} from './chat.ts'
+import { findHostAgy } from './mcp.ts'
 import { DEFAULT_SKILL_DIR } from './skill.ts'
 import { sessionRunner, wbHome, type SessionRun } from './wb.ts'
 
@@ -50,6 +55,7 @@ export interface ModeDeps {
   readonly list: (dir: string) => readonly string[]
   readonly size: (path: string) => number
   readonly run: SessionRun
+  readonly hostPid?: () => number | undefined
 }
 
 export const WORKBENCH_CMD = /^\/(?:workbench:)?workbench(?:\s|$)/
@@ -155,6 +161,25 @@ export function defaultDeps(env: Record<string, string | undefined> = process.en
     },
     size: (p) => statSync(p, { throwIfNoEntry: false })?.size ?? 0,
     run: sessionRunner({}, env),
+    hostPid: () => findHostAgy()?.pid,
+  }
+}
+
+function makeChatDeps(deps: ModeDeps, home: string, cwd: string): ChatDeps {
+  const run: ChatRun = async (args, opts) => {
+    const r = await deps.run(args, opts)
+    return { code: r.ok ? 0 : 1, out: r.out }
+  }
+  return {
+    env: deps.env,
+    home,
+    cwd,
+    hostPid: deps.hostPid ? deps.hostPid() : findHostAgy()?.pid,
+    now: deps.now,
+    read: deps.read,
+    size: deps.size,
+    writeAtomic: deps.writeAtomic,
+    run,
   }
 }
 
@@ -363,6 +388,7 @@ export async function handleHook(
     const nextModes = modesPlan(file.modes, [conversationId], now, false).modes
     delete file.conversations[conversationId]
     writeModesFile(deps, modesPath, nextModes, file.conversations)
+    await quitHostChat(conversationId, makeChatDeps(deps, home, cwd))
     return {}
   }
 
@@ -456,6 +482,16 @@ export async function handleHook(
       if (statusText) blocks.push(TASKS_NOTE(statusText))
     }
   }
+
+  const chatDeps = makeChatDeps(deps, home, cwd)
+  await syncHostRegistration(conversationId, true, chatDeps)
+  recordTurnBoundary(conversationId, transcriptPath || undefined, chatDeps)
+  const inbound = await deliverInboundChat(
+    conversationId,
+    { howDefault: 'into', hasUserInput: !!lastUserInput && !activatedNow, transcriptPath: transcriptPath || undefined },
+    chatDeps,
+  )
+  blocks.push(...inbound.prompts)
 
   const injectSteps: InjectStep[] = blocks.map((text) => ({ systemMessage: { systemMessage: text } }))
 

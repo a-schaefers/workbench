@@ -16,7 +16,10 @@ import {
   AWAY_TAIL, HEADLINE, MISSED_NOTE, NEXT, NOTIFY_TAIL, RUN_NAME, ago, headlineOf, nextOf, parseLines,
   parseRunLines, routesPath, wakeText,
 } from '../opencode-plugin/notices.ts'
-import { mcpWbRunner, type Ran, type RunWb } from './mcp.ts'
+import {
+  deliverInboundChat, finishTurnChat, isModeActive, syncHostRegistration, type ChatDeps,
+} from './chat.ts'
+import { findHostAgy, mcpWbRunner, type Ran, type RunWb } from './mcp.ts'
 import { wbHome } from './wb.ts'
 
 export const WAITER_BEAT_S = 15
@@ -43,6 +46,8 @@ export interface StopPayload {
   readonly fully_idle?: boolean
   readonly terminationReason?: string
   readonly termination_reason?: string
+  readonly transcriptPath?: string
+  readonly transcript_path?: string
 }
 
 export type StopOutput =
@@ -65,6 +70,7 @@ export interface NoticesDeps {
   readonly real: (path: string) => string
   readonly run: RunWb
   readonly runJobs?: boolean
+  readonly hostPid?: () => number | undefined
 }
 
 type Row = Record<string, unknown>
@@ -124,6 +130,7 @@ export function defaultNoticesDeps(env: Record<string, string | undefined> = pro
     },
     run: mcpWbRunner(env),
     runJobs: true,
+    hostPid: () => findHostAgy()?.pid,
   }
 }
 
@@ -356,11 +363,9 @@ export async function handleStopHook(
   d: NoticesDeps = defaultNoticesDeps(),
 ): Promise<StopOutput> {
   if (d.env.WB_TASK) return {}
-  if (d.env.WB_AGY_WAKE === 'off') return {}
-  if (payload.continuationActive === true || payload.continuation_active === true) return {}
-
+  const isContinuation = payload.continuationActive === true || payload.continuation_active === true
   const reason = payload.terminationReason ?? payload.termination_reason
-  if (typeof reason === 'string' && reason.length > 0 && reason !== 'NO_TOOL_CALL') return {}
+  const normalEnd = !(typeof reason === 'string' && reason.length > 0 && reason !== 'NO_TOOL_CALL')
 
   const conversationId = String(
     payload.conversationId ?? payload.conversation_id ?? d.env.ANTIGRAVITY_CONVERSATION_ID ?? '',
@@ -378,6 +383,39 @@ export async function handleStopHook(
 
   const headlessAgents = headlessIndex(home, d)
   if (headlessAgents[conversationId]) return {}
+
+  const modeActive = isModeActive(home, conversationId, (p) => d.read(p))
+  const tPath = String(payload.transcriptPath ?? payload.transcript_path ?? '') || undefined
+  const chatDeps: ChatDeps | null = modeActive ? {
+    env: d.env,
+    home,
+    cwd: here || cwdRaw,
+    hostPid: d.hostPid ? d.hostPid() : findHostAgy()?.pid,
+    now: () => d.now(),
+    read: (p) => d.read(p),
+    size: (p) => Math.max(0, d.size(p)),
+    writeAtomic: d.writeAtomic,
+    run: d.run,
+  } : null
+
+  if (chatDeps && normalEnd) {
+    await finishTurnChat(conversationId, tPath, chatDeps)
+  }
+
+  if (!normalEnd || isContinuation || d.env.WB_AGY_WAKE === 'off') {
+    if (chatDeps) await syncHostRegistration(conversationId, false, chatDeps)
+    return {}
+  }
+
+  const chatPrompts: string[] = []
+  if (chatDeps) {
+    const inbound = await deliverInboundChat(
+      conversationId,
+      { howDefault: 'now', transcriptPath: tPath },
+      chatDeps,
+    )
+    chatPrompts.push(...inbound.prompts)
+  }
 
   const num = (path: string): number => Number((d.read(path) ?? '').trim()) || 0
   let cachedCapped: boolean | undefined
@@ -567,15 +605,18 @@ export async function handleStopHook(
     wakes.push(said)
   }
 
-  if (wakes.length === 0) {
+  if (chatPrompts.length === 0 && wakes.length === 0) {
+    if (chatDeps) await syncHostRegistration(conversationId, false, chatDeps)
     if (d.runJobs) {
       await runIdleJobsIfDue(home, conversationId, here, d).catch(() => {})
     }
     return {}
   }
 
+  if (chatDeps) await syncHostRegistration(conversationId, true, chatDeps)
+
   let away = false
-  if (Number(json(d.read(join(home, 'chat', 'away.json'))).at) > 0) {
+  if (wakes.length > 0 && Number(json(d.read(join(home, 'chat', 'away.json'))).at) > 0) {
     const r = await d.run(['chat', 'away'], {
       session: conversationId,
       cwd: here || undefined,
@@ -586,6 +627,6 @@ export async function handleStopHook(
 
   return {
     decision: 'continue',
-    reason: wakes.join('\n\n---\n\n') + (away ? `\n\n${AGY_AWAY_TAIL}` : ''),
+    reason: [...chatPrompts, ...wakes].join('\n\n---\n\n') + (away ? `\n\n${AGY_AWAY_TAIL}` : ''),
   }
 }

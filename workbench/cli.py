@@ -3698,6 +3698,54 @@ def _stale(row, st: dict, oldest: str | None = None) -> bool:
     return False
 
 
+def _peek_chat_wait(sessions, kind: str | None) -> str | None:
+    """Read-only peek at `$WB_HOME/chat/open.json` for `wb wait --chat`: returns `[chat] <id> <from>`
+    for the earliest open, non-expired message addressed to this conversation or matching its live
+    listener claim, else None. Never calls `chat.claim`, `chat.ack`, or `chat.open_work`."""
+    if not chat.is_on():
+        return None
+    cur = store.read_json(chat.chat_dir() / "open.json", None)
+    if not (isinstance(cur, dict) and isinstance(cur.get("messages"), dict)):
+        return None
+    caller_threads: set[str] = set()
+    if sessions:
+        trows = store.thread_rows()
+        for s in sessions:
+            if tid := store.thread_of(s, trows):
+                caller_threads.add(tid)
+            if kind in ("agy", "opencode", "claude"):
+                caller_threads.add(f"{kind}:{s}")
+    lst = chat.listener()
+    listens = False
+    if lst:
+        if lst.get("tool") in ("opencode", "agy"):
+            listens = bool((sessions and lst.get("session") in sessions)
+                           or (caller_threads and lst.get("thread") in caller_threads))
+        elif kind == "claude":
+            listens = chat.caller_listens()
+    sb = _sandbox_ids()
+    now = store.now()
+    msgs = sorted(
+        (r for r in cur["messages"].values()
+         if isinstance(r, dict) and isinstance(r.get("id"), str) and not chat._expired(r, now)),
+        key=lambda r: r.get("ts", 0),
+    )
+    for m in msgs:
+        to = m.get("thread") if isinstance(m.get("thread"), str) else ""
+        if to and to in sb:
+            continue
+        if (bool(to) and to in caller_threads) or (not to and listens):
+            frm = m.get("from")
+            if frm == "user" or not frm:
+                who = "user"
+            elif m.get("role") == "agent" and not str(frm).startswith("agent:"):
+                who = f"agent:{frm}"
+            else:
+                who = str(frm)
+            return f"[chat] {m['id']} {who}"
+    return None
+
+
 def cmd_wait(a):
     """Block until a task (or any task) raises a notification nobody has acknowledged yet."""
     deadline = time.time() + a.timeout if a.timeout else None
@@ -3706,10 +3754,16 @@ def cmd_wait(a):
     path.touch()
     if a.name and not store.Task(a.name).exists and runs.Run(a.name).exists:
         return _wait_run(a, deadline)
-    watcher = Watcher(store.home(), *([need(a.name).dir] if a.name else []))
-    if a.name and (a.repo or a.session or a.all_sessions or getattr(a, "backlog", None)):
-        die("--repo, --session, --all-sessions and --backlog go with a bare wb wait")
+    chat_mode = bool(getattr(a, "chat", False))
     batch = getattr(a, "backlog", None)  # one batch's tasks alone: a scheduled run's (#1204)
+    if a.name and (a.repo or a.session or a.all_sessions or batch or chat_mode):
+        die("--repo, --session, --all-sessions, --backlog and --chat go with a bare wb wait")
+    if chat_mode and batch:
+        die("--backlog and --chat cannot be combined")
+    if chat_mode:
+        chat.chat_dir().mkdir(parents=True, exist_ok=True)
+    watcher = Watcher(store.home(), *([need(a.name).dir] if a.name else []),
+                      *([chat.chat_dir()] if chat_mode else []))
     where, sessions, kind = (None, None, None) if a.name or batch else _caller(a)
     while True:
         for t in [need(a.name)] if a.name else store.all_tasks():
@@ -3741,6 +3795,10 @@ def cmd_wait(a):
                 console.detail("wb", "wait delivered a notice", task=row["task"], kind=row["kind"])
                 print(f"[{row['kind']}] {row['task']}\n{row.get('text', '')}")
                 return
+        if chat_mode and (hit := _peek_chat_wait(sessions, kind)):
+            console.detail("wb", "wait peeked a chat message")
+            print(hit)
+            return
         if a.name:
             task = need(a.name)
             st = task.status
@@ -3772,7 +3830,7 @@ def cmd_wait(a):
         elif batch and (left := _batch_left(batch)):
             die(f"nothing left running in backlog {batch}: {left} wait on you; the batch is done"
                 + (", the held left for the morning" if "(held for the user:" in left else ""), 2)
-        elif not any(t.status.get("phase") not in store.CLOSED and t.name not in theirs
+        elif not chat_mode and not any(t.status.get("phase") not in store.CLOSED and t.name not in theirs
                      for t in store.all_tasks()) and (batch or not any(
                          r.open() for r in runs._runs_in_scope(a))):
             die("no open tasks to wait for (wb status --all)"
@@ -11151,6 +11209,8 @@ def _chat_writer() -> dict:
     would hand to a session it can't judge. Empty outside either."""
     if (oc := store.opencode_session()) and not os.environ.get("CLAUDE_PID", "").isdigit():
         return {"opencode_session": oc}
+    if (ag := store.agy_session()) and not os.environ.get("CLAUDE_PID", "").isdigit():
+        return {"agy_session": ag}
     out = {"session": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}
     if (pid := os.environ.get("CLAUDE_PID", "")).isdigit():
         out.update(claude_pid=int(pid), claude_start=models._started(int(pid)), claude_machine=store.machine())
@@ -11652,10 +11712,10 @@ def cmd_chat(a):
         if auto:
             text = chat.turn_answer(text)
         to = a.to
-        if a.if_owed:  # the OpenCode plugin's: only the messages its session still owes (#1340 F)
+        if a.if_owed:  # the OpenCode/Antigravity plugins': only the messages its session still owes (#1340 F)
             if not (a.turn_answer and to):
                 die("wb chat reply --if-owed goes with --turn-answer and --to")
-            if not (to := chat.owed(to, store.opencode_session())):
+            if not (to := chat.owed(to, store.opencode_session() or store.agy_session(), a.thread)):
                 print("not owed: the session replied")
                 return
         if to and (stopped := chat.interrupted(to)):
@@ -11742,17 +11802,20 @@ def cmd_chat(a):
         chat.ack(a.id, a.by or "claude", a.how, a.thread)
         if a.away:  # the OpenCode plugin's: the user's message reached the session (#1319)
             chat.went_away(a.by or "opencode")
-    elif a.action == "listener":  # the OpenCode plugin's claim on the chat (#1319)
+    elif a.action == "listener":  # the OpenCode/Antigravity plugins' claim on the chat (#1319, #1978)
+        if a.tool and a.tool not in ("opencode", "agy"):
+            die("wb chat listener --tool: opencode or agy")
         if a.drop:
-            print("dropped" if a.pid and chat.drop(a.pid) else "not this server's")
+            print("dropped" if a.pid and chat.drop(a.pid, tool=a.tool) else "not this server's")
             return
         if not a.id:
             lst = chat.listener()
             print(json.dumps(lst) if lst else "none")
             return
+        tool = a.tool or ("agy" if store.caller_kind() == "agy" else "opencode")
         try:
             waiting = json.loads(a.waiting) if a.waiting else None
-            ok, claim = chat.hold(a.id, a.pid or 0, a.busy, waiting=waiting)
+            ok, claim = chat.hold(a.id, a.pid or 0, a.busy, cwd=a.cwd, waiting=waiting, tool=tool)
         except ValueError as e:
             die(f"wb chat listener: {e}")
         if not ok and claim is None:  # switched off (#1480): `wb server on` turns it on
@@ -11796,9 +11859,10 @@ def cmd_chat(a):
             return
         if not a.tool or a.kind not in chat.KINDS:
             die("wb chat notice needs --tool, and --kind permission|plan|question|elicitation")
-        # whose dialog: an OpenCode session's says so (#1319, labels from the driver)
+        # whose dialog: an OpenCode or Antigravity session's says so (#1319, #1978, labels from the driver)
+        kind_ = store.caller_kind()
         row = chat.notice(a.tool, a.text or "", a.kind,
-                          "opencode" if store.caller_kind() == "opencode" else "", a.thread)
+                          kind_ if kind_ in ("opencode", "agy") else "", a.thread)
         print(row["id"] if row else "skipped: no chat page in use in a day, and no device with push on")
     else:  # log: never a sandboxed conversation's rows (its words are the page's alone)
         sb = _sandbox_ids()
@@ -11901,8 +11965,12 @@ def chat_thread(a) -> None:
         chat_attach(a.verdict, wait)
         return
     oc = store.opencode_session()
-    driver = "opencode" if oc and not a.session else "claude"
-    session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    ag = store.agy_session()
+    driver = (a.driver if getattr(a, "driver", None) in ("claude", "opencode", "agy")
+              else "opencode" if oc and not a.session
+              else "agy" if ag and not a.session
+              else "claude")
+    session = a.session or oc or ag or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     pid = a.pid or (int(os.environ["CLAUDE_PID"]) if os.environ.get("CLAUDE_PID", "").isdigit() else 0)
     # the conversation the session names, for every verb, before any of them (the reach review,
     # 2026-12-07): `--session <a sandbox's> --model …` reported a model, an effort, usage or a
@@ -12368,6 +12436,8 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
         die("--repo goes with wb server token add <name>")
     if (dispatch and what != "add") or (driver and not dispatch) or (no_boot and not dispatch):
         die("--dispatch [--driver claude|opencode] [--no-boot] goes with wb server token add <name>")
+    if driver and driver not in ("claude", "opencode"):
+        die("token add --dispatch --driver: claude or opencode")
     if (new_under or no_new_under) and store.under_model():
         die(NEW_UNDER_REFUSED)
     if (new_under and what not in ("add", "set")) or (no_new_under and what != "set") or (new_under and no_new_under):
@@ -15160,7 +15230,8 @@ def _server_flags(s, hide: bool) -> None:
                    "reach (again for more; default: any), the one it reaches when it names none")
     s.add_argument("--dispatch", action="store_true", help=hide or "token add: its sends may open a headless "
                    "conversation where none can take them (only you let one; off with a local orchestrator model)")
-    s.add_argument("--driver", choices=["claude", "opencode"], help=hide or "token add --dispatch: the driver its "
+    s.add_argument("--driver", choices=["claude", "opencode", "agy"] if hide else ["claude", "opencode"],
+                   help=hide or "token add --dispatch: the driver its "
                    "headless conversations run (default: the one on this PATH, Claude Code when both are)")
     s.add_argument("--new-under", action="append", metavar="DIR", help=hide or "token add --dispatch, token set: a "
                    "directory its sends may have wb make a new project directly under (again for more)")
@@ -15510,6 +15581,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--all-sessions", action="store_true", help=ALL_SESSIONS)
     s.add_argument("--backlog", metavar="NAME", help="unnamed: only that batch's tasks (a scheduled "
                    "run's), whichever session started them")
+    s.add_argument("--chat", action="store_true", help="unnamed: also wake on a web chat message (read-only)")
     s.set_defaults(f=cmd_wait)
     s = sub.add_parser("watch", help="follow a task live: the conversation between its driver and "
                        "the agent, every tool call and test")

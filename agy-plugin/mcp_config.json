@@ -15,7 +15,8 @@
         "route": { "eager": true },
         "settings_set": { "eager": true },
         "patch_send": { "eager": true },
-        "upstream": { "eager": true }
+        "upstream": { "eager": true },
+        "chat_reply": { "eager": true }
       }
     }
   }

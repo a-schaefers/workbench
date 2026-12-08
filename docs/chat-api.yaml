@@ -1004,7 +1004,7 @@ paths:
                   description: the project, an absolute path; its live conversation, the one holding the caller's message first, else the most recently active (for the user's token, then an OpenCode session no TUI shows, first when its running turn took the caller's message)
                 thread:
                   type: string
-                  description: a conversation's id (claude:… or opencode:…), live or an OpenCode session whose server still runs
+                  description: a conversation's id (claude:…, opencode:… or agy:<conversation_id>), live or a host session that still runs
       responses:
         "200":
           description: >-
@@ -2369,7 +2369,7 @@ components:
           description: on a row an OpenCode session wrote, that session's id (never session or claude_*)
         thread:
           type: string
-          description: the orchestrator conversation a driver's row or notice came from (claude:<session id> or opencode:<root session id>), served only while two or more can take a message (2.6.3, #1702); on a message to the driver, the conversation it was sent to, always served (#1704)
+          description: the orchestrator conversation a driver's row or notice came from (claude:<session id>, opencode:<root session id> or agy:<conversation_id>), served only while two or more can take a message (2.6.3, #1702); on a message to the driver, the conversation it was sent to, always served (#1704)
         auto:
           type: boolean
           description: a host's own post (a turn's answer it posted, a mirror, a driver note, an error row), never a reply the driver wrote
@@ -2587,7 +2587,7 @@ components:
       properties:
         thread:
           type: string
-          description: claude:<session id> or opencode:<root session id>
+          description: claude:<session id>, opencode:<root session id> or agy:<conversation_id>
         title:
           type: string
           description: its registered title, else OpenCode's session title, else the repository's name and a short id
@@ -2752,7 +2752,7 @@ components:
         thread:
           type: string
           description: >-
-            instead of repo, a conversation's id (claude:… or opencode:…): for an agent's token,
+            instead of repo, a conversation's id (claude:…, opencode:… or agy:<conversation_id>): for an agent's token,
             one its request opened or the user lent it (wb server token lend). Only that conversation's
             session gets the message, listening or not (2.6.3, #1704)
     SendResponse:
