@@ -531,6 +531,26 @@ def rows() -> list[dict]:
     return out
 
 
+def doors() -> list[dict]:
+    """Every door card (a card with a `profile`, 2026-12-07): {card, profile, server_tools}, read
+    from its frontmatter as rows() reads a card's description (the user's shadowing the shipped
+    one), for `wb profiles --json` and Settings' Sandboxes. `server_tools` None: every tool of its
+    profile's server. A card that can't be read, or whose `server_tools` load() would refuse, is
+    left out: no task starts on it, and `wb card check` says why."""
+    out = []
+    for name in names():
+        path = card_path(name)
+        try:
+            front = parse(path.read_text(encoding="utf-8"))[0] if path else {}
+            tools = _server_tools(path, front) if path else None
+        except (OSError, UnicodeDecodeError, RuntimeError):
+            continue
+        prof = front.get("profile")
+        if isinstance(prof, str) and prof:
+            out.append({"card": name, "profile": prof, "server_tools": tools})
+    return out
+
+
 def check_said(name: str) -> str:
     """`wb card check <name>`'s line: the card loaded as a task's start loads it (its keys, its
     schema, a door card's profile and free-text rule); RuntimeError with what is wrong."""

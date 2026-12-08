@@ -37,7 +37,9 @@ const env = { ...process.env, WB_HOME: join(home, 'state'), WB_CHAT_TOKEN: join(
   // a GPU listener's turn (#1203): the lease here, never a shared GPU's, and no model of the
   // user's unloaded for it (WB_FAKE_MODELS: free_gpu does nothing; no config of theirs read)
   WB_GPU_DIR: join(home, 'state'), WB_FAKE_MODELS: '1',
-  WB_MODELS: join(home, 'wb-models.json'), WB_STUDIO: join(home, 'studio') }  // not the user's
+  WB_MODELS: join(home, 'wb-models.json'), WB_STUDIO: join(home, 'studio'),  // not the user's
+  // nor their hidden list nor their door cards (Settings' Hidden from agents and Sandboxes, 2026-12-07)
+  WB_COMMANDS: join(home, 'commands.json'), WB_ROLES: join(home, 'roles') }
 // Two catalogs of the user's own beside chat.json (chat.i18n_dirs; docs/translations.md), a few
 // strings each, written only for the one check that serves them (finish()'s): none ships, so every
 // other check sees the page as it ships, in English with no Language row

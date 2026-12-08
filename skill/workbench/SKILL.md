@@ -636,7 +636,7 @@ heading the wrong way, act on it. Notes are instructions, like feedback: concret
 - A `PERMISSION` question (a command, a directory or a TCP port): lean to yes for what the task
   needs (`wb allow <name> "<pattern>"`, `--path <dir>`, `--port <N>`), no to what reaches outside it.
   What the user wants no agent to read (a personal file, a mail store): `wb hide <path>`; only
-  they take one off the list (`wb hide --remove <path>`, their own terminal).
+  they take one off the list (`wb hide --remove <path>` in their own terminal, or Settings).
 Before acting on one of these the first time in a session, read `reference/driving.md` beside
 this file: what each does exactly, the think and explore nudges, undelivered notes, a report
 that the session filled its window reading, the permissions' traps, the web chat, a backlog left
@@ -683,7 +683,7 @@ reach a model with a shell (their mail, the web). Never read a sandboxed convers
 (its rows in the chat, its files in Workbench's state directory), a commander buffer of one or the
 send-review screen, and never ask the user to paste it: it is not yours to see. You have no command
 for one: `wb` shows none of it, and reply, attach, interrupt and the rest exit 1 on it; try no other
-way. Asked why a profile can't run, `wb profiles` names what is missing and the fix.
+way. Asked why a profile can't run, `wb profiles` names what is missing and the fix; Settings' Sandboxes shows each.
 
 **Asking a sandbox profile: the door.** To have a profile's agent read for you ("check my mail and
 tell me what needs an answer"), start a report task on a door card, a role card that names the

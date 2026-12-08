@@ -4904,6 +4904,16 @@ def _lanes_off() -> list[str]:
             and "*" in (context.grants(t).get("paths") or [])]
 
 
+def _no_delegate(command: str, what: str) -> None:
+    """Refuse a delegate's token (#1724: WB_ACTOR `web:<name>`, a Settings write the chat's API
+    asked for) what only the user decides, as the Console's Stop is refused one (_owners_alone):
+    it speaks as the user, and a leaked one could undo the user's protections. The user's own page
+    (WB_ACTOR `web`) is the user (2026-12-07: Settings' Sandboxes and Hidden from agents)."""
+    if store.web_child() and (name := store.web_via()):
+        die(f"{command}: {what} is the user's alone, never a token's that speaks for them ({name}): the "
+            "user does it in Settings or in a terminal of their own", 3)
+
+
 def cmd_hide(a):
     """`wb hide`: the user's hidden list (commands.json `hidden`, context.user_hidden,
     2026-12-06), the places every agent's lane hides for reading and writing beyond the
@@ -4953,6 +4963,7 @@ def cmd_hide(a):
             die(HIDE_REMOVE_REFUSED, 3)
         if refused := user_decides("a place comes off the hidden list", f"wb hide --remove {raw}"):
             die(refused, 3)
+        _no_delegate("wb hide --remove", "taking a place off the hidden list")
         listed = context.commands_conf().get("hidden") or []
         if not context.set_hidden(raw if raw in listed else entry, False):
             die(f"{raw} isn't on the hidden list (wb hide lists it)")
@@ -4994,6 +5005,7 @@ def cmd_profiles(a):
         if refused := user_decides("a sandbox profile is added",
                                    f"wb profiles add {a.name} --server <name> --model {a.model}"):
             die(refused, 3)
+        _no_delegate("wb profiles add", "a sandbox profile")
         try:
             p, replaced = profiles.add(a.name, a.server, a.model, role=a.role, socket=a.socket,
                                        description=a.description, force=a.force, by=_ran_by(),
@@ -5002,8 +5014,20 @@ def cmd_profiles(a):
             die(f"wb profiles add: {e}", e.code)
         print(profiles.wrote_line(p, replaced))
         return
+    if a.profiles_cmd == "remove":  # 2026-12-07: Settings' Remove; gated exactly as add
+        if store.caller_kind() == "agent":
+            die("wb profiles remove: a sandbox profile is the user's to remove, never an agent's", 3)
+        if refused := user_decides("a sandbox profile is removed", f"wb profiles remove {a.name}"):
+            die(refused, 3)
+        _no_delegate("wb profiles remove", "a sandbox profile")
+        try:
+            path = profiles.remove(a.name, by=_ran_by())
+        except profiles.Refused as e:
+            die(f"wb profiles remove: {e}", e.code)
+        print(f"removed {console.where(path)}: profile {a.name} (its server and the cards that name it are untouched)")
+        return
     found = profiles.verdicts()
-    print(json.dumps(profiles.report(found)) if a.json else "\n".join(profiles.lines(found)))
+    print(json.dumps(profiles.detail(found)) if a.json else "\n".join(profiles.lines(found)))
     if not all(ok for _, ok, _ in found):
         sys.exit(1)
 
@@ -5216,7 +5240,8 @@ def cmd_splash(a):
 # assistant to the web panel, in case a user gets confused about the options"; "We trust Claude")
 SETTINGS_GROUPS = {**routes.LABELS, "shared": "Shared", "web": "Web app", "gpu": "GPU", "api": "API", "terminal": "Terminal",
                    "experimental": "Experimental", "studio": "Studio", "asking": "Asking first", "addrole": "Add a role",
-                   "media": "Media engines", "console": "Console"}
+                   "media": "Media engines", "console": "Console", "hidden": "Hidden from agents",
+                   "sandboxes": "Sandboxes", "addprofile": "Add a profile"}
 SETTINGS_SET = ("wb settings set <key> <value> changes one, when the user asks for that change or as you learn how "
                 "they want Workbench to run (said in a line with its way back; spend, limits, GitHub posting and "
                 "Asking first only on their word)")
@@ -5232,7 +5257,9 @@ def settings_lines(rows: list[dict]) -> list[str]:
     for r in rows:
         if r["group"] != group:
             group = r["group"]
-            out.append(SETTINGS_GROUPS.get(group) or routes.label(group))  # a role of the user's own by its label
+            # a role of the user's own by its label; a sandbox profile's card by its name (2026-12-07)
+            out.append(SETTINGS_GROUPS.get(group) or (f"Sandbox profile {group.partition(':')[2]}"
+                                                      if group.startswith(settings.PROFILE_GROUP) else routes.label(group)))
         kind = r["kind"]
         if kind == "form":  # Add a role (#1625), a role's Used for and skill upload (#1652)
             head, _, role = r["key"].partition("-")
@@ -5240,6 +5267,9 @@ def settings_lines(rows: list[dict]) -> list[str]:
                    "skillup": f"wb route {role} --skill-from <SKILL.md or its directory>"}.get(
                        head, "wb route add <name> --label TEXT --used-for TEXT [--generator <kind>:<engine>], then "
                              "its side as any role's")
+            how = {"add-profile": "wb profiles add <profile> --server NAME --model local|any [--private] [--role ROLE] "
+                                  "[--description TEXT] [--socket PATH]",
+                   "hide-add": "wb hide <path>"}.get(r["key"], how)  # Sandboxes, the hidden list (2026-12-07)
             out.append(f"  {r['key']}: {r['label']}: {how}, on the user's ask")
             continue
         if kind == "note":
@@ -14979,7 +15009,7 @@ def _setting_write(raw: list[str]) -> _SettingWrite | None:
     """The log of a Settings row's own command line (settings.key_for), or None for any other."""
     if not raw or raw[0] not in ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment",
                                  "optimize", "model", "image", "audio", "video", "chat", "server", "skill",
-                                 "upstream", "studio", "decide", "logs"):  # settings.LOGGED: no import for the rest
+                                 "upstream", "studio", "decide", "logs", "profiles", "hide"):  # settings.LOGGED: no import for the rest
         return None
     from . import settings  # it imports this module
     hit = settings.key_for(raw)
@@ -15459,8 +15489,9 @@ def parser() -> argparse.ArgumentParser:
                        "server: mail, browse), each a file in ~/.config/workbench/profiles/: a line per "
                        "profile, `mail: ok` or `mail: cannot run: <what is missing> (<the fix>)`, then its "
                        "description; exit 0 when every one can run, 1 otherwise")
-    s.add_argument("--json", action="store_true", help="[{profile, ok, why, description}]: what the web "
-                   "app's API lists as `profiles`")
+    s.add_argument("--json", action="store_true", help="[{profile, ok, why, code, description, server, socket, "
+                   "model, private, role, cards}]: the first five are what the web app's API lists as `profiles`; the rest, "
+                   "what a file wb can follow says and the door cards that name it")
     ss = s.add_subparsers(dest="profiles_cmd")
     x = ss.add_parser("add", help="write one profile's file. The user's to decide: refused in an agent's "
                       "shell, a headless conversation and a scheduled run; a driver runs it on the user's "
@@ -15484,6 +15515,9 @@ def parser() -> argparse.ArgumentParser:
                    "picks a profile (mail and browse have emacs-os-mcp's own by default)")
     x.add_argument("--force", action="store_true", help="replace the profile's file when it has one, "
                    "which also confirms it again")
+    x = ss.add_parser("remove", help="delete one profile's file (and its confirmed record), nothing else. The "
+                      "user's to decide, refused as add is, and for a token that speaks for the user")
+    x.add_argument("name", metavar="profile", help="the profile's name")
     s.set_defaults(f=cmd_profiles)
     s = sub.add_parser("sandbox-run", help="run a program that calls Workbench (a bot, a script, another "
                        "agent) in an empty lane: it reads the system and its own files, writes only an empty "

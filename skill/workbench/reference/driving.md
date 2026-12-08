@@ -40,7 +40,7 @@ check-in, when an agent asks for a command or a directory, a spec needs web rese
   an untracked file there is hidden like any other, from that repository's tasks too). It
   refuses a place every lane must read (a system directory, a directory on PATH, OpenCode's
   configuration, workbench's own files): name the private thing inside it. You may add to the
-  list; only the user takes one off, in a terminal of their own (`wb hide --remove <path>`),
+  list; only the user takes one off, in a terminal of their own (`wb hide --remove <path>`) or Settings,
   so never try it for them: tell them the command. The same holds for turning a lane off while
   there is a list: `wb allow <task> --path '*'` and `wb start --allow-path '*'` are refused to
   you (exit 3), because with no lane nothing is hidden. Name the directory the task needs

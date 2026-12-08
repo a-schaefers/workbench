@@ -8,7 +8,7 @@
 // same table in Python, settings.rows() and settings.apply() on this run's WB_HOME, with #1280's
 // shapes and statuses, so a click still runs the real wb and writes the real file.
 import { execFile, execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -212,7 +212,7 @@ export async function check(page: any, ctx: E2eCtx) {
     return got
   }
   // the folded cards open, so a check reaches their rows on a phone too (their own check is below)
-  const FOLDED = ['asking', 'gpu', 'api', 'setup', 'workflows', 'terminal', 'experimental', 'changes']
+  const FOLDED = ['asking', 'gpu', 'api', 'setup', 'hidden', 'workflows', 'terminal', 'experimental', 'changes']
   const openAll = () => page.evaluate((keys: string[]) => {
     try { localStorage.setItem('wb-settings-open', JSON.stringify(Object.fromEntries(keys.map(k => [k, true])))) } catch {}
   }, FOLDED)
@@ -248,7 +248,8 @@ export async function check(page: any, ctx: E2eCtx) {
         || !got.more.includes('skills-significant') || got.more.some((k: string) => !/^(think|review|fallback|skills|skillup)-significant$/.test(k))) throw new Error(JSON.stringify(got))
       // settings.GROUPS, the sections' order (the roles: #1553; web: #1719; the sections: 2026-12-04); the
       // Console's group is no card of these (2026-12-06): one drawn as a .set-card is out of order here
-      const order = ['significant', 'trivial', 'writing', 'addrole', 'setup', 'shared', 'gpu', 'api', 'asking', 'media', 'workflows', 'terminal', 'experimental', 'web']
+      // Hidden from agents beside it, then Sandboxes: this machine's card, then a card per profile (2026-12-07)
+      const order = ['significant', 'trivial', 'writing', 'addrole', 'setup', 'hidden', 'sandboxes', 'profile', 'shared', 'gpu', 'api', 'asking', 'media', 'workflows', 'terminal', 'experimental', 'web']
       const idx = got.groups.map((g: string) => order.indexOf(g.split(':')[0]))
       if (idx.some((v: number, i: number) => v < 0 || (i && v <= idx[i - 1]))) throw new Error('the groups out of order: ' + got.groups.join())
       // Roles' grid holds the role cards alone, Add a role a button after it and what every subagent gets a
@@ -269,7 +270,54 @@ export async function check(page: any, ctx: E2eCtx) {
         return { cards: [...sec.querySelectorAll<HTMLElement>('.set-card')].map(c => c.dataset.group).join(), h3: sec.querySelectorAll('.set-card h3').length,
           blurb: sec.querySelector('.set-blurb')?.textContent ?? '' }
       })
-      if (sub.cards !== 'setup' || sub.h3 || !sub.blurb.includes('whatever its role')) throw new Error('Every subagent: ' + JSON.stringify(sub))
+      // and the user's hidden list its second card (2026-12-07), each a fold titled by its own name
+      if (sub.cards !== 'setup,hidden' || sub.h3 !== 2 || !sub.blurb.includes('whatever its role')) throw new Error('Every subagent: ' + JSON.stringify(sub))
+    })
+
+    await ctx.check('Sandboxes: a card per sandbox profile titled by its name, its Model a choice that rewrites the file, Holds your data fixed once it runs on this machine\'s model, and Add a profile a button after the cards (2026-12-07)', async () => {
+      // the owner, 2026-12-07: everything about sandbox profiles seen and changed in Settings. Its file beside
+      // this run's routes.json (profiles.directory), written by hand, then changed by the page as `wb profiles add … --force`
+      const dir = join(dirname(env.WB_ROUTES!), 'profiles'), file = join(dir, 'wb-e2e.json')
+      const doc = () => JSON.parse(readFileSync(file, 'utf8'))
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      writeFileSync(file, JSON.stringify({ version: 1, server: 'e2e-srv', model: 'any', description: 'A test profile.' }), { mode: 0o600 })
+      try {
+        unmock()
+        // the server's rows are kept ROWS_CACHE_S: shown again until they are read anew
+        await until(async () => { await reshow(); return await row('pmodel-wb-e2e').count() === 1 }, 40000)
+          .catch(async () => { throw new Error('no profile card: ' + await view().textContent()) })
+        const look = () => page.evaluate(() => {
+          const sec = document.querySelector<HTMLElement>('#settings-rows .set-section[data-section="sandboxes"]')!
+          const card = sec.querySelector<HTMLElement>('.set-card[data-group="profile:wb-e2e"]')
+          return { cards: [...sec.querySelectorAll<HTMLElement>(':scope > .cards > .set-card')].map(c => c.dataset.group),
+            title: card?.querySelector('h3')?.textContent, rows: [...(card?.querySelectorAll<HTMLElement>(':scope > .set-row') ?? [])].map(r => r.dataset.key),
+            more: [...(card?.querySelectorAll<HTMLElement>('details.set-more .set-row') ?? [])].map(r => r.dataset.key),
+            held: !!card?.querySelector('.set-row[data-key="pprivate-wb-e2e"] [role="radio"]'),
+            add: sec.querySelector(':scope > .cards + .set-addrole > button.set-add-role')?.textContent ?? null,
+            prev: (sec.previousElementSibling as HTMLElement | null)?.dataset.section }
+        })
+        const g = await look()
+        if (g.cards[0] !== 'sandboxes' || !g.cards.includes('profile:wb-e2e') || g.title !== 'wb-e2e' || g.add !== '+Add a profile' || g.prev !== 'subagents'
+            || g.rows.join() !== 'profile-wb-e2e,pabout-wb-e2e,pmodel-wb-e2e,pprivate-wb-e2e,prole-wb-e2e,pcards-wb-e2e'
+            || g.more.join() !== 'pserver-wb-e2e,premove-wb-e2e' || !g.held) throw new Error(JSON.stringify(g))
+        // On this machine only: written by wb, its description and server kept; Holds your data then fixed, said why
+        await row('pmodel-wb-e2e').locator('[role="radio"][data-value="local"]').click()
+        await until(() => doc().model === 'local', 30000).catch(() => { throw new Error('the file: ' + readFileSync(file, 'utf8')) })
+        const d = doc()
+        if (d.server !== 'e2e-srv' || d.description !== 'A test profile.') throw new Error('not kept: ' + JSON.stringify(d))
+        await until(async () => !(await look()).held, 30000).catch(async () => { throw new Error('still a choice: ' + JSON.stringify(await look())) })
+        const says = await row('pprivate-wb-e2e').textContent()
+        if (!says.includes('as every profile on this machine\'s model does')) throw new Error('fixed: ' + says)
+        // Add a profile: its form in the button's place, the name first
+        await page.locator('#settings-rows .set-section[data-section="sandboxes"] button.set-add-role').click()
+        await until(async () => (await row('add-profile').count()) === 1)
+        if (await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.field) !== 'name') throw new Error('Add a profile: not on its name')
+        await row('add-profile').locator('button.set-cancel').click()
+        await until(async () => (await row('add-profile').count()) === 0)
+      } finally {
+        rmSync(file, { force: true })
+        rmSync(join(env.WB_HOME!, 'profiles.json'), { force: true })
+      }
     })
 
     await ctx.check('Settings\' lead line ends with Show the tour, which opens the tour and gives the focus back when it ends (2026-12-04)', async () => {
