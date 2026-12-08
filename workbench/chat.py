@@ -1810,8 +1810,9 @@ def wait_state(after: str, caller: str, delegate: str | None = None, flag: bool 
     Replies never cross into or out of a sandboxed conversation (2026-12-07): a wait on a message
     of one is None unless sandbox_may lets the caller see it, and then answers only that
     conversation's rows; a wait on any other message never answers a sandboxed one's, with the
-    flag or without. Before it a commander waiting with its delegate token on an orchestrator
-    message was handed every reply to the user after it, a sandboxed agent's words among them."""
+    flag or without. When ``after`` belongs to a non-sandboxed conversation, only that
+    conversation's replies or rows naming ``after`` in `re` are returned (#1937); an unthreaded
+    ``after`` keeps every non-sandboxed reply."""
     rows = store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
     at = next((n for n, r in enumerate(rows) if isinstance(r, dict) and r.get("id") == after), None)
     if at is None or (caller != "user" and not in_view(rows[at], caller)):  # another's is no message to it
@@ -1820,7 +1821,22 @@ def wait_state(after: str, caller: str, delegate: str | None = None, flag: bool 
     ta = row_thread(rows[at])
     if ta in boxes and not sandbox_may(boxes[ta], None if caller == "user" else caller, delegate, flag):
         return None
-    ours = (lambda r: row_thread(r) == ta) if ta in boxes else (lambda r: row_thread(r) not in boxes)
+    if ta in boxes:
+        ours = lambda r: row_thread(r) == ta
+    elif ta:
+        # #1937 (2026-12-08): when `after` belongs to a conversation (`ta`), keep only replies from
+        # `ta` (including unstamped `--to` replies whose `re` belongs to `ta`, #1935) or explicitly
+        # answering `after` via `re`, never another conversation's reply whose turn end would close
+        # this wait early
+        by_id = {r["id"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
+        ours = lambda r: row_thread(r) not in boxes and (
+            row_thread(r) == ta
+            or after in (r.get("re") or ())
+            or (not row_thread(r) and any(
+                row_thread(by_id.get(i) or inbound_at(i) or {}) == ta for i in (r.get("re") or ())))
+        )
+    else:
+        ours = lambda r: row_thread(r) not in boxes
     replies = [r for r in rows[at + 1:] if isinstance(r, dict) and addressed(r, caller) and ours(r)]
     replies = replies if not replies or threads_shown() else [unstamped(r) for r in replies]  # #1702
     if not replies and _inbound(rows[at]) and _expired(rows[at], store.now()) and expired(after):

@@ -738,7 +738,9 @@ A long poll for the driver's replies after the message `after` (a message's or a
   message never answers a sandboxed conversation's, with the flag or without.
 - Response: `{"replies": [...], "done": bool, "listener": {...}|null, "waiting_on_user": bool}`.
   - `replies`: the driver's rows after `after` that are for the caller: their `to` names the agent,
-    or, for the user's token, `to` names `"user"` or is absent.
+    or, for the user's token, `to` names `"user"` or is absent (when `after` belongs to a
+    conversation, only that conversation's rows or rows naming `after` in `re`; never a sandboxed
+    conversation's from outside it).
   - `done`: a turn has ended since the newest reply returned (one of the session that wrote it:
     its `turn_by`), or, with none, since `after` (for a message to the driver: the turn that took it).
     An error row answering `after` (`kind: "error"`: its turn failed on the host) makes it `done` at

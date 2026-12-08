@@ -4630,7 +4630,8 @@ conversation's message is None unless `sandbox_may` lets the caller see it, and 
 that conversation's rows; a wait on any other message never answers a sandboxed one's, with the
 flag or without (fixed first: it answered every reply to the user after the message, so a
 commander waiting with its delegate token on an orchestrator message was handed a sandboxed agent's
-reply). `latest(agent, delegate)` shows such a row only to a caller `sandbox_may` lets reach it (flag
+reply); a wait on any other threaded row (`row_thread(after)`) answers only that conversation's
+rows or rows naming `after` in `re` (#1937). `latest(agent, delegate)` shows such a row only to a caller `sandbox_may` lets reach it (flag
 set: GET /api/latest is the push's), with its text replaced by `a reply from sandbox: <profile>`
 (`SANDBOX_PUSH`, the commander's own line) and only `SANDBOX_LATEST`'s fields, so a push never shows the
 reply, and another delegate never learns the thread or profile (the reach review, 2026-12-07). A2A takes no flag (`may_name` false, the send's `route(…, flag=False)`, `a2a_task`'s
@@ -10318,7 +10319,8 @@ client; the server needs no browser.
   (whose: `"user"` or agent names; `chat.reply`; an unknown `--to` exits 1). `GET /api/wait?after=
   <id>&timeout=<0–600, WAIT_DEFAULT 300>&until=done|reply` (`Handler._wait`, `chat.wait_state`)
   returns Claude's rows after `after` `addressed` to the caller (`to` names it; no `to` is the
-  user's) and `done`: since the newest of them, else since `after`, a turn has ended (a message to
+  user's; when `after` belongs to a conversation, `row_thread(after)`, only that conversation's
+  rows or rows naming `after` in `re`, #1937, and never crossing a sandbox boundary) and `done`: since the newest of them, else since `after`, a turn has ended (a message to
   Claude: a `turns.jsonl` row lists it; a reply: a row `ended` at or after its `ts`, by its
   `turn_by` when it has one: another session's turn end with no ids, which every mod records once
   messages.jsonl grew in its turn, made the listener's "On it" done, #1303; in a headless
