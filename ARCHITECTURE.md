@@ -16673,7 +16673,7 @@ with zero npm dependencies and strict ES2023 types checked via
   which sets `ANTIGRAVITY_AGENT=1` and `ANTIGRAVITY_CONVERSATION_ID` to the active conversation and
   strips `CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_CODE_SESSION_ID`, `OPENCODE_SESSION_ID`, `WB_TASK`, and
   `ANTIGRAVITY_SOURCE_METADATA` so `store.agy_session` attributes calls cleanly.
-- **Rendered & split `/workbench` procedure** (`skill.ts`, `cli.ts render-skill <outDir>`):
+- **Rendered & split `/workbench` procedure & top-level command skills** (`skill.ts`, `cli.ts render-skill <outDir>` & `render-commands <outDir> [--flows <json>]`):
   rewrites `skill/workbench/` via `AGY` (`mod/hooks/story.ts`) and `HOST_LINES` for `agy`
   (`mcp_workbench_wb_*` tools, `run_command` with `WaitMsBeforeAsync: 500` for background waits,
   `~/.gemini/config/AGENTS.md`, `ask_question`, `agy -p`, `/workbench-quit-and-hand-back`,
@@ -16682,6 +16682,11 @@ with zero npm dependencies and strict ES2023 types checked via
   < 400 lines) with an on-demand `## Procedure references` index and three core slices
   (`planning-and-roles.md`, `spec-and-dispatch.md`, `review-and-finish.md`), plus all 15 rendered
   `references/<name>.md` files (every reference file < 40,000 bytes and < 700 lines).
+  `COMMAND_SKILLS`, `renderCommandSkill`, and `renderFlowSkill` (`skill.ts`) render the six
+  lightweight command skills (`workbench-quit`, `workbench-quit-and-hand-back`, `deepmode`,
+  `workbench-deepmode`, `workbench-models`, `workbench-update`) and eligible flow slash skills with
+  `disable-model-invocation: true` and concise bodies directing the driver to follow the
+  `[workbench]` message injected by `PreInvocation` without repeating `wb` side effects.
   `agy-plugin/test/skill.test.ts` pins `hostLineMatches` (zero `0`s), size/line limits,
   `REMOVED_HOST_PATTERNS`, and the content-completeness & order invariant (every `#`, `##`, and
   `###` heading appears in exact source order across the four slices and reassembling them equals
@@ -16698,6 +16703,38 @@ with zero npm dependencies and strict ES2023 types checked via
   once per compaction; midway rule changes (`coding.json`, `notes.md`, `workflows.json`,
   `subagents.json` solo pause & resume) inject only the changed blocks, and ordinary turns return
   `{}` (`agy-plugin/test/mode.test.ts` with `test/fixtures/compact_transcript.jsonl`).
+- **Slash commands, deepmode/keywords, and flow commands** (`commands.ts`, `deep.ts`, `flows.ts`, `mode.ts`, #1981):
+  - **Built-in slash commands** (`commands.ts`): `/workbench-quit`, `/workbench-quit-and-hand-back`,
+    `/workbench-models`, and `/workbench-update` run synchronously inside `PreInvocation` for root
+    conversations (`agy-plugin/test/commands.test.ts`). `/workbench-quit` runs
+    `wb stop --all --park-waiting`: on `ok === true`, it removes the conversation from
+    `agy-modes.json`, calls `quitHostChat` (standby + `listener --drop`), and injects `QUIT_NOTE`; on
+    `ok === false`, mode and `chat/listener.json` stay active and it injects a failure diagnostic
+    never saying Workbench mode is off. `/workbench-quit-and-hand-back` runs
+    `wb takeover --all --user`: when `!ok` and nothing matched `/^took over /m`, mode and listener
+    stay active with a failure diagnostic; when `ok` with zero tasks taken over (`#1550`), it leaves
+    mode and injects `HAND_BACK_NONE_NOTE` (`HAND_ONE`); when tasks were taken over, it leaves mode
+    and injects `DONE_NOTE` referencing `mcp_workbench_wb_diff`/`accept`/`discard`. `/workbench-models`
+    stamps `$WB_HOME/scout.json` `offered_at` and injects `SCOUT_NOTE`, and `/workbench-update` runs
+    `wb update` (`UPDATE_MS = 600_000`), both working whether mode is active or not without activating
+    mode.
+  - **Deepmode & keywords** (`deep.ts`, `agy-plugin/test/deep.test.ts`): imports `keywords` and
+    `onlyToggles` directly from `mod/hooks/keywords.ts` (held to `tests/fixtures/keywords.json`).
+    `/deepmode [on|off]` and `/workbench-deepmode [on|off]` work in or out of mode without
+    activating mode, report invalid usage without calling `wb`, and report `wb deepmode` failures.
+    User words from `lastUserInput` and delivered `[web chat]` user messages (`deliverInboundChat`
+    `userTexts`, never `[agent …]` messages) evaluate `deepmode on|off` before `mode.ts` reads
+    `workflows.json` so `tellPlan` observes the new state in the same turn without conflicting, and
+    `deepcode` (when in Workbench mode or entering `/workbench`) injects `wb deepmode --rule` (or
+    `FALLBACK`).
+  - **Flow slash commands** (`flows.ts`): imports `mod/hooks/flows.ts` (`flowCommands`, `FLOW_NOTE`).
+    Only when an active root conversation invokes `/<name>` (not a built-in command) does
+    `handleFlowCommand` query `wb run flows --json` and inject `FLOW_NOTE`; ordinary turns pay zero
+    extra subprocess cost.
+  - **Subagent & wake immunity** (`isSubagent`, `isSyntheticWake`, `#1325`): ignores commands and
+    keywords whenever `WB_TASK` is set, `ANTIGRAVITY_SOURCE_METADATA` JSON `rootConversationId` or
+    payload `rootConversationId`/`parentConversationId` differs from `conversationId`, or
+    `lastUserInput` starts with `[agent `, `[workbench]`, or `[workbench-chat]`.
 - **Two-layer fail-closed consent gates, fast pre-filter & typed `wb` MCP tools** (`mcp_config.json`,
   `bin/pretool-fast`, `mcp.ts`, `consent.ts`, `cli.ts`, #1976):
   - **Fast pre-filter** (`bin/pretool-fast`, `hooks.json` `PreToolUse` / `PostToolUse`): pure POSIX
@@ -16831,15 +16868,20 @@ with zero npm dependencies and strict ES2023 types checked via
     copy (never a plain directory under `~/.gemini/config/plugins/`, which `agy --sandbox` blocks inside
     `run_command`).
   - **User-directory ownership guard**: `agyplugin.install` (`wb setup --agy`) renders `/workbench` via
-    `bin/run render-skill` and stages all seven managed skills (`workbench`, `workbench-quit`,
+    `bin/run render-skill`, renders the six command skills (`workbench-quit`,
     `workbench-quit-and-hand-back`, `deepmode`, `workbench-deepmode`, `workbench-models`,
-    `workbench-update`) with `.workbench-skill.json` (`{"managed_by": "workbench", ...}`) and records
-    `installed.json`. Before writing anything, `preflight` checks every target skill path and plugin
-    path; any pre-existing user skill without `.workbench-skill.json` (`managed_by == "workbench"`)
-    refuses immediately without modifying any file. `~/.gemini/antigravity-cli/settings.json` is never
+    `workbench-update`) plus eligible flow slash skills (`runs.flow_rows()`, `where != "repo"`,
+    `/^[a-z][a-z0-9-]{0,31}$/`, not colliding with `MANAGED_SKILLS`) via `bin/run render-commands`
+    with `.workbench-skill.json` (`{"managed_by": "workbench", ...}`), and records all installed
+    skill names in `installed.json` (cleaning stale Workbench-managed flow skills on re-install).
+    Before writing anything, `preflight` checks every `MANAGED_SKILLS` target path and plugin path;
+    any pre-existing user skill without `.workbench-skill.json` (`managed_by == "workbench"`)
+    refuses immediately without modifying any file (and conflicting unmarked user skills for flow
+    commands are preserved untouched and skipped). `~/.gemini/antigravity-cli/settings.json` is never
     edited (`install` prints optional `permissions.allow` and `/statusline` lines instead).
     `wb setup --agy --uninstall` (`agyplugin.uninstall`) removes only Workbench's plugin link and
-    `.workbench-skill.json`-marked skills, preserving every user skill byte-for-byte.
+    `.workbench-skill.json`-marked skills (including recorded flow skills), preserving every user
+    skill byte-for-byte.
   - `wb update` skips Claude Code marketplace steps when only `agyplugin.loaded_from` is active and
     refreshes the copy and rendered skills via `agyplugin.refresh`. `wb doctor` reports `agyplugin.doctor_lines`
     (`ok` when current and `agy plugin validate --strict` passes, `--` when behind `HEAD`, `BAD` on
@@ -16889,6 +16931,7 @@ Every duty, where the shared part lives, and how each host does it:
 | Its words | `workbench/story.py` (`DRIVERS`, `HOSTS`), copied by `scripts/gen_story.py` | `mod/hooks/story.ts` | the same file | the same file |
 | Wake on a notice, once | the kernel (`noticePlan`, `rewakePlan`), `wb ack`, `wb wait` | `mod/hooks/register.tsx` | `opencode-plugin/notices.ts` | `agy-plugin/notices.ts` (`Stop` hook) and `agy-plugin/bin/wb-agy-wait` (`agy-waiters/<conversation>.json`, #1977) |
 | Keep the mode across a compaction | the kernel (`modesPlan`, `tellPlan`) | the mod | the plugin | `agy-plugin/mode.ts` (#1975) |
+| Slash commands, keywords & flows | `mod/hooks/keywords.ts`, `mod/hooks/flows.ts`, `runs.flow_rows` | `mod/hooks/register.tsx` | `opencode-plugin/{commands,deep,flows}.ts` | `agy-plugin/{commands,deep,flows}.ts` (`PreInvocation`) & `skill.ts` `render-commands` (#1981) |
 | Say the driver is alive | `wb driver beat`, `store.heartbeats` | none: its pid, `claude_pid` | `opencode-plugin/driver.ts` | `agy-plugin/driver.ts`: `drivers/agy-<tag>-<pid>.json` (`--tool agy`), `agy-driver.json` 30 s throttle + MCP refresh, entry notes & advisory pin, host-PID `_owner_gone` (#1980) |
 | The web chat | `chat.listener`, `wb chat thread` (`<host>:<session>`, #1704) | the mod | `opencode-plugin/chat.ts` | `agy-plugin/chat.ts`, `wb wait --chat` (#1978) |
 | Run headless | `schedule.py`, `headless.py` | `claude -p` | `opencode run` | `agy -p` (#1982) |

@@ -24,7 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from . import console, gitops, store
+from . import console, gitops, runs, store
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 DIR = PKG_ROOT / "agy-plugin"
@@ -44,42 +44,8 @@ MANAGED_SKILLS = (
     "workbench-update",
 )
 
-_SLASH_SKILLS: dict[str, tuple[str, str]] = {
-    "workbench-quit": (
-        "Stop this conversation's running Workbench subagents and exit Workbench mode.",
-        "Stop this conversation's running Workbench subagents and exit Workbench mode:\n"
-        "1. Run `wb stop --all` (via `run_command`) for this conversation.\n"
-        "2. Report which tasks were stopped or parked, and work directly without delegating until `/workbench` is invoked again.\n",
-    ),
-    "workbench-quit-and-hand-back": (
-        "Stop this conversation's running Workbench subagents, take over their open tasks, and exit Workbench mode.",
-        "Stop this conversation's running Workbench subagents and take over their open tasks:\n"
-        "1. Run `wb takeover --all --user` (via `run_command`) for this conversation.\n"
-        "2. Exit Workbench mode, inspect each taken-over task with `mcp_workbench_wb_diff`, finish and test it in its worktree, and accept (`mcp_workbench_wb_accept`) or discard (`mcp_workbench_wb_discard`) it.\n",
-    ),
-    "deepmode": (
-        "View or toggle Workbench deepmode (multi-stage deep workflows) on or off.",
-        "Check or change Workbench deepmode:\n"
-        "- Run `wb deepmode` (or `wb deepmode on` / `wb deepmode off` if requested) via `run_command`, and report the current state.\n",
-    ),
-    "workbench-deepmode": (
-        "View or toggle Workbench deepmode (multi-stage deep workflows) on or off.",
-        "Check or change Workbench deepmode:\n"
-        "- Run `wb deepmode` (or `wb deepmode on` / `wb deepmode off` if requested) via `run_command`, and report the current state.\n",
-    ),
-    "workbench-models": (
-        "Run a Workbench model scout check for GPU and API roles.",
-        "Run the Workbench model check:\n"
-        "1. Run `wb scout` (via `run_command`) to inspect hardware, installed models, API roles, and recent task results.\n"
-        "2. Summarize recommendations concisely and record completion with `wb scout --done --notes \"<summary>\"`.\n",
-    ),
-    "workbench-update": (
-        "Check for or install Workbench updates.",
-        "Update Workbench:\n"
-        "1. Run `wb update` (or `wb update --check` if only checking) via `run_command`.\n"
-        "2. Report the result and remind the user to start a new `agy` session if the plugin was refreshed.\n",
-    ),
-}
+_FLOW_COMMAND_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
+_SKILL_NAME_RE = re.compile(r"[\w-]+\Z")
 
 _SKILL_NAME_RE = re.compile(r"[\w-]+\Z")
 _TS_EXTS = (".ts", ".tsx", ".d.ts")
@@ -539,17 +505,43 @@ def _render_workbench_skill(root: Path, stage_dir: Path, final_dir: Path) -> Non
             md.write_text(text.replace(stage_str, final_str), encoding="utf-8")
 
 
-def _write_slash_skill(dest: Path, name: str, desc: str, body: str) -> None:
-    dest.mkdir(parents=True, exist_ok=True)
-    content = (
-        f"---\n"
-        f"name: {name}\n"
-        f"description: {desc}\n"
-        f"disable-model-invocation: true\n"
-        f"---\n\n"
-        f"{body}"
-    )
-    (dest / "SKILL.md").write_text(content, encoding="utf-8")
+def _flow_command_rows() -> list[dict]:
+    """Valid non-repo flows with a slash `command` not colliding with `MANAGED_SKILLS`."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for row in runs.flow_rows():
+        if not isinstance(row, dict) or row.get("where") == "repo":
+            continue
+        cmd = row.get("command")
+        name = row.get("name")
+        if not (isinstance(cmd, str) and isinstance(name, str)):
+            continue
+        if not _FLOW_COMMAND_RE.fullmatch(cmd) or cmd in MANAGED_SKILLS or cmd in seen:
+            continue
+        seen.add(cmd)
+        out.append(row)
+    return out
+
+
+def _render_command_skills(root: Path, stage_root: Path, flow_rows: list[dict]) -> None:
+    """Render top-level slash-command and flow skills via `agy-plugin/bin/run render-commands`."""
+    run_bin = root / "agy-plugin" / "bin" / "run"
+    flows_file = stage_root / ".flows.json"
+    flows_file.write_text(json.dumps(flow_rows), encoding="utf-8")
+    try:
+        r = subprocess.run(
+            [str(run_bin), "render-commands", str(stage_root), "--flows", str(flows_file)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+        )
+        if r.returncode != 0:
+            detail = (r.stderr or r.stdout or f"exit {r.returncode}").strip()
+            raise RuntimeError(f"render-commands failed: {detail}")
+    finally:
+        if flows_file.exists():
+            flows_file.unlink()
 
 
 def _replace_skill_dir(src: Path, dest: Path) -> None:
@@ -596,6 +588,10 @@ def install(root: Path | None = None) -> list[str]:
         except OSError:
             pass
 
+    prev_installed = read_installed()
+    flow_rows = _flow_command_rows()
+    installed_skills = list(MANAGED_SKILLS)
+
     copies_dir().mkdir(parents=True, exist_ok=True)
     stage_root = copies_dir() / f".tmp-skills-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     try:
@@ -608,20 +604,47 @@ def install(root: Path | None = None) -> list[str]:
             "clone": str(root),
             "tree": tree,
         }) + "\n")
-        for name, (desc, body) in _SLASH_SKILLS.items():
-            s_stage = stage_root / name
-            _write_slash_skill(s_stage, name, desc, body)
-            (s_stage / SKILL_MARKER).write_text(json.dumps({
+
+        _render_command_skills(root, stage_root, flow_rows)
+        for name in MANAGED_SKILLS:
+            if name == "workbench":
+                continue
+            (stage_root / name / SKILL_MARKER).write_text(json.dumps({
                 "managed_by": "workbench",
                 "skill": name,
                 "clone": str(root),
                 "tree": tree,
             }) + "\n")
 
+        for row in flow_rows:
+            cmd = str(row["command"])
+            if not (stage_root / cmd / "SKILL.md").is_file():
+                continue
+            sdir = skills_dir() / cmd
+            # Respect user skill ownership: never overwrite an unmarked user skill for a flow command.
+            if (sdir.exists() or sdir.is_symlink()) and not _is_workbench_skill(sdir):
+                console.detail("agyplugin", "preserved conflicting user skill for flow command", skill=cmd)
+                continue
+            (stage_root / cmd / SKILL_MARKER).write_text(json.dumps({
+                "managed_by": "workbench",
+                "skill": cmd,
+                "flow": row.get("name"),
+                "clone": str(root),
+                "tree": tree,
+            }) + "\n")
+            installed_skills.append(cmd)
+
         # Re-check preflight right before writing into ~/.gemini/config
         preflight(root)
-        for name in MANAGED_SKILLS:
+        for name in installed_skills:
             _replace_skill_dir(stage_root / name, skills_dir() / name)
+        prev_skills = prev_installed.get("skills") if isinstance(prev_installed, dict) and isinstance(prev_installed.get("skills"), list) else []
+        for old_name in prev_skills:
+            if (isinstance(old_name, str) and _SKILL_NAME_RE.fullmatch(old_name)
+                    and old_name not in installed_skills and old_name not in MANAGED_SKILLS):
+                old_dir = skills_dir() / old_name
+                if _is_workbench_skill(old_dir):
+                    shutil.rmtree(old_dir)
     finally:
         shutil.rmtree(stage_root, ignore_errors=True)
 
@@ -639,15 +662,15 @@ def install(root: Path | None = None) -> list[str]:
         "tree": tree or None,
         "plugin": str(copy_dir),
         "wb": opts["wb"],
-        "skills": list(MANAGED_SKILLS),
+        "skills": installed_skills,
     })
     _prune_copies({copy_dir.parent, *prev_copy})
     console.say("agyplugin", "agy plugin installed", copy=console.where(copy_dir),
-                commit=commit[:12] if commit else None, skills=len(MANAGED_SKILLS))
+                commit=commit[:12] if commit else None, skills=len(installed_skills))
 
     lines = [
         f"ok  agy plugin {link} → {copy_dir}" + (f" (as committed at {commit[:7]})" if commit else ""),
-        f"ok  managed skills in {skills_dir()}: {', '.join(MANAGED_SKILLS)}",
+        f"ok  managed skills in {skills_dir()}: {', '.join(installed_skills)}",
     ]
     if commit and gitops.git(root, "status", "--porcelain", "--", "agy-plugin", check=False).strip():
         lines.append("--  agy-plugin/ has uncommitted changes, which the copy leaves out: commit them, then wb setup --agy")

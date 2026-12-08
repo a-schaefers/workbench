@@ -17,8 +17,13 @@ import {
   type ChatDeps, type ChatRun,
 } from './chat.ts'
 import {
-  collectEntryDriverNotes, driverWbRunner, recordDriverBeat, type DriverDeps, type DriverRun,
+  HAND_BACK, QUIT, handleBuiltinCommand, isSubagent, isSyntheticWake,
+} from './commands.ts'
+import { handleDeepCommand, handleDeepKeywords } from './deep.ts'
+import {
+  collectEntryDriverNotes, recordDriverBeat, type DriverDeps, type DriverRun,
 } from './driver.ts'
+import { handleFlowCommand } from './flows.ts'
 import { findHostAgy } from './mcp.ts'
 import { DEFAULT_SKILL_DIR } from './skill.ts'
 import { sessionRunner, wbHome, type SessionRun } from './wb.ts'
@@ -28,6 +33,10 @@ export type HookEvent = 'SessionStart' | 'PreInvocation'
 export interface HookPayload {
   readonly conversationId?: string
   readonly conversation_id?: string
+  readonly rootConversationId?: string
+  readonly root_conversation_id?: string
+  readonly parentConversationId?: string
+  readonly parent_conversation_id?: string
   readonly lastUserInput?: string
   readonly last_user_input?: string
   readonly transcriptPath?: string
@@ -168,7 +177,6 @@ export function defaultDeps(env: Record<string, string | undefined> = process.en
     },
     size: (p) => statSync(p, { throwIfNoEntry: false })?.size ?? 0,
     run: sessionRunner({}, env),
-    driverRun: driverWbRunner(env),
     hostPid: () => findHostAgy()?.pid,
   }
 }
@@ -384,6 +392,7 @@ export async function handleHook(
   ).trim()
   if (!conversationId) return {}
 
+  const subagent = isSubagent(conversationId, payload, deps.env)
   const file = readModesFile(deps, modesPath)
   const wasInMode = modesPlan(file.modes, [conversationId], now, false).kept
   const prev: ConvState = file.conversations[conversationId] ?? {
@@ -395,7 +404,7 @@ export async function handleHook(
   }
 
   if (event === 'SessionStart') {
-    if (!wasInMode) return {}
+    if (!wasInMode || subagent) return {}
     const nextModes = modesPlan(file.modes, [conversationId], now, true).modes
     file.conversations[conversationId] = { ...prev, resumed: true }
     writeModesFile(deps, modesPath, nextModes, file.conversations)
@@ -403,21 +412,73 @@ export async function handleHook(
   }
 
   const lastUserInput = String(payload.lastUserInput ?? payload.last_user_input ?? '').trim()
+  const synthetic = isSyntheticWake(lastUserInput)
   const transcriptPath = String(payload.transcriptPath ?? payload.transcript_path ?? '')
   const rawStepIdx = payload.stepIdx ?? payload.step_idx
   const stepIdx = typeof rawStepIdx === 'number' ? rawStepIdx : undefined
 
-  if (QUIT_CMD.test(lastUserInput)) {
-    if (!wasInMode) return {}
-    const nextModes = modesPlan(file.modes, [conversationId], now, false).modes
-    delete file.conversations[conversationId]
-    writeModesFile(deps, modesPath, nextModes, file.conversations)
-    await quitHostChat(conversationId, makeChatDeps(deps, home, cwd))
-    return {}
+  const cmdOut = await handleBuiltinCommand(
+    lastUserInput,
+    { isSubagent: subagent, isSyntheticWake: synthetic },
+    { home, cwd, conversationId, now: deps.now, read: deps.read, writeAtomic: deps.writeAtomic, run: deps.run },
+  )
+  if (cmdOut.handled) {
+    if (cmdOut.command === QUIT || cmdOut.command === HAND_BACK) {
+      if (cmdOut.leaveMode) {
+        if (wasInMode || conversationId in file.modes || conversationId in file.conversations) {
+          const nextModes = modesPlan(file.modes, [conversationId], now, false).modes
+          delete file.conversations[conversationId]
+          writeModesFile(deps, modesPath, nextModes, file.conversations)
+        }
+        await quitHostChat(conversationId, makeChatDeps(deps, home, cwd))
+      }
+      return cmdOut.notes.length > 0
+        ? { injectSteps: cmdOut.notes.map((text) => ({ systemMessage: { systemMessage: text } })) }
+        : {}
+    }
+    if (!wasInMode) {
+      return cmdOut.notes.length > 0
+        ? { injectSteps: cmdOut.notes.map((text) => ({ systemMessage: { systemMessage: text } })) }
+        : {}
+    }
   }
 
-  const activatedNow = WORKBENCH_CMD.test(lastUserInput)
-  if (!wasInMode && !activatedNow) return {}
+  const deepCmdOut = !cmdOut.handled
+    ? await handleDeepCommand(lastUserInput, {
+        conversationId,
+        cwd,
+        isSubagent: subagent,
+        isSyntheticWake: synthetic,
+        run: deps.run,
+      })
+    : { handled: false, notes: [] as readonly string[] }
+  if (deepCmdOut.handled && !wasInMode) {
+    return deepCmdOut.notes.length > 0
+      ? { injectSteps: deepCmdOut.notes.map((text) => ({ systemMessage: { systemMessage: text } })) }
+      : {}
+  }
+
+  const activatedNow = !subagent && !synthetic && !cmdOut.handled && !deepCmdOut.handled && WORKBENCH_CMD.test(lastUserInput)
+  const promptUserWords = subagent || synthetic || cmdOut.handled || deepCmdOut.handled
+    ? ''
+    : activatedNow
+      ? lastUserInput.replace(/^\/(?:workbench:)?workbench(?:\s+|$)/, '')
+      : lastUserInput.startsWith('/')
+        ? ''
+        : lastUserInput
+
+  if (!wasInMode && !activatedNow) {
+    const kwOut = await handleDeepKeywords(promptUserWords ? [promptUserWords] : [], {
+      conversationId,
+      cwd,
+      inMode: false,
+      isSubagent: subagent,
+      run: deps.run,
+    })
+    return kwOut.notes.length > 0
+      ? { injectSteps: kwOut.notes.map((text) => ({ systemMessage: { systemMessage: text } })) }
+      : {}
+  }
 
   const modelName = String(payload.modelName ?? payload.model_name ?? '').trim()
   const effort = String(payload.effort ?? '').trim()
@@ -431,6 +492,31 @@ export async function handleHook(
     || (stepIdx !== undefined && prev.lastStepIdx >= 0 && stepIdx < prev.lastStepIdx)
   )
   const isResumed = !isFirstActivation && !!prev.resumed
+
+  // Deliver inbound web chat and evaluate deepmode/deepcode keywords BEFORE reading workflows.json
+  // so tellPlan observes any `deepmode on|off` change in the same turn without conflicting.
+  const chatDeps = makeChatDeps(deps, home, cwd)
+  await syncHostRegistration(conversationId, true, chatDeps)
+  recordTurnBoundary(conversationId, transcriptPath || undefined, chatDeps)
+  const inbound = await deliverInboundChat(
+    conversationId,
+    { howDefault: 'into', hasUserInput: !!lastUserInput && !activatedNow, transcriptPath: transcriptPath || undefined },
+    chatDeps,
+  )
+  const deepKwOut = await handleDeepKeywords(
+    [promptUserWords, ...(subagent ? [] : inbound.userTexts)],
+    { conversationId, cwd, inMode: true, isSubagent: subagent, run: deps.run },
+  )
+  const flowNote = wasInMode && !cmdOut.handled && !deepCmdOut.handled && !activatedNow
+    ? await handleFlowCommand(lastUserInput, {
+        conversationId,
+        cwd,
+        inMode: wasInMode,
+        isSubagent: subagent,
+        isSyntheticWake: synthetic,
+        run: deps.run,
+      })
+    : null
 
   // Gather current facts
   const solo: Solo | null = soloOf(deps.read(join(home, 'subagents.json')), now / 1000)
@@ -512,15 +598,8 @@ export async function handleHook(
     }
   }
 
-  const chatDeps = makeChatDeps(deps, home, cwd)
-  await syncHostRegistration(conversationId, true, chatDeps)
-  recordTurnBoundary(conversationId, transcriptPath || undefined, chatDeps)
-  const inbound = await deliverInboundChat(
-    conversationId,
-    { howDefault: 'into', hasUserInput: !!lastUserInput && !activatedNow, transcriptPath: transcriptPath || undefined },
-    chatDeps,
-  )
-  blocks.push(...inbound.prompts)
+  blocks.push(...inbound.prompts, ...cmdOut.notes, ...deepCmdOut.notes, ...deepKwOut.notes)
+  if (flowNote) blocks.push(flowNote)
 
   if (activatedNow) {
     const driverNotes = await collectEntryDriverNotes({ conversationId, modelName, cwd }, driverDeps).catch(() => [])

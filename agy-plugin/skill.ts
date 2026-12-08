@@ -5,6 +5,7 @@
 // the identity). Every HOST_LINES rule must match its source files (`hostLineMatches` has no 0).
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { flowDescription, flowHint, type FlowCommand } from '../mod/hooks/flows.ts'
 import { AGY as STORY } from '../mod/hooks/story.ts'
 
 export type Host = 'claude-code' | 'agy'
@@ -553,4 +554,82 @@ export function readSkill(root: string): Record<string, string> | undefined {
     }
   }
   return texts
+}
+
+export interface CommandSkill {
+  readonly name: string
+  readonly description: string
+  readonly body: string
+}
+
+// Lightweight top-level slash-command skills (#1981): `PreInvocation` executes the synchronous
+// `wb` side effects (`wb stop --all --park-waiting`, `wb takeover --all --user`, `wb deepmode`,
+// `wb update`, `scout.json` stamp) and injects the authoritative `[workbench]` instructions, so
+// these bodies direct the driver to follow the injected message without repeating `wb` calls.
+export const COMMAND_SKILLS: readonly CommandSkill[] = [
+  {
+    name: 'workbench-quit',
+    description: "Stop this conversation's running Workbench subagents and exit Workbench mode.",
+    body:
+      'Follow the `[workbench]` message injected for `/workbench-quit`: `PreInvocation` has already '
+      + 'run `wb stop --all --park-waiting` (or reported its failure) and updated Workbench mode '
+      + 'accordingly. Do not run `wb stop --all` again; report the outcome concisely.\n',
+  },
+  {
+    name: 'workbench-quit-and-hand-back',
+    description: "Stop this conversation's running Workbench subagents, hand over their open tasks, and exit Workbench mode.",
+    body:
+      'Follow the `[workbench]` message injected for `/workbench-quit-and-hand-back`: `PreInvocation` '
+      + 'has already run `wb takeover --all --user` (or reported its failure). Do not run `wb takeover --all` '
+      + 'again; if tasks were handed over, review each with `mcp_workbench_wb_diff`, finish and test it, '
+      + 'and accept (`mcp_workbench_wb_accept`) or discard (`mcp_workbench_wb_discard`) it.\n',
+  },
+  {
+    name: 'deepmode',
+    description: 'View or toggle Workbench deepmode (dynamic workflows) on or off.',
+    body:
+      'Follow the `[workbench]` message injected for `/deepmode`: `PreInvocation` has already run '
+      + '`wb deepmode` (or reported invalid usage / failure). Do not run `wb deepmode` again; report '
+      + 'the state in one line.\n',
+  },
+  {
+    name: 'workbench-deepmode',
+    description: 'View or toggle Workbench deepmode (dynamic workflows) on or off.',
+    body:
+      'Follow the `[workbench]` message injected for `/workbench-deepmode`: `PreInvocation` has already '
+      + 'run `wb deepmode` (or reported invalid usage / failure). Do not run `wb deepmode` again; report '
+      + 'the state in one line.\n',
+  },
+  {
+    name: 'workbench-models',
+    description: 'Run a Workbench model scout check for GPU and API roles.',
+    body:
+      'Follow the `[workbench]` instructions injected for `/workbench-models`: run `wb scout` to inspect '
+      + 'hardware, installed models, API roles, and recent task results, summarize findings and watch-list '
+      + 'updates concisely, and finish with `wb scout --done --notes "<summary>"`.\n',
+  },
+  {
+    name: 'workbench-update',
+    description: 'Check for or install Workbench updates.',
+    body:
+      'Follow the `[workbench]` message injected for `/workbench-update`: `PreInvocation` has already '
+      + 'run `wb update` (or reported its failure). Do not run `wb update` again; report the result and '
+      + 'remind the user to start or resume a new `agy` session if the plugin was updated.\n',
+  },
+]
+
+export function renderCommandSkill(skill: CommandSkill): string {
+  const desc = JSON.stringify(skill.description.replace(/\s+/g, ' ').trim())
+  return `---\nname: ${skill.name}\ndescription: ${desc}\ndisable-model-invocation: true\n---\n\n${skill.body.trimEnd()}\n`
+}
+
+export function renderFlowSkill(flow: FlowCommand): string {
+  const hint = flowHint(flow)
+  const desc = flowDescription(flow, true)
+  const usage = hint ? `/${flow.command} ${hint}` : `/${flow.command}`
+  const body =
+    `Run Workbench flow \`${flow.flow}\` (\`${usage}\`).\n\n`
+    + `Follow the \`[workbench]\` message injected for \`/${flow.command}\`: \`PreInvocation\` provides `
+    + `the exact \`wb run start --flow ${flow.flow}\` command and arguments when Workbench mode is active.\n`
+  return renderCommandSkill({ name: flow.command, description: desc, body })
 }

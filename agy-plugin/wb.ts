@@ -66,7 +66,7 @@ export interface Ran {
 
 export type SessionRun = (
   args: readonly string[],
-  opts: { readonly session?: string; readonly cwd?: string; readonly timeout?: number },
+  opts: { readonly session?: string; readonly cwd?: string; readonly timeout?: number; readonly input?: string },
 ) => Promise<Ran>
 
 // Runs `wb` scoped to `opts.session` as an Antigravity driver (`ANTIGRAVITY_AGENT=1`),
@@ -95,7 +95,7 @@ export function sessionRunner(
     env.ANTIGRAVITY_AGENT = '1'
     if (opts.session) env.ANTIGRAVITY_CONVERSATION_ID = opts.session
     const wb = findWb(options, env).wb
-    execFile(
+    const child = execFile(
       wb,
       args,
       { env, cwd: opts.cwd || undefined, timeout: opts.timeout ?? RUN_MS, maxBuffer: 1 << 20 },
@@ -103,5 +103,9 @@ export function sessionRunner(
         done({ ok: !err, out: `${String(stdout ?? '')}${err ? String(stderr ?? '') : ''}`.trim() })
       },
     )
+    if (child.stdin) {
+      child.stdin.on?.('error', () => {})
+      child.stdin.end(opts.input ?? '')
+    }
   })
 }

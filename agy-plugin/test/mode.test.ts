@@ -72,16 +72,29 @@ test('completed install /workbench activates mode without firstrun.note, non-ent
   const home = makeScratch()
   try {
     writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
-    const deps = makeDeps(home)
+    const deps = makeDeps(home, {
+      run: async (args) => (args[0] === 'stop' || args[0] === 'deepmode' || args[0] === 'update'
+        ? { ok: true, out: `${args[0]} ok` }
+        : { ok: false, out: '' }),
+    })
 
-    // Non-/workbench commands never activate Workbench mode
-    for (const cmd of ['/workbench-quit', '/workbench-deepmode', '/workbench-models', '/workbench-update', 'hello']) {
+    // Non-Workbench commands and ordinary text return {} and never activate Workbench mode
+    for (const cmd of ['/other', '/status', 'hello']) {
       const r = await handleHook('PreInvocation', {
         conversationId: 'conv-done',
         lastUserInput: cmd,
         stepIdx: 0,
       }, deps)
       expect(r).toEqual({})
+    }
+    // Workbench utility commands run without activating Workbench mode
+    for (const cmd of ['/workbench-quit', '/workbench-deepmode', '/workbench-models', '/workbench-update']) {
+      const r = await handleHook('PreInvocation', {
+        conversationId: 'conv-done',
+        lastUserInput: cmd,
+        stepIdx: 0,
+      }, deps)
+      expect(textsOf(r).length).toBe(1)
     }
     expect(existsSync(join(home, 'agy-modes.json'))).toBe(false)
 
@@ -112,13 +125,13 @@ test('completed install /workbench activates mode without firstrun.note, non-ent
     }, deps)
     expect(turn3).toEqual({})
 
-    // /workbench-quit removes the conversation from agy-modes.json
+    // /workbench-quit removes the conversation from agy-modes.json when wb stop succeeds
     const quit = await handleHook('PreInvocation', {
       conversationId: 'conv-done',
       lastUserInput: '/workbench-quit',
       stepIdx: 4,
     }, deps)
-    expect(quit).toEqual({})
+    expect(textsOf(quit)[0]).toContain('Workbench mode is off')
     const saved = JSON.parse(readFileSync(join(home, 'agy-modes.json'), 'utf8')) as {
       modes: Record<string, number>
     }

@@ -420,6 +420,77 @@ class AgyPluginSetupTests(unittest.TestCase):
         self.assertTrue(outside.is_dir(), "traversal entry in installed.json must never be touched")
         self.assertTrue((outside / "SKILL.md").is_file())
 
+    def test_command_skills_and_flow_slash_skills_install_and_uninstall(self):
+        flows_dir = self.root_tmp / "flows"
+        flows_dir.mkdir(parents=True)
+        (flows_dir / "audit-flow.json").write_text(json.dumps({
+            "v": 1,
+            "name": "audit-flow",
+            "description": "Audit recent changes",
+            "command": "audit-pr",
+            "params": {"target": "list"},
+            "stages": [
+                {"id": "check", "card": "judge", "schema": "triage", "items": "{params.target}",
+                 "flow": "barrier", "prompt": "Audit: {item}"},
+                {"id": "claude", "final": True, "from": "check"},
+            ],
+        }), encoding="utf-8")
+        (flows_dir / "user-conflict-flow.json").write_text(json.dumps({
+            "v": 1,
+            "name": "user-conflict-flow",
+            "description": "Collides with user skill",
+            "command": "my-custom",
+            "params": {"target": "list"},
+            "stages": [
+                {"id": "check", "card": "judge", "schema": "triage", "items": "{params.target}",
+                 "flow": "barrier", "prompt": "Audit: {item}"},
+                {"id": "claude", "final": True, "from": "check"},
+            ],
+        }), encoding="utf-8")
+
+        skills = self.home / ".gemini/config/skills"
+        user_custom = skills / "my-custom"
+        user_custom.mkdir(parents=True)
+        user_bytes = b"---\nname: my-custom\ndescription: user owns this\n---\nkeep me untouched\n"
+        (user_custom / "SKILL.md").write_bytes(user_bytes)
+
+        extra_env = {"WB_FLOWS": str(flows_dir)}
+        res = self._run_wb("setup", "--agy", "--no-service", extra_env=extra_env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
+        # Command skills have disable-model-invocation: true and tell the driver to follow [workbench]
+        for name in agyplugin.MANAGED_SKILLS:
+            text = (skills / name / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("disable-model-invocation: true", text, name)
+            if name != "workbench":
+                self.assertIn("Follow the `[workbench]`", text, name)
+        self.assertIn("Do not run `wb stop --all` again", (skills / "workbench-quit/SKILL.md").read_text())
+        self.assertIn("Do not run `wb takeover --all` again", (skills / "workbench-quit-and-hand-back/SKILL.md").read_text())
+        self.assertIn("Do not run `wb update` again", (skills / "workbench-update/SKILL.md").read_text())
+
+        # Valid flow slash skill rendered with marker; conflicting user skill preserved untouched
+        flow_skill = skills / "audit-pr"
+        self.assertTrue((flow_skill / "SKILL.md").is_file())
+        flow_md = (flow_skill / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("disable-model-invocation: true", flow_md)
+        self.assertIn("wb run start --flow audit-flow", flow_md)
+        marker = json.loads((flow_skill / agyplugin.SKILL_MARKER).read_text())
+        self.assertEqual(marker["managed_by"], "workbench")
+        self.assertEqual(marker["flow"], "audit-flow")
+
+        self.assertEqual((user_custom / "SKILL.md").read_bytes(), user_bytes)
+        self.assertFalse((user_custom / agyplugin.SKILL_MARKER).exists())
+
+        inst = json.loads((self.home / ".local/share/workbench/agy-plugin/installed.json").read_text())
+        self.assertIn("audit-pr", inst["skills"])
+        self.assertNotIn("my-custom", inst["skills"])
+
+        # Uninstall cleans up rendered flow skill too while preserving conflicting user skill
+        res_un = self._run_wb("setup", "--agy", "--uninstall", extra_env=extra_env)
+        self.assertEqual(res_un.returncode, 0, res_un.stderr + res_un.stdout)
+        self.assertFalse(flow_skill.exists())
+        self.assertEqual((user_custom / "SKILL.md").read_bytes(), user_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()
