@@ -121,18 +121,12 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `decide.py`: `wb decide`, an optional decision model (off by default) ranking image takes and flow findings (*The decision model*).
 - `agent/HANDBOOK.md`: in every agent prompt, so keep it short (prefill time). `agent/WRITING.md`:
   the writing role's, in its place in every writing prompt: keep it short too (under 3,000 bytes).
-- `skill/workbench/`: the `/workbench` procedure; `skill/agents/ask-workbench/`: other agents' skill for the chat's API, either driver (`ask_workbench.py`; `mcp_server.py`, the same over MCP, loopback only). `mod/`: the plugin (`hooks/register.tsx`, with
-  the consent gates on sends to upstream and on the roles; `plugin.json` has no version, so installs track main).
+- `skill/workbench/`: the `/workbench` procedure; `skill/agents/ask-workbench/`: other agents' skill for the chat's API, either driver (`ask_workbench.py`; `mcp_server.py`, the same over MCP, loopback only). `mod/`,
+  `opencode-plugin/` (`ocplugin.py` installs it), `agy-plugin/`: the host plugins (*Hosts*).
   `kernel/`: the PureScript kernel (`BOUNDARY.md`, its contract), built by `scripts/kernel.py` (its toolchain
   fetched by hash into `~/.cache/workbench/kernel`) into the committed `mod/hooks/kernel.js`, imported only by
   `mod/hooks/core.ts` (`register.tsx` and `tasks.ts` read its tables and decisions there); its seeded props in `kernel/test`;
   a change to a value its Tables copy needs `python3 scripts/kernel.py build` (ARCHITECTURE.md, *The kernel*).
-  `opencode-plugin/`: the OpenCode plugin (server, TUI, RPC parts, TypeScript, nothing at import; `skill.ts`,
-  SKILL.md rendered for OpenCode, Claude Code's copy byte for byte; `agent.ts`, the Workbench agent; typed by
-  `BUN_BE_BUN=1 opencode check -p opencode-plugin`); `ocplugin.py` installs it (`wb setup --opencode`) and
-  names it for `wb doctor`; every task's layer removes it (`"-workbench"`); the root `package.json` is OpenCode's
-  Git install, the plugin with its wb (`files`: what wb reads at run time) (ARCHITECTURE.md, *The OpenCode plugin*).
-  `agy-plugin/`: the Antigravity CLI plugin (*The agy plugin*).
   `bin/`: the launchers. `tests/`: ARCHITECTURE.md's *The tests*. `.github/`, `scripts/`: CI and `ship.sh` (*Shipping to main*).
   `systemd/`, `launchd/`: keep the chat up. `docs/`: images (a replaced one gets a new name, for
   GitHub's cache), the release checklist and notes, `chat-api.md` (the chat's HTTP API; `chat-api.yaml`, its OpenAPI).
@@ -163,6 +157,20 @@ Each step in full: ARCHITECTURE.md, *A task, start to finish*. What a change mus
    is `mine` to; acting on a task acknowledges it (`_ack_all`).
 6. `wb accept` commits with provenance trailers, never an AI co-author line; its `results.jsonl`
    row is what the router, slices, tuning and skill records learn from.
+
+## Hosts
+Workbench runs inside a coding agent's CLI, its host: Claude Code (`mod/`, `plugin.json` without a
+version so installs track main; and `skill/workbench/`), OpenCode (`opencode-plugin/`, typed by
+`BUN_BE_BUN=1 opencode check -p opencode-plugin`, removed from every task's layer: `"-workbench"`;
+the root `package.json` is its Git install) and Antigravity's CLI (`agy-plugin/`, #1971). The rule
+(#1296): the same outcomes in each, done the host's own way, never one host's design copied onto
+another. `wb` is the system of record; the kernel decides, `story.py` words it (`story.HOSTS`), and
+`skill/workbench/` is rendered per host (`HOST_LINES`), never forked. Each plugin marks its calls
+(`store.caller_kind`, `runner.DRIVER_ENV`); asks the user before a gated change in its own dialog
+and refuses where it can't (`store.approval_name`; a hook that fails open never holds the lock
+alone); delivers each notice once; keeps the mode across a compaction; installs by `wb setup
+--<host>` without overwriting the user's files (a step left to the user goes in the README
+quickstart); and is tested in CI on a fake model. A new host: ARCHITECTURE.md, *Adding a host*.
 
 ## Troubleshooting
 - `wb doctor` (the install), `wb models` (a model that can't run), `wb route` (an API role's), `wb logs`
@@ -204,14 +212,9 @@ Environment (each in ARCHITECTURE.md): paths `WB_HOME`, `WB_MODELS`, `WB_SKILLS`
 one joins `store.PATH_VARS`); the mod's `WB_BIN`, `WB_COMPACT_AT` (the OpenCode plugin's too); `WB_ACTOR` (the chat server's wb
 children only: `web` stamps a role change `by: "web"`, `web:<name>` a delegate's, #1724); the agent's `WB_TASK` (ranked first: a call with it
 is the agent's, `store.caller_kind`, #1310), `WB_RUN`,
-`WB_USER_PYTHONPATH`; a scheduled fire's `WB_SCHEDULE` (its driver's `wb accept` never merges; a headless thread's `WB_HEADLESS` too: `store.unattended`); `wb shot`'s `WB_SHOT_OUT`, `WB_SHOT_VIEWPORT`; Claude Code's
-`CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID` (whose task it is), OpenCode's `OPENCODE_SESSION_ID` (an OpenCode
-driver's, under `WB_TASK` never: `store.opencode_session`, gated as `CLAUDECODE` is: `store.under_model`), `CLAUDECODE` (under it `wb patch send`
-sends and `wb route` changes the API side only on the mod's dialog's yes: `send-ok.json`,
-`route-ok.json`; `wb start --model` on an API model the same, `cli.start_gate`; an agent's call too:
-`store.under_model`); `ANTIGRAVITY_*` (`agy`, `store.agy_session`); `AI_AGENT` or `AGENT=1` with
-none of those: another driver's (`other`, gated, no dialog;
-scrubbed from the web's and schedule's children). A driver's `OPENCODE_SESSION_ID`, `OPENCODE`, `AGENT`, `AI_AGENT`, `OPENCODE_TERMINAL`,
+`WB_USER_PYTHONPATH`; a scheduled fire's `WB_SCHEDULE` (its driver's `wb accept` never merges; a headless thread's `WB_HEADLESS` too: `store.unattended`); `wb shot`'s `WB_SHOT_OUT`, `WB_SHOT_VIEWPORT`;
+the hosts' marks and sessions, `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`, `OPENCODE_SESSION_ID`,
+`ANTIGRAVITY_*`, `AI_AGENT`, `AGENT` (*Hosts*). A driver's `OPENCODE_SESSION_ID`, `OPENCODE`, `AGENT`, `AI_AGENT`, `OPENCODE_TERMINAL`,
 `WB_DRIVER`, `OPENCODE_CLIENT`, `OPENCODE_PRINT_LOGS` and `ANTIGRAVITY_*` never reach an agent (`runner.DRIVER_ENV`). Tests only: `WB_OPENCODE_BIN`,
 `WB_FAKE_MODELS`, `WB_FAKE_GPU_GB`, `WB_FAKE_CATALOG` (the fake's OpenCode catalog), `WB_FAKE_API`
 (an API model's state in the fake: `nokey`, `auth`, `quota`, `ratelimit`, `down`), `WB_TEST_SHARD`,

@@ -15194,7 +15194,8 @@ OpenCode's TUI, and the driver (the model with the final say: review, accept, th
 the session runs on, picked in OpenCode's own `/models`, a GPU model, an API model or Claude through
 OpenCode's `claude-agent` provider. Everything below the driver is one copy: `wb`, the runner, the
 lanes, the keyhole, routes.json and the roles, the web app, results.jsonl, the skill library. A
-third host, Antigravity's CLI (`agy`), is next (the owner, 2026-12-08), on the same rule as OpenCode's.
+third host, Antigravity's CLI (`agy`), is being built on the same rule (#1971; *The agy plugin*);
+how to add any host: *Adding a host*.
 How the plugin is built: *The OpenCode plugin*; its rule is the
 host-shape decision (https://github.com/a-schaefers/workbench/issues/1296#issuecomment-7158435888):
 the same outcomes, OpenCode-native, wb the system of record, the kernel pure decisions only, and
@@ -16690,6 +16691,45 @@ with zero npm dependencies and strict ES2023 types checked via
   once per compaction; midway rule changes (`coding.json`, `notes.md`, `workflows.json`,
   `subagents.json` solo pause & resume) inject only the changed blocks, and ordinary turns return
   `{}` (`agy-plugin/test/mode.test.ts` with `test/fixtures/compact_transcript.jsonl`).
+
+## Adding a host
+
+A host is a coding agent's CLI that runs the driver: Claude Code (`mod/` and `skill/workbench/`),
+OpenCode (`opencode-plugin/`) and Antigravity's CLI (`agy-plugin/`, being built in #1971). A new
+one gets a plugin of its own, in its own directory, built the host's way (its hooks, its dialogs,
+its tool and skill formats), never a copy of another host's design (#1296). Everything below the
+driver stays one copy: `wb`, the runner, the lanes, routes.json, the web app. The agy plugin is the
+worked example: #1971 is its plan (a research step, then one sub-issue per duty below, in order),
+and each sub-issue names its files, interfaces and tests.
+
+Every duty, where the shared part lives, and how each host does it:
+
+| Duty | Shared (one copy) | Claude Code | OpenCode | agy |
+|---|---|---|---|---|
+| Tell its calls apart | `store.caller_kind`, `store.under_model`; its marks in `runner.DRIVER_ENV`, `chat.CLAUDE_VARS`, `schedule.CLAUDE_MARKS` | `CLAUDECODE=1` | `OPENCODE_SESSION_ID` (`store.opencode_session`) | `ANTIGRAVITY_*` (`store.agy_session`, #1974) |
+| Own its tasks | `cli._owner_keys`, `store.driver_of`, `cli._owner_gone` | `session`, `claude_pid` | `driver.tool: opencode` | `driver.tool: agy` (#1976) |
+| Ask before a gated change | `wb route --dry-run --json` (`tests/fixtures/route_dry_run.json`), `store.approval_name`, `store.take_approval` | the mod's dialog, `route-ok.json` | its consent prompt, `route-ok.<session>.json` | `force_ask` plus its MCP server, `route-ok.<conversation>.json` (#1976) |
+| The `/workbench` procedure | `skill/workbench/` | the files themselves | `opencode-plugin/skill.ts` (`HOST_LINES`) | `agy-plugin/skill.ts`, split for agy's size limits (#1975) |
+| Its words | `workbench/story.py` (`DRIVERS`, `HOSTS`), copied by `scripts/gen_story.py` | `mod/hooks/story.ts` | the same file | the same file |
+| Wake on a notice, once | the kernel (`noticePlan`, `rewakePlan`), `wb ack`, `wb wait` | `mod/hooks/register.tsx` | `opencode-plugin/notices.ts` | a Stop hook and a background `wb wait` (#1977) |
+| Keep the mode across a compaction | the kernel (`modesPlan`, `tellPlan`) | the mod | the plugin | `agy-plugin/mode.ts` (#1975) |
+| Say the driver is alive | `wb driver beat`, `store.heartbeats` | none: its pid, `claude_pid` | `opencode-plugin/driver.ts` | #1980 |
+| The web chat | `chat.listener`, `wb chat thread` (`<host>:<session>`, #1704) | the mod | `opencode-plugin/chat.ts` | #1978 |
+| Run headless | `schedule.py`, `headless.py` | `claude -p` | `opencode run` | `agy -p` (#1982) |
+| Install, check | `wb doctor` | `claude plugin install workbench@workbench` | `wb setup --opencode` (`ocplugin.py`) | `wb setup --agy` (#1979) |
+
+Rules every host keeps:
+- **Fail closed.** A gated change needs the user's yes in that host's own dialog. Where the host
+  can't ask (headless, a skip-permissions mode, an unknown setting), refuse. A hook that fails
+  open on a crash or a timeout never holds the lock alone: `wb` or the plugin's own server does.
+- **Never weaken the host's own permissions.** A hook that has nothing to say about a call says
+  nothing, rather than allowing it.
+- **The user's files are theirs.** `wb setup --<host>` never overwrites them; where it can't do a
+  step for the user, the README quickstart says the step.
+- **Tests on a fake model.** CI runs the host against a fake (`tests/fake_opencode.py` for
+  OpenCode), never a paid key; a check against the live host is a release-checklist item.
+- **Docs in the same commit.** A section here (*The <host> plugin*), its rows in *Couplings*, its
+  install in the README, and CLAUDE.md's *Hosts*.
 
 ## Both drivers on one machine
 
