@@ -3093,9 +3093,10 @@ def wait_up(port: int, pid: int | None, limit: float = START_WAIT) -> bool:
 # runs commands for the user's clicks, so one started from a Claude session (`wb server url`, the
 # mod's ensure) must never carry them: it would run wb as Claude (#1281). An OpenCode driver's
 # session id the same: from its tool or shell, the user's clicks were the driver's, gated (#1309).
-# And the generic agent marks (store.AGENT_MARKS, 2026-12-02): a server started from any model's
-# shell would run the user's clicks as another driver's (`other`), refused.
-CLAUDE_VARS = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID", *store.AGENT_MARKS)
+# And the generic agent marks and Antigravity's env (store.AGENT_MARKS, store.ANTIGRAVITY_ENV,
+# #1974): a server started from any model's shell would run the user's clicks as that driver's, refused.
+CLAUDE_VARS = tuple(dict.fromkeys(("CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID",
+                                   "OPENCODE_SESSION_ID", *store.AGENT_MARKS, *store.ANTIGRAVITY_ENV)))
 
 
 def start(port: int) -> int:

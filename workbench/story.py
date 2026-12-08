@@ -56,6 +56,11 @@ DRIVERS: dict[str, dict[str, str]] = {
                              "permission or a question is a card in the chat too, the first answer wins (never Always)",
                  "raised": "here (or on its card in the chat, when the user turned that on in Settings)",
                  "orchestrator": "OpenCode", "orchestrator_intro": "OpenCode, the orchestrator agent in your terminal,"},
+    "agy": {"who": "Antigravity", "app": "Antigravity CLI", "listen": "and run /workbench",
+            "grant": "agy --mode auto", "reply": "the mcp_workbench_wb_chat_reply tool",
+            "prompts": "a permission, an ask_question question", "answered": "in the terminal",
+            "raised": "here", "orchestrator": "Antigravity CLI",
+            "orchestrator_intro": "Antigravity CLI, the orchestrator agent in your terminal,"},
     "any": {"who": "Claude or OpenCode", "app": "Claude Code or OpenCode", "listen": "and run /workbench", "grant": "",
             "reply": "`wb chat reply`", "prompts": "a permission, a question, a plan, an MCP server's form",
             "answered": "in the terminal", "raised": "here",
@@ -221,7 +226,7 @@ TEXTS["skill.asks"] = "\n".join(["> " + _ASKS["head"],
 
 # The drivers a key is said for, when not all: the grant names a command only those two have.
 # A refusal and a skill block are a host's own (OpenCode has no plan dialog to refuse).
-HOSTS = ("claude-code", "opencode")
+HOSTS = ("claude-code", "opencode", "agy")
 ONLY: dict[str, tuple[str, ...]] = {"next.grant": HOSTS, "refusal.question": HOSTS, "refusal.plan": ("claude-code",),
                                     "refusal.consent": HOSTS, "skill.rule": HOSTS, "skill.prompts": HOSTS,
                                     "tasks.pickup": HOSTS, "firstrun.note": HOSTS, "skill.asks": HOSTS,
@@ -288,8 +293,8 @@ def text(key: str, driver: str = "any", **fields) -> str:
 
 
 def driver_of(tool: str | None) -> str:
-    """The story's driver for a listener's or a row's `driver.tool` (`claude`, `opencode`)."""
-    return {"claude": "claude-code", "opencode": "opencode"}.get(tool or "", "any")
+    """The story's driver for a listener's or a row's `driver.tool` (`claude`, `opencode`, `agy`)."""
+    return {"claude": "claude-code", "opencode": "opencode", "agy": "agy"}.get(tool or "", "any")
 
 
 # wb's own lines named Claude whoever drove (the owner, 2026-12-02: "we assume its claude a lot

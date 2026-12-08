@@ -565,12 +565,12 @@
     // driver that wrote last (a row's or a waiting line's `driver`), else the story's `any`, both
     // named: it fell back to Claude (the owner, 2026-12-02: "the orchestrator may be anything").
     // OpenCode's user read "Waiting for a Claude session" and "Read by Claude" of their own driver
-    const DRIVER_NAMES = { claude: 'Claude', opencode: 'OpenCode' };
+    const DRIVER_NAMES = { claude: 'Claude', opencode: 'OpenCode', agy: 'Antigravity' };
     const nameOf = (d) => (d && DRIVER_NAMES[d.tool]) || '';
     function driverName() {
         const l = state.listener;
         if (l)
-            return nameOf(l.driver) || (l.tool === 'opencode' ? 'OpenCode' : 'Claude');
+            return nameOf(l.driver) || (l.tool && DRIVER_NAMES[l.tool]) || 'Claude';
         for (let i = state.messages.length - 1; i >= 0; i--) {
             const m = state.messages[i];
             if ((m.from === 'claude' || m.from === 'notice') && nameOf(m.driver))

@@ -4,7 +4,9 @@ Claude Code nor OpenCode is a model's call at the gates (store.caller_kind's `ot
 app's and a schedule's children stay the user's, `! ` and "Claude" are said only under Claude
 Code, a caller wb can't match to the listener never threads onto its message, and the spend lines
 never say "Claude 0 tokens" for tasks OpenCode drove."""
+import argparse
 import io
+import json
 import os
 import sys
 import time
@@ -15,8 +17,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import (chat, cli, models, patches, results, router, routes, runner, savings,  # noqa: E402
-                       schedule, settings, store, story, studio, transcript, upstream)
+from workbench import (chat, cli, headless, models, patches, results, router, routes, runner,  # noqa: E402
+                       savings, schedule, settings, store, story, studio, transcript, upstream)
 from tests.test_workbench import Base, run_wb  # noqa: E402
 
 ME = os.getpid()
@@ -39,8 +41,8 @@ class AnotherDriver(Base):
     def test_a_shell_with_only_a_generic_agent_mark_is_another_drivers_and_its_gates_stay_shut(self):
         for env, kind in (({"AI_AGENT": "hermes"}, "other"), ({"AGENT": "1"}, "other"),
                           ({"AGENT": "0"}, "terminal"), ({"AI_AGENT": ""}, "terminal"),
-                          # agy's shell sets only its own (#1972): it read as the terminal, gates open
-                          ({"ANTIGRAVITY_AGENT": "1"}, "other"), ({"ANTIGRAVITY_AGENT": "0"}, "terminal"),
+                          # agy's shell sets ANTIGRAVITY_AGENT=1 (#1972/#1974): now its own driver kind
+                          ({"ANTIGRAVITY_AGENT": "1"}, "agy"), ({"ANTIGRAVITY_AGENT": "0"}, "terminal"),
                           ({"AI_AGENT": "x", "OPENCODE_SESSION_ID": "ses_a"}, "opencode"),
                           ({"AI_AGENT": "x", "CLAUDECODE": "1"}, "claude"),
                           ({"AI_AGENT": "x", "WB_TASK": "t-x"}, "agent")):
@@ -233,9 +235,10 @@ class DriverWords(unittest.TestCase):
 
     def test_the_callers_words_say_its_name_and_a_neutral_one_for_any_other(self):
         for env, who in (({"CLAUDECODE": "1"}, "Claude"), ({"OPENCODE_SESSION_ID": "ses_a"}, "OpenCode"),
+                         ({"ANTIGRAVITY_CONVERSATION_ID": "conv-1"}, "Antigravity"),
                          ({"AI_AGENT": "hermes"}, "your orchestrator"), ({}, "your orchestrator")):
-            clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "OPENCODE_SESSION_ID", "WB_TASK",
-                                                                        "AI_AGENT", "AGENT")}
+            clean = {k: v for k, v in os.environ.items()
+                     if k not in ("CLAUDECODE", "OPENCODE_SESSION_ID", "WB_TASK", *runner.DRIVER_ENV)}
             with self.subTest(env=env), mock.patch.dict(os.environ, {**clean, **env}, clear=True):
                 label, says = cli.coding_said("decide")
                 self.assertEqual(label, f"Let {who} decide")
@@ -269,6 +272,136 @@ class DriverWords(unittest.TestCase):
             with self.subTest(last=last):
                 self.assertTrue(cli._interrupted(last))
                 self.assertIsNotNone(cli.stopped_outside({"phase": "stuck", "last": last}))
+
+
+class AgyDriver(Base):
+    """Antigravity CLI (`agy`) caller identity, session resolution, approval isolation,
+    headless/child scrubbing, and driver-facing text (#1974)."""
+
+    def test_agy_caller_kind_and_session_resolution(self):
+        cases = (
+            ({"ANTIGRAVITY_CONVERSATION_ID": "conv-1"}, "agy", "conv-1", True),
+            ({"ANTIGRAVITY_AGENT": "1"}, "agy", "", True),
+            ({"ANTIGRAVITY_CONVERSATION_ID": "bad/id"}, "agy", "", True),
+            ({"ANTIGRAVITY_CONVERSATION_ID": "sub-1",
+              "ANTIGRAVITY_SOURCE_METADATA": json.dumps({"rootConversationId": "root-1"})},
+             "agy", "root-1", True),
+            ({"ANTIGRAVITY_CONVERSATION_ID": "conv-1",
+              "ANTIGRAVITY_SOURCE_METADATA": "{bad-json"},
+             "agy", "conv-1", True),
+            ({"ANTIGRAVITY_CONVERSATION_ID": "conv-1",
+              "ANTIGRAVITY_SOURCE_METADATA": json.dumps({"rootConversationId": "bad/root"})},
+             "agy", "conv-1", True),
+            ({"ANTIGRAVITY_CONVERSATION_ID": "conv-1", "WB_TASK": "t-x"}, "agent", "", True),
+            ({"ANTIGRAVITY_CONVERSATION_ID": "conv-1", "CLAUDECODE": "1"}, "claude", "", True),
+            ({"ANTIGRAVITY_CONVERSATION_ID": "conv-1", "OPENCODE_SESSION_ID": "ses_1"},
+             "opencode", "", True),
+        )
+        for env, kind, sid, under in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                self.assertEqual(store.caller_kind(), kind)
+                self.assertEqual(store.agy_session(), sid)
+                self.assertEqual(store.under_model(), under)
+
+    def test_agy_approval_name_is_scoped_and_fails_closed_without_valid_session(self):
+        ok = store.home() / routes.ROUTE_OK
+        store.write_json(ok, {"at": time.time(), "argv": ["route"], "change": "x"})
+        for env in ({"ANTIGRAVITY_AGENT": "1"}, {"ANTIGRAVITY_CONVERSATION_ID": "../bad"}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                self.assertIsNone(store.approval_name(routes.ROUTE_OK))
+                self.assertIsNone(store.take_approval(routes.ROUTE_OK, routes.ROUTE_OK_SECS))
+                self.assertTrue(ok.exists())
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-1"}):
+            self.assertEqual(store.approval_name(routes.ROUTE_OK), "route-ok.conv-1.json")
+            self.assertEqual(store.approval_name("send-ok.json"), "send-ok.conv-1.json")
+            self.assertIsNone(store.take_approval(routes.ROUTE_OK, routes.ROUTE_OK_SECS))
+            self.assertTrue(ok.exists())
+            scoped = store.home() / "route-ok.conv-1.json"
+            store.write_json(scoped, {"at": time.time(), "argv": ["route"], "change": "x"})
+            self.assertEqual(store.take_approval(routes.ROUTE_OK, routes.ROUTE_OK_SECS)["change"], "x")
+            self.assertFalse(scoped.exists())
+            self.assertTrue(ok.exists())
+        meta = json.dumps({"rootConversationId": "root-1"})
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "sub-1",
+                                          "ANTIGRAVITY_SOURCE_METADATA": meta}):
+            self.assertEqual(store.approval_name(routes.ROUTE_OK), "route-ok.root-1.json")
+
+    def test_agy_unattended_and_child_env_scrubbing(self):
+        tid = "opencode:conv-hl"
+        chat._thread_row("dispatch", tid, {"repo": str(self.repo), "driver": "opencode",
+                                           "headless": True, "session": "conv-hl", "dispatch": "bot"})
+        index = chat.chat_dir() / headless.DIR / headless.INDEX
+        index.parent.mkdir(parents=True, exist_ok=True)
+        store.write_json(index, {"conv-hl": {"thread": tid, "repo": str(self.repo),
+                                             "by": "bot", "title": ""}})
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-hl"}):
+            self.assertEqual(store.unattended(), f"a headless conversation ({tid})")
+            self.assertEqual(headless.caller_thread()["thread"], tid)
+        meta = json.dumps({"rootConversationId": "conv-hl"})
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "sub-hl",
+                                          "ANTIGRAVITY_SOURCE_METADATA": meta}):
+            self.assertEqual(store.unattended(), f"a headless conversation ({tid})")
+            self.assertEqual(headless.caller_thread()["thread"], tid)
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-hl", "WB_TASK": "t-x"}):
+            self.assertEqual(store.unattended(), "")
+            self.assertIsNone(headless.caller_thread())
+
+        self.assertEqual(len(store.ANTIGRAVITY_ENV), 10)
+        self.assertLessEqual(set(store.ANTIGRAVITY_ENV), set(chat.CLAUDE_VARS))
+        self.assertLessEqual(set(store.ANTIGRAVITY_ENV), set(schedule.CLAUDE_MARKS))
+        self.assertLessEqual(set(store.ANTIGRAVITY_ENV), set(runner.DRIVER_ENV))
+        full_agy = {k: f"val-{k}" for k in store.ANTIGRAVITY_ENV}
+        with mock.patch.dict(os.environ, full_agy):
+            self.assertFalse(set(store.ANTIGRAVITY_ENV) & set(settings.child_env()))
+            self.assertFalse(set(store.ANTIGRAVITY_ENV) & set(schedule._fire_env("night")))
+
+    def test_agy_gates_scope_words_and_hints(self):
+        self.assertIn("agy", routes.BY)
+        self.assertEqual(cli._by_word("agy"), "Antigravity")
+        self.assertEqual(cli.HAND_BACK["agy"], "/workbench-quit-and-hand-back")
+        self.assertEqual(patches.TOOL_NAMES["agy"], "agy")
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-1"}):
+            said = cli.gate_refusal("a role changes", "wb route trivial api x/y")
+            self.assertIn("Antigravity CLI", said)
+            self.assertIn("mcp_workbench_wb_route", said)
+            self.assertIn("in a terminal of their own: wb route trivial api x/y", said)
+            self.assertIn("mcp_workbench_wb_start",
+                          cli.gate_refusal("an API model starts", "wb start x --model a/b", "workbench_start"))
+            self.assertIn("custom_tool", cli.gate_refusal("x", "wb y", "custom_tool"))
+
+            body = Path(self.tmp.name) / "body.md"
+            body.write_text("hi\n")
+            with mock.patch.object(patches, "_need_clone"), \
+                    mock.patch.object(patches, "_tracked", return_value=("origin", "main")), \
+                    mock.patch.object(patches, "_refuse_send"), \
+                    mock.patch.object(patches, "_out", side_effect=["https://github.com/o/r.git", ""]), \
+                    mock.patch.object(patches, "gh_state", return_value={"state": "ready", "protocol": "https",
+                                                                         "scopes": ["repo", "workflow"]}), \
+                    mock.patch.object(upstream, "effective_mode", return_value="ask"):
+                with self.assertRaises(patches.PatchError) as e:
+                    patches.send(Path(self.tmp.name), "clone", "fix-x", "fix: x", str(body))
+                msg = str(e.exception)
+                self.assertIn("Antigravity CLI", msg)
+                self.assertIn("mcp_workbench_wb_patch_send", msg)
+                self.assertIn("in a terminal of their own", msg)
+
+            self.assertEqual(cli._caller(argparse.Namespace(repo=None, session=None, all_sessions=False)),
+                             (os.getcwd(), ["conv-1"], "agy"))
+            self.assertEqual(patches._user_runs("gh auth login"),
+                             "the user runs, in a terminal of their own: gh auth login")
+            self.assertEqual(patches.driver_name(), "Antigravity")
+            self.assertEqual((studio.driver_name(), studio.who()), ("Antigravity", "Antigravity"))
+            with mock.patch.object(cli, "spawn_runner"):
+                out = self.start("t-agywait", "ok")
+            self.assertTrue(out.endswith("\nnext: wb wait t-agywait\n"), out)
+
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "sub-1",
+                                          "ANTIGRAVITY_SOURCE_METADATA": json.dumps({"rootConversationId": "root-1"})}):
+            self.assertEqual(cli._caller(argparse.Namespace(repo=None, session=None, all_sessions=False)),
+                             (os.getcwd(), ["root-1"], "agy"))
+        with mock.patch.object(chat, "driver_state", return_value={"driver": "any"}):
+            self.assertEqual(settings._driver_key("Antigravity"), "agy")
+        self.assertEqual(story.who("agy"), "Antigravity")
 
 if __name__ == "__main__":
     unittest.main()

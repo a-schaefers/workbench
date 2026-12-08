@@ -167,16 +167,18 @@ def _lock():
 
 def driver_name() -> str:
     """The driver as the page and the report name it: OpenCode from an OpenCode driver's shell,
-    the orchestrator agent from another driver's (store.caller_kind's `other`: it read "Claude",
-    2026-12-02: "a workbench orchestrator may technically be anything"), else Claude (the web
-    app's names follow driver.who)."""
-    return {"opencode": "OpenCode", "other": "the orchestrator agent"}.get(store.caller_kind(), "Claude")
+    Antigravity from an agy driver's (#1974), the orchestrator agent from another driver's
+    (store.caller_kind's `other`: it read "Claude", 2026-12-02: "a workbench orchestrator may
+    technically be anything"), else Claude (the web app's names follow driver.who)."""
+    return {"opencode": "OpenCode", "agy": "Antigravity",
+            "other": "the orchestrator agent"}.get(store.caller_kind(), "Claude")
 
 
 def who() -> str:
-    """found.json's `who`: Claude, OpenCode, another driver (`other`: it read "you", the user, for
-    a model's look, 2026-12-02), or you (a terminal of the user's own)."""
-    return {"claude": "Claude", "opencode": "OpenCode", "other": "another driver"}.get(store.caller_kind(), "you")
+    """found.json's `who`: Claude, OpenCode, Antigravity (#1974), another driver (`other`: it
+    read "you", the user, for a model's look, 2026-12-02), or you (a terminal of the user's own)."""
+    return {"claude": "Claude", "opencode": "OpenCode", "agy": "Antigravity",
+            "other": "another driver"}.get(store.caller_kind(), "you")
 
 
 def _cap(s: str) -> str:

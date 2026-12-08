@@ -156,7 +156,7 @@
   }
   // who made a change, as settings-changes.jsonl's `by` says (store.caller_kind, or the web's click)
   // (an agent's call is a subagent's, WB_TASK; `other` another tool's orchestrator: never a bare "agent", the unslop rules)
-  const BY: Record<string, string> = { web: t('the web app'), claude: 'Claude', opencode: 'OpenCode', terminal: t('the terminal'), agent: t('a subagent'), other: t('another orchestrator agent') }
+  const BY: Record<string, string> = { web: t('the web app'), claude: 'Claude', opencode: 'OpenCode', agy: 'Antigravity', terminal: t('the terminal'), agent: t('a subagent'), other: t('another orchestrator agent') }
   const byWord = (by: string) => BY[by] || by || t('someone')
   const ago = (ts: number) => {
     const s = Math.max(0, Date.now() / 1000 - ts)

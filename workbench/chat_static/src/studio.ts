@@ -31,7 +31,7 @@
   const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe'])  // the lane's two: enough for cuts, not for drawing
   // who changed How you work, as settings-changes.jsonl's `by` says it, in the page's second person
   // what goes to the driver (ASK, the asks' texts) stays in English: the page's words alone are translated
-  const BY: Record<string, string> = { web: t('you'), terminal: t('you in the terminal'), claude: 'Claude', opencode: 'OpenCode', agent: t('a subagent'), other: t('another AI tool') }
+  const BY: Record<string, string> = { web: t('you'), terminal: t('you in the terminal'), claude: 'Claude', opencode: 'OpenCode', agy: 'Antigravity', agent: t('a subagent'), other: t('another AI tool') }
   // the Ask links' requests: each one a [web chat] prompt the user sends; the write and the merge ask
   // for a change, which the driver makes and says in a line, as it keeps How you work (2026-12-02)
   const ASK = {
