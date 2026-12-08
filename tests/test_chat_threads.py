@@ -826,6 +826,67 @@ class Addressed(Base):
                 self.assertTrue(w2["done"])
                 self.assertEqual([r["text"] for r in w2["replies"]], ["On it.", "All fixed."])
 
+    def test_a_standby_claude_sessions_turn_answer_for_an_unthreaded_message_keeps_its_own_turn_by(self):
+        # #1934 (2026-12-08): when `answersTo` routes an unaddressed `#chat` message to a standby
+        # Claude Code session, `taken_in` must keep its receipt (`m.thread is None`,
+        # `r.thread == tid`) and `reply` must never stamp the unrelated listener's `turn_by` via
+        # `_hosts_own` when `tid` is not hosted by `listener()`
+        a = self.host("claude", "sid-A")
+        b = self.host("claude", "sid-B")
+        t_a = chat.thread_record(a.thread)
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": a.key, "pid": t_a["events"], "start": t_a["events_start"],
+            "parent": a.pid, "machine": store.machine(), "cwd": self.tmp.name, "busy": False})
+        self.assertEqual(chat.listener()["session"], a.key)
+        m1 = self.send("status?", cid="cid-a")[1]["message"]
+        self.assertIsNone(m1.get("thread"))
+        run_wb("chat", "claim", m1["id"], "--by", b.key)
+        run_wb("chat", "ack", m1["id"], "--by", b.key, "--how", "now", "--thread", b.thread)
+        self.assertEqual(chat.taken_in(b.thread), [(m1["id"], b.key)])
+        run_wb("chat", "reply", "--turn-answer", "--text", "All green.", "--to", m1["id"], "--thread", b.thread)
+        rep = store.read_jsonl(chat.chat_dir() / "messages.jsonl")[0][-1]
+        self.assertEqual((rep["re"], rep.get("auto"), rep.get("turn_by")), ([m1["id"]], True, b.key))
+        chat.turn_ended([], by=a.key, thread=a.thread)
+        self.assertFalse(chat.wait_state(m1["id"], "user")["done"])
+        chat.turn_ended([m1["id"]], by=b.key, thread=b.thread)
+        w = chat.wait_state(m1["id"], "user")
+        self.assertTrue(w["done"])
+        self.assertEqual([r["text"] for r in w["replies"]], ["All green."])
+        # a standby `auto=True` reply with no matching `taken_in` must never get the listener's key
+        orphan = chat.reply("Waiting.", ["user"], auto=True, thread=b.thread)
+        self.assertNotIn("turn_by", orphan)
+
+    def test_a_standby_claude_sessions_to_and_plain_replies_for_an_unthreaded_message_get_re_and_its_own_turn_by(self):
+        # #1934 (2026-12-08): mid-turn `--to` and plain `wb chat reply` from a standby Claude Code
+        # session answering an unthreaded `answersTo` message both get `turn_by == key-B` (and `re`
+        # on plain reply), so the listener ending a turn never finishes `/api/wait` early
+        a = self.host("claude", "sid-A")
+        b = self.host("claude", "sid-B")
+        t_a = chat.thread_record(a.thread)
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": a.key, "pid": t_a["events"], "start": t_a["events_start"],
+            "parent": a.pid, "machine": store.machine(), "cwd": self.tmp.name, "busy": False})
+        m1 = self.send("how is t1?", cid="cid-b1")[1]["message"]
+        self.assertIsNone(m1.get("thread"))
+        run_wb("chat", "claim", m1["id"], "--by", b.key)
+        run_wb("chat", "ack", m1["id"], "--by", b.key, "--how", "now", "--thread", b.thread)
+        interim = b.say("On it.", m1["id"])
+        self.assertEqual((interim["re"], interim["to"], interim.get("turn_by")), ([m1["id"]], ["user"], b.key))
+        plain = b.say("t1 is ready for review.")
+        self.assertEqual((plain["re"], plain["to"], plain.get("turn_by")), ([m1["id"]], ["user"], b.key))
+        chat.turn_ended([], by=a.key, thread=a.thread)
+        w1 = chat.wait_state(m1["id"], "user")
+        self.assertFalse(w1["done"])
+        self.assertEqual([r["text"] for r in w1["replies"]], ["On it.", "t1 is ready for review."])
+        chat.turn_ended([m1["id"]], by=b.key, thread=b.thread)
+        self.assertTrue(chat.wait_state(m1["id"], "user")["done"])
+        # and `--to` with `into` receipt on an unthreaded message also stamps `key-B`
+        m2 = self.send("also check t2", cid="cid-b2")[1]["message"]
+        run_wb("chat", "claim", m2["id"], "--by", b.key)
+        run_wb("chat", "ack", m2["id"], "--by", b.key, "--how", "into", "--thread", b.thread)
+        into_rep = b.say("Noted.", m2["id"])
+        self.assertEqual((into_rep["re"], into_rep.get("turn_by")), ([m2["id"]], b.key))
+
 
 class Owed(Base):
     """Owed answers on disk (#1705, the threads plan's durable obligations): what a conversation
