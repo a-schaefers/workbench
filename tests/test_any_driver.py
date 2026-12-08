@@ -11,14 +11,14 @@ import os
 import sys
 import time
 import unittest
-from contextlib import redirect_stderr
+from contextlib import ExitStack, redirect_stderr
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import (chat, cli, headless, models, patches, results, router, routes, runner, runs,  # noqa: E402
-                       savings, schedule, settings, store, story, studio, transcript, upstream)
+from workbench import (chat, cli, driver, headless, models, patches, results, router, routes,  # noqa: E402
+                       runner, runs, savings, schedule, settings, store, story, studio, transcript, upstream)
 from tests.test_workbench import Base, run_wb  # noqa: E402
 
 ME = os.getpid()
@@ -448,6 +448,207 @@ class AgyDriver(Base):
         self.assertEqual(tspec["driver"], {"tool": "agy", "machine": store.machine()})
         self.assertEqual(store.driver_of(tspec), "agy")
         self.assertNotIn("claude_pid", tspec)
+
+    def _with_host_pid(self, dead_pids: set[int] = frozenset()):
+        """Provide a valid host PID >= 2 even when running as PID 1 under `unshare --pid`."""
+        stack = ExitStack()
+        host = ME if ME >= 2 else 4242
+        if ME < 2:
+            stack.enter_context(mock.patch.object(store, "_lineage", return_value=[host, ME]))
+            stack.enter_context(mock.patch.object(
+                models, "_alive", side_effect=lambda p, s=None: p == host and p not in dead_pids))
+            stack.enter_context(mock.patch.object(
+                models, "_started", side_effect=lambda p: "100" if p == host else None))
+        elif dead_pids:
+            orig_alive = models._alive
+            stack.enter_context(mock.patch.object(
+                models, "_alive", side_effect=lambda p, s=None: False if p in dead_pids else orig_alive(p, s)))
+        return host, stack
+
+    def test_agy_driver_beat_merges_sessions_and_legacy_opencode_beats_stay_readable(self):
+        now = time.time()
+        dead_pid = 999998
+        host, stack = self._with_host_pid({dead_pid})
+        with stack:
+            beat1 = json.dumps({
+                "pid": host,
+                "ts": now,
+                "sessions": {"conv-1": {"model": "Synthetic Driver 1 (High)", "effort": "high",
+                                        "dir": str(self.repo), "used": now, "shown": True}},
+            })
+            with mock.patch("sys.stdin", io.StringIO(beat1)):
+                run_wb("driver", "beat", "--tool", "agy")
+
+            p_agy = store.beat_path(host, tool="agy")
+            self.assertEqual(p_agy.name, f"agy-{store.machine_tag()}-{host}.json")
+            doc1 = json.loads(p_agy.read_text())
+            self.assertEqual(doc1["tool"], "agy")
+            self.assertEqual(doc1["pid"], host)
+            self.assertEqual(doc1["machine"], store.machine())
+            self.assertEqual(doc1["sessions"]["conv-1"]["model"], "Synthetic Driver 1 (High)")
+            self.assertEqual(doc1["sessions"]["conv-1"]["effort"], "high")
+
+            # Second beat for a second conversation on the same pid merges both sessions
+            beat2 = json.dumps({
+                "pid": host,
+                "ts": now + 1,
+                "sessions": {"conv-2": {"model": "acme/driver-pro", "dir": str(self.repo), "used": now + 1}},
+            })
+            with mock.patch("sys.stdin", io.StringIO(beat2)):
+                run_wb("driver", "beat", "--tool", "agy")
+            doc2 = json.loads(p_agy.read_text())
+            self.assertEqual(set(doc2["sessions"]), {"conv-1", "conv-2"})
+            self.assertEqual(doc2["sessions"]["conv-1"]["model"], "Synthetic Driver 1 (High)")
+            self.assertEqual(doc2["sessions"]["conv-2"]["model"], "acme/driver-pro")
+
+            # Updating conv-1 with a new model drops stale effort when omitted
+            beat3 = json.dumps({
+                "pid": host,
+                "ts": now + 2,
+                "sessions": {"conv-1": {"model": "ollama/local-coder", "used": now + 2}},
+            })
+            with mock.patch("sys.stdin", io.StringIO(beat3)):
+                run_wb("driver", "beat", "--tool", "agy")
+            doc3 = json.loads(p_agy.read_text())
+            self.assertEqual(doc3["sessions"]["conv-1"]["model"], "ollama/local-coder")
+            self.assertNotIn("effort", doc3["sessions"]["conv-1"])
+            self.assertEqual(doc3["sessions"]["conv-1"]["dir"], str(self.repo))
+
+            # Default wb driver beat (no --tool) still writes opencode-<tag>-<pid>.json
+            oc_beat = json.dumps({
+                "pid": host,
+                "ts": now,
+                "store": "/tmp/oc.db",
+                "sessions": {"ses-oc": {"model": "acme/driver-pro", "used": now}},
+            })
+            with mock.patch("sys.stdin", io.StringIO(oc_beat)):
+                run_wb("driver", "beat")
+            p_oc = store.beat_path(host)
+            self.assertEqual(p_oc.name, f"opencode-{store.machine_tag()}-{host}.json")
+
+            # Legacy opencode-<tag>-<pid>.json WITHOUT `"tool"` key must still read as `"opencode"`
+            legacy = json.loads(p_oc.read_text())
+            legacy.pop("tool", None)
+            store.write_json(p_oc, legacy)
+            oc_beats = store.heartbeats("opencode")
+            self.assertEqual(len(oc_beats), 1)
+            self.assertEqual(oc_beats[0]["tool"], "opencode")
+            state, hb = store.driver_server("ses-oc", {"tool": "opencode", "machine": store.machine()})
+            self.assertEqual(state, "live")
+            self.assertEqual(hb["tool"], "opencode")
+
+            # Dead agy-<tag>-<dead_pid>.json is reaped by store.heartbeats()
+            dead_path = store.beat_path(dead_pid, tool="agy")
+            store.write_json(dead_path, {
+                "tool": "agy", "pid": dead_pid, "machine": store.machine(),
+                "ts": now, "sessions": {"conv-dead": {"model": "acme/driver-pro"}},
+            })
+            agy_beats = store.heartbeats("agy")
+            self.assertFalse(dead_path.exists())
+            self.assertEqual(len(agy_beats), 1)
+            self.assertEqual(agy_beats[0]["pid"], host)
+
+    def test_agy_driver_record_display_fill_and_adopt_owner_gone(self):
+        now = time.time()
+        dead_pid = 999997
+        host, stack = self._with_host_pid({dead_pid})
+        with stack:
+            beat = json.dumps({
+                "pid": host,
+                "ts": now,
+                "sessions": {
+                    "conv-live": {"model": "Synthetic Driver 1 (High)", "effort": "high",
+                                  "dir": str(self.repo), "used": now, "shown": True},
+                },
+            })
+            with mock.patch("sys.stdin", io.StringIO(beat)):
+                run_wb("driver", "beat", "--tool", "agy")
+
+            # driver_record(conv, tool="agy") populates pid, start, model, effort on wb start
+            rec = store.driver_record("conv-live", tool="agy")
+            self.assertEqual(rec["tool"], "agy")
+            self.assertEqual(rec["machine"], store.machine())
+            self.assertEqual(rec["pid"], host)
+            self.assertEqual(rec["model"], "Synthetic Driver 1 (High)")
+            self.assertEqual(rec["effort"], "high")
+            if st := models._started(host):
+                self.assertEqual(rec["start"], st)
+
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-live",
+                                              "CLAUDECODE": "", "CLAUDE_CODE_SESSION_ID": "",
+                                              "OPENCODE_SESSION_ID": ""}):
+                with mock.patch.object(cli, "spawn_runner"):
+                    self.start("t-agy-beat", "ok")
+                spec = store.Task("t-agy-beat").spec
+                self.assertEqual(spec["driver"]["pid"], host)
+                self.assertEqual(spec["driver"]["model"], "Synthetic Driver 1 (High)")
+                self.assertEqual(spec["driver"]["effort"], "high")
+
+                # wb driver displays the active agy session (including effort & selected display name)
+                drv_out = run_wb("driver")
+                self.assertIn("Synthetic Driver 1 (High)", drv_out)
+                self.assertIn("effort high", drv_out)
+                self.assertIn("session conv-live", drv_out)
+                drv_sel = json.loads(run_wb("driver", "--session", "conv-live", "--model", "Picked Display Model", "--json"))
+                self.assertEqual(drv_sel["tool"], "agy")
+                self.assertEqual(drv_sel["model"], "Picked Display Model")
+
+            # Task started before beat existed gets filled by store.driver_fill
+            t_fill = store.Task("t-agy-fill")
+            t_fill.dir.mkdir(parents=True)
+            store.write_json(t_fill.dir / "task.json", {
+                "name": "t-agy-fill", "repo": str(self.repo), "model": "m", "size": "trivial",
+                "created_at": store.now(), "session": "conv-live",
+                "driver": {"tool": "agy", "machine": store.machine()},
+            })
+            t_fill.set_status(phase="review")
+            store.driver_fill(t_fill)
+            filled = store.Task("t-agy-fill").spec["driver"]
+            self.assertEqual(filled["pid"], host)
+            self.assertEqual(filled["model"], "Synthetic Driver 1 (High)")
+            self.assertEqual(filled["effort"], "high")
+
+            # _owner_gone / wb adopt:
+            # 1. Refused while host agy PID is alive even if its beat is stale
+            stale_ts = now - store.HEARTBEAT_FRESH - 60
+            store.write_json(store.beat_path(host, tool="agy"), {
+                "tool": "agy", "pid": host, "machine": store.machine(), "ts": stale_ts,
+                "sessions": {"conv-live": {"model": "Synthetic Driver 1 (High)", "used": stale_ts}},
+            })
+            self.assertEqual(store.driver_state("conv-live", spec["driver"]), "unknown")
+            self.assertFalse(cli._owner_gone(spec))
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-adopter",
+                                              "CLAUDECODE": "", "CLAUDE_CODE_SESSION_ID": "",
+                                              "OPENCODE_SESSION_ID": ""}):
+                code, err = exit_of("adopt", "t-agy-beat")
+                self.assertEqual(code, 1)
+                self.assertIn("not known to be gone", err)
+
+                # 2. Refused if resumed in a new live agy -r process beating conv-live, even if old pid is dead
+                old_spec = dict(spec)
+                old_spec["driver"] = {"tool": "agy", "machine": store.machine(), "pid": dead_pid, "start": "0"}
+                store.write_json(store.beat_path(host, tool="agy"), {
+                    "tool": "agy", "pid": host, "machine": store.machine(), "ts": now,
+                    "sessions": {"conv-live": {"model": "Synthetic Driver 1 (High)", "used": now}},
+                })
+                self.assertEqual(store.driver_state("conv-live", old_spec["driver"]), "live")
+                self.assertFalse(cli._owner_gone(old_spec))
+
+                # 3. Once host agy PID is dead and no live agy beat lists conv-live -> gone and wb adopt succeeds!
+                store.beat_path(host, tool="agy").unlink(missing_ok=True)
+                t_dead = store.Task("t-agy-dead")
+                t_dead.dir.mkdir(parents=True)
+                store.write_json(t_dead.dir / "task.json", {
+                    "name": "t-agy-dead", "repo": str(self.repo), "model": "m", "size": "trivial",
+                    "created_at": store.now(), "session": "conv-live",
+                    "driver": {"tool": "agy", "machine": store.machine(), "pid": dead_pid, "start": "0"},
+                })
+                t_dead.set_status(phase="review")
+                self.assertEqual(store.driver_state("conv-live", store.Task("t-agy-dead").spec["driver"]), "gone")
+                self.assertTrue(cli._owner_gone(store.Task("t-agy-dead").spec))
+                out = run_wb("adopt", "t-agy-dead")
+                self.assertIn("adopted t-agy-dead", out)
+                self.assertEqual(store.Task("t-agy-dead").spec["session"], "conv-adopter")
 
 if __name__ == "__main__":
     unittest.main()

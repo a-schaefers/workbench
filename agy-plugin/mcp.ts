@@ -32,6 +32,7 @@ import {
 } from '../opencode-plugin/gates.ts'
 import { NOW_AWAY, NOW_NAME_POSTS, nowBeside, nowQuestion } from '../mod/hooks/shell.ts'
 import { ANSWER_ARGV, markExplicitReply, startListenerLifecycle } from './chat.ts'
+import { startDriverBeatLifecycle } from './driver.ts'
 import { isWaiterArmed, rearmNote } from './notices.ts'
 import { findWb, wbEnv, wbHome } from './wb.ts'
 
@@ -1207,6 +1208,7 @@ export async function runMcpServer(
   const broker = new McpBroker(deps)
   const gate = await startGateSocket(broker, { dataDir, hostPid: host?.pid })
   const listener = startListenerLifecycle({ env, hostPid: host?.pid, run: deps.run, read: deps.read })
+  const driverBeat = startDriverBeatLifecycle({ env, hostPid: host?.pid, run: deps.run, read: deps.read })
 
   let queue = Promise.resolve()
   const writeMsg = (resp: Record<string, unknown>, framed: boolean) => {
@@ -1230,6 +1232,7 @@ export async function runMcpServer(
     const stop = () => {
       if (finished) return
       finished = true
+      driverBeat.stop()
       void queue.then(() => listener.stop()).then(() => gate.close()).then(() => done())
     }
     process.stdin.on('data', feed)

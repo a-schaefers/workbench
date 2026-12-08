@@ -2290,8 +2290,8 @@ def _owner_keys() -> dict:
         # (shells run in OpenCode's long-lived service), and `driver` saying whose it is
         **({"session": oc, "driver": {**store.driver_record(oc), **_headless_fire()}}
            if not sid and (oc := store.opencode_session()) else {}),
-        # or the Antigravity CLI conversation whose MCP tool or shell ran it (#1976): its root id
-        **({"session": ag, "driver": {"tool": "agy", "machine": store.machine(), **_headless_fire()}}
+        # or the Antigravity CLI conversation whose MCP tool or shell ran it (#1976, #1980): its root id
+        **({"session": ag, "driver": {**store.driver_record(ag, tool="agy"), **_headless_fire()}}
            if not sid and not oc and (ag := store.agy_session()) else {}),
         # a headless conversation wb runs (#1748): its tasks stay its own, whoever is near them,
         # until a terminal takes the conversation over (_fenced)
@@ -3666,7 +3666,7 @@ def _adopt_opencode(a):
                 if pid is None else f"{a.name} belongs to a live Claude Code session (pid {pid})")
         for k in ("claude_pid", "claude_start", "claude_machine"):
             spec.pop(k, None)
-        drv = {"tool": "agy", "machine": store.machine()} if kind == "agy" else store.driver_record(sid)
+        drv = store.driver_record(sid, tool="agy" if kind == "agy" else "opencode")
         spec.update(session=sid, driver=drv)
         store.write_json(task.dir / "task.json", spec)
     console.say("wb", "adopted: the task is this session's now", task=a.name, driver=kind, session=sid)
@@ -3955,7 +3955,7 @@ def _owner_gone(spec: dict) -> bool:
         fire = d.get("headless") if isinstance(d, dict) else None
         if isinstance(fire, dict) and _gone(fire.get("pid"), fire.get("start"), d.get("machine")):
             return True
-        return drv == "opencode" and store.driver_state(spec.get("session"), d) == "gone"
+        return store.driver_state(spec.get("session"), d) == "gone"
     return _gone(spec.get("claude_pid"), spec.get("claude_start"), spec.get("claude_machine"))
 
 
@@ -4083,9 +4083,9 @@ def _others_line(others, what):
     live = [t for t in others if t not in gone]
     lines = [f"{what} (other sessions'): " + ", ".join(f"{t.name} ({t.spec.get('repo')})" for t in live)
              ] if live else []
-    for tool in ("claude", "opencode"):
+    for tool, label in (("claude", "Claude Code"), ("opencode", "OpenCode"), ("agy", "Antigravity")):
         if mine := [t for t in gone if store.driver_of(t.spec) == tool]:
-            lines.append(f"{what} (a gone {'OpenCode' if tool == 'opencode' else 'Claude Code'} "
+            lines.append(f"{what} (a gone {label} "
                          "session's): " + ", ".join(f"{t.name} ({t.spec.get('repo')}; "
                                                     f"{_adopt_hint(t.name)} takes it here)" for t in mine))
     return "\n".join(lines)
@@ -6958,7 +6958,9 @@ def _route_apply(a, argv: list[str], changed, after=None) -> None:
 def _driver_text(d: dict) -> list[str]:
     """`wb driver`'s lines for one session's driver (driver.info)."""
     side = {"gpu": "GPU", "api": "API", "unknown": "not a model wb finds"}.get(d.get("kind"), "")
-    out = [f"driver: {d['label']}" + (f" ({side})" if side and d.get("model") else "")
+    out = [f"driver: {d['label']}"
+           + (f" · effort {d['effort']}" if d.get("effort") and not d.get("variant") else "")
+           + (f" ({side})" if side and d.get("model") else "")
            + (f" · session {d['session']}" if d.get("session") else "")]
     return out + [f"note: {n['text']}" for n in d.get("notes") or []]
 
@@ -7000,7 +7002,7 @@ def driver_setting(a) -> None:
         if not _driver_hosted(own):
             die(f"wb driver: {chat.DRIVER_NOT_REGISTERED}")
         target = {"thread": own, "session": None}
-    elif store.caller_kind() in ("claude", "opencode"):
+    elif store.caller_kind() in ("claude", "opencode", "agy"):
         # an orchestrator's own conversation not registered yet: POST /api/driver's 409
         # `not_registered`, in its words (the driver's fourteenth review, 2026-12-05)
         die(f"wb driver: {chat.DRIVER_NOT_REGISTERED}")
@@ -7026,29 +7028,30 @@ def driver_setting(a) -> None:
 
 
 def cmd_driver(a):
-    """The driver, the model with the final say (#1316): which one an OpenCode session runs on,
-    routes.json's standing pin, and the notes wb says of it once (--once); `beat`, the OpenCode
-    plugin's heartbeat. Under Claude Code: Claude Code, with its conversation's setting (2026-12-05).
-    --effort, --thread, or --model without --session: a conversation's setting (driver_setting)."""
+    """The driver, the model with the final say (#1316): which one an OpenCode or Antigravity
+    session runs on, routes.json's standing pin, and the notes wb says of it once (--once);
+    `beat`, the plugin's heartbeat. Under Claude Code: Claude Code, with its conversation's setting
+    (2026-12-05). --effort, --thread, or --model without --session: a conversation's setting
+    (driver_setting)."""
     if a.action == "beat":
         if a.session or a.once or a.json or a.model or a.effort is not None or a.thread is not None:
-            die("wb driver beat takes the plugin's heartbeat on stdin, and no flag")
+            die("wb driver beat takes the plugin's heartbeat on stdin, and no flag other than --tool")
         try:
             doc = json.loads(sys.stdin.read() or "null")
         except ValueError:
             die("wb driver beat reads the plugin's heartbeat, a JSON object, on stdin")
         try:
-            driver.write_beat(doc)
+            driver.write_beat(doc, tool=a.tool or "opencode")
         except ValueError as e:
             die(f"no heartbeat written: {e}")
         return
     if a.session is not None and not store.SESSION_RE.fullmatch(a.session):
-        die(f"{a.session!r} isn't an OpenCode session id")
+        die(f"{a.session!r} isn't an OpenCode or Antigravity session id")
     if a.effort is not None or a.thread is not None or (a.model is not None and a.session is None):
         if a.session is not None or a.once:
             die("wb driver --session and --once go without --effort and --thread")
         return driver_setting(a)
-    sid = a.session or store.opencode_session()
+    sid = a.session or store.opencode_session() or store.agy_session()
     if not sid and store.caller_kind() == "claude":
         d = driver.claude_info()
         # its conversation's model and effort (2026-12-05): what was set, else what last ran
@@ -7061,15 +7064,25 @@ def cmd_driver(a):
               "sets them from the next turn)" if v else f"driver: {d['label']}")
         return
     if sid:
+        if a.tool:
+            sess_tool = a.tool
+        elif not a.session and store.agy_session():
+            sess_tool = "agy"
+        else:
+            state, hb = store.driver_server(sid)
+            if state == "live" and isinstance(hb, dict) and hb.get("tool") in ("opencode", "agy"):
+                sess_tool = hb["tool"]
+            else:
+                sess_tool = "agy" if store.caller_kind() == "agy" else "opencode"
         # the caller's own session runs wb in its directory (a tool's wb child, its shell);
         # --session (the plugin's RPC) from the server's: the beat's `dir` then
-        row = driver.session_row(sid)
+        row = driver.session_row(sid, tool=sess_tool)
         if a.model is not None:
             try:
-                row = driver.selected(row, a.model)
+                row = driver.selected(row, a.model, tool=sess_tool)
             except ValueError as e:
                 die(str(e))
-        d = driver.info(sid, where=None if a.session else os.getcwd(), row=row)
+        d = driver.info(sid, where=None if a.session else os.getcwd(), row=row, tool=sess_tool)
         if a.once:
             d["notes"] = driver.once(d["notes"])
         print(json.dumps(d) if a.json else "\n".join(_driver_text(d)))
@@ -7078,7 +7091,8 @@ def cmd_driver(a):
         pin = routes.read().get("driver") or routes.DRIVER_SESSION
     except routes.RoutesError:
         pin = routes.DRIVER_SESSION
-    found = [driver.info(s, row=row) for s, row in driver.live()]
+    found = [driver.info(s, row=row) for s, row in driver.live()
+             if a.tool is None or driver.session_tool(s) == a.tool]
     for d in found if a.once else ():
         d["notes"] = driver.once(d["notes"])
     if a.json:
@@ -7087,7 +7101,7 @@ def cmd_driver(a):
     for d in found:
         print("\n".join(_driver_text(d)))
     if not found:
-        print(f"no OpenCode session has driven here in the last {store.DRIVER_HOLD // 60} min "
+        print(f"no OpenCode or Antigravity session has driven here in the last {store.DRIVER_HOLD // 60} min "
               "(the plugin's heartbeat lists none)")
     why = driver.pin_why(pin)  # #1530
     print(f"pin: {pin} ({routes.DRIVER_APPLIED})" + (f"; can't run now: {why}" if why else "")
@@ -16031,6 +16045,8 @@ def parser() -> argparse.ArgumentParser:
                    "(Claude Code: low, medium, high, xhigh or max; OpenCode: the model's variants; \"\" clears it)")
     s.add_argument("--thread", metavar="T", help="the conversation to set (default: the caller's own); "
                    "alone, show its model, effort and choices")
+    s.add_argument("--tool", choices=("opencode", "agy"), default=None,
+                   help="driver host for beat / session (`opencode` default, or `agy`)")
     s.add_argument("--json", action="store_true", help="as JSON (the plugin's RPC)")
     s.set_defaults(f=cmd_driver)
     s = sub.add_parser("experiment", help="the experiments (changes measured before they are "

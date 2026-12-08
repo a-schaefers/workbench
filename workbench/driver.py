@@ -44,19 +44,22 @@ def _num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
-def write_beat(doc) -> Path:
-    """`wb driver beat`: the plugin's heartbeat (stdin's JSON: {pid, store?, ts, sessions: {<id>:
-    {model?, variant?, set_ts?, dir?, used?, parent?, shown?, title?}}}) as `drivers/opencode-<machine_tag>-<pid>.json`, this
-    machine's `machine` added and every row checked, an odd one dropped. ValueError when the
-    beat can't be one: `pid` must be this call's own OpenCode server, a process it runs under
-    (store._lineage), so no other process's beat is ever written, nor one for a pid that isn't
-    running; `ts` a time (when its listing began); `store` an absolute path, or left out (a
-    listing that couldn't take the whole store: its sessions can say live, never gone)."""
+def write_beat(doc, tool: str = "opencode") -> Path:
+    """`wb driver beat [--tool opencode|agy]`: the plugin's heartbeat (stdin's JSON: {pid, store?,
+    ts, sessions: {<id>: {model?, variant?, effort?, set_ts?, dir?, used?, parent?, shown?, title?}}})
+    as `drivers/<tool>-<machine_tag>-<pid>.json`, this machine's `machine` added and every row
+    checked, an odd one dropped. ValueError when the beat can't be one: `pid` must be this call's
+    own host process (store._lineage), so no other process's beat is ever written, nor one for a
+    pid that isn't running; `ts` a time; `store` (opencode only) an absolute path. For `agy`,
+    active sessions for the same host `pid` are merged into the existing beat file (#1980)."""
+    if tool not in ("opencode", "agy"):
+        raise ValueError(f"unknown driver tool {tool!r}")
     if not isinstance(doc, dict):
         raise ValueError("a beat is a JSON object")
     pid, ts, sessions = doc.get("pid"), doc.get("ts"), doc.get("sessions")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid < 2 or pid not in store._lineage():
-        raise ValueError(f"pid {pid!r} isn't an OpenCode server this wb runs under")
+        who = "an Antigravity process" if tool == "agy" else "an OpenCode server"
+        raise ValueError(f"pid {pid!r} isn't {who} this wb runs under")
     if not _num(ts) or ts > time.time() + 300:
         raise ValueError(f"ts {ts!r} isn't a time")
     if not isinstance(sessions, dict):
@@ -66,11 +69,20 @@ def write_beat(doc) -> Path:
         if not isinstance(sid, str) or not store.SESSION_RE.fullmatch(sid) or not isinstance(row, dict):
             continue
         out: dict = {}
-        if isinstance(m := row.get("model"), str) and len(m) <= MODEL_MAX and routes.driver_ref(m) \
-                and "#" not in m:
+        m = row.get("model")
+        if tool == "agy":
+            if isinstance(m, str) and (m := " ".join(m.split())) and len(m) <= MODEL_MAX \
+                    and "#" not in m and m.isprintable():
+                out["model"] = m
+                if isinstance(v := row.get("variant"), str) and v and len(v) <= MODEL_MAX and "#" not in v:
+                    out["variant"] = v
+        elif isinstance(m, str) and len(m) <= MODEL_MAX and routes.driver_ref(m) and "#" not in m:
             out["model"] = m
             if isinstance(v := row.get("variant"), str) and v and len(v) <= MODEL_MAX and "#" not in v:
                 out["variant"] = v
+        if tool == "agy" and isinstance(ef := row.get("effort"), str) and (ef := ef.strip()) \
+                and len(ef) <= 64 and "#" not in ef and ef.isprintable():
+            out["effort"] = ef
         if isinstance(d := row.get("dir"), str) and os.path.isabs(d) and len(d) <= 4096:
             out["dir"] = d
         if _num(u := row.get("used")) and "model" in out:
@@ -95,11 +107,26 @@ def write_beat(doc) -> Path:
                 and t.isprintable():
             out["title"] = t
         rows[sid] = out
+    path = store.beat_path(pid, tool)
+    if tool == "agy":
+        existing = store.read_json(path, None)
+        if isinstance(existing, dict) and existing.get("pid") == pid and existing.get("tool") == "agy" \
+                and isinstance(was_sessions := existing.get("sessions"), dict):
+            merged: dict = {k: v for k, v in was_sessions.items() if isinstance(k, str) and isinstance(v, dict)}
+            for sid, new_row in rows.items():
+                prev = merged.get(sid) if isinstance(merged.get(sid), dict) else {}
+                kept_prev = dict(prev)
+                if "model" in new_row and "model" in prev and new_row["model"] != prev["model"]:
+                    if "effort" not in new_row:
+                        kept_prev.pop("effort", None)
+                    if "variant" not in new_row:
+                        kept_prev.pop("variant", None)
+                merged[sid] = {**kept_prev, **new_row}
+            rows = merged
     st = doc.get("store")
-    beat = {"tool": "opencode", "pid": pid, "machine": store.machine(),
-            **({"store": st} if isinstance(st, str) and os.path.isabs(st) else {}),
+    beat = {"tool": tool, "pid": pid, "machine": store.machine(),
+            **({"store": st} if tool == "opencode" and isinstance(st, str) and os.path.isabs(st) else {}),
             "ts": ts, "sessions": rows}
-    path = store.beat_path(pid)
     if console.verbose():
         _say_beat(path, pid, rows, len(sessions) - len(rows))
     store.write_json(path, beat)
@@ -121,20 +148,54 @@ def _say_beat(path: Path, pid: int, rows: dict, dropped: int) -> None:
                    dropped=dropped or None)
 
 
-def session_row(session: str) -> dict:
-    """What the newest fresh beat listing ``session`` says of it ({model?, variant?, dir?,
-    used?}), {} when none does (no plugin, a stalled service, another machine's session)."""
+def session_tool(session: str) -> str:
+    """The driver tool of the fresh beat listing ``session``, else `opencode`."""
+    if not session:
+        return "opencode"
     state, hb = store.driver_server(session)
+    if state == "live" and isinstance(hb, dict) and hb.get("tool") in ("opencode", "agy"):
+        return hb["tool"]
+    return "opencode"
+
+
+def session_row(session: str, tool: str | None = None) -> dict:
+    """What the newest fresh beat listing ``session`` says of it ({model?, variant?, effort?, dir?,
+    used?}), {} when none does (no plugin, a stalled service, another machine's session)."""
+    drv = {"tool": tool} if tool in ("opencode", "agy") else None
+    state, hb = store.driver_server(session, drv)
     row = hb["sessions"].get(session) if state == "live" and hb else None
     return dict(row) if isinstance(row, dict) else {}
 
 
-def selected(row: dict, text: str) -> dict:
-    """``row`` (a beat's) with the model the session runs on next, ``text`` (`provider/id#variant`):
-    the TUI's own selection (`wb driver --model`), which OpenCode commits to the session only at
-    its next prompt, so a /models pick and a new session's model reach no beat before then (seen
-    live, 2026-11-26). The row's `dir` is kept, and its `used` only while it names that model."""
+def selected(row: dict, text: str, tool: str = "opencode") -> dict:
+    """``row`` (a beat's) with the model the session runs on next, ``text`` (`provider/id#variant`,
+    or for `agy` also a display model name): the TUI's own selection (`wb driver --model`), which
+    OpenCode commits to the session only at its next prompt, so a /models pick and a new session's
+    model reach no beat before then (seen live, 2026-11-26). The row's `dir` is kept, and its
+    `used` only while it names that model."""
     parsed = routes.driver_ref(text)
+    if tool == "agy":
+        if parsed is not None and len(text) <= MODEL_MAX:
+            provider, mid, variant = parsed
+            model = f"{provider}/{mid}"
+            out = {k: row[k] for k in ("dir",) if k in row}
+            if row.get("model") == model and "used" in row:
+                out["used"] = row["used"]
+            if variant:
+                out["variant"] = variant
+                out["effort"] = variant
+            elif row.get("model") == model and "effort" in row:
+                out["effort"] = row["effort"]
+            return {**out, "model": model}
+        m = " ".join(text.split())
+        if not m or len(m) > MODEL_MAX or not m.isprintable():
+            raise ValueError(f"{text!r} isn't an Antigravity model name")
+        out = {k: row[k] for k in ("dir",) if k in row}
+        if row.get("model") == m:
+            for k in ("used", "effort"):
+                if k in row:
+                    out[k] = row[k]
+        return {**out, "model": m}
     if parsed is None or len(text) > MODEL_MAX:
         raise ValueError(f"{text!r} isn't an OpenCode model id")
     provider, mid, variant = parsed
@@ -328,11 +389,12 @@ def once(found: list[dict]) -> list[dict]:
     return new
 
 
-def info(session: str, where: str | None = None, row: dict | None = None) -> dict:
-    """What wb says of ``session``'s driver: {tool: opencode, session, model?, variant?, label,
-    kind (gpu, api, unknown), window?, used?, pin (routes.json's `driver`, or session), notes}.
-    ``where``: the session's directory (its beat's `dir`, else the caller's)."""
-    row = session_row(session) if row is None else row
+def info(session: str, where: str | None = None, row: dict | None = None, tool: str | None = None) -> dict:
+    """What wb says of ``session``'s driver: {tool: opencode|agy, session, model?, variant?,
+    effort?, label, kind (gpu, api, unknown), window?, used?, pin (routes.json's `driver`, or
+    session), notes}. ``where``: the session's directory (its beat's `dir`, else the caller's)."""
+    tool = tool if tool in ("opencode", "agy") else session_tool(session)
+    row = session_row(session, tool=tool) if row is None else row
     mid = row.get("model") or ""
     m, kind = _model(mid)
     try:
@@ -340,14 +402,15 @@ def info(session: str, where: str | None = None, row: dict | None = None) -> dic
     except routes.RoutesError as e:
         pin = routes.DRIVER_SESSION
         _say_unread("the driver's pin", e)
-    label = ref(row) or "not known yet (the plugin records it at the session's next request)"
-    out = {"tool": "opencode", "session": session,
-           **{k: row[k] for k in ("model", "variant", "used") if k in row},
+    label = ref(row) or ("not known yet (the plugin records it at the session's next prompt)"
+                         if tool == "agy" else "not known yet (the plugin records it at the session's next request)")
+    out = {"tool": tool, "session": session,
+           **{k: row[k] for k in ("model", "variant", "effort", "used") if k in row},
            "label": label, "kind": kind, "pin": pin,
            **({"window": w} if (w := _window(m)) else {}),
            "notes": notes(mid, m, kind, row.get("dir") or where) if mid else []}
     # the pin /workbench left off (applyPin, #1530): the panel's toast says it, once a why
-    if why := pin_why(pin, cached=True):
+    if tool == "opencode" and (why := pin_why(pin, cached=True)):
         out["notes"].append({"key": f"pin:{pin}:{why}", "text": (
             f"the driver pin {pin} wasn't applied: {why}; wb route driver session takes it off")})
     return out
@@ -388,7 +451,8 @@ def doctor_lines() -> list[str]:
         mid = row["model"]
         m, kind = _model(mid)
         if roles := _own(mid, m, kind):
-            out.append(f"the OpenCode driver {ref(row)} (session {sid}) is also the agents' model "
+            who = "Antigravity" if session_tool(sid) == "agy" else "OpenCode"
+            out.append(f"the {who} driver {ref(row)} (session {sid}) is also the agents' model "
                        f"({', '.join(roles)}): its review isn't independent, and handing it the work "
                        "saves nothing")
     return out

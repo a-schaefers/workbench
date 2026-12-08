@@ -552,7 +552,7 @@ DRIVERS = "drivers"           # $WB_HOME/drivers/: the drivers' heartbeats
 # #1309 review, 2026-11-25; #693/#696's kind). So `opencode-<machine_tag>-<pid>.json`, each naming
 # the store it lists (`store`, the server's database: every session in it), and a task is gone
 # only by a fresh beat of the store it recorded (task.json `driver.store`), never another's.
-BEAT_RE = re.compile(r"opencode-([0-9a-f]{8})-([1-9][0-9]{0,9})\.json")
+BEAT_RE = re.compile(r"(opencode|agy)-([0-9a-f]{8})-([1-9][0-9]{0,9})\.json\Z")
 HEARTBEAT_FRESH = 120         # seconds: an older beat says nothing (the plugin beats every 30)
 SESSION_RE = re.compile(r"[\w-]{1,128}")  # a session id a file may hold, as the Claude ids
 
@@ -742,20 +742,21 @@ def unattended() -> str:
     return f"a headless conversation ({t['thread']})" if t else ""
 
 
-def beat_path(pid: int) -> Path:
-    """The heartbeat of this machine's OpenCode server ``pid``, as the plugin's server part writes it."""
-    return home() / DRIVERS / f"opencode-{machine_tag()}-{pid}.json"
+def beat_path(pid: int, tool: str = "opencode") -> Path:
+    """The heartbeat of this machine's driver process ``pid`` (``opencode`` or ``agy``), as the
+    plugin writes it."""
+    return home() / DRIVERS / f"{tool}-{machine_tag()}-{pid}.json"
 
 
-def heartbeats() -> list[dict]:
-    """This machine's OpenCode servers' heartbeats, `$WB_HOME/drivers/opencode-<machine_tag>-<pid>.json`,
-    each as the plugin's server part writes its own: {tool: "opencode", pid, machine?, store?, ts,
-    sessions: {<id>: {model?, variant?, dir?, parent?, shown?}}}, `pid` the file name's; with `store` (the server's
-    database), `sessions` every session in it when the listing began, at `ts` (ARCHITECTURE.md,
-    *The heartbeat*). A file of another machine's (its tag, or its `machine`) is left out: its
-    pids aren't this one's to judge (#922), and so is one not of that shape. A file of this
-    machine's whose server has exited is removed: nothing else does, and each of wb's own
-    --standalone helpers, which load the global plugin, left one behind (the #1309 re-review)."""
+def heartbeats(tool: str | None = None) -> list[dict]:
+    """This machine's driver heartbeats, `$WB_HOME/drivers/(opencode|agy)-<machine_tag>-<pid>.json`,
+    each as the plugin writes its own: {tool: "opencode"|"agy", pid, machine?, store?, ts,
+    sessions: {<id>: {model?, variant?, effort?, set_ts?, dir?, used?, parent?, shown?, title?}}},
+    `pid` the file name's. Older OpenCode beats without `"tool"` still read as `"opencode"`. A file
+    of another machine's (its tag, or its `machine`) is left out: its pids aren't this one's to
+    judge (#922), and so is one not of that shape. A file of this machine's whose process has
+    exited is removed: nothing else does, and each of wb's own --standalone helpers, which load
+    the global plugin, left one behind (the #1309 re-review). ``tool`` filters to that driver."""
     from . import models  # here: models imports store
     try:
         paths = sorted((home() / DRIVERS).iterdir())
@@ -764,21 +765,29 @@ def heartbeats() -> list[dict]:
     out, tag, me = [], machine_tag(), machine()
     for p in paths:
         m = BEAT_RE.fullmatch(p.name)
-        if not m or m.group(1) != tag:
+        if not m or m.group(2) != tag:
             continue
         hb = read_json(p)
         mach = hb.get("machine") if isinstance(hb, dict) else None
         if isinstance(mach, str) and mach and mach != me:
             continue
-        if not models._alive(int(m.group(2))):
+        file_tool, pid = m.group(1), int(m.group(3))
+        if not models._alive(pid):
             p.unlink(missing_ok=True)
-            _console().detail("store", "driver beat removed: its server exited", pid=m.group(2))
+            _console().detail("store", "driver beat removed: its server exited", pid=m.group(3))
             continue
-        if not isinstance(hb, dict) or hb.get("tool") != "opencode" or not isinstance(hb.get("sessions"), dict):
+        if not isinstance(hb, dict) or not isinstance(hb.get("sessions"), dict):
+            continue
+        hb_tool = hb.get("tool")
+        if hb_tool is None and file_tool == "opencode":
+            hb = {**hb, "tool": "opencode"}
+        elif hb_tool != file_tool:
             continue
         ts = hb.get("ts")
         if not isinstance(ts, (int, float)) or isinstance(ts, bool) or not math.isfinite(ts) \
-                or hb.get("pid") != int(m.group(2)) or isinstance(hb.get("pid"), bool):
+                or hb.get("pid") != pid or isinstance(hb.get("pid"), bool):
+            continue
+        if tool is not None and hb["tool"] != tool:
             continue
         out.append(hb)
     return out
@@ -790,12 +799,13 @@ def _beating(hb: dict) -> bool:
     return time.time() - hb["ts"] <= HEARTBEAT_FRESH and models._alive(hb["pid"])
 
 
-def beat_of(pid) -> dict | None:
-    """The fresh beat of this machine's running OpenCode server ``pid``, or None: what the web
-    chat's OpenCode listener (`chat.listener`) and anything else asking after one server read."""
+def beat_of(pid, tool: str | None = None) -> dict | None:
+    """The fresh beat of this machine's running driver process ``pid`` (optionally filtered to
+    ``tool``), or None: what the web chat's listener (`chat.listener`) and anything else asking
+    after one process read."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return None
-    return next((hb for hb in heartbeats() if hb["pid"] == pid and _beating(hb)), None)
+    return next((hb for hb in heartbeats(tool) if hb["pid"] == pid and _beating(hb)), None)
 
 
 def _store_of(hb_or_driver: dict) -> str:
@@ -807,7 +817,7 @@ def _store_of(hb_or_driver: dict) -> str:
 
 def driver_server(session, driver=None) -> tuple[str, dict | None]:
     """_driver_server, and at verbose a line when what it says of a session changes (every task of
-    an OpenCode driver asks at every poll)."""
+    an OpenCode or Antigravity driver asks at every poll)."""
     state, hb = _driver_server(session, driver)
     con = _console()
     if con.verbose() and isinstance(session, str) and news(("driver", session), state, 3600) is not None:
@@ -817,27 +827,32 @@ def driver_server(session, driver=None) -> tuple[str, dict | None]:
 
 
 def _driver_server(session, driver=None) -> tuple[str, dict | None]:
-    """Whether an OpenCode driver session lives, and the beat that says so: (`live`, a beat) when
-    a fresh beat of a running server lists it, the server the task recorded (``driver``, task.json
-    `driver`: `pid`) first, else the newest; else (`gone`, None) when a fresh beat of a running
-    server of the store the task recorded (`store`) leaves the session out, its listing begun after
-    the task last saw the session there (`seen`): deleted; else (`unknown`, None): no store
-    recorded (no plugin beat at `wb start`), no fresh beat of that store (a laptop asleep, a
-    stopped, restarting or busy service, a stalled timer), or the task another machine's (#922).
-    Only positive evidence makes a task gone, as `cli._gone` never says gone while Claude Code's
-    process lives: never another store's beat, a stale beat, or a server's exit, since a session
-    outlives its server (the #1309 reviews, 2026-11-25: each read as gone, and another session
-    nearby took its tasks, their notices and `wb adopt`; the third, a service restart whose new
-    beat didn't list the session yet). Only `gone` hands a task to another session: unknown is
-    not gone, as a Claude task with no pid isn't."""
+    """Whether a driver session lives, and the beat that says so: (`live`, a beat) when
+    a fresh beat of a running process lists it, the process the task recorded (``driver``, task.json
+    `driver`: `pid`) first, else the newest. For OpenCode: (`gone`, None) when a fresh beat of a
+    running server of the store the task recorded (`store`) leaves the session out, its listing
+    begun after the task last saw the session there (`seen`): deleted; else (`unknown`, None).
+    For Antigravity (`agy`, #1980): an `agy` task is owned by its host `agy` process (`pid`,
+    `start`) unless resumed in a new `agy -r` process whose fresh beat matched `live` above; so
+    when not `live`, (`gone`, None) if the recorded `pid` exited or its start time changed
+    (recycled), else (`unknown`, None)."""
     d = driver if isinstance(driver, dict) else {}
     on = d.get("machine")
     if not isinstance(session, str) or not session or isinstance(on, str) and on and on != machine():
         return "unknown", None
-    beats = [hb for hb in heartbeats() if _beating(hb)]
+    d_tool = d.get("tool") if d.get("tool") in ("opencode", "agy") else None
+    beats = [hb for hb in heartbeats(d_tool) if _beating(hb)]
     live = [hb for hb in beats if session in hb["sessions"]]
     if live:
         return "live", max(live, key=lambda hb: (hb["pid"] == d.get("pid"), hb["ts"]))
+    if d_tool == "agy":
+        from . import models  # here: models imports store
+        pid, start = d.get("pid"), d.get("start")
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+            cur = models._started(pid) if isinstance(start, str) and start else None
+            if not models._alive(pid) or (cur is not None and not models._same_start(pid, cur, start)):
+                return "gone", None
+        return "unknown", None
     st, seen = _store_of(d), d.get("seen")
     if st and isinstance(seen, (int, float)) and not isinstance(seen, bool) \
             and any(_store_of(hb) == st and hb["ts"] > seen for hb in beats):
@@ -871,20 +886,14 @@ def _lineage() -> list[int]:
     return out
 
 
-def driver_record(session: str) -> dict:
-    """task.json `driver` for a task an OpenCode session starts or adopts: the tool, this machine,
-    and the session's server: the OpenCode server this `wb` runs under (its tool's child, or its
-    shell's), whose store holds the session whether or not its last listing caught it, `seen`
-    now; else the running server whose beat lists the session, fresh first, a stale one too (a
-    busy service: the #1309 re-review, its task otherwise unknown for good), `seen` that beat's
-    `ts`. From that beat: `store`, `pid` (and `start` as wb reads it, models._started, never the
-    plugin's: a stamp of another format would read as a recycled pid), the session's model and
-    variant. No beat (no plugin): none of those, and driver_server says `unknown`. The session
-    itself is task.json `session`, which every reader of a task's owner already reads, the Claude
-    Code mod's `mine` included: a session it never had, with no `claude_pid` to die, so it never
-    takes an OpenCode task."""
+def driver_record(session: str, tool: str = "opencode") -> dict:
+    """task.json `driver` for a task an OpenCode or Antigravity session starts or adopts: the
+    tool, this machine, and the session's server/host process: the beating process this `wb` runs
+    under (store._lineage), else the running process whose beat lists the session (fresh first, a
+    stale one too). From that beat: `pid` (and `start` as wb reads it, models._started), the
+    session's model/variant/effort, and for OpenCode `store` and `seen`. No beat: `{tool, machine}`."""
     from . import models  # here: models imports store
-    beats = heartbeats()
+    beats = heartbeats(tool)
     mine = {hb["pid"]: hb for hb in beats}
     hb = next((mine[p] for p in _lineage() if p in mine), None)
     seen = time.time()
@@ -893,9 +902,13 @@ def driver_record(session: str) -> dict:
         hb = max(listed, key=lambda b: (_beating(b), b["ts"])) if listed else None
         seen = hb["ts"] if hb else seen
     if not hb:
-        return {"tool": "opencode", "machine": machine()}
+        return {"tool": tool, "machine": machine()}
     row = hb["sessions"].get(session)
     row = row if isinstance(row, dict) else {}
+    if tool == "agy":
+        return {"tool": "agy", "machine": machine(), "pid": hb["pid"],
+                **({"start": st} if (st := models._started(hb["pid"])) else {}),
+                **{k: row[k] for k in ("model", "effort", "variant") if isinstance(row.get(k), str) and row[k]}}
     return {"tool": "opencode", "machine": machine(), "pid": hb["pid"],
             **({"start": st} if (st := models._started(hb["pid"])) else {}),
             **({"store": st, "seen": seen} if (st := _store_of(hb)) else {}),
@@ -903,18 +916,25 @@ def driver_record(session: str) -> dict:
 
 
 def driver_fill(task) -> None:
-    """Fill in an OpenCode task's server later (task.json `driver`: `pid`, `start`, `store`,
-    `seen`) when it recorded no store, from the fresh beat that lists its session now: a task
-    started or adopted with no beat to read (the plugin not yet loaded, a stalled service) read
-    `unknown` for good, so no session could ever take it, its own deleted (the #1309 re-review).
-    Under the task's command lock, never waited for: a command that holds it fills it next time."""
+    """Fill in an OpenCode or Antigravity task's host/server later (task.json `driver`) when it
+    started or was adopted before any beat existed: for OpenCode when `store` was missing; for
+    Antigravity (`agy`, #1980) when `pid` was missing. Under the task's command lock, never waited
+    for: a command that holds it fills it next time."""
     from . import models  # here: models imports store
     spec = task.spec
     d = spec.get("driver")
-    if driver_of(spec) != "opencode" or not isinstance(d, dict) or _store_of(d):
+    kind = driver_of(spec)
+    if kind not in ("opencode", "agy") or not isinstance(d, dict):
+        return
+    if kind == "opencode" and _store_of(d):
+        return
+    if kind == "agy" and "pid" in d:
         return
     state, hb = driver_server(spec.get("session"), d)
-    if state != "live" or not (st := _store_of(hb)):
+    if state != "live" or not hb:
+        return
+    st = _store_of(hb) if kind == "opencode" else ""
+    if kind == "opencode" and not st:
         return
     try:
         with locked(task_lock(task.name, "cmd"), blocking=False):
@@ -922,10 +942,12 @@ def driver_fill(task) -> None:
             if spec.get("driver") != d:
                 return
             row = hb["sessions"].get(spec.get("session"))
-            row = {k: row[k] for k in ("model", "variant")
+            keys = ("model", "effort", "variant") if kind == "agy" else ("model", "variant")
+            row = {k: row[k] for k in keys
                    if isinstance(row, dict) and isinstance(row.get(k), str) and row[k]}
             new = {k: v for k, v in d.items() if k != "start"}  # a start of another pid's misleads
-            spec["driver"] = {**row, **new, "pid": hb["pid"], "store": st, "seen": hb["ts"],
+            extra = {"store": st, "seen": hb["ts"]} if kind == "opencode" else {}
+            spec["driver"] = {**row, **new, "pid": hb["pid"], **extra,
                               **({"start": s} if (s := models._started(hb["pid"])) else {})}
             write_json(task.dir / "task.json", spec)
     except BlockingIOError:
