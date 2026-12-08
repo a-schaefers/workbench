@@ -534,7 +534,8 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
     own whose one address (netns.CLIENT_PORT) is carried to the server's serve.sock, and in the
     profile's lane with that one port (``wrap(cmd, client_port=…)``); this process's own POSTs go
     to serve.sock itself. Without `net` the client gets the lane alone, its one port the server's.
-    A profile whose model is not "any" never runs without its network closed, `net` or on a Mac
+    A profile that holds the user's data (its lane's `holds_data`: "local", or "private": true,
+    context.profile_holds_data) never runs without its network closed, `net` or on a Mac
     Seatbelt's sealed profile (Phase 3m): refused here again, right before its server would start
     (the review of 2026-12-07). On a Mac both the server and the client run under lane.sealed,
     the client's one TCP port the server's, with no namespace.
@@ -550,9 +551,12 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
     net, ports = drawn.get("net"), list(drawn.get("ports") or ())
     # its network closed: its namespace, or on a Mac Seatbelt's sealed profile, which names the
     # address with the port and has no rule for UDP (Phase 3m: context.profile_net_closed)
-    if not net and lane.kind() != "seatbelt" and drawn.get("model") != "any":
+    # either word refuses: its model not "any", or `holds_data` not False (a lane that doesn't say
+    # counts as one that holds the user's data); never let through on one of them alone
+    if not net and lane.kind() != "seatbelt" and (drawn.get("model") != "any" or drawn.get("holds_data") is not False):
         console.say(SRC, "turn refused", **who, code=profiles.rule_code("local-net"))
-        why = ('model "local" needs the agent\'s own network namespace, which this turn didn\'t get '
+        said = 'model "local"' if drawn.get("model") != "any" else '"private": true'
+        why = (f"{said} needs the agent's own network namespace, which this turn didn't get "
                "(wb profiles says what this machine can hold)")
         return {"why": why, "code": profiles.rule_code("local-net"), "error": profiles.rule_code("local-net")}
     inside = netns.serve_port(ports) if net else 0

@@ -4976,7 +4976,8 @@ def cmd_profiles(a):
             die(refused, 3)
         try:
             p, replaced = profiles.add(a.name, a.server, a.model, role=a.role, socket=a.socket,
-                                       description=a.description, force=a.force, by=_ran_by())
+                                       description=a.description, force=a.force, by=_ran_by(),
+                                       private=a.private)
         except profiles.Refused as e:
             die(f"wb profiles add: {e}", e.code)
         print(profiles.wrote_line(p, replaced))
@@ -15349,6 +15350,9 @@ def parser() -> argparse.ArgumentParser:
                    "digits, hyphens): the agent's tools are <NAME>_*")
     x.add_argument("--model", required=True, choices=["local", "any"], help="local: only a model server on "
                    "this machine (what the agent reads never leaves it); any: the role's model as it is set")
+    x.add_argument("--private", action="store_true", help="it holds your data on --model any too (mail on "
+                   "an API model): its answer to the orchestrator closed and its network closed, the keyhole "
+                   "its one way out; a local profile always is")
     x.add_argument("--role", metavar="ROLE", help="the role whose model it runs on (default: significant)")
     x.add_argument("--socket", metavar="PATH", help="the server's unix socket (default: emacs-os-mcp's, "
                    "$XDG_RUNTIME_DIR/emacs-os-mcp-profiles/<profile>/s/mcp.sock, up when its launcher's "

@@ -8,6 +8,8 @@ profile's name::
     { "version": 1,
       "server": "emacs-mail",          the MCP server's name: its tools are emacs-mail_*
       "model": "local",                "local": a model server on this machine; "any": the role's
+      "private": true,                 optional: it holds the user's data on "any" (a closed answer,
+                                       a closed network); "local" always does
       "role": "significant",           optional: the role whose model it runs on
       "socket": "/run/user/…/mcp.sock",optional: left out, emacs-os-mcp's layout from the name
       "description": "one sentence" }  optional: shown where the user picks a profile
@@ -50,7 +52,7 @@ from pathlib import Path
 from . import console, context, lane, routes, store
 
 VERSION = 1
-KEYS = ("version", "server", "model", "role", "socket", "description")
+KEYS = ("version", "server", "model", "private", "role", "socket", "description")
 MODELS = ("local", "any")
 # A profile's name: emacs-os-mcp's launcher's rule exactly (tools/emacs-os-mcp-profile check_name,
 # emacs-os-mcp-registry.el), since C1's directory is named by it: a narrower rule here left a
@@ -128,6 +130,7 @@ class Profile:
     sha256: str | None = None # of the bytes its file was read as: the mark compares these, never a second read
     misnamed: str = ""        # the file's name as shown, when it is no profile name: no mark, no API row
     code: str = ""            # ready()'s refusal code (CODES), "" when it can run or before ready()
+    private: bool = False     # the file's "private": true (context.profile_holds_data; "local" is without it)
 
 
 def directory() -> Path:
@@ -261,6 +264,8 @@ def _followed(name: str, doc, file: Path | None, strict: bool = True) -> Profile
         return _bad(name, f'its file\'s "server" is no server name: {why} ({fix})', file)
     if doc["model"] not in MODELS:
         return _bad(name, f'its file\'s "model" is neither "local" nor "any" ({fix})', file)
+    if "private" in doc and type(doc["private"]) is not bool:  # never 1 or "yes": a guess either way
+        return _bad(name, f'its file\'s "private" is neither true nor false ({fix})', file)
     role = doc.get("role")
     if role is not None and not routes.CUSTOM_RE.match(role):
         return _bad(name, f'its file\'s "role" is no role\'s name (wb route lists them; {fix})', file)
@@ -279,7 +284,8 @@ def _followed(name: str, doc, file: Path | None, strict: bool = True) -> Profile
     elif len(os.fsencode(str(sock))) > SOCKET_MAX:
         return _bad(name, f"its default socket's path is over {SOCKET_MAX} bytes ({console.where(sock)}: "
                     "name a shorter one, --socket PATH)", file)
-    return Profile(name, doc["server"], sock, doc["model"], role, doc.get("description"), True, "", file)
+    return Profile(name, doc["server"], sock, doc["model"], role, doc.get("description"), True, "", file,
+                   private=doc.get("private") is True)
 
 
 def _slurp(path) -> bytes:
@@ -758,7 +764,8 @@ def _mark(p: Profile) -> str:
 
 # ---- wb profiles add -----------------------------------------------------------------------------
 def add(name: str, server: str, model: str, role: str | None = None, socket: str | None = None,
-        description: str | None = None, force: bool = False, by: str = "terminal") -> tuple[Profile, bool]:
+        description: str | None = None, force: bool = False, by: str = "terminal",
+        private: bool = False) -> tuple[Profile, bool]:
     """Write profile ``name``'s file (`wb profiles add`): atomically, a new one 0600 in a 0700
     directory, under the config files' lock and through a link (store.edit_config), and record
     its fingerprint as the user's confirmed one. A file or directory already there keeps its
@@ -767,7 +774,9 @@ def add(name: str, server: str, model: str, role: str | None = None, socket: str
     can write it whatever its mode. (the profile, whether a file was replaced).
     Refused, nothing written, for a name or value the file could not be followed with, a server
     name another profile has, a role that is none of the user's, and a file already there without
-    ``force``. With no ``description``, `mail` and `browse` take emacs-os-mcp's own sentence."""
+    ``force``. With no ``description``, `mail` and `browse` take emacs-os-mcp's own sentence.
+    ``private`` writes `"private": true` (context.profile_holds_data: mail on an API model, owner
+    2026-12-07)."""
     if not valid_name(name):
         raise Refused(f"{shown(name, 48)!r} is no profile name: {NAME_SAID}")
     if why := server_why(server):
@@ -794,6 +803,7 @@ def add(name: str, server: str, model: str, role: str | None = None, socket: str
         if why := description_why(description):
             raise Refused(f"--description: {why}")
     doc = {"version": VERSION, "server": server, "model": model,
+           **({"private": True} if private else {}),
            **({"role": role} if role is not None else {}),
            **({"socket": socket} if socket is not None else {}),
            **({"description": description} if description is not None else {})}
@@ -834,7 +844,7 @@ def add(name: str, server: str, model: str, role: str | None = None, socket: str
                       f"{console.where(_confirmed_path())} ({e.strerror or type(e).__name__}): wb profiles "
                       "marks it until wb profiles add … --force can", 1) from None
     console.say("profiles", "profile replaced" if replaced[0] else "profile added", name=name, model=model,
-                role=role, file=console.where(path), by=by)
+                private=True if private else None, role=role, file=console.where(path), by=by)
     p.file = path
     return p, replaced[0]
 
@@ -847,7 +857,7 @@ def wrote_line(p: Profile, replaced: bool) -> str:
         sock = f"socket {p.socket}" + (" (the default, from its name)" if p.socket == default_socket(p.name) else "")
     role = f"role {p.role}" if p.role else f"role {routes.ROLES[0]} (the default)"
     return (f"{'replaced' if replaced else 'wrote'} {console.where(p.file)}: profile {p.name}, server {p.server}, "
-            f"model {p.model}, {role}, {sock}"
+            f"model {p.model}{', private' if p.private else ''}, {role}, {sock}"
             + (f'; description: "{p.description}"' if p.description else "; no description")
             + "; wb profiles says whether it can run")
 
@@ -884,7 +894,7 @@ def _seen_key(p: Profile) -> tuple:
     it), its socket and its launcher's descriptor as they are now: a profile started or stopped
     since is judged again, never shown as it was (the descriptor and the socket are the files
     ready() reads; the ping's answer and the model are what the few seconds hold)."""
-    return (str(p.file), p.name, p.sha256, p.ok, p.why, p.server, str(p.socket), p.model, p.role,
+    return (str(p.file), p.name, p.sha256, p.ok, p.why, p.server, str(p.socket), p.model, p.private, p.role,
             _stamp(p.socket), _stamp(descriptor_path(p.name)) if valid_name(p.name) else None)
 
 
@@ -967,7 +977,9 @@ def _line(p: Profile, ok: bool, why: str) -> str:
     too, is "<what is missing> (<the fix>)" without the profile's name. A file whose name is no
     profile name is said by its file's name."""
     who = f'file "{p.misnamed}"' if p.misnamed else p.name
-    return f"{who}: " + ("ok" if ok else f"cannot run: {why}") + _mark(p)
+    # "private" said where the file says it: on "any" it is what keeps the answer and the network
+    # closed (context.profile_holds_data); a "local" profile is private by its model, and its line stays as it was
+    return f"{who}: " + ("ok" if ok else f"cannot run: {why}") + (" [private]" if p.ok and p.private else "") + _mark(p)
 
 
 def lines(found: list | None = None) -> list[str]:
@@ -989,13 +1001,15 @@ def net_line() -> tuple[bool | None, str]:
     """wb doctor's line on the agents' own network (context.profile_net_why, Phase 3b,
     2026-12-07): (True, …) where a namespace of its own holds each sandboxed agent; else (None,
     …) with why not and its fix, since "any" profiles still run on the lane's port rule alone
-    and only "local" ones wait (their own lines say so)."""
+    and only those that hold the user's data ("local", or "private": true) wait (their own lines
+    say so)."""
     if lane.kind() == "seatbelt":  # Phase 3m: lane.sealed's own rule, no namespace
         return True, "the agents' network: Seatbelt's sealed profile, TCP to its model's localhost port alone"
     why = context.profile_net_why()
     if not why:
         return True, "the agents' network: a namespace of its own, nothing but its loopback and its model"
-    return None, f"the agents' network: no namespace of its own here: {why}; \"any\" profiles run on the lane's port rule"
+    return None, (f"the agents' network: no namespace of its own here: {why}; \"any\" profiles that are not "
+                  "private run on the lane's port rule")
 
 
 def doctor_lines() -> list[tuple[bool | None, str]]:

@@ -26,8 +26,8 @@ a sandbox profile's name. Such a card's task runs as a sandboxed conversation's 
 profile's empty lane with its one MCP server and the profile's role's model, never a task's lane,
 and only its checked object leaves. So it is a report card with no tools of its own (`tools`
 none), no `skills`, `mcp` or `steps` (none reach the empty lane) and no questions (`ask` 0); and
-on a profile that holds the user's data (its model not "any": mail) its schema may carry no free
-text (schema.free_text, `door_refusal`), refused here by the offending path and again at the
+on a profile that holds the user's data (its model not "any", or "private": true: mail) its schema
+may carry no free text (schema.free_text, `door_refusal`), refused here by the offending path and again at the
 task's start and its turn. A card with a profile is no role (it runs on the profile's role).
 """
 import json
@@ -274,10 +274,13 @@ def _door_keys(path: Path, front: dict, profile) -> str:
 
 
 def holds_data(p) -> bool:
-    """Whether profile ``p`` holds the user's data, by its model rule: anything but "any" (mail's
-    "local"), as context.profile_refused reads it (the plan's 4.4: mail through the door only
-    with no free text). A profile that can't be read counts as one that does."""
-    return getattr(p, "model", None) != "any"
+    """Whether profile ``p`` holds the user's data: its model anything but "any" (mail's
+    "local"), or "private": true (mail on an API model, owner 2026-12-07), as
+    context.profile_refused reads it (context.profile_holds_data, the one rule; the plan's 4.4:
+    mail through the door only with no free text). A profile that can't be read counts as one
+    that does."""
+    from . import context  # only here: context imports half of wb
+    return context.profile_holds_data(p)
 
 
 def door_refusal(card: str, profile: str, doc: dict) -> str:
@@ -291,7 +294,8 @@ def door_refusal(card: str, profile: str, doc: dict) -> str:
         return ""
     if not (free := schema.free_text(doc)):
         return ""
-    whose = (f"profile {profile} holds your data (its model is {p.model})" if p.ok else
+    whose = (f"profile {profile} holds your data (its model is {p.model}"
+             + (', and it is "private"' if getattr(p, "private", False) is True else "") + ")" if p.ok else
              f"profile {profile} can't be read, so it counts as one that holds your data")
     more = f" (and {len(free) - 1} more)" if len(free) > 1 else ""
     return (f"card {card}: {whose}, so its result may carry no free text, only ids, counts, dates, yes/no "
