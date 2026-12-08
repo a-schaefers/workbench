@@ -2316,112 +2316,110 @@ async function run(engine: string, device?: string) {
     } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
   })
   await check('one normal conversation beside a sandboxed one keeps its threads, task stamps and row/receipt stamps across POST /api/send and /api/withdraw (#1958)', async () => {
-    const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
-    const SB = 'opencode:ses_e2esandbox2', PL = 'claude:e2e-plain2', at = Date.now() / 1000, repo = '/home/u/project'
-    const plainTh = { thread: PL, title: 'Plain work', repo, driver: 'claude', status: 'you', live: true, resume: `cd ${repo} && claude --resume e2e-plain2` }
-    const sbTh = { thread: SB, title: 'sandbox: browse', repo, driver: 'opencode', status: 'you', live: true, headless: true, profile: 'browse' }
-    const plUser = { id: 'e2e-plu1', ts: at - 65, from: 'user', text: 'Earlier ask.', received: { how: 'read', ts: at - 64, thread: PL } }
-    const plReply = { id: 'e2e-pl1', ts: at - 60, from: 'claude', text: 'Plain says hello.', thread: PL }
-    const sbUser = { id: 'e2e-su1', ts: at - 50, from: 'user', text: 'Look it up.', thread: SB }
-    const sbReply = { id: 'e2e-sb1', ts: at - 40, from: 'claude', text: 'Sandboxed reply.', thread: SB }
-    const plTask = { name: 'fix-plain', phase: 'running', model: 'qwen-x', label: 'Qwen X', via: 'gpu', provider_name: '', updated_at: at - 30, repo, thread: PL }
-    const fullSnap = () => ({ now: Date.now() / 1000, push: {}, listener: null, tasks: [plTask], runs: [], commands: [],
-      new_chat: true, threads: [plainTh, sbTh], messages: [plUser, plReply, sbUser, sbReply] })
-    // What chat.snapshot(..., flag=False) returns on POST when hiding SB leaves only 1 non-sandboxed thread:
-    // no `threads`, `thread` stripped from replies, `received.thread` stripped from read inbound messages,
-    // `repo`/`thread` omitted from `tasks`, and SB rows excluded (`_inbound` keeps explicit `thread`).
-    const unstampedPostSnap = (extra: any[] = []) => ({
-      now: Date.now() / 1000, push: {}, listener: null,
-      tasks: [{ name: plTask.name, phase: plTask.phase, model: plTask.model, label: plTask.label, via: plTask.via,
-        provider_name: plTask.provider_name, updated_at: plTask.updated_at }],
-      runs: [], commands: [], new_chat: true,
-      messages: [
-        { ...plUser, received: { how: plUser.received.how, ts: plUser.received.ts } },
-        { id: plReply.id, ts: plReply.ts, from: plReply.from, text: plReply.text },
-        ...extra] })
-    let streamedState = false, pendingPatch: any = null, patches = 0
-    const wakes: Array<() => void> = []
-    let sentMsg: any = null, withdrawnMsg: any = null, sendBody: any = null
-    const nextPatch = () => new Promise<void>(res => { wakes.push(res) })
-    const flushPatch = () => { for (const fn of wakes.splice(0)) fn() }
-    await c.route((u: URL) => /^\/api\/(state|stream|send|withdraw|seen|active)$/.test(u.pathname), async (r: any) => {
-      const u = new URL(r.request().url())
-      const json = (body: unknown) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(body) })
-      if (u.pathname === '/api/seen' || u.pathname === '/api/active') return json({})
-      if (u.pathname === '/api/state') return json(fullSnap())
-      if (u.pathname === '/api/stream') {
-        if (!streamedState) {
-          streamedState = true
-          return r.fulfill({ contentType: 'text/event-stream', body: `event: state\ndata: ${JSON.stringify(fullSnap())}\n\n` })
-        }
-        if (!pendingPatch) await nextPatch()
-        if (!pendingPatch) return r.abort()
-        const body = `event: patch\ndata: ${JSON.stringify(pendingPatch)}\n\n`
-        pendingPatch = null; patches++
-        return r.fulfill({ contentType: 'text/event-stream', body })
-      }
-      if (u.pathname === '/api/send') {
-        sendBody = r.request().postDataJSON()
-        sentMsg = { id: 'e2e-pl-sent', cid: sendBody.cid, ts: Date.now() / 1000, from: 'user', text: sendBody.text, thread: PL }
-        return json({ message: sentMsg, state: unstampedPostSnap([sentMsg]) })
-      }
-      if (u.pathname === '/api/withdraw') {
-        withdrawnMsg = { ...sentMsg, withdrawn: Date.now() / 1000 }
-        return json({ id: sentMsg.id, withdrawn: true, state: unstampedPostSnap([withdrawnMsg]) })
-      }
-      return r.continue()
-    })
-    const p = await c.newPage()
-    const texts = () => p.$$eval('#thread .row .bubble', (bs: HTMLElement[]) => bs.map(b => b.textContent || ''))
-    const sub = (id: string) => p.$eval(`#th-list .th[data-thread="${id}"] .th-sub`, (e: HTMLElement) => e.textContent).catch(() => null)
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const chatDir = join(home, 'state/chat'), threadsFile = join(chatDir, 'threads.jsonl')
+    const msgsFile = join(chatDir, 'messages.jsonl'), receiptsFile = join(chatDir, 'receipts.jsonl')
+    const listenerFile = join(chatDir, 'listener.json'), taskDir = join(home, 'state/tasks/fix-plain')
+    const repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const snapFiles = [msgsFile, receiptsFile, threadsFile, listenerFile,
+      join(chatDir, 'open.json'), join(chatDir, 'offsets.json'), join(chatDir, 'claims.json')]
+      .map(p => [p, existsSync(p) ? readFileSync(p) : null] as const)
+    const SB = 'opencode:ses_e2esandbox2', PL = 'claude:e2e-plain2', now = Date.now() / 1000
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const tab = await ctx.newPage()
+    tab.on('pageerror', onError)
+    const texts = () => tab.$$eval('#thread .row .bubble', (bs: HTMLElement[]) => bs.map(b => b.textContent || ''))
+    const sub = (id: string) => tab.$eval(`#th-list .th[data-thread="${id}"] .th-sub`, (e: HTMLElement) => e.textContent).catch(() => null)
     try {
-      await p.goto(base + '#token=' + token)
-      await until(async () => await p.locator(`#th-list .th[data-thread="${PL}"]`).isVisible()
-        && await p.locator(`#th-list .th[data-thread="${SB}"]`).isVisible())
-      await p.click(`#th-list .th[data-thread="${PL}"]`)
-      await until(async () => (await p.evaluate(() => location.hash)) === '#t/' + PL
+      appendFileSync(threadsFile,
+        JSON.stringify({ kind: 'open', thread: PL, driver: 'claude', session: 'e2e-plain2',
+          pid: live(), events: live(), cwd: repo, repo, title: 'Plain work', ts: now - 120 }) + '\n' +
+        JSON.stringify({ kind: 'open', thread: SB, driver: 'opencode', session: 'ses_e2esandbox2',
+          dispatch: 'user', headless: true, profile: 'browse', cwd: repo, repo, title: 'sandbox: browse', ts: now - 110 }) + '\n')
+      mkdirSync(taskDir, { recursive: true })
+      writeFileSync(join(taskDir, 'task.json'), JSON.stringify({
+        name: 'fix-plain', session: 'e2e-plain2', repo, model: 'qwen-x',
+        model_label: 'Qwen X', spec: 'do it', created: now, created_at: now }))
+      writeFileSync(join(taskDir, 'status.json'), JSON.stringify({ phase: 'running', round: 1, updated_at: now }))
+      const plUserId = `e2e-1958-plu-${Date.now()}`
+      appendFileSync(msgsFile, JSON.stringify({ id: plUserId, ts: now - 65, from: 'user', text: 'Earlier ask.' }) + '\n')
+      wb('chat', 'claim', plUserId, '--by', 'k-pl', '--thread', PL)
+      wb('chat', 'ack', plUserId, '--by', 'k-pl', '--thread', PL)
+      wb('chat', 'reply', '--text', 'Plain says hello.', '--thread', PL)
+      const plReplyId = messages().find(m => m.text === 'Plain says hello.' && m.thread === PL)!.id
+      appendFileSync(msgsFile,
+        JSON.stringify({ id: `e2e-1958-su-${Date.now()}`, ts: now - 50, from: 'user', text: 'Look it up.', thread: SB }) + '\n' +
+        JSON.stringify({ id: `e2e-1958-sb-${Date.now()}`, ts: now - 40, from: 'claude', text: 'Sandboxed reply.', thread: SB }) + '\n')
+      writeFileSync(listenerFile, '{}')
+
+      await tab.goto(base)
+      const plChip = tab.locator(`#th-list .th[data-thread="${PL}"]`)
+      const sbChip = tab.locator(`#th-list .th[data-thread="${SB}"]`)
+      await until(async () => await plChip.isVisible() && !(await plChip.getAttribute('class') || '').includes('st-gone')
+        && await sbChip.isVisible() && !(await sbChip.getAttribute('class') || '').includes('st-gone')
+        && (await tab.textContent('#presence-text') || '').includes('No session is listening'))
+      await tab.evaluate((h: string) => { location.hash = h }, 't/' + PL)
+      await until(async () => (await plChip.getAttribute('aria-selected')) === 'true'
         && (await texts()).join('|') === 'Earlier ask.|Plain says hello.')
-      if (desktop && !(await p.textContent('#tasks') || '').includes('Plain work')) throw new Error('initial task stamp missing: ' + await p.textContent('#tasks'))
-      // 1) Send a message from #t/<PL>: POST returns unstamped single-thread state without `threads`
-      await p.fill('#input', 'Next ask.')
-      await p.click('#send')
-      await until(async () => !!sentMsg && !(await p.locator('#thread .row.pending').count()))
-      if (sendBody?.thread !== PL) throw new Error('send missed thread: ' + JSON.stringify(sendBody))
-      if ((await p.evaluate(() => location.hash)) !== '#t/' + PL) throw new Error('hash dropped after send: ' + await p.evaluate(() => location.hash))
+      if (desktop && !(await tab.textContent('#tasks') || '').includes('Plain work')) throw new Error('initial task stamp missing: ' + await tab.textContent('#tasks'))
+
+      // 1) Send a message from #t/<PL>: real POST /api/send returns unstamped single-thread state without `threads`,
+      //    then real /api/stream?profiles=1 pushes delta patch
+      await tab.fill('#input', 'Next ask.')
+      await tab.click('#send')
+      await until(async () => mine('Next ask.')?.thread === PL && !(await tab.locator('#thread .row.pending').count()))
+      if ((await tab.evaluate(() => location.hash)) !== '#t/' + PL) throw new Error('hash dropped after send: ' + await tab.evaluate(() => location.hash))
       if (!((await sub(SB)) || '').startsWith('sandbox: browse · ')) throw new Error('SB chip lost after send: ' + await sub(SB))
       if ((await texts()).join('|') !== 'Earlier ask.|Plain says hello.|Next ask.') {
         throw new Error('PL history lost after POST /api/send: ' + JSON.stringify(await texts()))
       }
-      if (desktop && !(await p.textContent('#tasks') || '').includes('Plain work')) throw new Error('task stamp lost after send: ' + await p.textContent('#tasks'))
-      // Followed by SSE delta patch restoring `threads` without re-sending unchanged PL rows
-      pendingPatch = { now: Date.now() / 1000, threads: [plainTh, sbTh], tasks: [plTask], messages: { put: [sentMsg], drop: [] } }
-      flushPatch()
-      await until(() => patches === 1)
+      if (desktop && !(await tab.textContent('#tasks') || '').includes('Plain work')) throw new Error('task stamp lost after send: ' + await tab.textContent('#tasks'))
+      writeFileSync(listenerFile, JSON.stringify({ session: 'e2e-1958', cwd: repo, pid: process.pid, busy: false }))
+      await until(async () => (await tab.textContent('#presence-text') || '').includes('listening in'))
+      if ((await tab.evaluate(() => location.hash)) !== '#t/' + PL) throw new Error('hash dropped after send patch: ' + await tab.evaluate(() => location.hash))
+      if (!((await sub(SB)) || '').startsWith('sandbox: browse · ')) throw new Error('SB chip lost after send patch: ' + await sub(SB))
       if ((await texts()).join('|') !== 'Earlier ask.|Plain says hello.|Next ask.') {
         throw new Error('PL history lost after send patch: ' + JSON.stringify(await texts()))
       }
-      // 2) Withdraw the pending message: POST returns unstamped single-thread state without `threads`
-      await p.locator('.row.user', { hasText: 'Next ask.' }).locator('.meta button', { hasText: 'Withdraw' }).click()
-      await until(async () => !!withdrawnMsg
-        && ((await p.locator('.row.user', { hasText: 'Next ask.' }).locator('.meta').textContent()) || '').includes('Withdrawn'))
-      if ((await p.evaluate(() => location.hash)) !== '#t/' + PL) throw new Error('hash dropped after withdraw: ' + await p.evaluate(() => location.hash))
+      if (desktop && !(await tab.textContent('#tasks') || '').includes('Plain work')) throw new Error('task stamp lost after send patch: ' + await tab.textContent('#tasks'))
+
+      // 2) Withdraw the pending message: real POST /api/withdraw returns unstamped single-thread state without `threads`,
+      //    then real /api/stream?profiles=1 pushes delta patch
+      await tab.locator('.row.user', { hasText: 'Next ask.' }).locator('.meta button', { hasText: 'Withdraw' }).click()
+      await until(async () => ((await tab.locator('.row.user', { hasText: 'Next ask.' }).locator('.meta').textContent()) || '').includes('Withdrawn'))
+      if ((await tab.evaluate(() => location.hash)) !== '#t/' + PL) throw new Error('hash dropped after withdraw: ' + await tab.evaluate(() => location.hash))
       if (!((await sub(SB)) || '').startsWith('sandbox: browse · ')) throw new Error('SB chip lost after withdraw: ' + await sub(SB))
       if ((await texts()).join('|') !== 'Earlier ask.|Plain says hello.|Next ask.') {
         throw new Error('PL history lost after POST /api/withdraw: ' + JSON.stringify(await texts()))
       }
-      if (desktop && !(await p.textContent('#tasks') || '').includes('Plain work')) throw new Error('task stamp lost after withdraw: ' + await p.textContent('#tasks'))
-      pendingPatch = { now: Date.now() / 1000, threads: [plainTh, sbTh], tasks: [plTask], messages: { put: [withdrawnMsg], drop: [] } }
-      flushPatch()
-      await until(() => patches === 2)
+      if (desktop && !(await tab.textContent('#tasks') || '').includes('Plain work')) throw new Error('task stamp lost after withdraw: ' + await tab.textContent('#tasks'))
+      writeFileSync(listenerFile, '{}')
+      await until(async () => (await tab.textContent('#presence-text') || '').includes('No session is listening'))
+      if ((await tab.evaluate(() => location.hash)) !== '#t/' + PL) throw new Error('hash dropped after withdraw patch: ' + await tab.evaluate(() => location.hash))
+      if (!((await sub(SB)) || '').startsWith('sandbox: browse · ')) throw new Error('SB chip lost after withdraw patch: ' + await sub(SB))
       if ((await texts()).join('|') !== 'Earlier ask.|Plain says hello.|Next ask.') {
         throw new Error('PL history lost after withdraw patch: ' + JSON.stringify(await texts()))
       }
-      const kept = JSON.parse(await p.evaluate(() => localStorage.getItem('wb-chat-thread') || '[]'))
+      if (desktop && !(await tab.textContent('#tasks') || '').includes('Plain work')) throw new Error('task stamp lost after withdraw patch: ' + await tab.textContent('#tasks'))
+
+      const kept = JSON.parse(await tab.evaluate(() => localStorage.getItem('wb-chat-thread') || '[]'))
       if (kept.some((m: any) => (m.thread || m.received?.thread) === SB)) throw new Error('SB leaked into localStorage')
-      if (kept.find((m: any) => m.id === plReply.id)?.thread !== PL || kept.find((m: any) => m.id === plUser.id)?.received?.thread !== PL) {
+      if (kept.find((m: any) => m.id === plReplyId)?.thread !== PL || kept.find((m: any) => m.id === plUserId)?.received?.thread !== PL) {
         throw new Error('PL stamps missing in localStorage: ' + JSON.stringify(kept))
       }
-    } finally { pendingPatch = null; flushPatch(); await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
+    } finally {
+      tab.off('pageerror', onError)
+      await tab.close()
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(taskDir, { recursive: true, force: true })
+      for (const [p, buf] of snapFiles) {
+        if (buf !== null) writeFileSync(p, buf)
+        else rmSync(p, { force: true })
+      }
+      await until(async () => await page.locator('#threads').isHidden()
+        && (!desktop || !(await page.textContent('#tasks') || '').includes('Plain work')))
+    }
   })
   await check('a message from a conversation\'s own view goes to it; from All the box asks which; one not read can be withdrawn; a gone one\'s view says it can\'t take one (#1704)', async () => {
     const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
