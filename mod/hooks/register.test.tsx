@@ -2488,6 +2488,26 @@ test('the transcript is read only while the pane is shown', async ($, on) => {
   expect(watches.length).toBeGreaterThan(before)
 })
 
+test('a task wb watch refuses is read no more often than a running one and its refusal is the pane\'s one line', async ($, on) => {
+  // 2026-12-07, the commander's session: a door task (whose agent wb watch can't reach, by design)
+  // had the focus and the pane ran `wb watch` again at every poll, several a second, the key never kept
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  task(files, 'mail-check', 'running')
+  fakeTasks(on, files, ['mail-check'])
+  const watches: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    if (e.argv[1] === 'watch') watches.push(e.argv)
+    return { value: { exitCode: 2, stdout: '', stderr: "wb: mail-check asked sandbox profile mail: wb watch can't reach its agent\n" } }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  for (let i = 0; i < 20; i++) await clock.advance(1000)
+  expect(watches.length).toBeLessThanOrEqual(5)                 // 20 s, LIVE_EVERY_MS apart at most
+  expect(await ui.find({ type: 'Text', text: /wb watch can't reach its agent/ })).toBeTruthy()
+  await ui.unmount()
+})
+
 test('with two tasks running the pane keeps following the one it follows', async ($, on) => {
   // the 2026-11-16 audit: it swapped to whichever agent made the latest tool call
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
