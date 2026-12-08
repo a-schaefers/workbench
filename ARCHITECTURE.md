@@ -5028,7 +5028,10 @@ reads one by id, `mail_read`, prefixed with the server's name: whichever the ser
 evaluates code or reads files to reach the mail store, a shell or a program, never to retry a call the sandbox
 refused, and when the tools can't read the mail to answer with what they did read, an honest count (the first real
 mail door run, 2026-12-07: a local model read the maildir with an eval tool and looped on shell calls the sandbox
-refused, 96 of its 148 calls). A profile named
+refused, 96 of its 148 calls); and to work small, deciding from a message's list line where it can, reading
+only a message's start (about 1,500 characters, where the tool takes a size limit) and writing no notes or
+summaries of its own (the MiMo runs, 2026-12-07: a 32K window filled with 17 whole reads and 8K-token
+messages of its own until OpenCode's compaction failed). A profile named
 otherwise: `wb card copy mail-triage`, then its `profile` key. Neither is a role (*Roles*): they run on the
 profile's role.
 
