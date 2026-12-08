@@ -260,7 +260,7 @@ too (an unsupported method, a malformed request line):
 | 409 | `profile_old_landlock` | a profile on a kernel below Landlock ABI 9 |
 | 409 | `profile_server_name` | a profile whose server name isn't letters, digits and hyphens, or is one Workbench keeps for itself |
 | 409 | `profile_socket` | a profile whose socket's directory other programs share, or isn't its own |
-| 409 | `profile_local_net` | a `"local"` profile on a machine that can't give its agent a network namespace of its own (user namespaces refused), so its network can't be closed whole; or a turn whose namespace the kernel refused |
+| 409 | `profile_local_net` | a profile that holds the user's data (`"local"`, or `"private": true`) on a machine that can't give its agent a network namespace of its own (user namespaces refused), so its network can't be closed whole; or a turn whose namespace the kernel refused |
 | 410 | `expired` | a message never passed to the driver (unread past 6 hours: send it again), or a screenshot pruned with its task |
 | 411 | `length_required` | an upload without its `Content-Length` |
 | 413 | `too_large` | a body, file or message over its limit (or a request line or headers too long) |
@@ -535,9 +535,11 @@ shell, file or web tool. A profile is a file of the user's, `wb profiles` lists 
 opens such a conversation from a client that knows profiles (the Emacs commander; Workbench's own
 page lists one, but starts none). Where the machine allows it (Linux with unprivileged user
 namespaces), the agent's server runs in a network namespace of its own, with nothing but its
-loopback and the model bridged in; a `"local"` profile (mail) runs only there, and is refused
-`profile_local_net` elsewhere (macOS, or a kernel or AppArmor rule that refuses user namespaces:
-`wb profiles` says which and its fix). An `"any"` profile runs either way.
+loopback and the model bridged in; a profile that holds the user's data (mail: `"model": "local"`,
+or `"model": "any"` with `"private": true` to run it on an API model through the keyhole) runs only
+there, and is refused `profile_local_net` elsewhere (macOS, or a kernel or AppArmor rule that
+refuses user namespaces: `wb profiles` says which and its fix). An `"any"` profile that is not
+private runs either way.
 
 - **Opening one:** `POST /api/thread/new` with `profile` (*POST /api/thread/new*), the only way:
   the user's token, the page, or a delegate's token (which then reaches it too), never an agent's.
@@ -1298,7 +1300,7 @@ with its `thread`.
 (*Sandboxed conversations*) on that profile, answered as above (`resume: null`; the answer's `state`,
 built without `profiles=1`, doesn't list it: read `GET /api/state?profiles=1`), opened only when the
 profile can run now: `400 bad_request` for another driver or a name that is no profile's, `409` with
-the profile's own `code` (as `GET`'s row says it; a `"local"` profile where the agent's network
+the profile's own `code` (as `GET`'s row says it; a `"local"` or private profile where the agent's network
 namespace can't be made `profile_local_net`) and
 nothing opened, `409 driver_unavailable` for a Workbench that can't run one. `repo` is where it
 belongs, for listing; its agent never sees it. A delegate's token that opens one is the one

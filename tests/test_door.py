@@ -261,6 +261,33 @@ class TheMailDoor(DoorCase):
         self.assertEqual(wb("card", "check", "mail-triage")[0], 0)   # the shipped closed one, on any profile
 
 
+    def test_a_private_profile_on_any_model_is_refused_a_free_text_schema_as_mail_is(self):
+        # owner 2026-12-07: mail on an API model (a GPU run of an email took 25 minutes) is
+        # "model": "any" with "private": true; its answer stays closed, as a "local" one's
+        self.mail()
+        self.p = pl.profile(self.sock, name="mail", server="emacs-mail", model="any", private=True)
+        sch = {"type": "object", "additionalProperties": False, "required": ["ids"],
+               "properties": {"ids": {"type": "array", "maxItems": 5, "items": {"type": "integer"}},
+                              "summary": {"type": "string", "maxLength": 200}}}
+        self.user_card("mail-chat", "mail", sch)
+        code, out = wb("card", "check", "mail-chat")
+        self.assertEqual(code, 1, out)
+        self.assertIn('profile mail holds your data (its model is any, and it is "private")', out)
+        self.assertIn("$.summary: a string with no `enum`", out)
+        code, out = self.start(card="mail-chat")
+        self.assertEqual(code, 1, out)
+        self.assertFalse(store.Task("ask-1").dir.exists())
+        # the shipped closed card starts on it, told its answer is closed
+        self.result(MAIL_OK)
+        code, out = self.start(card="mail-triage")
+        self.assertEqual(code, 0, out)
+        self.assertIn("its profile holds your data", out)
+        self.assertTrue(json.loads((store.Task("ask-1").dir / "task.json").read_text())["closed"])
+        # the same profile, not private: words allowed
+        self.p = pl.profile(self.sock, name="mail", server="emacs-mail", model="any")
+        self.assertEqual(wb("card", "check", "mail-chat")[0], 0)
+
+
 class Canary(DoorCase):
     """The reach review's canary rule (test_sandbox_turn.Canary), for the door: the agent's tool
     output and prose are only in the backing task, never under tasks/, in results.jsonl, the

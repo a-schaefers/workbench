@@ -13,7 +13,7 @@ never half-checked.
 
 `free_text` (the orchestrator's door, 2026-12-07, Phase 7 of the 2026-12-06 plan: its 4.4): where
 a result could carry words of what the agent read. A card on a profile that holds the user's data
-(its model "local": mail) may have none, so only ids, counts, dates, yes/no and fixed choices
+(its model "local", or "private": true: mail) may have none, so only ids, counts, dates, yes/no and fixed choices
 leave its sandbox.
 """
 import datetime

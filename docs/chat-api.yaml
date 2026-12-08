@@ -1651,7 +1651,7 @@ paths:
         opened, it is 409 cid_reused, opening none (an edited request takes a new cid).
         With profile (2026-12-07) it opens a sandboxed conversation, its agent in that profile's lane: driver
         must be opencode (else 400 bad_request), and the profile able to run now, else 409 with the profile's
-        own code (profile_*; a "local" one where the agent's network namespace can't be made: profile_local_net)
+        own code (profile_*; a "local" or "private" one where the agent's network namespace can't be made: profile_local_net)
         and nothing opened. Its answer's state, built
         without profiles=1, doesn't list it; resume is null. The delegate whose token opens one reaches it too.
       requestBody:

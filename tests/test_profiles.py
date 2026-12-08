@@ -241,6 +241,27 @@ class ProfileFiles(Profiles):
                 self.assertEqual([(q.name, q.ok) for q in profiles.listed()], [("good", True), ("x", False)])
                 self.assertEqual(profiles.ready(p), (False, p.why))  # its reason is ready's too, nothing dialled
 
+    def test_a_private_key_is_true_or_false_and_anything_else_makes_the_profile_bad(self):
+        # owner 2026-12-07: mail on an API model (a GPU run of an email took 25 minutes) keeps its
+        # closed answer and closed network by "private": true; a "yes" or a 1 is no guess either way
+        self.write("mail", model="any", private=True)
+        p = profiles.load("mail")
+        self.assertEqual((p.ok, p.model, p.private), (True, "any", True))
+        self.assertTrue(context.profile_holds_data(p))
+        self.write("browse", model="any", private=False)
+        b = profiles.load("browse")
+        self.assertEqual((b.ok, b.private), (True, False))
+        self.assertFalse(context.profile_holds_data(b))
+        self.write("purist", model="local")  # "local" holds the user's data with the key or without
+        self.assertTrue(context.profile_holds_data(profiles.load("purist")))
+        for bad in ("yes", "true", 1, 0, None, [True]):
+            with self.subTest(bad=bad):
+                self.write("x", model="any", private=bad)
+                p = profiles.load("x")
+                self.assertEqual((p.ok, p.server, p.private), (False, "", False))
+                self.assertIn('its file\'s "private" is neither true nor false', p.why)
+                self.assertRegex(p.why, r"\(.+\)$")  # the fix, in brackets
+
     def test_a_file_that_cannot_be_read_is_that_profiles_own_problem_too(self):
         d = profiles.directory()
         d.mkdir(parents=True)
@@ -632,6 +653,23 @@ class Ready(Profiles):
             self.assertIn("(wb route writing gpu puts the role on this machine's models", why)
             self.assertEqual(profiles.ready(browse), (True, ""))
 
+    def test_a_private_any_profile_may_run_on_an_api_model_while_a_local_one_may_not(self):
+        # owner 2026-12-07: mail on an API model, since a GPU run of an email took 25 minutes.
+        # "private" closes its answer and its network, never says where its model is served:
+        # that stays `model`'s alone, so "any" with "private" runs on one through the keyhole
+        self.up("mail", model="any", private=True)
+        self.up("purist", model="local")
+        api = types.SimpleNamespace(id="zen/coder", kind="api", remote=False, cloud=False, key="stored",
+                                    base_url="https://zen.invalid/v1")  # a keyed one: the keyhole's
+        with mock.patch.object(routes, "resolve", return_value=(api, {}, "", {"via": "api", "role": "significant"})):
+            self.assertEqual(profiles.ready(profiles.load("mail")), (True, ""))
+            ok, why = profiles.ready(profiles.load("purist"))
+            self.assertFalse(ok)
+            self.assertIn('runs on an API model (zen/coder), and a "local" profile runs only on a model server '
+                          "on this machine", why)
+        self.assertEqual(profiles.model_rule(profiles.load("mail"), api), "")
+        self.assertIn("is not served on this machine", profiles.model_rule(profiles.load("purist"), api))
+
     def test_a_profile_on_an_api_role_is_checked_against_the_catalog_as_cached_however_old(self):
         # 2026-12-07: OpenCode's catalog read takes about 4 s, past `wb profiles`' 3 s deadline, so
         # once hosted.json was 10 minutes old the rebuild never finished and browse read "busy"
@@ -905,6 +943,25 @@ class Command(Profiles):
                                                r"--socket /srv/docs/mcp.sock --description <\d+ chars> by=terminal exit=0 ")
         self.assertNotIn("CANARY", self.text())
         self.assertNotIn("emacs-mail", self.text())
+
+    def test_wb_profiles_add_private_writes_it_and_wb_profiles_says_private(self):
+        # owner 2026-12-07: mail on an API model (a GPU run of an email took 25 minutes), written
+        # by the user's own command, and said where they look: `mail: ok [private]`
+        code, out, err = tc.wb("profiles", "add", "mail", "--server", "emacs-mail", "--model", "any", "--private")
+        path = profiles.directory() / "mail.json"
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("profile mail, server emacs-mail, model any, private, role significant (the default)", out)
+        self.assertEqual(json.loads(path.read_text()),
+                         {"version": 1, "server": "emacs-mail", "model": "any", "private": True, "description": MAIL})
+        self.assertIn("N profiles profile added name=mail model=any private=", "\n".join(self.bodies("profiles")))
+        self.descriptor("mail")
+        server = StandIn(profiles.default_socket("mail"), "ok")
+        self.addCleanup(server.close)
+        self.assertEqual(tc.wb("profiles"), (0, f"mail: ok [private]\n  {MAIL}\n", ""))
+        # without --private nothing is written of it, and nothing said
+        self.assertEqual(tc.wb("profiles", "add", "mail", "--server", "emacs-mail", "--model", "any", "--force")[0], 0)
+        self.assertNotIn("private", json.loads(path.read_text()))
+        self.assertEqual(tc.wb("profiles"), (0, f"mail: ok\n  {MAIL}\n", ""))
 
     def add_plain(self) -> Path:
         self.assertEqual(tc.wb("profiles", "add", "plain", "--server", "plain", "--model", "any")[0], 0)

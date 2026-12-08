@@ -830,6 +830,28 @@ class SandboxReview(SandboxCase):
         self.assertEqual(self.served(), [])
         self.assertFalse((self.task.dir / sandbox.SERVE_LOG).exists())
 
+    def test_a_private_any_profile_never_starts_its_server_without_the_namespace(self):
+        # owner 2026-12-07: mail on an API model, "any" with "private": true, holds the user's
+        # data as a "local" one does. The turn refuses it again right before its server would
+        # start, by the lane's `holds_data`, though its model reads "any"
+        self.routed(self.gpu())
+        self.p = pl.profile(self.sock, model="any", private=True)
+        real, wrapped = context.profile_lane, []
+
+        def unsafe(task, q, ports=()):
+            drawn = real(task, q, ports)
+            self.assertEqual((drawn["model"], drawn["holds_data"]), ("any", True))
+            return (lambda cmd, **kw: wrapped.append(cmd) or list(cmd)), {**drawn, "net": None}
+        # the machine's rule and the layer pass (the namespace holds): only the lane's `net` is lost
+        with mock.patch.object(context, "profile_wrap", unsafe), \
+                mock.patch.object(context, "profile_net_why", lambda: ""):
+            row = self.turn()
+        self.assertEqual((row["outcome"], row["code"]), ("error", "profile_local_net"), row)
+        self.assertEqual(row["why"], '"private": true needs the agent\'s own network namespace, which this turn '
+                                     "didn't get (wb profiles says what this machine can hold)")
+        self.assertEqual(wrapped, [])                               # no server's command made, none run
+        self.assertEqual(self.served(), [])
+
     def test_the_servers_ready_line_is_read_under_its_deadline_even_when_it_never_ends(self):
         # the turn review: a buffered readline after select blocked on a part of a line until the
         # server exited, the lease held all that time

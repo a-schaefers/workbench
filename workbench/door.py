@@ -19,11 +19,11 @@ round, no `wb feedback`, no takeover, never a terminal.
   and session) are under its backing task, a store.SandboxTask in sandbox/ named for `door:<name>`
   (backing_name), as a sandboxed conversation's are; accept and discard remove it, `wb gc` by its age
   (sandbox.drop_closed: one no roster row names).
-- **A profile that holds the user's data** (its model not "any": mail) answers only with a closed
-  schema (schema.free_text: ids, counts, dates, yes/no, fixed choices), refused at `wb card check`,
-  at the start and again before the turn, each with the offending path; and like every "local"
-  profile it runs only once its network is closed (context.profile_net_closed, Phase 3b), which
-  profiles.ready asks. A browse profile may answer in words: what the orchestrator puts in the
+- **A profile that holds the user's data** (its model not "any", or "private": true: mail, also on
+  an API model, context.profile_holds_data) answers only with a closed schema (schema.free_text:
+  ids, counts, dates, yes/no, fixed choices), refused at `wb card check`, at the start and again
+  before the turn, each with the offending path; and it runs only once its network is closed
+  (context.profile_net_closed, Phase 3b), which profiles.ready asks. A browse profile may answer in words: what the orchestrator puts in the
   question is published, since its agent has the web (the skill says so).
 - **A failure** says the schema's paths and what is wrong at each, never the agent's value
   (said_errors): a result that failed its schema is no result, and its words stay in the sandbox.
@@ -97,8 +97,8 @@ def card_of(name) -> "cards.Card | None":
 def refusal(card: str, p, doc) -> tuple[str, str]:
     """(code, why) for why card ``card``'s task can't run on profile ``p`` with result schema
     ``doc`` now, or ("", ""): the profile can run (profiles.ready: its file, this machine, its
-    launcher, its socket, its model rule, and for a "local" one the closed network), then the
-    free-text rule (cards.door_refusal). Asked at the start and again before the turn."""
+    launcher, its socket, its model rule, and for one that holds the user's data the closed
+    network), then the free-text rule (cards.door_refusal). Asked at the start and again before the turn."""
     from . import profiles
     ok, why = profiles.ready(p)
     if not ok:
