@@ -3095,6 +3095,96 @@ class RunsApi(Base):
         self.assertEqual(code, 0, err)
         self.assertIn("on significant (API)", out)
 
+    def test_a_run_on_a_claude_code_role_or_escalate_role_is_refused_before_any_driver_1932(self):
+        # #1932 (2026-12-08): role_cant_run checked only kind == "api", which claude-code/* satisfies,
+        # so wb run start spawned a driver and every item failed at wb start's pick_model
+        cc_id = "claude-code/claude-sonnet-5-5"
+        self.roles(cc_id, 5)
+        for dry in ((), ("--dry-run",)):
+            with mock.patch.object(runs, "spawn", return_value=0) as spawned:
+                code, out, err = wb("run", "start", "cc1", "--flow", "build", "--param", "request=x",
+                                    "--repo", str(self.repo), *dry)
+            self.assertEqual(code, 3, (out, err))
+            spawned.assert_not_called()
+            self.assertIn(f"wb: stage code: {cc_id} {cli.CLAUDE_CODE_ONLY}", err)
+            self.assertIn("wb route significant --api", err)
+            self.assertFalse(runs.Run("cc1").exists)
+        # escalate role on claude-code/* is refused preflight too
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 5, "roles": {
+            "trivial": {"via": "gpu"}, "significant": {"via": "api", "api": cc_id}}})
+        with mock.patch.object(runs, "spawn", return_value=0) as spawned:
+            code, out, err = wb("run", "start", "cc2", "--flow", "fix-escalate",
+                                "--param", 'findings=["a is wrong"]', "--repo", str(self.repo))
+        self.assertEqual(code, 3, (out, err))
+        spawned.assert_not_called()
+        self.assertIn(f"wb: stage code: {cc_id} {cli.CLAUDE_CODE_ONLY}", err)
+        self.assertFalse(runs.Run("cc2").exists)
+        # via: gpu with api: claude-code/* runs on GPU under side=roles, refused under deepmode side api
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 5, "roles": {
+            "significant": {"via": "gpu", "api": cc_id}}})
+        run_wb("deepmode", "side", "roles")
+        code, out, err = wb("run", "start", "ccok", "--flow", "build", "--param", "request=x",
+                            "--repo", str(self.repo), "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertIn("on significant (GPU)", out)
+        run_wb("deepmode", "side", "api")
+        for dry in ((), ("--dry-run",)):
+            with mock.patch.object(runs, "spawn", return_value=0) as spawned:
+                code, out, err = wb("run", "start", "cc3", "--flow", "build", "--param", "request=x",
+                                    "--repo", str(self.repo), *dry)
+            self.assertEqual(code, 3, (out, err))
+            spawned.assert_not_called()
+            self.assertIn(f"wb: stage code: {cc_id} {cli.CLAUDE_CODE_ONLY}", err)
+            self.assertFalse(runs.Run("cc3").exists)
+
+    def test_a_run_under_deepmode_side_api_is_refused_preflight_when_agents_is_gpu_or_role_has_no_api_1932(self):
+        # #1932 (2026-12-08): role_cant_run read effective_via instead of the run's side (routes.run_side),
+        # so wb deepmode side api with a GPU role (no api model) or Agents on GPU passed preflight and
+        # failed every item at wb start
+        run_wb("deepmode", "side", "api")
+        # Role with via=gpu and no API model
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 5, "roles": {
+            "significant": {"via": "gpu"}}})
+        for dry in ((), ("--dry-run",)):
+            with mock.patch.object(runs, "spawn", return_value=0) as spawned:
+                code, out, err = wb("run", "start", "noapi", "--flow", "build", "--param", "request=x",
+                                    "--repo", str(self.repo), *dry)
+            self.assertEqual(code, 3, (out, err))
+            spawned.assert_not_called()
+            self.assertIn("wb: stage code: significant role has no API model, and deep workflows run on API only", err)
+            self.assertNotIn("(GPU)", out)
+            self.assertFalse(runs.Run("noapi").exists)
+        # Escalate role with via=gpu and no API model
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 5, "roles": {
+            "trivial": {"via": "gpu", "api": SPEND_FLASH}, "significant": {"via": "gpu"}}})
+        with mock.patch.object(runs, "spawn", return_value=0) as spawned:
+            code, out, err = wb("run", "start", "noesc", "--flow", "fix-escalate",
+                                "--param", 'findings=["a is wrong"]', "--repo", str(self.repo))
+        self.assertEqual(code, 3, (out, err))
+        spawned.assert_not_called()
+        self.assertIn("wb: stage code: significant role has no API model, and deep workflows run on API only", err)
+        self.assertFalse(runs.Run("noesc").exists)
+        # Agents is GPU while deepmode side is api
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 5, "use": "gpu", "roles": {
+            "significant": {"via": "api", "api": SPEND_FLASH}}})
+        for dry in ((), ("--dry-run",)):
+            with mock.patch.object(runs, "spawn", return_value=0) as spawned:
+                code, out, err = wb("run", "start", "agpu", "--flow", "build", "--param", "request=x",
+                                    "--repo", str(self.repo), *dry)
+            self.assertEqual(code, 3, (out, err))
+            spawned.assert_not_called()
+            self.assertIn(f"wb: stage code: deep workflows run on API only (wb deepmode side), but {routes.AGENTS_GPU}", err)
+            self.assertNotIn("(GPU)", out)
+            self.assertFalse(runs.Run("agpu").exists)
+        # deepmode side gpu still runs on GPU even when Agents is API and the role has claude-code/*
+        run_wb("deepmode", "side", "gpu")
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 5, "use": "api", "roles": {
+            "significant": {"via": "api", "api": "claude-code/claude-sonnet-5-5"}}})
+        code, out, err = wb("run", "start", "gpudry", "--flow", "build", "--param", "request=x",
+                            "--repo", str(self.repo), "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertIn("on significant (GPU)", out)
+
     def test_the_providers_slots_and_a_users_task_waiting_for_one_come_before_a_runs_next_item(self):
         run, _ = self.start("slot", "--budget-usd", "1")
         m = models.lookup(SPEND_FLASH)
