@@ -27,7 +27,7 @@ python3 scripts/web.py build                          # the web app's scripts, f
 wb doctor
 ```
 **The tests run in CI, not here** (owner, 2026-11-23: a local run of the suite cost half an hour;
-CI's shards take about 6 minutes, with Landlock and real OpenCode). Locally run only the tests the change adds
+CI's shards take about 6 minutes). Locally run only the tests the change adds
 or edits, by name (`-k`, or `Class.test_…`), and a mutation check of each new one; never the whole
 suite, another class, the mod's tests or the browser test unless the change edits one of them.
 Then ship: `scripts/ship.sh` in the background waits on CI and the merge while other work goes
@@ -209,9 +209,9 @@ is the agent's, `store.caller_kind`, #1310), `WB_RUN`,
 driver's, under `WB_TASK` never: `store.opencode_session`, gated as `CLAUDECODE` is: `store.under_model`), `CLAUDECODE` (under it `wb patch send`
 sends and `wb route` changes the API side only on the mod's dialog's yes: `send-ok.json`,
 `route-ok.json`; `wb start --model` on an API model the same, `cli.start_gate`; an agent's call too:
-`store.under_model`); `AI_AGENT` or `AGENT=1` with none of those: another driver's (`other`, gated, no dialog;
-scrubbed with Claude's from the web's and schedule's children). A driver's `OPENCODE_SESSION_ID`, `OPENCODE`, `AGENT`, `AI_AGENT`, `OPENCODE_TERMINAL`,
-`WB_DRIVER`, `OPENCODE_CLIENT` and `OPENCODE_PRINT_LOGS` never reach an agent (`runner.DRIVER_ENV`). Tests only: `WB_OPENCODE_BIN`,
+`store.under_model`); `AI_AGENT`, `AGENT=1` or `ANTIGRAVITY_AGENT=1` with none of those: another driver's (`other`, gated, no dialog;
+scrubbed from the web's and schedule's children). A driver's `OPENCODE_SESSION_ID`, `OPENCODE`, `AGENT`, `AI_AGENT`, `OPENCODE_TERMINAL`,
+`WB_DRIVER`, `OPENCODE_CLIENT`, `OPENCODE_PRINT_LOGS` and `ANTIGRAVITY_*` never reach an agent (`runner.DRIVER_ENV`). Tests only: `WB_OPENCODE_BIN`,
 `WB_FAKE_MODELS`, `WB_FAKE_GPU_GB`, `WB_FAKE_CATALOG` (the fake's OpenCode catalog), `WB_FAKE_API`
 (an API model's state in the fake: `nokey`, `auth`, `quota`, `ratelimit`, `down`), `WB_TEST_SHARD`,
 `WB_TEST_HANG_SECS`.

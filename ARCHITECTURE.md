@@ -5581,8 +5581,9 @@ as the wakes already went to it (#1477), and
 else its shell holds (#1310), then `claude`, `opencode`, `other`, `terminal`. `other` is another
 driver's shell (2026-12-02, the owner: "a workbench orchestrator may technically be anything"): a
 generic agent mark (`store.AGENT_MARKS`, `store.agent_marked`: `AI_AGENT` set, which Claude Code's
-Bash and OpenCode's shell tool set and other harnesses follow, or `AGENT=1`, OpenCode's) and none of
-the others; before it such a driver was read as the user at a terminal, every gate open and its
+Bash and OpenCode's shell tool set and other harnesses follow, `AGENT=1`, OpenCode's, or
+`ANTIGRAVITY_AGENT=1`, the only one Antigravity's CLI (agy 1.5.21) sets: #1972, 2026-12-08, its gated
+calls had run as the terminal's) and none of the others; before it such a driver was read as the user at a terminal, every gate open and its
 changes `by: terminal`. OpenCode's terminal pane (`Pty.create`: the server's environment, `TERM`,
 `OPENCODE_TERMINAL`) and its `!` set neither, so a wb typed there stays `terminal`; a harness that
 sets no mark at all is still read as the terminal. No flag
@@ -9957,7 +9958,7 @@ and nothing else (the phone link and its QR code went with #1616).
   2026-11-28). `chat.start` runs `bin/wb chat serve --port <port>` detached (the old form: its pid is known by those words) (`chat/serve.log`,
   `chat/serve.pid` `{pid, port, start}`) in an environment without `chat.CLAUDE_VARS`
   (`CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_CODE_SESSION_ID`, an OpenCode driver's `OPENCODE_SESSION_ID`, #1309, and
-  the generic agent marks `AI_AGENT` and `AGENT`, `store.AGENT_MARKS`, 2026-12-02, else its children were another driver's):
+  the generic agent marks `AI_AGENT`, `AGENT` and agy's `ANTIGRAVITY_AGENT`, `store.AGENT_MARKS`, 2026-12-02, #1972, else its children were another driver's):
   started from a Claude session (the mod's `wb server url`) or an OpenCode driver's tool or shell, the server must never
   run wb as the model (#1281). `chat.wait_up` waits `START_WAIT` 10 s (an exit fails
   at once with serve.log's last line, #200). `chat.who_answers` asks `127.0.0.1` (`chat.BIND`): a response whose
@@ -20647,7 +20648,8 @@ doc needs its own `!/` line).
   and what a driver process puts in `process.env` (`opencode acp`'s and Desktop's `OPENCODE_CLIENT`, `--print-logs`'s
   `OPENCODE_PRINT_LOGS`: dropped; Desktop's `OPENCODE_EXPERIMENTAL_ICON_DISCOVERY` and `_FILEWATCHER`: kept, read by
   nothing in 2.4.1) → the fake's `shell_marks` (tests/fake_opencode.py), `store.caller_kind` (WB_TASK first), and RealOpenCodeRun's
-  driver test (#1310): re-check on each OpenCode bump.
+  driver test (#1310): re-check on each OpenCode bump. And agy's (`runner.ANTIGRAVITY_ENV`: the ten `ANTIGRAVITY_*` agy 1.5.21
+  sets on every `run_command` shell, #1972) → `store.AGENT_MARKS`' `ANTIGRAVITY_AGENT`: re-check on each agy bump.
 - **The user's MCP servers** (commands.json `mcp`, `context.mcp_refusal`, `mcp_servers`, `mcp_roots`, the `<name>_*`
   allow between `MCP_RULES` and `DENIED_TOOLS`) → `UsersMcpServers`, RealOpenCode's #1202 test (its `run_calls(…,
   reads=True)` keeps the lane's reads, as the runner's lane does; a server in its own venv, one that dies at its start; one in an API task's repo: no root, `wb start`'s and `wb doctor`'s note, none with no lane, `lane.abi` mocked either way so a Mac's CI runs both), the fake's MCP start (`FAKE_MCP_LOG`, its OpenCode log lines), `wb doctor`.

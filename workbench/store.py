@@ -622,8 +622,11 @@ def under_model() -> bool:
 # (core/src/tool/plugin/shell.ts), Claude Code's Bash AI_AGENT, and other harnesses follow the
 # AI_AGENT convention. OpenCode's terminal pane (Pty.create: process.env, TERM, OPENCODE_TERMINAL)
 # and its `!` set neither, so a wb typed there stays the user's (patches.PANE_OR_TERMINAL); a
-# harness that sets none is still read as the terminal: nothing else tells it apart.
-AGENT_MARKS = ("AI_AGENT", "AGENT")
+# harness that sets none is still read as the terminal: nothing else tells it apart. Antigravity's
+# CLI (agy 1.5.21) sets neither, only ANTIGRAVITY_AGENT=1 on every run_command shell (#1972,
+# 2026-12-08, found in #1971's research): an agy session's `wb route`, `--day-usd`, `wb patch send`
+# ran as the user's own, every gate open.
+AGENT_MARKS = ("AI_AGENT", "AGENT", "ANTIGRAVITY_AGENT")
 
 
 def web_child() -> bool:
@@ -640,8 +643,9 @@ def web_via() -> str:
 
 
 def agent_marked() -> bool:
-    """Whether this process carries a generic agent mark: AI_AGENT set, or AGENT=1."""
-    return bool(os.environ.get("AI_AGENT")) or os.environ.get("AGENT") == "1"
+    """Whether this process carries a generic agent mark: AI_AGENT set, AGENT=1, or agy's
+    ANTIGRAVITY_AGENT=1 (#1972)."""
+    return bool(os.environ.get("AI_AGENT")) or "1" in (os.environ.get("AGENT"), os.environ.get("ANTIGRAVITY_AGENT"))
 
 
 # Who runs a wb call, WB_TASK first (#1310, 2026-11-25): OpenCode 2.4.1's shell tool sets

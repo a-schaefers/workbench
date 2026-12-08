@@ -39,6 +39,8 @@ class AnotherDriver(Base):
     def test_a_shell_with_only_a_generic_agent_mark_is_another_drivers_and_its_gates_stay_shut(self):
         for env, kind in (({"AI_AGENT": "hermes"}, "other"), ({"AGENT": "1"}, "other"),
                           ({"AGENT": "0"}, "terminal"), ({"AI_AGENT": ""}, "terminal"),
+                          # agy's shell sets only its own (#1972): it read as the terminal, gates open
+                          ({"ANTIGRAVITY_AGENT": "1"}, "other"), ({"ANTIGRAVITY_AGENT": "0"}, "terminal"),
                           ({"AI_AGENT": "x", "OPENCODE_SESSION_ID": "ses_a"}, "opencode"),
                           ({"AI_AGENT": "x", "CLAUDECODE": "1"}, "claude"),
                           ({"AI_AGENT": "x", "WB_TASK": "t-x"}, "agent")):
@@ -76,12 +78,12 @@ class AnotherDriver(Base):
             self.assertEqual((studio.who(), studio.driver_name()), ("another driver", "the orchestrator agent"))
 
     def test_the_web_apps_and_a_schedules_children_drop_the_generic_marks_and_agents_never_get_them(self):
-        with mock.patch.dict(os.environ, {"AI_AGENT": "hermes", "AGENT": "1"}):
+        with mock.patch.dict(os.environ, {"AI_AGENT": "hermes", "AGENT": "1", "ANTIGRAVITY_AGENT": "1"}):
             env = settings.child_env()
-            self.assertFalse({"AI_AGENT", "AGENT"} & set(env))
+            self.assertFalse({"AI_AGENT", "AGENT", "ANTIGRAVITY_AGENT"} & set(env))
             with mock.patch.dict(os.environ, env, clear=True):
                 self.assertEqual(settings.actor(), "web")                # the user's click, never refused
-            self.assertFalse({"AI_AGENT", "AGENT"} & set(schedule._fire_env("night")))
+            self.assertFalse({"AI_AGENT", "AGENT", "ANTIGRAVITY_AGENT"} & set(schedule._fire_env("night")))
         self.assertLessEqual(set(store.AGENT_MARKS), set(chat.CLAUDE_VARS) & set(schedule.CLAUDE_MARKS))
         self.assertLessEqual(set(store.AGENT_MARKS), set(runner.DRIVER_ENV))
 

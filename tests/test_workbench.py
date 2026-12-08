@@ -10091,14 +10091,18 @@ class Context(Base):
     DRIVER_SHELL = {"OPENCODE_SESSION_ID": "ses_driver1310", "OPENCODE": "1", "AGENT": "1",
                     "AI_AGENT": "claude-code_2-1_agent", "OPENCODE_TERMINAL": "1", "WB_DRIVER": "opencode",
                     "OPENCODE_CLIENT": "acp", "OPENCODE_PRINT_LOGS": "1",
-                    "OPENCODE_PASSWORD": "CANARY-1310-PW", "OPENCODE_SERVER_PASSWORD": "CANARY-1310-PW"}
+                    "OPENCODE_PASSWORD": "CANARY-1310-PW", "OPENCODE_SERVER_PASSWORD": "CANARY-1310-PW",
+                    # agy's shell's (#1972): its mark, conversation and language server's address
+                    "ANTIGRAVITY_AGENT": "1", "ANTIGRAVITY_CONVERSATION_ID": "conv-1972",
+                    "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:1972", "ANTIGRAVITY_SOURCE_METADATA": "{}"}
 
     def test_the_drivers_session_and_marks_reach_neither_the_agent_nor_its_tests(self):
         # #1310 (2026-11-25): a `wb start` from an OpenCode driver's shell handed every agent the
         # driver's OPENCODE_SESSION_ID and marks (env_kept keeps what isn't a credential); its own
         # OpenCode sets them again for its own session, AI_AGENT only when unset
         probe = ('test -z "$OPENCODE_SESSION_ID$OPENCODE$AGENT$AI_AGENT$OPENCODE_TERMINAL$WB_DRIVER'
-                 '$OPENCODE_PASSWORD$OPENCODE_SERVER_PASSWORD$OPENCODE_CLIENT$OPENCODE_PRINT_LOGS" && ' + TEST_CMD)
+                 '$OPENCODE_PASSWORD$OPENCODE_SERVER_PASSWORD$OPENCODE_CLIENT$OPENCODE_PRINT_LOGS'
+                 '$ANTIGRAVITY_AGENT$ANTIGRAVITY_CONVERSATION_ID$ANTIGRAVITY_LS_ADDRESS" && ' + TEST_CMD)
         with mock.patch.dict(os.environ, self.DRIVER_SHELL):
             self.start("t-drv", "ok", "--test", probe)
             st = wait_phase("t-drv", {"review", "stuck", "failed"})
