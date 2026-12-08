@@ -967,11 +967,15 @@ class Meter:
 
     def end_round(self, sessions: dict) -> None:
         """At a round's end: OpenCode's figure for the whole task, the `info.cost` of each of its
-        sessions (``sessions``: id -> export), which counts the title requests no step carries.
+        sessions (``sessions``: id -> export, excluding status `plan_sessions`, #1904), which
+        counts the title requests no step carries.
         More than the ledger has, a provider's own rows at their catalog figure (at_catalog, as in
         step: #1165; a usage.cost row as booked, #1234): one `reconcile` row with the difference.
         Never less (the keyhole's view is what went out), never from a 0 for a priced model, never
         from a session that didn't export."""
+        # #1904 (2026-12-08): skip plan sessions from before a fallback move to a paid model
+        plan_sids = {s for s in (self.task.status.get("plan_sessions") or ()) if s}
+        sessions = {sid: e for sid, e in sessions.items() if sid not in plan_sids}
         if self.plan or not sessions:
             return
         costs = [(e.get("info") or {}).get("cost") if isinstance(e, dict) else None

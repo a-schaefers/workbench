@@ -793,7 +793,10 @@ or the id before its first `/`. Plan usage first (`_plan`): a model of a plan's 
 (`meter.plan_provider`: `meter.PLAN_PROVIDERS`, `opencode-go`, `github-copilot` and `claude-code` (#1895), or a coding plan's, `PLAN_ID`) or one the catalog flags `cloud` (an Ollama cloud model, #1013; read through
 `models.lookup(id, cached=True)`, never the name: any provider's model may end in `-cloud`) is
 `source: "plan"`, `cost: null`, `plan: <provider>`. Else the sessions, every id in status `sessions`
-plus `session` (handovers, revives and `wb next` each start one), each exported
+plus `session` (handovers, revives and `wb next` each start one), less any in `plan_sessions`
+(sessions from a plan provider before a fallback move to a paid model, #1904: never billed as paid
+USD, and when `plan_sessions` is set only step events after the `fallback` `{moved: true}` event
+count for the step-cost floor or token check), each exported
 (`transcript.finished_export` for the earlier ones, `export` for the current one); a session's cost
 is its `info.cost`, which counts OpenCode's title request that no message carries (real money:
 it wins over its assistant messages' `cost` summed, the fallback; `_session_cost`). Every
@@ -834,7 +837,7 @@ when `_plan` finds none (a cloud model hosted.json no longer lists at close, #11
 `cache_write`, a row from before the split by its `cache`); `backend` is status `served.by`
 (OpenRouter's served provider, the keyhole's), the last seen, and `served_model` status
 `served.model` when it isn't the id asked for (#1122). Live, `results.live_spend` is the
-meter, else the steps' summed `cost`, else 0 for a free model, else unknown, and none for a plan
+meter, else the steps' summed `cost` (unless status `plan_sessions` is set, #1904), else 0 for a free model, else unknown, and none for a plan
 (`results.live_plan`, the close's `_plan` or status `api.plan`: the round report, `wb top` and the
 web read plan usage, never "$0 so far", #1522) (`spend_so_far` for the
 round report, every step of events.jsonl; `wb top` keeps a running sum, below). A known cost carries
@@ -924,7 +927,9 @@ after `measure_speed`) the task's sessions' exported `info.cost` (status `sessio
 each once; `transcript.finished_export` for old ones), which counts the title request, adds one
 `reconcile` row when it is more than the ledger holds for the task, a provider's own rows at their
 catalog figure, a `usage.cost` one as booked (`Meter.at_catalog`, the same comparison as the
-steps', #1165, #1234). Never less: what the
+steps', #1165, #1234). Status `plan_sessions` (plan sessions from before a fallback move to a paid
+model, #1904) is skipped by both `_spend_end` and `Meter.end_round` so a plan session's catalog
+estimate is never booked as paid USD against the fallback's provider or day cap. Never less: what the
 keyhole saw is what went out, so the ledger is the higher of the two, and a provider's own figure
 is never topped up to the catalog's. **Never a false 0:** an OpenCode cost of
 0 for tokens whose price isn't 0 is not trusted (the step keeps the metered figure, `source:
@@ -7341,7 +7346,7 @@ of: `… its GPU model <id>, isn't found (not in OpenCode's config now)`, #1573)
   `MODEL_KEYS` dropped), the keyhole closed and started again for the fallback (it still serves one
   model, never the pair), the catalog written again (none for the GPU), the meter and `api_entry`
   renewed, `CURRENT["model"]` the fallback (whose server port `runner.lane_ports` keeps open), a `fallback` event (`{moved, from, to}`), status `fallback_moved` (`{round, from, to,
-  why}`, a `fallback:` line in each report), then the round runs again in a fresh session
+  why}`, a `fallback:` line in each report), `served` cleared, and when moving off a plan provider any prior sessions recorded in `plan_sessions` with stale `api` cleared (#1904), then the round runs again in a fresh session
   (`_start_fresh` with `FALLBACK_SAID`, never counted as an overflow handover: the window, catalog
   and variants differ, so the session never carries over), under the fallback's own lease
   (`runner._leased`: a provider slot, or the GPU's, queued for it), after `_go_on`'s day-cap check.
@@ -18582,7 +18587,7 @@ off), not `wb start`'s.
 | `closing` | `wb accept` after its commit: `{commit, step, merge, merge_into, merge_as, sign, message?, merge_from?, merge_tree?, merge_git?, merged_head?, keep_worktree?}`, with `tip`; `keep_worktree`, a left-out file `cli._keep_left` couldn't copy, or files past its caps: the worktree isn't removed (#1787); `message`, accept's own when it made no commit (the tip a step's or Claude's): a squash commits with it in place of the tip's (`gitops.merge`'s `message`, `gitops.squashed` matches it; #1393); `sign` false keeps a retry's merge unsigned; `merge_git`, `[pid, start]` of the merge's signing git, which a retry ends first (#1246); `merge_tree`, the tree the merge staged before its commit, which a retry's backout undoes path by path only while the checkout still holds it (`gitops.clear_killed_merge`, #1802), dropped when a new try sets `merge_from`; a retry uses that object and destination (`gitops.squashed` from `merge_from`), a recovered refusal still exits 5 (#246, #432); while it stands, discard, feedback, next, resume, takeover refuse (`cli._accepting`) |
 | `kept_worktree` | `wb accept` kept the worktree (`closing`'s `keep_worktree`: left-out files it couldn't copy): `store.archive` leaves the task in `tasks/` while the worktree is there (#1787) |
 | `grants_kept` | `{allow, paths}` at close, for `context.grants` afterwards (`wb bench add`) |
-| `session`, `sessions`, `session_mark`, `session_floor` | the session; earlier ones; `gitops.mark` at its start; its prompt (input and cache) at its first change |
+| `session`, `sessions`, `plan_sessions`, `session_mark`, `session_floor` | the session; earlier ones; earlier ones run on a plan provider before a fallback move (excluded from paid reconciliation and `results._api_usage`, #1904); `gitops.mark` at its start; its prompt (input and cache) at its first change |
 | `mcp_left_out` | `{round, why: [lines]}`: the user's MCP servers task.json `mcp` names that the round's layer left out, as they hold a credential now or are gone from their OpenCode config (`runner.users_servers_off`, #1202): that round's report adds a `note:` for each |
 | `unanswered` | `{round, session, at}`: that session holds the round's message already, so its next run sends `runner.RERUN`, not prompt.md, then prompt.md past `at` (its length as sent, stripped: notes folded in since) (`_run_again`, #1235); the next `run_round` clears it |
 | `opencode_home` | `true` once a round ran in the task's own OpenCode home (`run_round`, #1010); a `session` without it began in the user's store, and the next round starts fresh (`fresh_reason`: `OLD_STORE`, the old session's last words exported from there) |
