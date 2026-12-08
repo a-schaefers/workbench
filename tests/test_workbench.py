@@ -87,6 +87,7 @@ OPENCODE_CONFIG = {"provider": {
 
 
 REAL_BOOT_SETUP, REAL_BOOT_OFF = cli.boot_setup, cli.boot_off  # Base keeps every test off them; ChatBoot runs them over fakes
+REAL_INSTALL_SERVICE = cli.install_service  # ChatBoot mocks install_service except when testing it directly
 REAL_EMACS_MCP_REGISTRIES = context.emacs_mcp_registries  # Base keeps every test off the user's; Lane reads the real places
 REAL_UNIT_ACTIVE = cli.chat.unit_active  # Base reads every unit as stopped; ChatRestart runs it over a fake systemctl
 
@@ -60274,6 +60275,79 @@ class ChatBoot(Base):
                     run_wb(*argv)
                 self.assertIn("only the user makes the web app start with the machine", err.getvalue())
         self.assertEqual(len(self.ran()), calls)
+
+    def test_no_systemd_user_manager_or_other_home_agrees_in_install_service_boot_lines_and_doctor(self):
+        # #1964: WSL2/containers without systemd (or a user manager serving another HOME) make
+        # install_service() return None; boot_lines() shares that check so wb doctor says `--`,
+        # never BAD `wb server on --boot`.
+        from workbench import schedule
+        home = Path(self.tmp.name) / "home"
+        (home / ".local/bin").mkdir(parents=True)
+        (home / ".local/bin/wb").symlink_to(cli.PKG_ROOT / "bin/wb")
+        (home / ".claude/skills").mkdir(parents=True)
+        (home / ".claude/skills/workbench").symlink_to(cli.PKG_ROOT / "skill/workbench")
+        os.environ.update(HOME=str(home), PATH=f"{self.bin}{os.pathsep}{home / '.local/bin'}{os.pathsep}{os.environ['PATH']}")
+        Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps({"provider": {
+            "ollama": {"options": {"baseURL": "http://127.0.0.1:11434/v1"},
+                       "models": {"mimo-v2.6:9b-q8_0": {"name": "MiMo", "limit": {"context": 32768},
+                                                        "options": {"max_tokens": 4096}}}}
+        }}))
+
+        def doctor():
+            buf = io.StringIO()
+            with redirect_stdout(buf), self.assertRaises(SystemExit) as e:
+                cli.main(["doctor"])
+            return e.exception.code, buf.getvalue()
+
+        want = schedule.wsl_idle_note() or "the web app can't start at boot here (no systemd user manager)"
+        msg = "System has not been booted with systemd as init system (PID 1). Can't operate."
+        for name in ("systemctl", "loginctl"):
+            (self.bin / name).write_text(f'#!/bin/sh\necho "{msg}" >&2\nexit 1\n')
+            (self.bin / name).chmod(0o755)
+        with mock.patch.object(cli, "install_service", REAL_INSTALL_SERVICE):
+            # 1) chat.json boot: true via WB_CHAT_CONFIG
+            Path(os.environ["WB_CHAT_CONFIG"]).write_text(json.dumps({"boot": True}))
+            self.assertIsNone(cli.install_service())
+            self.assertEqual(cli.boot_lines(), [(None, want)])
+            cli.chat.set_on(False)
+            code, out = doctor()
+            self.assertEqual(code, 0, out)
+            self.assertIn(f"--  {want}", out)
+            self.assertNotIn("BAD", out)
+
+            # 2) wb server token add ... --dispatch sets boot: true (and leaves a dispatching token)
+            Path(os.environ["WB_CHAT_CONFIG"]).unlink()
+            with redirect_stderr(io.StringIO()):
+                run_wb("server", "token", "add", "hermes", "--dispatch", "--driver", "claude")
+            self.assertEqual(json.loads(Path(os.environ["WB_CHAT_CONFIG"]).read_text())["boot"], True)
+            self.assertIsNone(cli.install_service())
+            self.assertEqual(cli.boot_lines(), [(None, want)])
+            cli.chat.set_on(False)
+            # wb doctor checks headless driver availability for dispatching tokens; boot_lines still says `--`
+            _, out = doctor()
+            self.assertIn(f"--  {want}", out)
+            self.assertNotIn("doesn't start at boot", out)
+
+            # 3) show-environment answers 0, but its HOME is not Path.home(): still agrees on None / `--`
+            other_home = Path(self.tmp.name) / "other-home"
+            (self.bin / "systemctl").write_text(
+                f'#!/bin/sh\n'
+                f'[ "$2" = show-environment ] && {{ printf "HOME={other_home}\\nPATH=/usr/bin\\n"; exit 0; }}\n'
+                f'[ "$2" = is-enabled ] && {{ echo disabled; exit 0; }}\nexit 0\n'
+            )
+            (self.bin / "systemctl").chmod(0o755)
+            (self.bin / "loginctl").write_text('#!/bin/sh\n[ "$1" = show-user ] && { echo no; exit 0; }\nexit 0\n')
+            (self.bin / "loginctl").chmod(0o755)
+            Path(os.environ["WB_CHAT_CONFIG"]).write_text(json.dumps({"boot": True}))
+            cli.chat.agent_revoke("hermes")
+            cli.chat.set_on(True)
+            self.assertIsNone(cli.install_service())
+            self.assertEqual(cli.boot_lines(), [(None, want)])
+            cli.chat.set_on(False)
+            code, out = doctor()
+            self.assertEqual(code, 0, out)
+            self.assertIn(f"--  {want}", out)
+            self.assertNotIn("BAD", out)
 
 
 
