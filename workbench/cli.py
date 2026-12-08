@@ -30,7 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from . import (__version__, ask_mcp, audio, bench, cards, chat, completion, console, context, door, driver, gitops, hardware, images,
+from . import (__version__, ask_mcp, audio, bench, cards, chat, claude_code, completion, console, context, door, driver, gitops, hardware, images,
                lane, lessons, media, models, ocplugin, optimize, patches, progress, results, roster, router, routes, runs,
                savings, scan, skills, stats, store, story, studio, transcript, tuning, upstream, verify, videos,
                webpush)
@@ -1011,6 +1011,10 @@ def ago(ts) -> str:
     return f"{s}s" if s < 90 else f"{s // 60}m" if s < 5400 else f"{s // 3600}h"
 
 
+CLAUDE_CODE_ONLY = ("runs on your Claude Code subscription, which Workbench uses only for a sandbox "
+                    "profile's turns (the door, a sandboxed conversation), never a coding task")
+
+
 def pick_model(role: str, size: str, wanted: str | None, stack=(), name: str | None = None,
                tokens: int | None = None, side: str = "roles", instead: str = "") -> tuple[models.Model, dict, str, dict]:
     """The task's model, its state, why, and how it was routed (task.json's `via`, `role` and an
@@ -1029,7 +1033,13 @@ def pick_model(role: str, size: str, wanted: str | None, stack=(), name: str | N
         if not API_RUNS:
             die(f"{m.id} {API_NOT_YET}", 3)
     try:
-        return routes.resolve(role, size, wanted, stack, name, gate=gate, tokens=tokens, side=side)
+        got = routes.resolve(role, size, wanted, stack, name, gate=gate, tokens=tokens, side=side)
+        if claude_code.is_model(got[0]):
+            # the subscription runs Claude Code itself, which runs only a sandbox profile's turns
+            # (#1895): a coding task's round is OpenCode's, its lane, layer and handovers
+            die(f"{got[0].id} {CLAUDE_CODE_ONLY} (wb route {role} --api <an OpenCode model> for this "
+                "role's coding tasks, or a role of its own for the profile)", 3)
+        return got
     except routes.Refused as e:
         if instead:
             die(instead, 3)
@@ -12823,10 +12833,15 @@ def cmd_setup(a):
     OpenCode path's fallback (#1311): the wb link and the OpenCode plugin's entry
     (ocplugin.install), never Claude Code's skill link, which OpenCode would also list (it scans
     ~/.claude/skills: #1296, row 8); without it the same for an OpenCode user (_setup_opencode).
-    With --done, only setup.json: First run is over."""
+    With --done, only setup.json: First run is over. With --claude-code, only the Claude Code
+    subscription's token for sandboxed turns (#1895: claude_code.setup, `claude setup-token` in
+    the user's terminal, the token stored 0600 and never shown)."""
     if a.done:
         setup_done()
         sys.exit(0)
+    if a.claude_code:
+        from . import claude_code
+        sys.exit(claude_code.setup())
     if _install_kind() == "opencode":
         # a generation directory OpenCode replaces on its next update and later removes: links, a
         # service unit and options naming it would outlive it, and pin the plugin to an old wb.
@@ -16239,6 +16254,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--no-service", action="store_true", help="install no service for the web app")
     s.add_argument("--done", action="store_true", help="only record that First run is complete "
                    "(setup.json): /workbench stops starting it")
+    s.add_argument("--claude-code", action="store_true", help="only sign in to your Claude subscription "
+                   "(claude setup-token, in your browser) and keep its token for sandboxed agents on a "
+                   "claude-code/<model id> role; the token is stored, never shown")
     s.set_defaults(f=cmd_setup)
     s = sub.add_parser("update", help="update workbench (wb, the skill and the mod) from its origin")
     s.add_argument("--check", action="store_true", help="only say whether there is an update")

@@ -70,6 +70,14 @@ bytes gave the agent all of it. Here steps 1 to 3 hold as for an API model (only
 model path, the token, the role's model by name), with no meter and no health record, and the key
 is the server's own (its options.apiKey, or OpenCode's stored one) or none at all.
 
+The Claude Code subscription (#1895, claude_code.py) goes through it too, for a sandboxed turn whose
+role names `claude-code/<model id>`: Claude Code is the client (`claude -p` in the profile's lane,
+ANTHROPIC_BASE_URL the keyhole, the per-turn token its CLAUDE_CODE_OAUTH_TOKEN), protocol
+`claude-code`: only `POST /v1/messages` and `/v1/messages/count_tokens`, each with `?beta=true` or
+no query, every GET refused; the client's Authorization dropped and `Bearer <the subscription's
+token>` put in, its `anthropic-beta` (with the OAuth beta) kept; the model check, the body checks
+and redaction as for any model. Its meter is a plan's: no request meets the day cap.
+
 Standard library only: it runs in the runner.
 """
 from __future__ import annotations
@@ -147,7 +155,10 @@ SUBPACKAGES = {"google/interactions": None, "amazon-bedrock-mantle": "bearer",
                **dict.fromkeys(("amazon-bedrock/mantle", "amazon-bedrock/mantle/responses",
                                 "amazon-bedrock/mantle/chat", "amazon-bedrock/mantle/messages"),
                                "bearer")}
-PROTOCOLS = ("bearer", "anthropic", "google", "api-key", "converse")
+# and "claude-code" (#1895): the Claude Code subscription, Claude Code itself the client, the
+# subscription's OAuth token as `Authorization: Bearer` (claude_code.py; _start_claude_code)
+PROTOCOLS = ("bearer", "anthropic", "google", "api-key", "converse", "claude-code")
+CLAUDE_CODE = "claude-code"  # claude_code.PROVIDER, and its protocol
 PACKAGE_PREFIX = "@opencode/ai/providers/"
 AI_SDK_PREFIX = "@ai-sdk/"  # a config provider's V1 npm (#1137): read as PACKAGE_PREFIX
 BODY_CAP = 32 << 20     # a 131K-token prompt is a few MB of JSON
@@ -977,7 +988,8 @@ class Keyhole:
         header = {"anthropic": "x-api-key", "google": "x-goog-api-key", "api-key": "api-key"}
         if name := header.get(self.protocol):
             return name, self._key.value
-        return "Authorization", f"Bearer {self._key.value}"  # bearer, and Bedrock's API key
+        # bearer, Bedrock's API key, and the Claude Code subscription's OAuth token (#1895)
+        return "Authorization", f"Bearer {self._key.value}"
 
     def redact(self, text: str) -> str:
         return redact(text, self._key)
@@ -1594,7 +1606,10 @@ def _handler(kh: Keyhole):
             base = kh.upstream_path
             rest = path[len(base):] if path.startswith(base + "/") else ""
             if method == "GET":
-                return rest if rest == "/models" and kh.protocol != "converse" else None
+                return rest if rest == "/models" and kh.protocol not in ("converse", CLAUDE_CODE) else None
+            if kh.protocol == CLAUDE_CODE:  # Claude Code posts these two alone (claude_code.PATHS)
+                from . import claude_code
+                return rest if rest in claude_code.PATHS else None
             if kh.protocol == "google":
                 return rest if GEMINI_PATH.fullmatch(rest) else None
             if kh.protocol == "converse":
@@ -1605,6 +1620,13 @@ def _handler(kh: Keyhole):
             query = urllib.parse.urlsplit(self.path).query
             if not QUERY.fullmatch(query):
                 self.send_json(400, "keyhole: a query that isn't printable ASCII", close=True, why="query")
+                return False
+            if kh.protocol == CLAUDE_CODE:  # `?beta=true` or none (claude_code.QUERIES): nothing else rides on
+                from . import claude_code
+                if query in claude_code.QUERIES:
+                    return True
+                self.send_json(400, "keyhole: Claude Code's model path takes only ?beta=true", close=True,
+                               why="query")
                 return False
             if kh.protocol != "google" or self.command == "GET" and not query:
                 return True
@@ -2428,6 +2450,8 @@ def start(task, m, *, log=None, on_usage=None, on_health=None, room=None, worst=
     base_url, and the catalog's package as ``package``: the model's own, else its provider's,
     #1387): its key loaded (load_key), its protocol from the package, its upstream the catalog's
     base. Logs one line, no key and no token. Raises KeyholeError when there is no key wb can hold, or no API base."""
+    if m.provider == CLAUDE_CODE:
+        return _start_claude_code(task, m, log=log, on_usage=on_usage, on_health=on_health, room=room, worst=worst)
     package = getattr(m, "package", "") or ""
     if _signs(m.provider, package):
         raise KeyholeError(f"{NEEDS}: {m.provider} signs each request (Vertex)")
@@ -2463,6 +2487,26 @@ def start(task, m, *, log=None, on_usage=None, on_health=None, room=None, worst=
     # the variable's name, never its value: where the key came from, for runner.log (#1189)
     kh.log(f"keyhole: {m.provider} on 127.0.0.1:{kh.port} for {m.id}{via}"
            + (f" (key from {key.source})" if key.source else ""))
+    return kh
+
+
+def _start_claude_code(task, m, *, log=None, on_usage=None, on_health=None, room=None, worst=None) -> Keyhole:
+    """The keyhole for a sandboxed turn on the Claude Code subscription (#1895, claude_code.py):
+    the subscription's OAuth token held here (claude_code.key: wb's own file, or the runner's
+    CLAUDE_CODE_OAUTH_TOKEN; never Claude Code's credential store), Anthropic's API its upstream,
+    Claude Code's two paths with `?beta=true` alone, every client header but the auth headers
+    passed (its `anthropic-beta`, which carries the OAuth beta an OAuth token needs), and the
+    model check, the body checks and redaction as for any model. The meter's hooks as given: a
+    plan's (meter.PLAN_PROVIDERS), so no request meets the day cap. KeyholeError, naming `wb
+    setup --claude-code`, with no token."""
+    from . import claude_code
+    key = claude_code.key()
+    kh = Keyhole(task, m, key, claude_code.UPSTREAM, CLAUDE_CODE, log=log, on_usage=on_usage,
+                 on_health=on_health, room=room, worst=worst)
+    kh.detail("serving", model=m.id, provider=m.provider, upstream=kh._up.hostname,
+              key=key.source or "stored", protocol=CLAUDE_CODE)
+    kh.log(f"keyhole: {m.provider} on 127.0.0.1:{kh.port} for {m.id} (the Claude Code subscription"
+           + (f", token from {key.source})" if key.source else ")"))
     return kh
 
 

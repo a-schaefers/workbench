@@ -880,7 +880,7 @@ EVENTS = "turn.events.jsonl"  # a turn's driver output, one event a line, made a
 
 
 def _run(tid: str, argv: list[str], env: dict, cwd: str, events: Path | None = None,
-         stdin: str | None = None) -> subprocess.CompletedProcess:
+         stdin: str | None = None, pass_fds=()) -> subprocess.CompletedProcess:
     """A turn's driver, as media.run_group runs it (a session of its own, its group killed after,
     on TURN_HOURS, or when the driver is ended), its stdout written to EVENTS as it comes (`wb
     attach` follows it) and its group named in turn.json (`child`), so `wb attach --stop` ends it.
@@ -888,14 +888,16 @@ def _run(tid: str, argv: list[str], env: dict, cwd: str, events: Path | None = N
     the agent's tool output is the conversation's text, kept nowhere but there and its rows).
     ``stdin``: what its stdin reads, then its end: a sandboxed turn's prompt, which `opencode run`
     takes from a pipe as from its argv (2.4.1, run 2026-12-07), and which in argv any process of
-    any user reads in /proc/<pid>/cmdline for the whole turn (the reach review, 2026-12-07)."""
+    any user reads in /proc/<pid>/cmdline for the whole turn (the reach review, 2026-12-07).
+    ``pass_fds``: what it inherits besides, netns.py's report descriptor for a claude-code turn
+    (sandbox._claude, #1895)."""
     d = thread_dir(tid)
     events = events or d / EVENTS
     began = _tick()
     with open(events, "w") as out:
         p = subprocess.Popen(argv, start_new_session=True, cwd=cwd, env=env, stdout=out,
                              stderr=subprocess.PIPE, text=True,
-                             stdin=subprocess.PIPE if stdin is not None else None)
+                             stdin=subprocess.PIPE if stdin is not None else None, pass_fds=tuple(pass_fds))
         with store.locked(d / "turn.lock"):
             cur = store.read_json(d / "turn.json", None)
             if isinstance(cur, dict) and cur.get("pid") == os.getpid():

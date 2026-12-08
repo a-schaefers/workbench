@@ -60,7 +60,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import hardware, store
+from . import claude_code, hardware, store
 from .watch import Watcher
 
 LOCAL_HOSTS = {"localhost", "0.0.0.0", "host.docker.internal"}
@@ -1157,6 +1157,10 @@ def lookup(model_id: str, cached: bool = False) -> Model | None:
     router.expected); the GPU paths keep discover(). An id of the GPU side (gpu_side) never asks
     the catalog. ``cached``: hosted.json as it is, never rebuilt (the pane's 5 s polls: a stale
     cache cost two OpenCode starts inline, and a hung one up to CATALOG_TIMEOUT, #1013's review)."""
+    if (model_id or "").startswith(claude_code.PREFIX):
+        # the subscription through Claude Code (#1895): no catalog of OpenCode's lists it, and no
+        # GPU side is named so
+        return claude_code.model(model_id)
     found = discover().get(model_id)
     if found or "/" not in (model_id or "") or gpu_side(model_id):
         return found
@@ -1648,7 +1652,10 @@ def env_why(pid: str, var: str) -> str:
 def key_runs(pid: str, key: str) -> bool:
     """Whether a provider's key source (Model.key, connected()'s `key`) is one a task runs with:
     a stored key or Copilot's sign-in (HELD_KEYS, #1191), or an environment variable the keyhole
-    can read and the agent can't (#1189)."""
+    can read and the agent can't (#1189). And the Claude Code subscription's (#1895): its token is
+    wb's own file's, which the keyhole holds (status says when it is missing: claude_code.missing)."""
+    if pid == claude_code.PROVIDER:
+        return key == "subscription"
     return key in HELD_KEYS or (key.startswith("env:") and not env_why(pid, key[4:]))
 
 
@@ -2429,6 +2436,8 @@ def keyhole_refusal(m: Model) -> str:
     (#1191): its router picks another model each session, which the keyhole can't hold to one."""
     if m.provider == COPILOT and m.name == COPILOT_AUTO:
         return COPILOT_AUTO_WHY
+    if claude_code.is_model(m):  # its own protocol, no OpenCode package (keyhole's `claude-code`, #1895)
+        return ""
     if m.cloud or ((m.key == "none" or (m.free and not m.key)) and not keyless_free(m)) \
             or not unspoken(m.provider, m.package):
         return ""
@@ -2473,7 +2482,10 @@ def _api_status(m: Model, down=frozenset()) -> dict:
     if not (m.config.get("limit") or {}).get("context"):
         return _no("OpenCode's catalog gives no context window for it, so wb can't plan its handovers")
     who = provider_name(m)
-    if m.cloud and not _fake():
+    if claude_code.is_model(m):  # the subscription (#1895): Claude Code installed and its token stored
+        if why := claude_code.missing():
+            return _no(f"can't run: {why}")
+    elif m.cloud and not _fake():
         tags = None if m.root in down else _get(f"{m.root}/api/tags")
         if tags is None:
             if isinstance(down, set):
@@ -2484,11 +2496,13 @@ def _api_status(m: Model, down=frozenset()) -> dict:
     if why := keyhole_refusal(m):  # before the key: /connect can't fix it
         return _no(why)
     key = m.key
+    if claude_code.is_model(m):
+        key = "subscription"  # held by the keyhole as a key is (keyhole._claude_code), never OpenCode's
     # any key a task can't run with is asked again, not only none: /connect changes no stamp, so
     # a cached OAuth or environment key stood for HOSTED_TTL after the user stored one (#1388,
     # 2026-11-25; #1076 was ids missing from the cache). An exported key the keyhole can read
     # runs as it is (key_runs, #1189)
-    if key not in ("ollama", "none") and not key_runs(m.provider, key):
+    elif key not in ("ollama", "none") and not key_runs(m.provider, key):
         fresh, who = _fresh_key(m)
         # an exported key still unset says so (env_why), not "no key": `auth list` lists no
         # variable the reader's environment lacks

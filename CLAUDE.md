@@ -114,7 +114,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `verify.py`, `optimize.py`, `top.py` (API tasks under RUNNING, never in rack or queue), `images.py`, `audio.py`, `videos.py` (`media.py`, what
   those share; `services.py`, online services as engines): their `wb` commands. `progress.py`, `stats.py`, `lessons.py`: progress checks, the web
   app's Stats, lessons.jsonl. `transcript.py`: `wb watch`, and the runner's session `export`. `completion.py`: `wb completion`, `wb man`, `wb complete` (bin/wb's fast path), from the parser. `watch.py`:
-  inotify and pidfd waits. `chat.py` + `chat_static/`, `webpush.py`: the web chat (`headless.py`: headless threads, #1710; `sandbox.py`, a sandboxed one's turns, `door.py` a card's; `sandbox_run.py`, `wb sandbox-run`; `permit.py`, their asks; `live.py`, its refresh); `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
+  inotify and pidfd waits. `chat.py` + `chat_static/`, `webpush.py`: the web chat (`headless.py`: headless threads, #1710; `sandbox.py`, a sandboxed one's turns, `door.py` a card's, `claude_code.py` either on Claude Code; `sandbox_run.py`, `wb sandbox-run`; `permit.py`, their asks; `live.py`, its refresh); `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
   its admin rows and their wb calls (*The admin table*). `try/`:
   `wb try`'s sample. `schedule.py`: `wb schedule` (a backlog on a timer, its driver headless: `claude -p` or `opencode run`; or a flow's run).
   `studio.py`: `wb studio`, what the driver can use for media (found.json, found in its shell only), How you work, the
@@ -234,8 +234,8 @@ scrubbed with Claude's from the web's and schedule's children). A driver's `OPEN
   shape tag (*Couplings*); a slash command never starts a turn: it pushes onto `mem.queued`.
 
 ## OpenCode quirks this code relies on
-Checked against OpenCode 2.3 and 2.4.1 by the real-OpenCode tests (`tests/capture_llm.py`; which covers
-what: ARCHITECTURE.md, *The tests*; the detail: *The runner, inside*, *What the agent knows*).
+Checked against OpenCode 2.3 and 2.4.1 by the real-OpenCode tests (`tests/capture_llm.py`;
+ARCHITECTURE.md, *The tests*, *The runner, inside*, *What the agent knows*).
 - Its shell tool sets `AGENT`, `OPENCODE`, `OPENCODE_SESSION_ID` (the session's own), `OPENCODE_TERMINAL` and
   `AI_AGENT` (only when unset) on every command, an agent's too (2.4.1): an agent's `wb` call is told by
   `WB_TASK` (`store.caller_kind`), and a driver's marks stay out of agents (`runner.DRIVER_ENV`).

@@ -52,8 +52,9 @@ from . import console, keyhole, models, routes, store
 # a plan's quota, not dollars (and m.cloud: Ollama cloud). GitHub Copilot's subscription counts
 # premium requests: its catalog lists the models' API prices all the same (OpenCode 2.3.2's bundled
 # catalog: $2/$10 for its Claude and GPT models), which would book dollars the user never pays
-# against the day cap (#1191)
-PLAN_PROVIDERS = ("opencode-go", "github-copilot")
+# against the day cap (#1191). And the Claude Code subscription (`claude-code`, #1895): its requests go
+# through the keyhole on the user's plan, booked as tokens with no dollars and never against the cap
+PLAN_PROVIDERS = ("opencode-go", "github-copilot", "claude-code")
 # a coding plan's provider (zai-coding-plan, kimi-code-plan-global, xiaomi-token-plan-sgp): a paid
 # subscription whose catalog prices are all 0, which read as free, "may train on your code" (#1396,
 # 2026-11-25). A segment anywhere: the regional ids go on past it (alibaba-coding-plan-cn)

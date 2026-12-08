@@ -620,6 +620,10 @@ def reach_why(m, via: str | None = None) -> str:
     said = f"model {shown(getattr(m, 'id', ''), 80)}"
     lane = "and a sandboxed agent's lane reaches only Workbench's keyhole or a model server on this machine's loopback"
     if m.kind == "api" or via == "api":
+        from . import claude_code
+        if claude_code.is_model(m) and (why := claude_code.missing()):
+            # the subscription through Claude Code (#1895): `claude` installed and its token stored
+            return f"{said} runs on your Claude Code subscription, but {why}"
         if runner.needs_keyhole(m):
             return ""
         how = "an Ollama cloud model, sent on by this machine's Ollama" if m.cloud else "a model with no key"

@@ -49,7 +49,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cards, console, context, events, routes, runner, schema, store
+from . import cards, claude_code, console, context, events, routes, runner, schema, store
 
 # headless, profiles and sandbox are imported where they are used: cli imports this module at the
 # top, and those three only where a sandbox runs (every wb command would load them otherwise)
@@ -261,9 +261,11 @@ def drive(task: store.Task) -> None:
          "secs": int(task.spec.get("round_timeout") or TURN_SECS), "who": {"task": task.name},
          "backing_said": "door task", "profile": p.name, "gpu": m.kind != "api", "server_tools": only,
          "counts": {"tools": 0, "failed": 0, "tok_in": 0, "tok_out": 0}}
+    # the subscription through Claude Code (#1895): claude -p in the same lane, namespace and
+    # keyhole, its object still checked here
+    turn = _claude_turn(t, box, question) if claude_code.is_model(m) else _turn(t, box, model, question)
     try:
-        out = sandbox._leased(t, box, p, m, routed, model, question, False, None,
-                              turn=_turn(t, box, model, question))
+        out = sandbox._leased(t, box, p, m, routed, model, question, False, None, turn=turn)
     except (sandbox.Refused, context.ProfileRefused) as e:
         code = e.code if isinstance(e, sandbox.Refused) else profiles.rule_code(getattr(e, "rule", ""))
         return _failed(task, str(e), code)
@@ -272,7 +274,7 @@ def drive(task: store.Task) -> None:
                        "a question more)", "", secs=round(time.monotonic() - began))
     except OSError as e:
         return _failed(task, f"the sandbox couldn't be set up: {e.strerror or e}", "")
-    use = out.get("opencode") or {}
+    use = out.get("opencode") or out.get("claude") or {}  # both say `input` and `output`
     task.set_status(tok_in=int(use.get("input") or 0), tok_out=int(use.get("output") or 0))
     secs = round(time.monotonic() - began)
     if out.get("why") and "errs" not in out:  # the turn itself: refused, the server, OpenCode's error
@@ -322,17 +324,19 @@ def _failed(task: store.Task, why: str, code: str, secs: int | None = None, resu
 
 
 def _client(argv: list[str], env: dict, cwd: str, events: Path, text: str, secs: int,
-            t: dict | None = None) -> subprocess.CompletedProcess:
+            t: dict | None = None, pass_fds=(), tally=None) -> subprocess.CompletedProcess:
     """`opencode run --server` in its own lane (``argv`` as drawn["client"] made it), the prompt on
     its stdin (never its argv: any process reads /proc/<pid>/cmdline), its stdout to ``events`` under the backing task, its group
     its own and killed after, or when the runner is stopped (runner.CURRENT `proc`: _on_term).
-    With ``t``, its events counted into the door task's status as they come (_Progress)."""
+    With ``t``, its events counted into the door task's status as they come (_Progress; ``tally``
+    counts one event of another client's, claude -p's for a claude-code turn: #1895).
+    ``pass_fds``: what it inherits besides (that turn's netns.py report descriptor)."""
     from . import headless
     with open(events, "w") as out:
         p = subprocess.Popen(argv, start_new_session=True, cwd=cwd, env=env, stdout=out, stderr=subprocess.PIPE,
-                             stdin=subprocess.PIPE, text=True)
+                             stdin=subprocess.PIPE, text=True, pass_fds=tuple(pass_fds))
         runner.CURRENT["proc"] = p
-        watch = _Progress(t, events) if t is not None else None
+        watch = _Progress(t, events, tally) if t is not None else None
         if watch:
             watch.start()
         try:
@@ -370,9 +374,10 @@ class _Progress(threading.Thread):
     goes on, counting its tool calls, the failed ones and its tokens into ``t["counts"]``, and
     says them (_progress) when they moved. Complete lines alone: the one being written waits."""
 
-    def __init__(self, t: dict, path: Path):
+    def __init__(self, t: dict, path: Path, tally=None):
         super().__init__(daemon=True)
         self.t, self.path, self.pos, self.done = t, path, 0, threading.Event()
+        self.tally, self.seen = tally, set()  # claude_code.tally, and the API messages it counted
 
     def run(self) -> None:
         while not self.done.wait(PROGRESS_SECS):
@@ -397,6 +402,12 @@ class _Progress(threading.Thread):
         c = self.t["counts"]
         was = dict(c)
         for line in chunk[:end].splitlines():
+            if self.tally is not None:
+                try:
+                    self.tally(json.loads(line), c, self.seen)
+                except ValueError:
+                    pass
+                continue
             try:
                 row = events.normalize(json.loads(line), 1)
             except ValueError:
@@ -455,6 +466,50 @@ def _turn(t: dict, box: store.SandboxTask, model: str, text: str):
                 _progress(t)
         return out
     return run
+
+
+def _claude_turn(t: dict, box: store.SandboxTask, text: str):
+    """_turn's twin for a claude-code turn (#1895, sandbox._claude's ``turn``): ``run(prompt,
+    resumed, schema, events)`` is one `claude -p` in the profile's lane and namespace. Up to two
+    runs on one Claude Code session: the question with the card's schema (--json-schema, so
+    Claude Code offers its StructuredOutput tool), then, when the object doesn't hold it here,
+    once more with --resume and the error lines (claude_code.SCHEMA_FIX). The object is Claude
+    Code's `structured_output`, else the last object of its result text, and is checked here
+    (schema.check) whatever Claude Code checked inside the lane. The row's fields, `obj` or
+    `errs`, never the text."""
+    from . import sandbox
+
+    def go(run) -> dict:
+        out, prompt_now = {}, text
+        _progress(t)
+        for n in (1, 2):
+            got = run(prompt_now, n == 2, t["doc"], box.dir / f"turn{n}.{sandbox.EVENTS}")
+            if n == 2:
+                got["repaired"] = True
+                got["claude"] = _summed(out.get("claude"), got.get("claude"))
+                if "estimate_usd" in out or "estimate_usd" in got:
+                    got["estimate_usd"] = round((out.get("estimate_usd") or 0) + (got.get("estimate_usd") or 0), 4)
+            out = got
+            obj = out.pop("structured", None)
+            said = out.pop("text", None)  # the agent's words: never past here
+            if out.get("outcome") != "ran":
+                break
+            if not isinstance(obj, dict):
+                obj = schema.last_object(said)
+            errs = [NO_RESULT] if obj is None else schema.check(obj, t["doc"])
+            if not errs:
+                out.pop("errs", None)
+                out["obj"] = obj
+                break
+            out["errs"] = errs
+            console.say(SRC, "a door result didn't hold its schema", task=t["door"].name, errors=len(errs),
+                        again=n == 1 or None)
+            prompt_now = claude_code.SCHEMA_FIX.format(errors="; ".join(errs[:8]))
+            if n == 1:
+                t["again"] = True
+                _progress(t)
+        return out
+    return go
 
 
 def _summed(a, b) -> dict:
