@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import ask_mcp, cards, console, gitops, meter, models, privacy, routes, scan, spend, store
+from . import ask_mcp, cards, claude_code, console, gitops, meter, models, privacy, routes, scan, spend, store
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 SHIPPED = PKG_ROOT / "agent" / "flows"
@@ -1733,22 +1733,44 @@ def flow_roles(flow: dict) -> set[str]:
             if tasked(s) for k in range(len(s.get("escalate") or []) + 1)}
 
 
-def role_cant_run(role: str) -> str:
-    """wb start's own line for a role on API whose model can't be found (routes.resolve's: no
-    API model, or one the catalog doesn't list, a missing key named), or "". Read fresh, not
-    cached: stage_model's None read as the GPU, so `wb run start` said `significant (GPU) ·
-    estimate $0` for a role on a provider with no key, and every item was then refused; with no
-    hosted.json yet, a working API role read as the GPU too (#1532, 2026-11-26)."""
+def role_cant_run(role: str, side: str | None = None) -> str:
+    """wb start's own line for a role whose run side (``side``, else routes.run_side) can't run
+    (routes.resolve's and cli.pick_model's: Agents on the GPU under API only, no API model, a
+    claude-code/* subscription model, or one the catalog doesn't list with a missing key named),
+    or "". Read fresh, not cached: stage_model's None read as the GPU, so `wb run start` said
+    `significant (GPU) · estimate $0` for a role on a provider with no key, and every item was
+    then refused; with no hosted.json yet, a working API role read as the GPU too (#1532,
+    2026-11-26). Check the run's side (#1627) and claude-code/* (#1895) too, as wb start refuses
+    both (#1932, 2026-12-08)."""
+    from . import cli
+    if side is None:
+        side = routes.run_side()
     try:
         doc = routes.read()
     except routes.RoutesError:
         return ""  # wb start says why for each item
-    if routes.effective_via(doc, role) != "api":
+    if side == "api" and doc.get("use") == "gpu":
+        return (f"deep workflows run on API only (wb deepmode side), but {routes.AGENTS_GPU}. "
+                f"{routes.AGENTS_BACK}, or set deep workflows to run as each role says (wb deepmode side roles)")
+    if role not in doc["roles"]:
         return ""
+    via = routes.run_via(doc, role, side)
+    if via != "api":
+        return ""
+    forced = side in routes.RUN_SIDE_SAID and via != routes.effective_via(doc, role)
     if not (mid := doc["roles"][role].get("api")):
+        if forced:
+            return (f"{role} role has no API model, and deep workflows run on API only (wb deepmode side): "
+                    f"it runs once the role has one (wb route {role} --api <id>) or deep workflows run as "
+                    "each role says (wb deepmode side roles)")
         return routes.no_api_model(role)
     m = models.lookup(mid)
-    return "" if m is not None and m.kind == "api" else routes.cant_run(role, mid, models.unlisted_why(mid), "", doc)
+    if m is None or m.kind != "api":
+        return routes.cant_run(role, mid, models.unlisted_why(mid), "", doc)
+    if claude_code.is_model(m):
+        return (f"{m.id} {cli.CLAUDE_CODE_ONLY} (wb route {role} --api <an OpenCode model> for this "
+                "role's coding tasks, or a role of its own for the profile)")
+    return ""
 
 
 def named_roles() -> tuple:
@@ -3678,12 +3700,13 @@ def cmd_start(a) -> None:
             flow, clamped = tighten(flow, repo)
         except RuntimeError as e:
             _die(str(e))
+    side = routes.run_side()
     for s in stages(flow):  # an API role with no cap, or that can't run, is refused before any file is written
         if not tasked(s):
             continue
         for k in range(len(s.get("escalate") or []) + 1):  # its escalate roles' too
             probe = Item(s["id"], "1" + (f"#e{k}" if k else ""), None)
-            if why := role_cant_run(item_role(s, probe)):  # wb start's exit 3, before a driver (#1532)
+            if why := role_cant_run(item_role(s, probe), side):  # wb start's exit 3, before a driver (#1532)
                 _die(f"stage {s['id']}: {why}", 3)
             m = stage_model(s, probe)
             if m is not None and not (meter.is_plan(m) or meter.is_free(m)) and meter.cap() is None:
