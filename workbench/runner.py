@@ -6626,13 +6626,33 @@ def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, le
     CURRENT["model"] = fm
     CURRENT["api"] = fm.kind == "api"
     CURRENT["remote"] = fm.remote and fm.kind != "api"
-    fresh = not before or bool(task.status.get("session"))  # before round 1 there is no session to leave
+    st = task.status
+    if held is not None:
+        was_plan = held.plan
+    else:
+        try:
+            prev_m = models.lookup(spec["model"], cached=True)
+        except Exception:
+            prev_m = None
+        was_plan = (meter.is_plan(prev_m) if prev_m is not None else meter.plan_provider(primary.provider)) \
+            or bool(isinstance(st.get("api"), dict) and st["api"].get("plan"))
+    # #1904 (2026-12-08): plan sessions before a move to a paid fallback must not have their
+    # catalog estimates reconciled into paid USD by _spend_end or summed in results._api_usage
+    plan_sids = list(dict.fromkeys([
+        *(st.get("plan_sessions") or []),
+        *([s for s in (st.get("sessions") or []) if s] if was_plan else []),
+        *([st["session"]] if was_plan and st.get("session") else []),
+    ]))
+    fresh = not before or bool(st.get("session"))  # before round 1 there is no session to leave
     moved = {"round": n, "from": spec["model"], "to": fm.id, "why": str(rnd.get("stuck") or rnd.get("guard")),
              **({"before": True, "fresh": fresh} if before else {})}
     task.event({"ts": store.now(), "round": n, "kind": "fallback", "moved": True, "from": spec["model"],
                 "to": fm.id, "text": f"{spec['model']}: {moved['why']}: moved to the {role} role's fallback "
                                      f"{fm.id}{', in a fresh session' if fresh else ''} (it never moves back)"})
     task.set_status(fallback_moved=moved, api_stop=None, ratelimit_until=None, ratelimit=None,
+                    served=None,
+                    **({"plan_sessions": plan_sids} if plan_sids else {}),
+                    **({"api": None} if was_plan else {}),
                     remote_gpu=True if CURRENT["remote"] else None,
                     last=f"{routes.FALLBACK_LINE}: {fm.id}")
     # the decision and its inputs: the guard that stopped the round, never its text
@@ -6879,10 +6899,11 @@ def _spend_end(task: store.Task) -> None:
         return
     from .transcript import export, finished_export
     st = task.status
+    plan_sids = {s for s in (st.get("plan_sessions") or ()) if s}
     sessions = {}
     try:
         for sid in dict.fromkeys([*(st.get("sessions") or []), st.get("session")]):
-            if sid:
+            if sid and sid not in plan_sids:
                 sessions[sid] = export(sid, task=task) if sid == st.get("session") \
                     else finished_export(task, sid)
         spend.end_round(sessions)
