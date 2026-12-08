@@ -14062,7 +14062,8 @@ after their last update and aren't read again that load; open ones get their las
 size@mtime, #739); the status line; opens the pane once per load for a queued/running/testing task
 of the session's or the mode on (unasked only on a wide terminal; one the user closed stays
 closed); refreshes the transcript only while the pane shows (#838; `wb watch <task> --json
---last 2000` every `LIVE_EVERY_MS` 5 s while active, #691; `focusOf` sticks to the followed task);
+--last 2000` every `LIVE_EVERY_MS` 5 s while active, #691; a refusal, a door task's, counts as a
+read and its sentence is the pane's one line, 2026-12-07; `focusOf` sticks to the followed task);
 submits one queued turn when idle (a dropped one waits a minute); `sayRules`; the boundary
 compaction; the weekly check, the update check and `measureIfDue` beside it; then `deliver`,
 `rewake`, `listen`, `readSwitch`, `readDeep`, `settingsTurns` (*Seeing what the agent does*) and
