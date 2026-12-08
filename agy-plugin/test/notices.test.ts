@@ -409,7 +409,7 @@ test('wb ack failure (exit 3 / 1 / 127) returns {} instead of continue; exit 0 d
       reason: '[workbench] run r-agy finished all items.',
     })
 
-    // 4. Rewake safety net + away tail
+    // 4. Rewake safety net: non-zero wb ack (3, 1, 127) returns {} and wakes nothing; exit 0 wakes with away tail
     const taskMissed = join(home, 'tasks', 't-missed')
     mkdirSync(taskMissed, { recursive: true })
     writeFileSync(join(taskMissed, 'task.json'), JSON.stringify({
@@ -421,6 +421,26 @@ test('wb ack failure (exit 3 / 1 / 127) returns {} instead of continue; exit 0 d
     }), 'utf8')
     mkdirSync(join(home, 'chat'), { recursive: true })
     writeFileSync(join(home, 'chat', 'away.json'), JSON.stringify({ at: Math.floor(nowMs / 1000) }), 'utf8')
+
+    const rewakeFailCalls: string[][] = []
+    for (const exitCode of [3, 1, 127]) {
+      const failRes = await handleStopHook(
+        { conversationId: 'conv-1', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+        makeNoticesDeps(home, {
+          now: () => nowMs,
+          run: async (args) => {
+            rewakeFailCalls.push([...args])
+            return { code: exitCode, out: '', err: 'not claimed' }
+          },
+        }),
+      )
+      expect(failRes).toEqual({})
+    }
+    expect(rewakeFailCalls).toEqual([
+      ['ack', 't-missed', String(nowMs / 1000)],
+      ['ack', 't-missed', String(nowMs / 1000)],
+      ['ack', 't-missed', String(nowMs / 1000)],
+    ])
 
     const rewakeRes = await handleStopHook(
       { conversationId: 'conv-1', cwd: repo },
