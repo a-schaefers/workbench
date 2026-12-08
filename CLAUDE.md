@@ -35,16 +35,16 @@ on, and a failure there is fixed on the same branch and shipped again. Agents yo
 this in their prompt.
 
 ## Checks before committing
-main takes no direct push: commit on a branch or worktree. `scripts/ship.sh` pushes, opens the
+main takes no direct push. Work in a worktree (`git worktree add ../wb-<x> -b <x> origin/main`),
+never in this shared clone; remove both once merged. `scripts/ship.sh` pushes, opens the
 PR and arms auto-merge as you, so run it only when the user has said to ship, in the background
 (it waits for the merge: ARCHITECTURE.md, *Shipping to main*). Never push, open a PR or an issue,
 or comment without the user's yes for it.
 - The docs match the change; the tests the change adds or edits, alone; CI runs the rest.
 - **No flaky tests** (the owner, 2026-12-05): one that flakes twice (a `Flaky test` warning, or red
   then green on a commit) is made deterministic (wait on the event) or deleted that day, unasked.
-- Educated guesses are fine (the owner, 2026-11-24): Workbench tunes itself across its users and
-  any user can `wb patch`, so a sound default ships without exhaustive local tests or GPU benches.
-  Measure when unclear and cheap; otherwise decide, ship and let real use correct it.
+- Educated guesses are fine (the owner, 2026-11-24): a sound default ships without exhaustive local
+  tests or GPU benches. Measure when unclear and cheap; else decide, ship, let real use correct it.
 - Versions are cut by hand. A theme of work gets one version, and each release within it adds
   `-N`: 2.6.3-1, 2.6.3-2, … as high as needed (the owner, 2026-12-03: patch and minor numbers
   were jumping too fast). The next patch (2.6.4) starts only with the next theme; a minor for a
