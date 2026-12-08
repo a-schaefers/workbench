@@ -1488,11 +1488,22 @@ def taken_in(tid: str, how: tuple[str, ...] = ("now",)) -> list[tuple[str, str]]
             last[r["id"]] = r
     now = store.now()
     out = []
+    unthreaded: bool | None = None
     for i, r in last.items():
         if r.get("how") not in how or r.get("thread") != tid or i in ended or now - r.get("ts", 0) > MESSAGE_EXPIRE:
             continue
-        if (m := inbound_at(i)) and (m.get("thread") or r.get("thread")) == tid:
+        if not (m := inbound_at(i)):
+            continue
+        if m.get("thread") == tid:
             out.append((i, str(r.get("by") or "")))
+        elif not m.get("thread"):
+            # preserve the single-thread GPU-only byte-for-byte guarantee (#1694) when at most one
+            # conversation exists; with two or more (`threads_shown`), `answersTo` can route an
+            # unthreaded message to standby conversation `tid` (#1934)
+            if unthreaded is None:
+                unthreaded = threads_shown()
+            if unthreaded:
+                out.append((i, str(r.get("by") or "")))
     return out
 
 
