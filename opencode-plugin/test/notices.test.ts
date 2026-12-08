@@ -44,8 +44,10 @@ function world(opts: { wake?: boolean; ack?: number; failSynthetic?: boolean
       const line = args.join(' ')
       calls.push(session ? `${line} @${session}` : line)
       limits[args[0] === 'ack' ? 'ack' : line] = timeoutMs
+      const custom = opts.on?.(args, session)
+      if (custom) return custom
       if (args[0] === 'ack' && !args.includes('--if')) return { code: opts.ack ?? 0, out: '' }
-      return opts.on?.(args, session) ?? answers[line] ?? { code: 0, out: '' }
+      return answers[line] ?? { code: 0, out: '' }
     },
     read: (path, tail) => { const t = files[path]; return t === undefined ? undefined : tail ? t.slice(-tail) : t },
     size: path => files[path] === undefined ? -1 : files[path]!.length,
@@ -620,4 +622,97 @@ test('a run\'s notice no longer true is acknowledged unsaid, and a busy session 
   expect(w.admitted).toEqual([])                                    // the checkpoint held for the turn
   await w.lane.ended('ses_drv')
   expect(w.admitted.map(s => s.text)).toEqual(['MERGE'])
+})
+
+// #1906 (2026-12-08): NoticeLane's ownerOf claimed any OpenCode session in this server's store,
+// stealing, acking and steering headless chat threads behind headless.py's back while a TUI only
+// watched or didn't take them over
+test('a headless OpenCode conversation\'s own task and run notices are never acked or delivered until taken over in a live TUI (#1906)', async () => {
+  const w: ReturnType<typeof world> = world({ on: args => {
+    if (args[0] === 'ack' && !args.includes('--run') && !args.includes('--if')) {
+      w.files[`${HOME}/tasks/${args[1]}/acked`] = String(args[2])
+    }
+    return undefined
+  } })
+  const ts = w.now / 1000
+  w.sessions.ses_agent = { id: 'ses_agent', location: { directory: '/src/app' } }
+  w.files[`${HOME}/chat/headless/index.json`] = JSON.stringify({
+    ses_agent: { thread: 'opencode:ses_agent', repo: '/src/app', by: 'hermes' },
+  })
+  w.task('t-hl', P.review, { cwd: '/src/app', repo: '/src/app', headless_thread: 'opencode:ses_agent' }, 'ses_agent')
+  w.task('t-ask', P.asking, { cwd: '/src/app', repo: '/src/app' }, 'ses_agent')
+  w.files[`${HOME}/tasks/t-ask/ask/q1.json`] = JSON.stringify({ q: 'which?' })
+  w.files[`${HOME}/runs/hl-run/run.json`] = JSON.stringify({
+    name: 'hl-run', flow: 'audit', cwd: '/src/app', repo: '/src/app',
+    session: 'ses_agent', session_kind: 'opencode', headless_thread: 'opencode:ses_agent',
+  })
+  w.files[`${HOME}/runs/hl-run/status.json`] = JSON.stringify({ phase: 'checkpoint' })
+  w.notify({ task: 't-hl', kind: P.review, ts, text: 'diff' })
+  w.notify({ task: 't-ask', kind: 'question', id: 'q1', ts: ts + 1, text: 'which?' })
+  w.notify({ run: 'hl-run', kind: 'run_checkpoint', phase: 'checkpoint', ts: ts + 2, text: 'CHECKPOINT' })
+  const chat = chatLane(() => new ChatLane({
+    run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => w.now, pid: 1, home: HOME,
+  }))
+  try {
+    chat.lane.shown('ses_agent')                                     // watching is not taking over
+    w.lane.started('ses_agent')
+    await w.lane.scan()                                              // busy turn: must not steer q1
+    await w.lane.ended('ses_agent')
+    w.tick(90_000)
+    await w.lane.scan()                                              // past rewake net: still headless.py's
+    expect([w.acks(), w.admitted, w.toasts, [...w.lane.delegated]]).toEqual([[], [], [], []])
+
+    chat.lane.shown('ses_agent')                                     // live TUI still showing it when user types
+    await w.lane.prompted({ sessionID: 'ses_agent' })                // user types in the shown TUI: taken over
+    await w.lane.scan()
+    expect(w.acks()).toEqual([`ack t-hl ${ts}`, `ack t-ask ${ts + 1}`, `ack hl-run ${ts + 2} --run`])
+    expect(w.admitted.map(s => [s.sessionID, s.metadata?.task ?? s.metadata?.run])).toEqual([
+      ['ses_agent', 't-hl'], ['ses_agent', 't-ask'], ['ses_agent', 'hl-run'],
+    ])
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
+// #1906 (2026-12-08): deliverRuns stripped run.json's driver.headless fire metadata and fireOwner
+// only called `wb adopt` (tasks only), so a dead scheduled OpenCode fire's run notice went to the
+// dead fire's session instead of the user's nearby TUI session
+test('a scheduled OpenCode fire\'s run notice routes to the active nearby TUI session once the fire exits (#1906)', async () => {
+  const w = world()
+  const ts = w.now / 1000
+  const fire = { python: 'python3', machine: 'm', headless: { schedule: 'night', pid: 999, start: '1' } }
+  w.sessions.ses_fire = { id: 'ses_fire', location: { directory: '/src/app' } }
+  w.sessions.ses_morning = { id: 'ses_morning', location: { directory: '/src/app' } }
+  w.files[`${HOME}/runs/nightly-run/run.json`] = JSON.stringify({
+    name: 'nightly-run', flow: 'nightly', cwd: '/src/app', repo: '/src/app',
+    session: 'ses_fire', session_kind: 'opencode', driver: fire,
+  })
+  w.files[`${HOME}/runs/nightly-run/status.json`] = JSON.stringify({ phase: P.review })
+  w.notify({ run: 'nightly-run', kind: 'run_done', phase: P.review, ts, text: 'DONE' })
+  const chat = chatLane(() => new ChatLane({
+    run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => w.now, pid: 1, home: HOME,
+  }))
+  try {
+    chat.lane.shown('ses_morning')
+    w.lane.started('ses_morning')
+    await w.lane.ended('ses_morning')
+    expect(w.acks()).toEqual([`ack nightly-run ${ts} --run`])
+    expect(w.admitted.map(s => [s.sessionID, s.metadata?.run])).toEqual([['ses_fire', 'nightly-run']])
+
+    w.files[`${HOME}/runs/nightly-run/acked`] = '0'
+    w.admitted.length = 0
+    w.calls.length = 0
+    w.files[`${HOME}/runs/nightly-run/run.json`] = JSON.stringify({
+      name: 'nightly-run', flow: 'nightly', cwd: '/src/app', repo: '/src/app',
+      session: 'ses_fire', session_kind: 'opencode',
+      driver: { ...fire, headless: { ...fire.headless, pid: 998 } }, // fire exited
+    })
+    w.notify({ run: 'nightly-run', kind: 'run_done', phase: P.review, ts: ts + 1, text: 'DONE' })
+    await w.lane.scan()
+    expect(w.calls.filter(c => c.startsWith('adopt '))).toEqual([])
+    expect(w.acks()).toEqual([`ack nightly-run ${ts + 1} --run`])
+    expect(w.admitted.map(s => [s.sessionID, s.metadata?.run])).toEqual([['ses_morning', 'nightly-run']])
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
 })

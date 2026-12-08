@@ -143,7 +143,9 @@ export function openTasks(k: Kernel, io: Io, home: string, sessionID: string,
     const sp = json<TaskFile>(io.read(join(dir, name, 'task.json')))
     const nearby = !sp.session && !!near?.dir && !!(sp.cwd || sp.repo) && k.owns({ session: '', ids: [], driver: '',
       host: 'opencode', gone: false, cwd: String(sp.cwd ?? ''), repo: String(sp.repo ?? ''), subdir: String(sp.subdir ?? ''),
-      here: near.dir, home: near.home, fold: near.fold }).mine
+      here: near.dir, home: near.home, fold: near.fold,
+      taskThread: typeof sp.headless_thread === 'string' ? sp.headless_thread : '',
+      sessionThread: '', headless: false }).mine
     if (!sp.name || sp.bench || (sp.session !== sessionID && !nearby)) continue
     out.push({ name, phase, parked: !!st.parked })
   }

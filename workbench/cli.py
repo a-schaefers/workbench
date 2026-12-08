@@ -3906,7 +3906,8 @@ def _scope(tasks, where, sessions=None, kind=None):
         return list(tasks), []
     if ht := _headless_scope():  # a conversation wb runs for an agent: its own alone (#1815)
         tasks = list(tasks)
-        own = [t.spec.get("headless_thread") == ht or t.spec.get("session") in (sessions or ()) for t in tasks]
+        own = [t.spec.get("headless_thread") == ht
+               or (bool(t.spec.get("session")) and t.spec.get("session") in (sessions or ())) for t in tasks]
         return [t for t, ok in zip(tasks, own) if ok], [t for t, ok in zip(tasks, own) if not ok]
     # real paths on both sides, in lower case where the file system ignores case (macOS): a
     # symlinked project, /tmp against /private/tmp, or ~/Repos typed for ~/repos once missed
@@ -3935,6 +3936,8 @@ def _scope(tasks, where, sessions=None, kind=None):
             store.driver_fill(t)  # an OpenCode task with no server recorded, from today's beat
             ok = sid in sessions or (near or here is not None and cwd == here) \
                 and store.driver_of(t.spec) == (kind or "claude") and _owner_gone(t.spec)
+        elif t.spec.get("headless_thread"):
+            ok = False
         elif here is None or (not cwd and not repo):
             ok = True
         else:
