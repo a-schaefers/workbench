@@ -16,7 +16,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from workbench import claude_code, console, context, headless, keyhole, meter, models, runner, store
+from workbench import chat, claude_code, console, context, headless, keyhole, meter, models, runner, store
 from tests import test_door as td
 from tests import test_sandbox_turn as st
 from tests import test_workbench as tw
@@ -286,6 +286,69 @@ class TheTurn(ClaudeLane, st.SandboxCase):
         self.assertIsNone(meter.refusal(m, "significant"))
         mt = meter.for_task(self.task, m)
         self.assertIsNone(mt.room({"model": "claude-sonnet-5-5"}, 10_000_000))
+
+    def test_a_finished_claude_code_turn_whose_driver_died_is_recovered_from_events_not_cut(self):
+        # #1918: a sandboxed thread's roster row names "opencode", so recover read a finished
+        # claude -p turn's turn.events.jsonl as OpenCode and discarded the answer as interrupted
+        msg = self.send("hello there")
+        d = headless.thread_dir(self.tid)
+        d.mkdir(parents=True, exist_ok=True)
+        store.write_json(d / "turn.json", {"pid": os.getpid(), "start": chat._started(os.getpid()),
+                                           "ts": store.now(), "boot": store.boot_id(), "pgid": os.getpid()})
+        t = chat.thread_record(self.tid)
+        headless._take(d, store.read_json(d / "turn.json"), t, [msg])
+
+        def die(*_a, **_k):
+            raise SystemExit("killed after claude -p")
+        with mock.patch.object(headless, "_close", die), self.assertRaises(SystemExit):
+            headless.turn(t, [msg])
+        cur = store.read_json(d / "turn.json")
+        self.assertEqual(cur["driver"], "claude")
+        store.write_json(d / "turn.json", {**cur, "pid": 2 ** 22 - 1})  # driver gone
+        self.assertEqual(headless.recover(self.tid), [])
+        said = [r for r in self.answers() if msg["id"] in (r.get("re") or [])]
+        self.assertEqual(len(said), 1)
+        self.assertEqual(said[0]["text"], "hello from claude")
+        self.assertNotIn("cut off", said[0]["text"])
+        row = headless.turns(self.tid)[-1]
+        self.assertEqual((row["outcome"], row["driver"]), ("ran", "claude"))
+        self.assertEqual(row["session"], t["session"])
+        self.assertEqual(row["estimate_usd"], 0.0123)
+        self.assertNotIn("usd", row)
+        self.assertEqual(headless.spend(self.tid), 0)
+        self.assertFalse((self.task.dir / headless.CUT_FILE).exists())
+
+    def test_a_mid_stream_cut_claude_code_turn_is_recovered_as_interrupted_with_claude_driver(self):
+        # #1918: when claude -p died before writing a `result` event, recover still marks it cut
+        msg = self.send("think hard")
+        d = headless.thread_dir(self.tid)
+        d.mkdir(parents=True, exist_ok=True)
+        store.write_json(d / "turn.json", {"pid": os.getpid(), "start": chat._started(os.getpid()),
+                                           "ts": store.now(), "boot": store.boot_id(), "pgid": os.getpid()})
+        t = chat.thread_record(self.tid)
+        headless._take(d, store.read_json(d / "turn.json"), t, [msg])
+
+        def die(*_a, **_k):
+            raise SystemExit("killed before result")
+        with mock.patch.object(headless, "_close", die), self.assertRaises(SystemExit):
+            headless.turn(t, [msg])
+        events = self.task.dir / headless.EVENTS
+        lines = [line for line in events.read_text().splitlines()
+                 if json.loads(line).get("type") != "result"]
+        self.assertTrue(lines)
+        events.write_text("\n".join(lines) + "\n")
+        cur = store.read_json(d / "turn.json")
+        self.assertEqual(cur["driver"], "claude")
+        store.write_json(d / "turn.json", {**cur, "pid": 2 ** 22 - 1})
+        self.assertEqual(headless.recover(self.tid), [self.tid])
+        said = [r for r in self.answers() if msg["id"] in (r.get("re") or [])]
+        self.assertEqual(len(said), 1)
+        self.assertTrue(said[0]["text"].startswith("Workbench: a crash cut off the turn"), said[0]["text"])
+        for unseen in ("attach", "At the computer", "wb "):
+            self.assertNotIn(unseen, said[0]["text"])
+        row = headless.turns(self.tid)[-1]
+        self.assertEqual((row["outcome"], row["driver"]), ("interrupted", "claude"))
+        self.assertTrue((self.task.dir / headless.CUT_FILE).exists())
 
 
 class TheDoorOnClaude(ClaudeLane, td.DoorCase):
