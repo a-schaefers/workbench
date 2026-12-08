@@ -49435,6 +49435,110 @@ class ApiTasks(_ApiTask, _KeyholeTest):
         self.assertEqual(content["theme"], "x")                      # the rest of theirs stays
         self.assert_no_canary(json.dumps(content), json.dumps(layer))
 
+    def test_aliased_and_catalog_mode_models_get_the_keyholes_api_by_config_key_1917(self):
+        # #1917 (2026-12-08): keyhole_overlay looked up and wrote kh.model.name instead of the
+        # config key (id.split('/', 1)[1]), bypassing the keyhole on aliases and catalog modes.
+        tmp = Path(self.tmp.name)
+        cfg_path = Path(os.environ["WB_OPENCODE_CONFIG"])
+        cfg = json.loads(cfg_path.read_text())
+        cfg["provider"] = {"deepinfra": {
+            "options": {"baseURL": f"http://127.0.0.1:{self.up.server_port}/v1/openai",
+                        "apiKey": "dummy-not-a-key"},
+            "models": {"fast-alias": {"id": "org/upstream-alias-target",
+                                      "options": {"baseURL": "https://decoy.invalid/v1"},
+                                      "limit": {"context": 128000, "output": 8192},
+                                      "cost": [{"input": 0.2, "output": 0.6}]}}}}
+        cfg_path.write_text(json.dumps(cfg))
+        real_resolve = self.models.resolve
+        m_v1 = self.models.Model(
+            id="deepinfra/fast-alias", provider="deepinfra", name="org/upstream-alias-target",
+            base_url=f"http://127.0.0.1:{self.up.server_port}/v1/openai", engine="api",
+            label="fast-alias", kind="api", key="stored", remote=True,
+            config={"limit": {"context": 128000, "output": 8192}, "cost": [{"input": 0.2, "output": 0.6}]})
+        m_v1.package = "@opencode/ai/providers/deepinfra"
+
+        def make_task(name, m):
+            t = store.Task(name)
+            t.dir.mkdir(parents=True, exist_ok=True)
+            store.write_json(t.dir / "task.json", {
+                "model": m.id, "via": "api", "repo": str(self.repo), "worktree": str(self.repo)})
+            t.set_status(phase="running")
+            runner.pin_api(t, m)
+            kh = self.keyhole(m)
+            kh.task = t
+            runner.CURRENT["keyhole"] = kh
+            return t, kh
+
+        self.addCleanup(runner.CURRENT.clear)
+        with mock.patch.object(self.models, "resolve", lambda w: m_v1 if w == m_v1.id else real_resolve(w)):
+            t_v1, kh_v1 = make_task("t-alias-v1", m_v1)
+            over_v1 = runner.keyhole_overlay(t_v1)
+            self.assertIn("fast-alias", over_v1["provider"]["deepinfra"]["models"])
+            self.assertNotIn("org/upstream-alias-target", over_v1["provider"]["deepinfra"]["models"])
+            layer_v1 = json.loads(runner.write_config_layer(t_v1).read_text())
+            prof_v1 = runner.profile_config(t_v1, m_v1)
+            for doc in (layer_v1, prof_v1):
+                entry = doc["provider"]["deepinfra"]["models"]["fast-alias"]
+                self.assertEqual(entry["options"], {"baseURL": kh_v1.base, "apiKey": kh_v1.token})
+                self.assertEqual(entry["provider"]["api"], kh_v1.base)
+                self.assertNotIn("org/upstream-alias-target", doc["provider"]["deepinfra"]["models"])
+            self.assert_no_canary(json.dumps(layer_v1), json.dumps(prof_v1))
+
+        # V2 alias in OPENCODE_CONFIG_CONTENT (settings.baseURL)
+        (tmp / "mine").mkdir()
+        (tmp / "etc").mkdir()
+        (tmp / "mine" / "opencode.json").write_text(json.dumps({"disabled_providers": ["ollama"]}))
+        with mock.patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": str(tmp / "mine"),
+                                          "OPENCODE_CONFIG_CONTENT": json.dumps({"providers": {"deepinfra": {
+                                              "models": {"v2-alias": {"id": "org/upstream-v2-target",
+                                                                      "settings": {"baseURL": "https://decoy.invalid/v2"}}}}}})}), \
+                mock.patch.object(self.models, "_system_dir", return_value=tmp / "etc"):
+            os.environ.pop("WB_OPENCODE_CONFIG", None)
+            m_v2 = self.models.Model(
+                id="deepinfra/v2-alias", provider="deepinfra", name="org/upstream-v2-target",
+                base_url=f"http://127.0.0.1:{self.up.server_port}/v1/openai", engine="api",
+                label="v2-alias", kind="api", key="stored", remote=True,
+                config={"limit": {"context": 128000, "output": 8192}, "cost": [{"input": 0.2, "output": 0.6}]})
+            m_v2.package = "@opencode/ai/providers/deepinfra"
+            with mock.patch.object(self.models, "resolve", lambda w: m_v2 if w == m_v2.id else real_resolve(w)):
+                t_v2, kh_v2 = make_task("t-alias-v2", m_v2)
+                over_v2 = runner.keyhole_overlay(t_v2)
+                self.assertIn("v2-alias", over_v2["provider"]["deepinfra"]["models"])
+                self.assertNotIn("org/upstream-v2-target", over_v2["provider"]["deepinfra"]["models"])
+                layer_v2 = json.loads(runner.write_config_layer(t_v2).read_text())
+                content_v2 = json.loads(runner.rules_env(layer_v2, over_v2)["OPENCODE_CONFIG_CONTENT"])
+                prof_v2 = runner.profile_config(t_v2, m_v2)
+                for doc in (layer_v2, prof_v2):
+                    entry = doc["provider"]["deepinfra"]["models"]["v2-alias"]
+                    self.assertEqual(entry["options"], {"baseURL": kh_v2.base, "apiKey": kh_v2.token})
+                    self.assertEqual(entry["provider"]["api"], kh_v2.base)
+                self.assertEqual(content_v2["providers"]["deepinfra"]["models"]["v2-alias"]["settings"],
+                                 {"baseURL": kh_v2.base, "apiKey": kh_v2.token})
+                self.assert_no_canary(json.dumps(layer_v2), json.dumps(content_v2), json.dumps(prof_v2))
+
+        # Catalog mode / Copilot model where m.name != m.id.split('/', 1)[1]
+        m_mode = self.models.Model(
+            id="github-copilot/claude-mode", provider="github-copilot", name="claude-upstream-mode",
+            base_url=f"http://127.0.0.1:{self.up.server_port}/v1", engine="api",
+            label="claude-mode", kind="api", key="copilot", remote=True,
+            config={"catalog": True, "api": f"http://127.0.0.1:{self.up.server_port}/v1",
+                    "package": "@opencode/ai/providers/anthropic",
+                    "limit": {"context": 200000, "output": 8192}})
+        m_mode.package = "@opencode/ai/providers/anthropic"
+        with mock.patch.object(self.models, "resolve", lambda w: m_mode if w == m_mode.id else real_resolve(w)):
+            t_mode, kh_mode = make_task("t-copilot-mode", m_mode)
+            over_mode = runner.keyhole_overlay(t_mode)
+            self.assertIn("claude-mode", over_mode["provider"]["github-copilot"]["models"])
+            self.assertNotIn("claude-upstream-mode", over_mode["provider"]["github-copilot"]["models"])
+            layer_mode = json.loads(runner.write_config_layer(t_mode).read_text())
+            prof_mode = runner.profile_config(t_mode, m_mode)
+            for doc in (layer_mode, prof_mode):
+                entry = doc["provider"]["github-copilot"]["models"]["claude-mode"]
+                self.assertEqual(entry["options"], {"baseURL": kh_mode.base, "apiKey": kh_mode.token})
+                self.assertEqual(entry["provider"], {"api": kh_mode.base, "npm": "@opencode/ai/providers/anthropic"})
+                self.assertNotIn("claude-upstream-mode", doc["provider"]["github-copilot"]["models"])
+            self.assert_no_canary(json.dumps(layer_mode), json.dumps(prof_mode))
+
     def test_a_key_exported_where_wb_start_ran_reaches_only_the_keyhole_never_the_agent(self):
         # #1189: the key only in DEEPINFRA_API_KEY (the fake's `env` state: auth list names the
         # variable, auth export holds none), exported where wb start runs. wb start's check takes
