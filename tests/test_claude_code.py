@@ -16,7 +16,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from workbench import chat, claude_code, console, context, headless, keyhole, meter, models, runner, store
+from workbench import chat, claude_code, cli, console, context, headless, keyhole, meter, models, routes, runner, store
 from tests import test_door as td
 from tests import test_sandbox_turn as st
 from tests import test_workbench as tw
@@ -50,6 +50,10 @@ class FakeClaude:
 
 
 class TheRoute(FakeClaude, tw.Base):
+    catalog = tw.ApiHarness.catalog
+    wb = tw.RoleResolution.wb
+    begin = tw.RoleResolution.begin
+
     def setUp(self):
         super().setUp()
         self.home = Path(self.tmp.name) / "home"
@@ -97,6 +101,74 @@ class TheRoute(FakeClaude, tw.Base):
                 tw.cli.pick_model("significant", "m", None)
         self.assertEqual(e.exception.code, 3)
         self.assertIn("never a coding task", out.getvalue())
+
+    def test_a_busy_gpu_never_moves_a_coding_task_onto_a_claude_code_role_or_prints_a_warning(self):
+        # #1916 (2026-12-08): via="gpu", busy="api", api="claude-code/..." moved a coding task onto
+        # claude-code/* when the GPU was busy; _busy_api treats it as "doesn't apply" (queues on
+        # the GPU as before, with no warning line)
+        self.fake_claude()
+        self.catalog(tw.ROLE_CATALOG, tw.ROLE_AUTH)
+        store.write_json(Path(os.environ["WB_ROUTES"]), routes.normalize({
+            "busy": "api", "roles": {"trivial": {"via": "gpu", "api": ID, "busy": "api"}}}))
+        self.assertEqual(cli._busy_api("trivial", tw.BusyGpu.asked(), self.repo, None), "")
+        with mock.patch.object(cli, "spawn_runner", lambda task: 0), \
+                mock.patch.object(cli, "_gpu_wait", lambda m, me=None: (
+                    {"gpu0": {"task": "other", "model": m.id}}, True)):
+            code, out, err = self.begin("t-busy-cc", "--role", "trivial")
+        self.assertEqual(code, 0, err)
+        task = store.Task("t-busy-cc")
+        self.assertEqual((task.spec["via"], task.spec.get("busy"), task.status["phase"]), ("gpu", None, "queued"))
+        self.assertIn(task.spec["model"], models.discover())
+        self.assertNotIn("claude-code/", task.spec["model"])
+        self.assertNotIn(routes.BUSY_LINE, out)
+        self.assertNotIn("the GPU is busy, and the", out)
+        self.assertNotIn(ID, out)
+        self.assertIn("waits as queued", out)
+
+    def test_a_claude_code_fallback_is_refused_by_wb_route_and_never_takes_a_coding_task(self):
+        # #1916 (2026-12-08): wb route refuses claude-code/* as a role fallback, and an existing
+        # routes.json holding one never moves a coding task onto it at wb start or in the runner
+        self.fake_claude()
+        self.catalog(tw.ROLE_CATALOG, tw.ROLE_AUTH)
+        code, _, err = self.wb("route", "trivial", "deepseek/deepseek-flash", "--day-usd", "5")
+        self.assertEqual(code, 0, err)
+        for fb in (ID, "claude-code/sonnet"):
+            with self.subTest(fb=fb):
+                code, _, err = self.wb("route", "trivial", "fallback", fb)
+                self.assertEqual(code, 3)
+                self.assertIn("can't be a fallback", err)
+                self.assertNotIn("fallback", routes.read()["roles"]["trivial"])
+        with self.assertRaisesRegex(routes.RoutesError, "can't be a fallback"):
+            routes.change(routes.read(), "trivial", fallback=ID)
+
+        # Even in an existing routes.json, neither _fallback_pick, _fallback_start, nor
+        # runner._fallback_move moves a coding task onto claude-code/*
+        store.write_json(Path(os.environ["WB_ROUTES"]), routes.normalize({
+            "day_usd": 10, "roles": {"trivial": {"via": "api", "api": "deepseek/deepseek-flash", "fallback": ID}}}))
+        models.note_api("deepseek", "no_credit", "HTTP 402: Insufficient balance")
+        primary = models.lookup("deepseek/deepseek-flash")
+        got = routes.fallback_pick(routes.read(), "trivial", "trivial", [], "t-fb-cc", primary)
+        self.assertIsInstance(got, str)
+        self.assertIn("never a coding task", got)
+        with mock.patch.object(cli, "spawn_runner", lambda task: 0), \
+                mock.patch.object(cli.router, "choose", lambda *a, **k: (None, "no GPU")):
+            code, out, err = self.begin("t-fb-cc", "--role", "trivial")
+        self.assertEqual(code, 3)
+        self.assertIn(f"note: {got}", out + err)
+        self.assertFalse(store.Task("t-fb-cc").dir.exists())
+
+        task = store.Task("t-move-cc")
+        task.dir.mkdir(parents=True)
+        store.write_json(task.dir / "task.json", {
+            "name": "t-move-cc", "role": "trivial", "via": "api", "model": "deepseek/deepseek-flash",
+            "provider": "deepseek", "repo": str(self.repo)})
+        self.assertIsNone(runner._fallback_move(task, 1, {"guard": "quota", "stuck": "out of credit"}))
+        self.assertEqual(task.spec["model"], "deepseek/deepseek-flash")
+        events, _ = store.read_jsonl(task.dir / "events.jsonl")
+        fb_events = [e for e in events if e.get("kind") == "fallback"]
+        self.assertEqual(len(fb_events), 1)
+        self.assertFalse(fb_events[0]["moved"])
+        self.assertIn("never a coding task", fb_events[0]["text"])
 
 
 class TheSetup(FakeClaude, tw.Base):

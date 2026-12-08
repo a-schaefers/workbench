@@ -5117,7 +5117,9 @@ an example id): `claude-code` is a reserved provider, never OpenCode's catalog's
 with `claude_code.model`: kind `api`, `name` the id, key `subscription`); an alias (`sonnet`) is no id
 (`claude_code.is_id`: a full name with a digit), since every request must name the one model the keyhole
 allows. It runs only a profile's turns: a coding task on it is refused at `wb start`, exit 3
-(`cli.CLAUDE_CODE_ONLY`). It runs whichever orchestrator started the turn (Claude Code, an OpenCode
+(`cli.CLAUDE_CODE_ONLY`), `cli._busy_api` treats a `claude-code/*` API side as not applying (the task
+queues on the GPU as before), and `wb route <role> fallback` / `routes._fallback_check` and
+`routes._fallback_pick` refuse it as a role fallback (#1916). It runs whichever orchestrator started the turn (Claude Code, an OpenCode
 orchestrator, the web app, `wb sandbox-run`'s caller): nothing checks `CLAUDECODE` or the driver, only that
 `claude` is on PATH and the token is stored, and OpenCode needn't be installed: `wb start --card` and a sandboxed conversation ask for it only when the profile's role runs on it (`sandbox.needs_opencode`, `headless._profile_on_opencode`) (`claude_code.missing`, which `models.status`, `profiles.reach_why`,
 `wb profiles` and `profiles.ready` say, naming what is missing and both ways out: install Claude Code and run
@@ -7285,7 +7287,7 @@ Agents not GPU (`routes.busy_api`) starts on the role's API model instead (`cli.
 GPU items and its estimate and budget are the GPU side's, so its item waits for the GPU, #1567), and says
 `GPU busy: on the role's API model, as you set` (`routes.BUSY_LINE`) under its model line and in
 task.json's `route` (`busy: true`, `routes.busy_routed`, with an OpenRouter role's `order` as
-`routes.resolve`'s). A role with no API model queues
+`routes.resolve`'s). A role with no API model (or whose API model is `claude-code/*`, which runs only sandboxed turns, #1916) queues
 as before; one whose API model can't take it now (not in the catalog, no key, its provider's slots
 full, a repo or task kept local, a standing commands.json `copy` that holds a credential,
 `cli._standing_gap`, the day cap reached, said without an API start's advice) does too, after `note: the GPU is busy, and the <role>
@@ -7306,10 +7308,11 @@ the GPU is busy`; the mod's `routesSummary` the same, *Couplings*). `routes.off_
 (`routes.FALLBACK_GPU`: the role's GPU side, its pin, else the router's pick), set by `wb route
 <role> fallback <id>|gpu|none` (`cli._route_fallback`; `none`, `routes.FALLBACK_OFF`, clears it). An API
 one is checked as a role's model (`cli._route_api`) and refused when it is the role's own API model,
-on its provider (a provider down or out of credit stops both) or OpenRouter's (an OpenRouter role's
+on its provider (a provider down or out of credit stops both), OpenRouter's (an OpenRouter role's
 own backends, `--order`, already fail over among themselves through the keyhole's `route_body`, so
-that case needs nothing new): `routes._fallback_check`, also when the role's API model is changed
-onto the fallback's provider. Its change line names where the code goes (`routes._fallback_part`:
+that case needs nothing new), or `claude-code/*` (which runs only sandboxed turns, never coding
+tasks, #1916): `routes._fallback_check`, also when the role's API model is changed
+onto the fallback's provider (`routes._fallback_pick` refuses one in an existing `routes.json` too). Its change line names where the code goes (`routes._fallback_part`:
 `trivial: fallback none → anthropic/<id>: your code goes to Anthropic when its API model's provider
 is down or out of credit · thinking off · cap $5/day`) and takes the dialog's yes and a day cap
 (the suggested one with no cap yet, `routes._NoCap`, #1322); its thinking is what the fallback
