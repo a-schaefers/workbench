@@ -505,7 +505,7 @@ def start(tid: str) -> str:
     # recover, the thread's directory or the hand-off's lock reached the caller unsaid, and the
     # caller's own line is this one's second (the review of 2026-12-06)
     try:
-        recover(tid)  # a turn a restart cut is said and ended first, never left `running`
+        recover(tid, _start=False)  # a turn a restart cut is said and ended first, never left `running`
         t = chat.thread_record(tid)
         d = thread_dir(tid)
         if not chat.dispatched(t):
@@ -2982,14 +2982,15 @@ def _doing(tid: str) -> tuple[str, list[str]]:
     return (f" while {len(names)} task(s) ran: {', '.join(names[:6])}" if names else ""), names
 
 
-def recover(only: str | None = None) -> list[str]:
+def recover(only: str | None = None, _start: bool = True) -> list[str]:
     """End every headless turn a restart or a crash cut (turn.json naming a process of another boot,
     or one gone), or only thread ``only``'s: its row `interrupted` (`why` restart or died), a reply
     to the messages it had taken and didn't answer, their turn end, interrupted.json for the next
     turn's prompt; then, with chat.json `resume_after_restart` on, that next turn. A turn that
     ended is never cut (_recover_turn: it is settled from what it left, never run again), and what
-    waits with no driver gets one. A tmux host (host.json) gone with turns it took and never ended
-    the same (_recover_tmux), one idle past TMUX_IDLE ended. The cut threads' ids."""
+    waits with no driver gets one (including a dispatched thread without turn.json whose message
+    arrived while temporarily non-dispatched). A tmux host (host.json) gone with turns it took and
+    never ended the same (_recover_tmux), one idle past TMUX_IDLE ended. The cut threads' ids."""
     root = chat.chat_dir() / DIR
     dirs = [thread_dir(only)] if only else (sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else [])
     ended, again, settled = [], [], []
@@ -3014,17 +3015,28 @@ def recover(only: str | None = None) -> list[str]:
                 # what came for its next batch, or what it never took (#1802): no driver is left to
                 # run it, and it read `running` with none until some later send started one
                 again.append(tid)
+    if _start:
+        candidates = [r for r in (chat.thread_record(only),) if r] if only else chat.threads(live=False)
+        for t in candidates:
+            tid = t["thread"]
+            if tid not in again and chat.dispatched(t) \
+                    and not (thread_dir(tid) / "turn.json").exists() and not running(tid) and waiting(tid):
+                # arrived while temporarily non-dispatched (attach stand-by or a terminal that
+                # exited before claiming it, #1947): dispatched again, no driver and no turn.json
+                again.append(tid)
     if console.verbose():  # outside the locks; a pass that found nothing (every RECOVER_S) is no line
         for name, how, host in settled:  # each dead driver's turn.json and its verdict: cut, or ended
             console.detail(SRC, "recover: a dead driver's turn.json settled", dir=_name(name), verdict=how,
                            host=_name(host))
         if ended or again:
             console.detail(SRC, "recover pass", looked=len(dirs), cut=len(ended), waiting=len(again))
-    for tid in dict.fromkeys([*(ended if carry_on() else []), *again]):
-        try:
-            start(tid)
-        except (OSError, ValueError):
-            pass  # start said it (a driver that didn't start, a thread wb no longer runs)
+    if _start:
+        for tid in dict.fromkeys([*(ended if carry_on() else []), *again]):
+            try:
+                redispatch(tid)
+                start(tid)
+            except (OSError, ValueError):
+                pass  # start said it (a driver that didn't start, a thread wb no longer runs)
     return ended
 
 
