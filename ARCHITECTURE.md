@@ -16805,8 +16805,8 @@ with zero npm dependencies and strict ES2023 types checked via
   - **`#1704` addressed & unaddressed delivery** (`PreInvocation` and `Stop`): imports `LATE_MS`, `lateNote`,
     and `stoppedNote` from `mod/hooks/deliver.ts` and matches `agyAddressedTo(m)` against `/^(?:claude|opencode|agy):[\w-]{1,128}$/`.
     Delivers messages addressed to `agy:<conv>` (listening or not) and unaddressed messages when this host PID
-    and conversation hold `listener.json`, claiming via `wb chat claim <id> --by agy --thread agy:<conv>` and
-    acking via `wb chat ack <id> --by agy --how now|into --thread agy:<conv> [--away]`, persisting owed IDs and
+    and conversation hold `listener.json`, claiming via `wb chat claim <id> --by <conv> --thread agy:<conv>` and
+    acking via `wb chat ack <id> --by <conv> --how now|into --thread agy:<conv> [--away]`, persisting owed IDs and
     turn boundaries in `$WB_HOME/agy-chat.json`, and injecting `[workbench-chat]` prompts instructing the model
     to answer with `mcp_workbench_wb_chat_reply` (`chat_reply` MCP tool running `wb chat reply --thread agy:<conv>`).
   - **Non-claiming `wb wait --chat` wake**: `bin/wb-agy-wait` passes `--chat` by default on bare waits (omitted

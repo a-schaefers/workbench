@@ -1465,9 +1465,8 @@ def taken(session: str | None = None) -> list[str]:
             last.pop(r["id"], None)
             last[r["id"]] = r
     now = store.now()
-    by_match = {lst["session"], "agy"} if lst and lst.get("tool") == "agy" else {lst["session"]}
     return [i for i, r in last.items()
-            if r.get("how") == "now" and r.get("by") in by_match and i not in ended
+            if r.get("how") == "now" and r.get("by") == lst["session"] and i not in ended
             and now - r.get("ts", 0) <= MESSAGE_EXPIRE]
 
 

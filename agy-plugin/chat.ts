@@ -394,7 +394,7 @@ export async function deliverInboundChat(
     if (!match) continue
 
     const claim = await d.run(
-      ['chat', 'claim', m.id, '--by', 'agy', '--thread', threadId],
+      ['chat', 'claim', m.id, '--by', conversationId, '--thread', threadId],
       { session: conversationId, cwd: d.cwd },
     )
     if (claim.code !== 0) continue
@@ -404,7 +404,7 @@ export async function deliverInboundChat(
     const how = agent && opts.howDefault === 'into' && opts.hasUserInput ? 'into' : 'now'
     const awayFlag = !agent && !via ? ['--away'] : []
     await d.run(
-      ['chat', 'ack', m.id, '--by', 'agy', '--how', how, '--thread', threadId, ...awayFlag],
+      ['chat', 'ack', m.id, '--by', conversationId, '--how', how, '--thread', threadId, ...awayFlag],
       { session: conversationId, cwd: d.cwd },
     )
     claimedIds.push(m.id)
@@ -464,7 +464,7 @@ export async function finishTurnChat(
       ).catch(() => {})
     }
     await d.run(
-      ['chat', 'ended', ...owedIds, '--by', 'agy', '--thread', threadId],
+      ['chat', 'ended', ...owedIds, '--by', conversationId, '--thread', threadId],
       { session: conversationId, cwd: d.cwd },
     ).catch(() => {})
     updateChatConv(

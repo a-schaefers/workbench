@@ -220,10 +220,10 @@ test('PreInvocation registers thread/listener, delivers #1704 addressed & unaddr
     // Verify thread registration, listener --busy, claim, and ack (--away only on user message)
     expect(ran).toContainEqual(['chat', 'thread', '--driver', 'agy', '--session', 'conv-1', '--pid', '7777', '--cwd', repo])
     expect(ran).toContainEqual(['chat', 'listener', 'conv-1', '--pid', '7777', '--tool', 'agy', '--busy', '--cwd', repo])
-    expect(ran).toContainEqual(['chat', 'claim', 'm-addr', '--by', 'agy', '--thread', 'agy:conv-1'])
-    expect(ran).toContainEqual(['chat', 'ack', 'm-addr', '--by', 'agy', '--how', 'now', '--thread', 'agy:conv-1', '--away'])
-    expect(ran).toContainEqual(['chat', 'claim', 'm-unaddr', '--by', 'agy', '--thread', 'agy:conv-1'])
-    expect(ran).toContainEqual(['chat', 'ack', 'm-unaddr', '--by', 'agy', '--how', 'now', '--thread', 'agy:conv-1'])
+    expect(ran).toContainEqual(['chat', 'claim', 'm-addr', '--by', 'conv-1', '--thread', 'agy:conv-1'])
+    expect(ran).toContainEqual(['chat', 'ack', 'm-addr', '--by', 'conv-1', '--how', 'now', '--thread', 'agy:conv-1', '--away'])
+    expect(ran).toContainEqual(['chat', 'claim', 'm-unaddr', '--by', 'conv-1', '--thread', 'agy:conv-1'])
+    expect(ran).toContainEqual(['chat', 'ack', 'm-unaddr', '--by', 'conv-1', '--how', 'now', '--thread', 'agy:conv-1'])
     expect(ran.some((a) => a.includes('m-other'))).toBe(false)
 
     // Owed IDs persisted in agy-chat.json
@@ -232,7 +232,13 @@ test('PreInvocation registers thread/listener, delivers #1704 addressed & unaddr
     expect(chatState.active?.conversationId).toBe('conv-1')
     expect(chatState.active?.hostPid).toBe(7777)
 
-    // Non-listening conv-2 only gets messages addressed to agy:conv-2, NOT unaddressed messages
+    // Non-listening conv-2 only gets messages addressed to agy:conv-2 (stamped --by conv-2), NOT unaddressed messages
+    writeFileSync(join(home, 'chat', 'open.json'), JSON.stringify({
+      messages: {
+        'm-unaddr-2': { id: 'm-unaddr-2', from: 'carbon', role: 'agent', text: 'unaddressed agent', ts: tsSec + 1 },
+        'm-conv2': { id: 'm-conv2', from: 'user', text: 'for conv-2', thread: 'agy:conv-2', ts: tsSec + 2 },
+      },
+    }), 'utf8')
     const ran2: string[][] = []
     const deps2 = makeModeDeps(home, {
       cwd: repo,
@@ -248,7 +254,9 @@ test('PreInvocation registers thread/listener, delivers #1704 addressed & unaddr
     }, deps2)
     const texts2 = (out2.injectSteps ?? []).map((s) => s.systemMessage.systemMessage)
     expect(texts2.some((t) => t.includes('unaddressed agent'))).toBe(false)
-    expect(texts2.some((t) => t.includes('addressed to conv-1'))).toBe(false)
+    expect(texts2.some((t) => t.includes('for conv-2'))).toBe(true)
+    expect(ran2).toContainEqual(['chat', 'claim', 'm-conv2', '--by', 'conv-2', '--thread', 'agy:conv-2'])
+    expect(ran2).toContainEqual(['chat', 'ack', 'm-conv2', '--by', 'conv-2', '--how', 'now', '--thread', 'agy:conv-2', '--away'])
 
     // /workbench-quit marks standby and drops listener
     ran.length = 0
@@ -345,10 +353,10 @@ test('Stop hook delivers inbound chat, falls back to --turn-answer --if-owed, mi
     expect(stopCalls).toContainEqual([
       'chat', 'reply', '--thread', 'agy:conv-1', '--turn-answer', '--if-owed', '--text=All checks passed.', '--to=m-owed-1',
     ])
-    expect(stopCalls).toContainEqual(['chat', 'ended', 'm-owed-1', '--by', 'agy', '--thread', 'agy:conv-1'])
+    expect(stopCalls).toContainEqual(['chat', 'ended', 'm-owed-1', '--by', 'conv-1', '--thread', 'agy:conv-1'])
     expect(stopCalls).toContainEqual(['chat', 'listener', 'conv-1', '--pid', '8888', '--tool', 'agy', '--busy', '--cwd', repo])
-    expect(stopCalls).toContainEqual(['chat', 'claim', 'm-next', '--by', 'agy', '--thread', 'agy:conv-1'])
-    expect(stopCalls).toContainEqual(['chat', 'ack', 'm-next', '--by', 'agy', '--how', 'now', '--thread', 'agy:conv-1', '--away'])
+    expect(stopCalls).toContainEqual(['chat', 'claim', 'm-next', '--by', 'conv-1', '--thread', 'agy:conv-1'])
+    expect(stopCalls).toContainEqual(['chat', 'ack', 'm-next', '--by', 'conv-1', '--how', 'now', '--thread', 'agy:conv-1', '--away'])
 
     expect((res as { decision?: string }).decision).toBe('continue')
     expect((res as { reason?: string }).reason).toContain('[workbench-chat]')
@@ -381,7 +389,7 @@ test('Stop hook delivers inbound chat, falls back to --turn-answer --if-owed, mi
     expect(contCalls).toContainEqual([
       'chat', 'reply', '--thread', 'agy:conv-1', '--turn-answer', '--if-owed', '--text=Answered follow up.', '--to=m-next',
     ])
-    expect(contCalls).toContainEqual(['chat', 'ended', 'm-next', '--by', 'agy', '--thread', 'agy:conv-1'])
+    expect(contCalls).toContainEqual(['chat', 'ended', 'm-next', '--by', 'conv-1', '--thread', 'agy:conv-1'])
     expect(contCalls).toContainEqual(['chat', 'listener', 'conv-1', '--pid', '8888', '--tool', 'agy', '--cwd', repo])
     expect(contCalls.some((c) => c[1] === 'claim' || c[0] === 'ack')).toBe(false)
 

@@ -166,10 +166,10 @@ class AgyChat(Base):
 
         # #1704 fencing: claim with wrong thread fails while matching --thread agy:conv-a succeeds.
         m1 = chat.send("for conv-a only", "user", thread="agy:conv-a")
-        code, _, err = call_wb("chat", "claim", m1["id"], "--by", "agy", "--thread", "agy:conv-other")
+        code, _, err = call_wb("chat", "claim", m1["id"], "--by", "conv-other", "--thread", "agy:conv-other")
         self.assertEqual(code, 1)
         self.assertIn("only that conversation", err)
-        code, _, err = call_wb("chat", "claim", m1["id"], "--by", "agy", "--thread", "agy:conv-a")
+        code, _, err = call_wb("chat", "claim", m1["id"], "--by", "conv-a", "--thread", "agy:conv-a")
         self.assertEqual(code, 0, err)
 
         # Listener hold & drop with --tool agy.
@@ -192,14 +192,18 @@ class AgyChat(Base):
 
         # Ack and test --if-owed --turn-answer fallback vs skipped when explicit reply exists.
         with self.agy_env("conv-a"):
-            code, _, err = call_wb("chat", "ack", m1["id"], "--by", "agy", "--how", "now",
+            code, _, err = call_wb("chat", "ack", m1["id"], "--by", "conv-a", "--how", "now",
                                    "--thread", "agy:conv-a", "--away")
             self.assertEqual(code, 0, err)
+            self.assertEqual(chat.taken(), [m1["id"]])
             self.assertGreater(chat.away_at(), 0)
             code, out, err = call_wb("chat", "reply", "--thread", "agy:conv-a",
                                      "--turn-answer", "--if-owed", "--to", m1["id"], "--text", "turn answer text")
             self.assertEqual(code, 0, err)
             self.assertIn(m1["id"], out)
+            code, _, err = call_wb("chat", "ended", m1["id"], "--by", "conv-a", "--thread", "agy:conv-a")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(chat.taken(), [])
 
             # Verify row written with agy_session, driver.tool == "agy", auto == True, thread == "agy:conv-a".
             rows = [r for r in chat.thread_rows("agy:conv-a") if r.get("from") == "claude"]
@@ -210,14 +214,35 @@ class AgyChat(Base):
 
             # Second message explicitly replied to via `wb chat reply`: `--if-owed` skips fallback.
             m2 = chat.send("second question", "user", thread="agy:conv-a")
-            call_wb("chat", "claim", m2["id"], "--by", "agy", "--thread", "agy:conv-a")
-            call_wb("chat", "ack", m2["id"], "--by", "agy", "--how", "now", "--thread", "agy:conv-a")
+            call_wb("chat", "claim", m2["id"], "--by", "conv-a", "--thread", "agy:conv-a")
+            call_wb("chat", "ack", m2["id"], "--by", "conv-a", "--how", "now", "--thread", "agy:conv-a")
             code, _, err = call_wb("chat", "reply", "--thread", "agy:conv-a", "--to", "user", "--text", "explicit reply")
             self.assertEqual(code, 0, err)
             code, out, err = call_wb("chat", "reply", "--thread", "agy:conv-a",
                                      "--turn-answer", "--if-owed", "--to", m2["id"], "--text", "fallback skipped")
             self.assertEqual(code, 0, err)
             self.assertEqual(out.strip(), "not owed: the session replied")
+            call_wb("chat", "ended", m2["id"], "--by", "conv-a", "--thread", "agy:conv-a")
+
+        # Two agy conversations: a message taken `now` by non-listener conv-b is NOT in `taken()` for listener conv-a
+        # (neither when stamped `--by conv-b` nor if stamped `--by agy`).
+        with self.lineage_ctx(), self.agy_env("conv-b"):
+            code, _, err = call_wb("chat", "thread", "--driver", "agy", "--session", "conv-b",
+                                   "--pid", str(ME), "--cwd", str(repo))
+            self.assertEqual(code, 0, err)
+            mb = chat.send("for non-listener conv-b", "user", thread="agy:conv-b")
+            code, _, err = call_wb("chat", "claim", mb["id"], "--by", "conv-b", "--thread", "agy:conv-b")
+            self.assertEqual(code, 0, err)
+            code, _, err = call_wb("chat", "ack", mb["id"], "--by", "conv-b", "--how", "now", "--thread", "agy:conv-b")
+            self.assertEqual(code, 0, err)
+            mc = chat.send("legacy by-agy stamp on conv-b", "user", thread="agy:conv-b")
+            code, _, err = call_wb("chat", "claim", mc["id"], "--by", "agy", "--thread", "agy:conv-b")
+            self.assertEqual(code, 0, err)
+            code, _, err = call_wb("chat", "ack", mc["id"], "--by", "agy", "--how", "now", "--thread", "agy:conv-b")
+            self.assertEqual(code, 0, err)
+        self.assertEqual(chat.taken(), [])
+        self.assertEqual(chat.taken("conv-b"), [mb["id"]])
+        self.assertEqual(chat.taken_in("agy:conv-b"), [(mb["id"], "conv-b"), (mc["id"], "agy")])
 
         # Drop listener and standby thread.
         code, out, err = call_wb("chat", "listener", "--drop", "--pid", str(ME), "--tool", "agy")
