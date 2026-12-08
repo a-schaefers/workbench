@@ -10,6 +10,9 @@ while [ -L "$SELF" ]; do
   esac
 done
 DIR="$(CDPATH= cd -- "$(dirname "$SELF")/.." && pwd)"
+if [ -f "$DIR/wb-env.sh" ]; then
+  . "$DIR/wb-env.sh"
+fi
 if command -v bun >/dev/null 2>&1; then
   exec bun "$DIR/cli.ts" "$@"
 elif command -v opencode >/dev/null 2>&1; then
