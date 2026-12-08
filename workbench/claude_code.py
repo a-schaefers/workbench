@@ -41,7 +41,9 @@ import sys
 import uuid
 from pathlib import Path
 
-from . import console, store
+# console only in setup(): models imports this module, and a tab completion through models must
+# never load the log (tests.test_console_corea's Completion; CI, 2026-12-07)
+from . import store
 
 SRC = "claude-code"
 PROVIDER = "claude-code"
@@ -274,6 +276,7 @@ def setup(stdin_fd: int = 0) -> int:
     """`wb setup --claude-code`: `claude setup-token` in the user's terminal, the token kept 0600
     (store_token) and never shown, nor said in a log. Exit 3 without Claude Code, 2 outside a
     terminal (the browser sign-in needs the user), 1 when no token came back."""
+    from . import console
     prog = program()
     if not prog:
         print(f"wb setup --claude-code: {NOT_INSTALLED}: install Claude Code first", file=sys.stderr)
