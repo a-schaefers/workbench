@@ -19,6 +19,7 @@ import {
 import {
   deliverInboundChat, finishTurnChat, isModeActive, syncHostRegistration, type ChatDeps,
 } from './chat.ts'
+import { recordDriverBeat } from './driver.ts'
 import { findHostAgy, mcpWbRunner, type Ran, type RunWb } from './mcp.ts'
 import { wbHome } from './wb.ts'
 
@@ -48,6 +49,9 @@ export interface StopPayload {
   readonly termination_reason?: string
   readonly transcriptPath?: string
   readonly transcript_path?: string
+  readonly modelName?: string
+  readonly model_name?: string
+  readonly effort?: string
 }
 
 export type StopOutput =
@@ -385,6 +389,22 @@ export async function handleStopHook(
   if (headlessAgents[conversationId]) return {}
 
   const modeActive = isModeActive(home, conversationId, (p) => d.read(p))
+  if (modeActive) {
+    const modelName = String(payload.modelName ?? payload.model_name ?? '').trim()
+    const effort = String(payload.effort ?? '').trim()
+    await recordDriverBeat(
+      { conversationId, modelName, cwd: here || cwdRaw, effort },
+      {
+        env: d.env,
+        home,
+        hostPid: d.hostPid ? d.hostPid() : findHostAgy()?.pid,
+        now: () => d.now(),
+        read: (p) => d.read(p),
+        writeAtomic: d.writeAtomic,
+        run: d.run,
+      },
+    ).catch(() => false)
+  }
   const tPath = String(payload.transcriptPath ?? payload.transcript_path ?? '') || undefined
   const chatDeps: ChatDeps | null = modeActive ? {
     env: d.env,

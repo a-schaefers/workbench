@@ -5594,56 +5594,58 @@ sets no mark at all is still read as the terminal. No flag
 and no variable of the plugin's marks a driver, and the plugin stamps nothing on a shell: a missing
 plugin can only fail to ask, never open a gate (`store.under_model`, *The gate*).
 - **task.json.** `wb start` records the session as `session`, as a Claude Code task's, and `driver`
-  `{tool: "opencode", machine, pid?, start?, store?, seen?, model?, variant?}` (`store.driver_record`):
-  the session's server is the beating OpenCode server `wb` runs under (`store._lineage`: its tool's
+  `{tool: "opencode", machine, pid?, start?, store?, seen?, model?, variant?}` or
+  `{tool: "agy", machine, pid?, start?, model?, effort?, variant?}` (`store.driver_record(session, tool)`):
+  the session's server or host process is the beating process `wb` runs under (`store._lineage`: its tool's
   child, or its shell's), whose store holds the session even before a listing caught it, `seen`
-  now; else the running server whose beat lists the session, a fresh beat first, a stale one too
+  now; else the running process whose beat lists the session, a fresh beat first, a stale one too
   (a busy service: the #1309 third review), `seen` that beat's `ts`. From it: `pid`, `start` that
-  process's start as wb reads it (`models._started`, never the beat's), `store` (the beat's), the
-  model and variant. No beat (no plugin yet, or none listing the session): none of those, and the
+  process's start as wb reads it (`models._started`, never the beat's), `store` (OpenCode only), the
+  model, effort (`agy`) and variant. No beat (no plugin yet, or none listing the session): none of those, and the
   task reads `unknown` until a later beat lists its session: `cli._scope` fills them in then
-  (`store.driver_fill`: that beat's server, `store`, `seen` its `ts`; under the task's command lock,
+  (`store.driver_fill`: that beat's process, and for OpenCode `store`, `seen` its `ts`; under the task's command lock,
   never waited for), so a task started before the plugin beat can still be gone, and adopted, one
-  day (the #1309 re-review). No `claude_pid`: OpenCode's shells run in a long-lived server, which outlives the
+  day (the #1309 re-review; #1980 for `agy`). No `claude_pid`: OpenCode's shells run in a long-lived server, which outlives the
   session. The mod's `mine` takes no OpenCode task once it has its own session ids (`mem.ids`):
   its `session` is none the mod's process had, and with no `claude_pid` it is never gone to the
   mod. Before the mod has an id, its directory rule could match one (a check of `driver.tool` in
   `mine` is for later).
-- **The heartbeat.** The workbench plugin's server part writes it (#1316: `opencode-plugin/driver.ts`
-  lists its store every `BEAT_MS` 30 s and hands the listing to `wb driver beat`, `driver.write_beat`,
-  which writes the file: *The driver*); wb reads it for the tasks' owners and the web chat's OpenCode
-  listener (`store.beat_of(pid)`, one server's fresh beat, `chat._server_listens`, #1319). One file per OpenCode server, `drivers/opencode-<machine_tag>-<pid>.json`
-  (`store.beat_path`), never one for them all: the background service, every
+- **The heartbeat.** The workbench plugin writes it (#1316: `opencode-plugin/driver.ts`
+  lists its store every `BEAT_MS` 30 s and hands the listing to `wb driver beat`, `driver.write_beat`;
+  `agy-plugin/driver.ts` sends `wb driver beat --tool agy` for its host `agy` process, #1980); wb reads it for the tasks' owners and the web chat's
+  listener (`store.beat_of(pid, tool)`, one process's fresh beat, `chat._server_listens`, #1319). One file per host/server process, `drivers/(opencode|agy)-<machine_tag>-<pid>.json`
+  (`store.beat_path(pid, tool)`), never one for them all: the background service, every
   `opencode --standalone` TUI and wb's own `--standalone` helpers (`models._opencode_json`,
   `keyhole._opencode`, the runner's export, which load the user's global plugin too) are each a
   server, and with one shared file any of them, beating its own pid and none of the service's
   sessions, made a live session's task read as gone, so another session nearby took it, its
   notice and `wb adopt` (the #1309 review, 2026-11-25; #693/#696's kind). Each beat, rewritten
-  every 30 s, is `{tool: "opencode", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, set_ts?, refused?, dir?, used?, parent?, shown?, title?}}}`
+  every 30 s, is `{tool: "opencode"|"agy", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, effort?, set_ts?, refused?, dir?, used?, parent?, shown?, title?}}}`
   (`parent`: a subagent's session's `parentID`, #1477; `shown: true`, a session a TUI on that server
   shows now, `chat.ts` `showingHere` (`ChatLane.onScreen`, `SHOWN_NOW_MS`): its thread can take a
   message, `chat._thread_live`, #1702; a change to those sessions beats at once, `SHOWN_CHECK_MS`;
   `title`, OpenCode's own session title, one line cut at `TITLE_MAX` 200: the web chat's name for its
   thread, `chat.thread_title`, #1703)
-  (`pid` the name's; a file not of that shape, or of another machine's tag or `machine`, is left
-  out; one of this machine's whose pid has exited is removed: `store.heartbeats`). **Which sessions
-  are live** (#1296 row 3, "the session no longer exists"): `store` is the server's database (an
+  (`pid` the name's; legacy `opencode-<tag>-<pid>.json` files without `"tool"` still read as `"opencode"`;
+  a file not of that shape, or of another machine's tag or `machine`, is left
+  out; one of this machine's whose pid has exited is removed: `store.heartbeats(tool)`). **Which sessions
+  are live** (#1296 row 3, "the session no longer exists"): for OpenCode, `store` is the server's database (an
   absolute path: OpenCode's data dir and `opencode.db`, or `OPENCODE_DB`), and `sessions` every
   session in it (the plugin's `session.list`, unfiltered, every page), whether any server serves
   it or not; `ts` is when that listing began. A beat that can't list its whole store (a failed or
   partial listing, an `OPENCODE_DB` of `:memory:`) names no `store`: its `sessions` can then say
   live, never gone. A session outlives its server, so a server's exit says nothing of it.
+  For Antigravity (`agy`, #1980), an `agy` task is owned by its host `agy` process (`pid`, `start`),
+  and `wb driver beat --tool agy` merges active sessions on that `pid`.
   `store.driver_server(session, driver)`: `live` (a fresh beat, `store.HEARTBEAT_FRESH` 120 s, of a
-  running server lists the session; the recorded server's beat first, else the newest, is
-  returned), `gone` (a fresh beat of a running server of the store the task recorded, its listing
-  begun after the task's `seen`, leaves the session out: deleted), `unknown` (no store recorded,
-  no plugin having beaten at `wb start`; no fresh beat of that store: a laptop asleep, a stopped,
-  restarting or busy service, a stalled timer; another machine's task, #922's rule). Only positive
-  evidence makes a task `gone`: never another store's beat, never a stale beat, never a server's
-  exit (the #1309 reviews, 2026-11-25: each read as gone, and another session nearby took its
-  tasks, their notices and `wb adopt`; the third, a service restart whose new beat didn't list the
-  session yet), as `cli._gone` never says gone while Claude Code's process lives; and only `gone`
-  hands a task on (`store.driver_state`), but for a scheduled fire's task, whose owner is gone once
+  running process lists the session; the recorded process's beat first, else the newest, e.g. a
+  resumed `agy -r` process), `gone` (for OpenCode: a fresh beat of a running server of the store the task recorded, its listing
+  begun after the task's `seen`, leaves the session out: deleted; for `agy`: not `live` and the
+  recorded host `pid` exited or its start time changed/recycled), `unknown` (no store or pid recorded,
+  no plugin having beaten at `wb start`; no fresh beat of that store or `agy` pid still alive; another machine's task, #922's rule). Only positive
+  evidence makes a task `gone`, as `cli._gone` never says gone while Claude Code's or Antigravity's
+  process lives; and only `gone` hands a task on (`store.driver_state`, `cli._owner_gone` for both `opencode` and `agy`),
+  but for a scheduled fire's task, whose owner is gone once
   the fire's process has exited (task.json `driver.headless`, `cli._owner_gone`, #1699: *Scheduled runs*).
 - **Scope.** `cli._caller` from an OpenCode driver is the session's root and every session under it
   by the fresh beats (`store.opencode_family`: a task recorded under a subagent's own id before a
@@ -5726,13 +5728,14 @@ them (`driver: Claude Code · Model: <m> · effort: <e>`).
   session's already; `/workbench` (`pane.ts`)
   applies it before it switches the session to the Workbench agent, so the notes said at that switch
   are the pinned model's.
-- **What wb says** (`driver.info`, `wb driver`, the RPC's `driver` method): the session's model, its
-  beat's, or with `--model` the TUI's selection (`driver.selected`: OpenCode commits a `/models` pick,
-  and a new session's model, to the session only at its next prompt, so no beat has it before; its
+- **What wb says** (`driver.info`, `wb driver [--tool opencode|agy]`, the RPC's `driver` method): the session's model, its
+  beat's, or with `--model` the TUI's selection (`driver.selected(..., tool)`: OpenCode commits a `/models` pick,
+  and a new session's model, to the session only at its next prompt, so no beat has it before; for `agy`,
+  display model names without `/` and `effort` are also accepted; its
   `dir` kept, its `used` only for the same model; the live check, 2026-11-26)
-  (`label`: `provider/id#variant`, or `not known yet …` before its first request), `kind` (`gpu`:
+  (`label`: `provider/id#variant` or display name, or `not known yet …` before its first request/prompt), `kind` (`gpu`:
   `discover()` finds it; `api`: OpenCode's catalog lists it, `models.lookup`, cached first;
-  `unknown`), its `window` (`limit.context`), the pin, and four notes (and `pin:<pin>:<why>`, `the driver
+  `unknown`), its `window` (`limit.context`), the pin, and four notes (and for `opencode`, `pin:<pin>:<why>`, `the driver
   pin <pin> wasn't applied: <why>; wb route driver session takes it off`, while `pin_why`, cached, says
   one, the panel's toast at /workbench, #1530), each never a refusal (wb
   can't make a weak model hold the bar) and said once per key with `--once` (`driver.once`,
@@ -16845,6 +16848,25 @@ with zero npm dependencies and strict ES2023 types checked via
   - **Agent isolation**: agents run in `opencode run --standalone` (ignoring `~/.gemini`), `runner.DRIVER_ENV`
     strips all `ANTIGRAVITY_*` variables (`store.ANTIGRAVITY_ENV`), and `agy-plugin` hooks return `{}`
     immediately under `WB_TASK` without writing `agy-modes.json` or `agy-jobs.json`.
+- **Driver heartbeat, entry notes, and advisory pin** (`driver.ts`, `mode.ts`, `notices.ts`, `mcp.ts`, #1980):
+  - **Host-PID throttled heartbeats** (`recordDriverBeat`, `BEAT_MS = 30_000`, `$WB_HOME/agy-driver.json`):
+    from `PreInvocation` (active or `/workbench` entry) and `Stop` (active, non-`WB_TASK`), reads `modelName`
+    from hook stdin and, when a host `agy` PID (`findHostAgy`) is known (never inside sandboxed `run_command`),
+    throttles per `(hostPid, conversationId)` in `agy-driver.json` so `wb driver beat --tool agy` is spawned at
+    most once per `30` s unless `modelName`, `cwd`, or `effort` changed. `driver.write_beat(..., tool="agy")`
+    merges active sessions for that host `agy` PID into `drivers/agy-<machine_tag>-<pid>.json` (accepting
+    display model names and `effort`), and `startDriverBeatLifecycle` in `mcp.ts` refreshes active conversations
+    every `30` s while the host stdio MCP server lives so `ts` stays within `store.HEARTBEAT_FRESH` (`120` s).
+  - **One-time driver notes & advisory driver pin** (`collectEntryDriverNotes` in `mode.ts` on `/workbench`
+    entry): runs `wb driver --session <conv> [--model <modelName>] --once --json` to inject once-only
+    notes (`own`, `local`, `fit`, `small`), and checks `wb route driver --json` to inject an advisory
+    one-line notice naming `/model` and `agy --model <pin>` when a standing `driver` pin differs from
+    `modelName` (since `agy` cannot switch models mid-session).
+  - **Host-PID liveness & `wb adopt`** (`store.driver_record(..., tool="agy")`, `store.driver_fill`,
+    `cli._owner_gone`): `wb start` and `wb adopt` record `driver: {tool: "agy", machine, pid, start, ...}`,
+    and `_owner_gone` checks `store.driver_state == "gone"` (refusing adoption while the recorded host `agy`
+    PID lives or a new live `agy -r` process beats that `conversationId`, allowing it once the host `agy`
+    PID exits or recycles).
 
 ## Adding a host
 
@@ -16867,7 +16889,7 @@ Every duty, where the shared part lives, and how each host does it:
 | Its words | `workbench/story.py` (`DRIVERS`, `HOSTS`), copied by `scripts/gen_story.py` | `mod/hooks/story.ts` | the same file | the same file |
 | Wake on a notice, once | the kernel (`noticePlan`, `rewakePlan`), `wb ack`, `wb wait` | `mod/hooks/register.tsx` | `opencode-plugin/notices.ts` | `agy-plugin/notices.ts` (`Stop` hook) and `agy-plugin/bin/wb-agy-wait` (`agy-waiters/<conversation>.json`, #1977) |
 | Keep the mode across a compaction | the kernel (`modesPlan`, `tellPlan`) | the mod | the plugin | `agy-plugin/mode.ts` (#1975) |
-| Say the driver is alive | `wb driver beat`, `store.heartbeats` | none: its pid, `claude_pid` | `opencode-plugin/driver.ts` | #1980 |
+| Say the driver is alive | `wb driver beat`, `store.heartbeats` | none: its pid, `claude_pid` | `opencode-plugin/driver.ts` | `agy-plugin/driver.ts`: `drivers/agy-<tag>-<pid>.json` (`--tool agy`), `agy-driver.json` 30 s throttle + MCP refresh, entry notes & advisory pin, host-PID `_owner_gone` (#1980) |
 | The web chat | `chat.listener`, `wb chat thread` (`<host>:<session>`, #1704) | the mod | `opencode-plugin/chat.ts` | `agy-plugin/chat.ts`, `wb wait --chat` (#1978) |
 | Run headless | `schedule.py`, `headless.py` | `claude -p` | `opencode run` | `agy -p` (#1982) |
 | Install, check | `wb doctor` | `claude plugin install workbench@workbench` | `wb setup --opencode` (`ocplugin.py`) | `wb setup --agy` (`agyplugin.py`, #1979) |
@@ -18298,7 +18320,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb upstream send [id…]` | `--now` (#1720) | Posts the outbox (all, or those ids; an unknown id refused): `gh issue create -R <repo> --title <t> --body-file <outbox/id.md>`, `gh issue comment <n> -R <repo> --body-file …`, a `pr` through `cli._send_queued_pr`: one with a `dir` by `patches.open_pr` from that clone (refused when the branch's tip is no longer the row's `sha`, `<branch> moved since it was queued (<old> -> <new>)`, the remote no longer names the repo, or `patches.branch_refusal` names the branch; recorded in the clone's `sent`, or `sent, but not recorded on the clone: …` when its record can't be written: the row goes either way, never sent twice), else `patches.send(…, approved=True)`; `sent <id>: <url>` each, a failure `not sent <line>` kept with its error. The user at a terminal (or Settings' child) always, never a run nobody is at (`store.unattended`: a scheduled fire's unmarked driver reads as a terminal, #1762); a model's call in `auto` (`upstream.effective_mode`: the mode read with Asking first's `github`, a `never ask: github` line making it `auto`, an `always ask` one making `auto` `ask`; Never stays never), or on the host's yes for exactly those ids (`upstream-ok.json`, `upstream.may_send`; the daily dialog's, or with `--now`, #1720, a post the user asked for this turn, which the host asks about at once); else refused, saying why (the refusal names `--now` and `wb studio ask github never`). `--now` with no yes: exit 0, `kept in the outbox, not posted: the user wasn't asked (…)` (`upstream.NOW_UNASKED`: the hosts' dialog on the call writes the yes, and their no refuses the call itself, #1781); never an agent's. The `outbox` row's Send all. |
 | `wb upstream drop [id…]` | | Deletes posts unsent (all, or those ids): `dropped <ids>`. The `outbox` row's Drop all. |
 | `wb upstream ask` | `--json` (`{mode, repo, items: [{…, line}]}`) | The hosts' daily question: the posts to ask about now, once a day (`upstream.ask`: only in `daily`, only while one waits; the day marked asked first, under a lock). |
-| `wb driver [beat]` | `--session ID` (that session's, the plugin's RPC; else the caller's `OPENCODE_SESSION_ID`, else every live one), `--model REF` (with `--session`: the model the session runs on next, `provider/id#variant`, over its beat's: the TUI's selection, `driver.selected`, exit 1 for a ref that isn't one; without it: a conversation's model from its next turn, as `POST /api/driver`, `""` clears it), `--effort LEVEL` (that conversation's effort, `""` clears it; exit 1 `wb driver: <level> is no effort level here: …`), `--thread T` (the conversation set, default the caller's own, `chat.writer_thread`, else exit 1; one stood by or closed, which no host applies, exit 1 with `not_registered`'s line, nothing written: the driver's nineteenth review; from a headless conversation's or scheduled fire's shell (`store.unattended`) a setting for any conversation but its own (`chat.writer_thread`) exit 1 with `cli.user_decides`'s line (`setting another conversation's model`, as `wb chat interrupt`'s), nothing written: the driver's twentieth review; alone it shows its model, effort and levels), never in an agent's shell (exit 1), no dialog under a model (*Setting the driver's model and effort*), `--once` (each note said once, `drivers/said.json`), `--json` | *The driver*: `driver: <id> (GPU\|API) · session <id>` and a `note:` line each; from a terminal every session that drove in `DRIVER_HOLD` and the `pin:` line; under Claude Code `driver: Claude Code · Model: <m> · effort: <e> (…)` for its conversation while it is on, else (none, or stood by or closed) `driver: Claude Code (fixed)`; a setting `<thread>: Model: <m> · effort: <e>, from the next turn` (`--json`: POST's answer). `beat` (no flag): the plugin's heartbeat on stdin, written by `driver.write_beat` (exit 1 `no heartbeat written: …`). `--thread` naming a sandboxed conversation exits 1 with `cli.SANDBOX_REFUSED`: its model is set on the page (*Sandboxed conversations*). |
+| `wb driver [beat]` | `--session ID` (that session's, the plugin's RPC; else the caller's `OPENCODE_SESSION_ID` or `store.agy_session`, else every live one), `--tool opencode\|agy` (driver host for `beat` / `--session`, default `opencode` for `beat`), `--model REF` (with `--session`: the model the session runs on next, `provider/id#variant` or for `agy` a display model name, over its beat's: the TUI's selection, `driver.selected`, exit 1 for a ref that isn't one; without it: a conversation's model from its next turn, as `POST /api/driver`, `""` clears it), `--effort LEVEL` (that conversation's effort, `""` clears it; exit 1 `wb driver: <level> is no effort level here: …`), `--thread T` (the conversation set, default the caller's own, `chat.writer_thread`, else exit 1; one stood by or closed, which no host applies, exit 1 with `not_registered`'s line, nothing written: the driver's nineteenth review; from a headless conversation's or scheduled fire's shell (`store.unattended`) a setting for any conversation but its own (`chat.writer_thread`) exit 1 with `cli.user_decides`'s line (`setting another conversation's model`, as `wb chat interrupt`'s), nothing written: the driver's twentieth review; alone it shows its model, effort and levels), never in an agent's shell (exit 1), no dialog under a model (*Setting the driver's model and effort*), `--once` (each note said once, `drivers/said.json`), `--json` | *The driver*: `driver: <id> (GPU\|API) · session <id>` and a `note:` line each; from a terminal every session that drove in `DRIVER_HOLD` and the `pin:` line; under Claude Code `driver: Claude Code · Model: <m> · effort: <e> (…)` for its conversation while it is on, else (none, or stood by or closed) `driver: Claude Code (fixed)`; a setting `<thread>: Model: <m> · effort: <e>, from the next turn` (`--json`: POST's answer). `beat` (no flag other than `--tool`): the plugin's heartbeat on stdin, written by `driver.write_beat` (exit 1 `no heartbeat written: …`). `--thread` naming a sandboxed conversation exits 1 with `cli.SANDBOX_REFUSED`: its model is set on the page (*Sandboxed conversations*). |
 | `wb doctor` | | `ok`/`BAD` set the exit code, `--` informs: opencode (`runner.OPENCODE_TESTED`), git (`gitops.GIT_FLOOR` 2.34), models (an Ollama cloud one: `--  <id> is an Ollama cloud model, an API model now: set a role to use it`, #1013), `limit.context`, the roles (`BAD <path> can't be read (…)`, else `--  roles: <summary> (wb route)` once any is set, #1014; then each role on API, `ok  <role> role: <id> ready` or `BAD` with wb start's own refusal, `routes.resolve` and `routes.cant_run`: no key, a key wb can't hold, gone from the catalog, out of credit, no price, the day cap, `cli._api_role_lines`, #1067; with a role on API, the keys, `cli.api_key_lines`); with every role on API, no local model and no OpenCode config read `--` (`--  0 local model(s): every role runs on API`), not `BAD`, `optimize.advice`, `router.thinking_stall`, the state dir (2 GB, `store.host_drive`), `idle_line` (`IDLE_DAYS` 3), `models.unheld_loaded`, the lane (`context.interop_gap`, `context.home_gap`: doctor's alone, #1322; `lane.gaps`, what the lane breaks for the agent's tools; from ABI 4 `_tcp_refused`'s `local daemons' TCP ports are out of the lane (N ports)`, *What TCP reaches*), commands.json (with `BAD commands.json "hidden": <entry> is not hidden: <why> (wb hide lists them)` for each hidden-list entry no lane can honour, `context.hidden_unmet`, none for one that only isn't there yet; `BAD commands.json "hidden": <entry> breaks tasks: <why> (wb hide --remove <entry>)` for one written by hand that hides what every lane must read, `context.hidden_breaking`; and where the list hides nothing, `BAD commands.json "hidden" (N places) hides nothing here: <this machine draws no lane … \| commands.json "paths": ["*"] turns every lane off>` or `… hides nothing from <tasks>: its lane is off (--path '*')`: *The user's hidden list*), the sandbox profiles (`profiles.doctor_lines`, only when a profile file exists, never in an agent's shell: `wb profiles`' lines under `sandbox profiles (wb profiles):`, `ok` one that can run, `BAD` a file wb cannot follow, `--` one that cannot run now, *Sandbox profiles*), each MCP server it names (`ok  MCP server <name> (commands.json): the agents of every task|<repos>`, else `BAD` with wb start's refusal, `cli._mcp_named`, #1202; `--  MCP server '<name>' names <path>, in the repo …` for one whose command names a path in a repo its tasks run in, `context.mcp_checkout_notes`, with a lane on), what the agents get (`cli.setup_lines` over `context.agent_setup` and `setup_said`, *What reaches the agent, listed*, #1295: `--  agents get <each source that reaches, its size; a plugin's tools>: about NK tokens with OpenCode's own, before a task's project files and spec (wb start counts those)` and `--  kept from agents: N skills kept out by name (Claude's, ~/.agents and workbench's own), <each dropped or denied source>`), `context.TOOLCHAINS`, `wb` on PATH (the plugin's launcher, `cli.plugin_launcher`, said as such and never as another copy; not on PATH with the mod installed, a `--` line for the user's own terminal, not BAD, #1190; nor on the OpenCode path alone, the mod not listed and the OpenCode plugin installed or wb run from OpenCode's install, `--  wb isn't on this shell's PATH: OpenCode's plugin runs its own (its line below says which); for your own terminal, …` (a clone's and `bin/wb setup --opencode` from OpenCode's install, else `wb setup --opencode`'s link), #1321's finding 26) and which wb the mod runs (`the mod runs WB_BIN=…`, `it by name` with `, else ~/.local/bin/wb where its PATH has no wb` when that link is there, or off PATH `~/.local/bin/wb (wb setup's link)`: `cli.mod_wb`, #1200), wb's shell completion and man page (`completion.doctor_line`: `ok  shell completion (<the shells on PATH>) and man page wb(1) are current`, with `; zsh's fpath lacks ~/.local/share/zsh/site-functions` when `completion.zsh_unset` and `; bash never loads it: add . <file> to ~/.bashrc` when `completion.bash_unloaded`, else `--  shell completion and man page: missing: …; out of date: … (wb setup writes them)`, never BAD), `cli.logout_stops`, the web app (`cli.chat_line`: `ok`, `--` off, or `BAD web app down: …`, *The web chat*), each schedule (`schedule.doctor_lines`: `ok  schedule <name> (<when>): last <its last run>`, `BAD` with claude (a backlog's: a flow's needs none, `schedule.needs`, #1295) or opencode not on the unit's PATH, the wb its unit runs gone (`schedule.newest_wb`: `its wb is gone (<path>): wb schedule rm <name>, then add`, the unit's and not this wb's, #1497) or its unit gone, #1204, or, from before #1797, its old unit another profile's (`its unit fires another profile's <name> (wb schedule rm <name>, then add)`), or on macOS a repo, backlog or wb in a protected folder until a fire has run, `schedule.privacy_note`, #1539; on WSL with a schedule or the web app on, `--  ` + `schedule.WSL_IDLE`, #1511), each token that may dispatch (`headless.doctor_lines`: `ok  headless conversations for <name> (<driver>)`, else `BAD` with why: its driver not on PATH, OpenCode's orchestrator model unnamed or local, `claude --help` missing a flag a turn passes; none without such a token, #1710), the boot line (`cli.boot_lines`, #1748: shares `cli._user_systemd` with `install_service`, `systemctl --user show-environment` with this HOME, so no user manager or another HOME reads `--`, #1964), tmux's (`headless.tmux_line`, #1748's PR 5: `ok  tmux <ver>: Claude's headless conversations run live (wb attach joins them)` with `wb server live` on and tmux found, else a `--` line, while a token dispatches to Claude Code or it is on; never BAD), `cli.awake_line`, `webpush.has_cas` (with push subscriptions or any API role: the keyhole's context is `webpush.tls()`, #1080), the mod (`cli._mod_behind`; #1061's note on Claude's own files went, #1322: the release notes carry it), each install of the OpenCode plugin and the wb it runs (`ocplugin.doctor_lines`, *The OpenCode plugin*; with the plugin, or wb run from OpenCode's install, and no Claude Code mod, a missing `skills/workbench` is a `--` line, not BAD), the `agy` plugin (`agyplugin.doctor_lines`, *The agy plugin*, #1979; with it installed and no Claude Code mod, `agy_only` likewise leaves absent Claude Code items as `--`), then `patches.doctor_lines` (from OpenCode's install instead `ok  install: OpenCode's, at P: OpenCode updates it (…)`, `ocplugin.updated_by`): `ok  install: marketplace at P`, `your own clone at P, branch B (wb patch init)` (on `local`, or patches.json's `source`) or `developer clone at P, branch B`; `--  local patches: N (scopes)` (a clone on `local`; on `local` tracking nothing, `--  local patches: branch local tracks no upstream: git -C P branch -u origin/main local (wb update sets it)`, #1327; a marketplace clone: its local changes and `wb patch init`); `gh: ready as L over P` (`ok`) or `--  gh: <state>: <hint>`, asked only with patches or a `wb patch upstream` branch that hasn't landed upstream (`held`, `_landed_pr`, by the local refs alone); none sets the exit code. Then each experiment. |
 | `wb completion bash\|zsh\|fish` | (`--refresh`, hidden: `wb update`'s, no shell) | *Shell completion and the man page*. Prints the script, generated from `cli.parser()` (`completion.script`); no shell: `wb: which shell: wb completion bash, zsh or fish`, exit 2. |
 | `wb man` | | The troff page wb(1) from the parser (`completion.man_page`): `man -l <(wb man)`. |
@@ -18350,7 +18372,8 @@ $WB_HOME (~/.local/state/workbench)
   notify.jsonl  .lock            notices that need Claude, all tasks (the runner writes them; `thread`: its task.json session's, #1702)
   notify.old.jsonl               handled notices older than ARCHIVE_DAYS, moved by gc (_rotate_notices); past NOTIFY_OLD_MAX its newest half kept
   claude-sessions/<pid>          "<ts> <session id>" lines after a "start <its start>" line (#787): sessions a Claude Code process ran wb in (spend.sessions, cli._caller)
-  drivers/opencode-<machine_tag>-<pid>.json   one per OpenCode server, the workbench plugin's server part's every 30 s through wb driver beat (#1309, #1316, driver.write_beat): {tool: "opencode", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, set_ts?, refused?, dir?, used?, parent?, shown?, title?}}}, `parent` a subagent's lead (store.opencode_root, #1477), `shown` a TUI on it shows the session now (#1702), `title` OpenCode's session title (the web chat's thread name, #1703), `set_ts` the driver.json setting's `ts` the session runs on (2026-12-05, `chat._ran_since`), `model` the session's last primary request's or its selection, `used` that request's time (epoch s; store.driver_models, #1317), `store` the server's database, `sessions` every session in it when the listing began (`ts`), no `store` when it can't list them all (*The heartbeat*); store.beat_path, read by store.heartbeats (which removes this machine's files whose pid exited), store.driver_server
+  drivers/(opencode|agy)-<machine_tag>-<pid>.json   one per OpenCode server or Antigravity host process, every 30 s through wb driver beat [--tool opencode|agy] (#1309, #1316, #1980, driver.write_beat): {tool: "opencode"|"agy", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, effort?, set_ts?, refused?, dir?, used?, parent?, shown?, title?}}}, `parent` a subagent's lead (store.opencode_root, #1477), `shown` a TUI/session on it shows now (#1702), `title` OpenCode's session title (the web chat's thread name, #1703), `set_ts` the driver.json setting's `ts` the session runs on (2026-12-05, `chat._ran_since`), `model` the session's last request/prompt's or its selection, `used` that request's time (epoch s; store.driver_models, #1317), `store` OpenCode's database (`sessions` every session in it when the listing began, no `store` when partial; *The heartbeat*); for `agy`, sessions on that `pid` are merged and legacy `opencode-*` files without `tool` still read as `opencode`; store.beat_path, read by store.heartbeats (which removes this machine's files whose pid exited), store.driver_server
+  agy-driver.json                {entries: {<hostPid>:<conversationId>: {lastBeatMs, usedSec?, model, cwd, effort?}}}: agy-plugin/driver.ts's 30 s beat throttle and MCP refresh state (#1980)
   drivers/said.json              {<note key>: ts}: the driver's notes said once (wb driver --once, driver.once; the newest SAID_KEEP 400, *The driver*)
   gc.json                        the last gc: {at, archived, notices, rules, runtime, scratch, starts, uploads, branches, refs, …}
   archive/<task>/                a task closed and untouched for ARCHIVE_DAYS (30), moved by gc

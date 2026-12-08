@@ -16,6 +16,9 @@ import {
   deliverInboundChat, quitHostChat, recordTurnBoundary, syncHostRegistration,
   type ChatDeps, type ChatRun,
 } from './chat.ts'
+import {
+  collectEntryDriverNotes, driverWbRunner, recordDriverBeat, type DriverDeps, type DriverRun,
+} from './driver.ts'
 import { findHostAgy } from './mcp.ts'
 import { DEFAULT_SKILL_DIR } from './skill.ts'
 import { sessionRunner, wbHome, type SessionRun } from './wb.ts'
@@ -33,6 +36,9 @@ export interface HookPayload {
   readonly step_idx?: number
   readonly cwd?: string
   readonly workspacePath?: string
+  readonly modelName?: string
+  readonly model_name?: string
+  readonly effort?: string
 }
 
 export interface InjectStep {
@@ -55,6 +61,7 @@ export interface ModeDeps {
   readonly list: (dir: string) => readonly string[]
   readonly size: (path: string) => number
   readonly run: SessionRun
+  readonly driverRun?: DriverRun
   readonly hostPid?: () => number | undefined
 }
 
@@ -161,7 +168,24 @@ export function defaultDeps(env: Record<string, string | undefined> = process.en
     },
     size: (p) => statSync(p, { throwIfNoEntry: false })?.size ?? 0,
     run: sessionRunner({}, env),
+    driverRun: driverWbRunner(env),
     hostPid: () => findHostAgy()?.pid,
+  }
+}
+
+function makeDriverDeps(deps: ModeDeps, home: string): DriverDeps {
+  const run: DriverRun = deps.driverRun ?? (async (args, opts) => {
+    const r = await deps.run(args, opts)
+    return { code: r.ok ? 0 : 1, out: r.out }
+  })
+  return {
+    env: deps.env,
+    home,
+    hostPid: deps.hostPid ? deps.hostPid() : findHostAgy()?.pid,
+    now: deps.now,
+    read: deps.read,
+    writeAtomic: deps.writeAtomic,
+    run,
   }
 }
 
@@ -395,6 +419,11 @@ export async function handleHook(
   const activatedNow = WORKBENCH_CMD.test(lastUserInput)
   if (!wasInMode && !activatedNow) return {}
 
+  const modelName = String(payload.modelName ?? payload.model_name ?? '').trim()
+  const effort = String(payload.effort ?? '').trim()
+  const driverDeps = makeDriverDeps(deps, home)
+  await recordDriverBeat({ conversationId, modelName, cwd, effort }, driverDeps).catch(() => false)
+
   const checkpointStep = latestCheckpointStep(transcriptPath ? deps.read(transcriptPath) : undefined)
   const isFirstActivation = activatedNow && !wasInMode
   const isPostCompact = !isFirstActivation && (
@@ -492,6 +521,11 @@ export async function handleHook(
     chatDeps,
   )
   blocks.push(...inbound.prompts)
+
+  if (activatedNow) {
+    const driverNotes = await collectEntryDriverNotes({ conversationId, modelName, cwd }, driverDeps).catch(() => [])
+    blocks.push(...driverNotes)
+  }
 
   const injectSteps: InjectStep[] = blocks.map((text) => ({ systemMessage: { systemMessage: text } }))
 
