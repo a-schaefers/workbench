@@ -4682,7 +4682,10 @@ one port comes from it: a GPU model takes the lease, is loaded and gets a keyles
 API model takes a provider slot, the meter (`meter.book_left`, then `for_task`), its pins (`pin_api`)
 and its keyhole (`runner.start_keyhole`, then `write_catalog`), its port the keyhole's alone. Then
 the layer (`sandbox.write_layer`: `context.profile_layer` merged with `runner.profile_config`, the
-model's provider narrowed to it with the keyhole's overlay (`runner.local_overlay` for a local
+model's provider read from both `provider` and V2 `providers` (`models._providers_of`), converted
+from V2 (`_v1_provider`, `_v1_model`: `package` as `npm`, `settings` as `options`, `capabilities` as
+`modalities` and `tool_call`/`reasoning`/`attachment`, list `variants` as an object, model `package`
+as `provider.npm`, #1905) and narrowed to it with the keyhole's overlay (`runner.local_overlay` for a local
 model: its key stays in the keyhole), its pins,
 `small_model`, the hidden agents and compaction; never `write_config_layer`'s user permissions,
 servers or `OPENCODE_CONFIG_CONTENT`; 0600 in the backing task's `rules/`), then the lane
@@ -6111,7 +6114,9 @@ file's V2 `providers` is folded into the layer's `provider`, beside its V1 block
 A layer's providers are both shapes' (`_providers_of`: `provider` and `providers`, V2's entry
 winning for an id in both, as OpenCode keeps it): read as one or the other, an older `provider`
 block beside a hand-written `providers` one hid every V2 model from discovery, `gpu_side` and the
-layer, though OpenCode 2.4.1 loads both (#1508).
+layer, though OpenCode 2.4.1 loads both (#1508); `discover`, `_build_hosted`, `providers` and
+`url_problem` read `npm` or V2's `package` (`@ai-sdk/openai-compatible` and
+`@opencode/ai/providers/openai-compatible`).
 
 **Discovery** (`discover`, `_scan`) lists GPU models only (`kind == "gpu"`): about 60 call sites
 (the lease, residency, `free_gpu`, media, the router's `choose`/`rank`/`unproven`/`_cheaper`) read

@@ -1905,6 +1905,44 @@ class ProfileRealTurn(ProfileCase):
         self.assertNotIn("You name conversations", text)
         self.assertTrue(all(r.get("tools") for r in reqs), [len(r.get("tools") or []) for r in reqs])
 
+    def test_a_v2_providers_local_server_loads_and_completes_a_real_opencode_turn(self):
+        # #1905 (2026-12-08): a V2-only `providers` local server with `package` and `settings`
+        # must load in OpenCode 2.4.1 and run a real sandboxed turn without "Unsupported package"
+        from workbench import models, routes
+        cfg = Path(os.environ["WB_OPENCODE_CONFIG"])
+        cfg.write_text(json.dumps({
+            "providers": {
+                "capv2": {
+                    "package": "@ai-sdk/openai-compatible",
+                    "name": "Capture V2",
+                    "settings": {"baseURL": f"http://127.0.0.1:{self.model_port}/v1", "apiKey": "x"},
+                    "models": {
+                        "cap": {
+                            "name": "capture-v2",
+                            "limit": {"context": 32768, "output": 1024},
+                            "settings": {"temperature": 0.1},
+                            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                            "variants": [{"id": "low", "settings": {"reasoningEffort": "low"}}],
+                        }
+                    },
+                }
+            }
+        }))
+        m = models.resolve("capv2/cap")
+        with mock.patch.object(routes, "resolve", lambda *a, **k: (m, "", "", {"via": "gpu", "role": "significant"})):
+            row = self.turn("ping the socket")
+        self.assertEqual(row["outcome"], "ran", row)
+        said = [r for r in self.chat.thread_rows(self.t["thread"]) if r.get("from") != "user"]
+        self.assertEqual([r["text"] for r in said], ["ok"])
+        reqs = self.requests()
+        self.assertTrue(reqs)
+        self.assertEqual(reqs[0].get("temperature"), 0.1)
+        serve_log = (self.backing().dir / "serve.log").read_text()
+        self.assertNotIn("Unsupported package", serve_log)
+        layer = json.loads((context.rules_dir(self.backing()) / "opencode.json").read_text())
+        self.assertEqual(layer["provider"]["capv2"]["npm"], "@ai-sdk/openai-compatible")
+        self.assertEqual(layer["provider"]["capv2"]["models"]["cap"]["limit"], {"context": 32768, "output": 1024})
+
     def test_the_turn_runs_in_the_agents_own_network_namespace_and_reaches_the_model_through_the_bridge(self):
         # Phase 3b (2026-12-07): `opencode serve` 2.4.1 in a namespace with nothing but its
         # loopback, on a fixed port inside; the model's port a relay's there, carried to the

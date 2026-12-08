@@ -508,28 +508,83 @@ def write_config_layer(task: store.Task) -> Path:
     return path
 
 
+def _v1_model(entry: dict) -> dict:
+    """One model entry in OpenCode's V1 form (`options`, dict `variants`, `modalities`,
+    `provider.npm`), from either shape (#1905, 2026-12-08)."""
+    out = dict(entry) if isinstance(entry, dict) else {}
+    if "settings" in out:
+        settings = out.pop("settings")
+        if isinstance(settings, dict):
+            base = out.get("options") if isinstance(out.get("options"), dict) else {}
+            out["options"] = models._merge(base, settings)
+    if "package" in out:
+        pkg = out.pop("package")
+        if isinstance(pkg, str) and pkg:
+            prov = dict(out["provider"]) if isinstance(out.get("provider"), dict) else {}
+            out["provider"] = {**prov, "npm": pkg}
+    if "capabilities" in out:
+        caps = out.pop("capabilities")
+        if isinstance(caps, dict):
+            for v2k, v1k in (("tools", "tool_call"), ("reasoning", "reasoning"), ("attachment", "attachment")):
+                if v2k in caps and v1k not in out:
+                    out[v1k] = caps[v2k]
+            if ("input" in caps or "output" in caps) and "modalities" not in out:
+                out["modalities"] = {k: caps[k] for k in ("input", "output") if k in caps}
+    if isinstance(out.get("variants"), list):
+        variants = {}
+        for v in out["variants"]:
+            if isinstance(v, dict) and isinstance(v.get("id"), str) and v["id"]:
+                val = dict(v["settings"]) if isinstance(v.get("settings"), dict) else {}
+                if v.get("disabled") is True:
+                    val["disabled"] = True
+                variants[v["id"]] = val
+        out["variants"] = variants
+    return out
+
+
+def _v1_provider(entry: dict, key: str) -> dict:
+    """Provider ``entry`` narrowed to model ``key`` in OpenCode's V1 form (`npm`, `options`,
+    V1 model entry), converting V2 `providers` keys so OpenCode 2.4.1 doesn't drop them inside
+    V1 `provider` (#1905, 2026-12-08)."""
+    out = json.loads(json.dumps(entry)) if isinstance(entry, dict) else {}
+    if "package" in out:
+        pkg = out.pop("package")
+        if isinstance(pkg, str) and pkg:
+            out["npm"] = pkg
+    if "settings" in out:
+        settings = out.pop("settings")
+        if isinstance(settings, dict):
+            base = out.get("options") if isinstance(out.get("options"), dict) else {}
+            out["options"] = models._merge(base, settings)
+    models_map = out.pop("models", None)
+    own = models_map.get(key) if isinstance(models_map, dict) else None
+    return {**out, "models": {key: _v1_model(own) if isinstance(own, dict) else {}}}
+
+
 def profile_config(task: store.Task, m: models.Model) -> dict:
     """The model half of a sandboxed conversation's config layer (Phase 4, 2026-12-07), which
     context.profile_layer leaves to the turn: the provider of ``m`` (task.json `model`), its
     `small_model` and the hidden agents' model (SYSTEM_AGENTS) on it, and the compaction a task's
     layer gets. Its OpenCode reads none of the user's config (its HOME is its own, in its lane),
-    so a GPU model's provider entry comes whole from the user's OpenCode config, narrowed to the
-    one model, with the timeouts (provider_timeouts) and the turn's keyless keyhole last as its
-    base and key (local_overlay: the review of 2026-12-07, the server's whole API was the agent's
-    through a raw bridge; its own key stays in the keyhole); an API model's is the keyhole's
-    (keyhole_overlay last, as in write_config_layer), its pins (api_pins) and OpenRouter's
-    routing. Never write_config_layer's whole: that merges the user's permissions, servers and
-    OPENCODE_CONFIG_CONTENT, none of which a sandbox may have."""
+    so a GPU model's provider entry comes whole from the user's OpenCode config (V1 `provider` or
+    V2 `providers`, converted to V1), narrowed to the one model, with the timeouts
+    (provider_timeouts) and the turn's keyless keyhole last as its base and key (local_overlay:
+    the review of 2026-12-07, the server's whole API was the agent's through a raw bridge; its own
+    key stays in the keyhole); an API model's is the keyhole's (keyhole_overlay last, as in
+    write_config_layer), its pins (api_pins) and OpenRouter's routing. Never write_config_layer's
+    whole: that merges the user's permissions, servers and OPENCODE_CONFIG_CONTENT, none of which
+    a sandbox may have."""
     pid, _, key = m.id.partition("/")
     if m.kind == "api":
         base, over = {}, models._merge(models._merge(api_pins(task), openrouter_routing(task)), keyhole_overlay(task))
         cfg = api_entry(task) or {}
     else:
-        entry = (models.read_config().get("provider") or {}).get(pid)
-        entry = json.loads(json.dumps(entry)) if isinstance(entry, dict) else {}
-        own = (entry.get("models") or {}).get(key) if isinstance(entry.get("models"), dict) else None
-        base = {"provider": {pid: {**entry, "models": {key: own if isinstance(own, dict) else {}}}}}
-        over, cfg = local_overlay(task, m), m.config
+        # Read both V1 `provider` and V2 `providers` (#1905, 2026-12-08): discovery reads
+        # _providers_of(read_config()), so a V2-only local server was offered but configured empty.
+        entry = models._providers_of(models.read_config()).get(pid)
+        prov = _v1_provider(entry or {}, key)
+        base = {"provider": {pid: prov}}
+        over, cfg = local_overlay(task, m), models._merge(_v1_model(m.config), prov["models"][key])
     buffer = compaction_buffer(cfg)
     return {**models._merge(models._merge(base, provider_timeouts(task)), over), "small_model": m.id,
             "agents": system_agents(m.id),
