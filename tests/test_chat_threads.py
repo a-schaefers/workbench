@@ -795,6 +795,37 @@ class Addressed(Base):
         self.assertNotIn("thread", chat.unstamped({"id": "1", "from": "claude", "text": "x", "thread": "claude:s-a"}))
         self.assertNotIn("thread", self.row(plain["id"]))
 
+    def test_a_non_listening_sessions_to_reply_gets_its_own_turn_by_so_the_listeners_turn_end_never_ends_its_wait(self):
+        # #1914 (2026-12-08): `chat.reply(..., to=[...])` in a non-listening session left `turn_by`
+        # unset, so the listening session's turn end finished `/api/wait` on an interim reply
+        server = self.proc()
+        a = self.host("opencode", "ses_a", server)
+        b = self.host("opencode", "ses_b", server)
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": a.session, "tool": "opencode", "pid": server, "start": models._started(server),
+            "machine": store.machine(), "cwd": self.tmp.name, "busy": False})
+        self.assertEqual(chat.listener()["session"], a.session)
+        agent = chat.agent_add("hermes")
+        self.assertTrue(chat.token_lend("hermes", b.thread))
+        for how in ("now", "into"):
+            with self.subTest(how=how):
+                m1 = self.send(f"check {how}", b.thread, cid=f"cid-{how}", tok=agent)[1]["message"]
+                with mock.patch.dict(os.environ, b.shell()):
+                    run_wb("chat", "ack", m1["id"], "--by", b.key, "--how", how)
+                    rep = chat.reply("On it.", to=[m1["id"]])
+                self.assertEqual(rep["turn_by"], b.key)
+                chat.turn_ended([], by=a.key, thread=a.thread)
+                w1 = chat.wait_state(m1["id"], "hermes")
+                self.assertFalse(w1["done"])
+                self.assertEqual([r["text"] for r in w1["replies"]], ["On it."])
+                with mock.patch.dict(os.environ, b.shell()):
+                    fin = chat.reply("All fixed.", to=[m1["id"]])
+                self.assertEqual(fin["turn_by"], b.key)
+                chat.turn_ended([m1["id"]], by=b.key, thread=b.thread)
+                w2 = chat.wait_state(m1["id"], "hermes")
+                self.assertTrue(w2["done"])
+                self.assertEqual([r["text"] for r in w2["replies"]], ["On it.", "All fixed."])
+
 
 class Owed(Base):
     """Owed answers on disk (#1705, the threads plan's durable obligations): what a conversation
