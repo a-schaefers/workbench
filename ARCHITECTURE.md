@@ -2350,6 +2350,20 @@ and takes the same `.format` fields. Only the code bullets differ: prose only, n
 
 ## What the agent knows
 
+What stays out, in brief (each in full below and in the parts linked). The agent writes only its
+worktree, `ask/` and its own OpenCode home, never the user's checkout, runs only allowed commands
+and reads git only through `gitguard.py`: the lane, Landlock on Linux and Seatbelt on macOS. It
+never holds an API key or the Claude subscription's token: the keyhole, outside the lane, swaps
+them in (*The keyhole*, below; [Claude Code as a sandbox engine](#claude-code-as-a-sandbox-engine)).
+Every lane hides the user's secrets (`SECRETS`) with the copies beside them, Emacs's own directory
+and the user's hidden list (`wb hide`), and refuses the Emacs MCP server's ports; an API task's
+lane also hides the token files that hold a credential (`API_HIDDEN`, [Privacy for API
+roles](#privacy-for-api-roles)). A sandbox profile's agent gets one MCP server and nothing else
+of the user's: no files, no shell, and on Linux a network namespace of its own ([Sandbox
+profiles](#sandbox-profiles)); a private profile's door answers are only IDs, counts, dates, yes or
+no and fixed choices ([The orchestrator's door](#the-orchestrators-door)). The web chat's page keeps
+no token ([The web chat](#the-web-chat)).
+
 A report task (#1278, *Deep workflows*) knows less and may do less: its handbook is its card's text or
 `context.REPORT_HANDBOOK` (`context.handbook_text`, which `instruction_files` copies), its worktree is out of
 `context.writable`, and `context.report_rules` closes the layer (every edit denied; with `tools none` every tool
@@ -2851,7 +2865,7 @@ deliberately hostile process.
   have read the token and driven the user's Emacs outside its lane. The token was hidden by
   name, with Wanderlust's mail files and the copies beside them (`.folders.bak`, which its
   folder manager renames the list to at every save: the verifiers' real lane still read it the
-  day `.folders` was hidden). The second: EaaLM (an Emacs configuration) sends every backup file
+  day `.folders` was hidden). The second: [EaaLM](https://github.com/emacs-os/EaaLM) (an Emacs configuration) sends every backup file
   to `~/.emacs.d/backups`, so that directory held a plaintext copy of `~/.authinfo`, hidden by
   name while its copy stayed readable to every agent. Naming files one by one kept missing
   things, so three classes are hidden instead, with a list the user keeps for the rest (*The
