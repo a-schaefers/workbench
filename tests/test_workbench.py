@@ -58460,6 +58460,85 @@ class FallbackMoves(Base):
         self.assertEqual(task.spec, before)
         self.assertIn(f"the significant role's fallback {FB_OTHER} can't start: ", self.events(task, "fallback")[-1]["text"])
 
+    def test_moving_from_a_plan_provider_to_a_paid_fallback_never_bills_the_plan_sessions_cost_as_usd(self):
+        # #1904 (2026-12-08): moving from a plan provider to a paid API fallback left the plan
+        # session in status `sessions`, so _spend_end's Meter.end_round and results._api_usage
+        # billed the plan session's catalog estimate as paid USD on the fallback's provider
+        from workbench import meter, results, spend
+        os.environ["FAKE_AUTH_EXPORT"] = json.dumps([
+            {"id": f"cred_{p}", "integrationID": p, "label": "main", "active": True,
+             "value": {"type": "key", "key": "sk-fallback-test"}} for p in ("opencode-go", "otherco")])
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 0.45, "roles": {"significant": {
+            "via": "api", "api": SPEND_GO, "thinking": "off", "fallback": FB_OTHER, "ts": time.time()}}})
+        task = self.api_task("t-plan2paid", SPEND_GO, "ok", WB_FAKE_API="opencode-go=quota", FAKE_COST="0.30")
+        runner.drive(task)
+        st, sp = task.status, task.spec
+        self.assertEqual(st["phase"], "review", st.get("last"))
+        self.assertEqual((sp["model"], sp["fallback"], sp["fallback_from"]), (FB_OTHER, True, SPEND_GO))
+        rows, _ = store.read_jsonl(meter.ledger_path())
+        paid_rows = [r for r in rows if isinstance(r, dict) and r.get("usd") is not None]
+        self.assertTrue(paid_rows)
+        self.assertEqual({r["provider"] for r in paid_rows}, {"otherco"})
+        self.assertEqual(round(sum(r["usd"] for r in paid_rows), 6), 0.30)
+        self.assertEqual(meter.today()["usd"], 0.30)
+        self.assertEqual(st["api"]["usd"], 0.30)
+        self.assertEqual(results.api_usage(task)["cost"], 0.30)
+        with mock.patch.object(spend, "usage_by_step", return_value=(None, [])):
+            row = results.record(task, "accepted")
+        self.assertEqual(row["api"]["cost"], 0.30)
+        self.assertEqual(len(st.get("plan_sessions") or []), 1)
+        self.assertEqual(st["plan_sessions"], st["sessions"])
+        self.assertNotIn(st["session"], st["plan_sessions"])
+
+    def test_moving_from_a_plan_provider_excludes_all_plan_sessions_even_before_a_paid_session_runs(self):
+        # #1904 (2026-12-08): plan handovers (status `sessions`) + current plan session, stale
+        # `api.plan`, plan `events.jsonl` step costs, and a paid fallback failing before any session
+        from workbench import meter, results, transcript
+        os.environ["FAKE_AUTH_EXPORT"] = json.dumps([
+            {"id": f"cred_{p}", "integrationID": p, "label": "main", "active": True,
+             "value": {"type": "key", "key": "sk-fallback-test"}} for p in ("opencode-go", "otherco")])
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 10, "roles": {"significant": {
+            "via": "api", "api": SPEND_GO, "thinking": "off", "fallback": FB_OTHER, "ts": time.time()}}})
+        task = self.api_task("t-plan-edge", SPEND_GO, "ok")
+        self.assertTrue(runner.checkout(task))
+        task.set_status(sessions=["ses_p0"], session="ses_p1",
+                        api={"usd": None, "metered": 0.4, "source": "opencode", "plan": "opencode-go"},
+                        served={"model": "plan-model", "by": "go"})
+        store.append_jsonl(task.dir / "events.jsonl", {
+            "ts": store.now(), "round": 1, "kind": "step", "in": 1000, "out": 100, "cost": 0.40})
+        fb = runner._fallback_move(task, 1, {"guard": "quota", "stuck": "out of credit"})
+        if kh := runner.CURRENT.pop("keyhole", None):
+            self.addCleanup(kh.close)
+        self.assertEqual(fb.id, FB_OTHER)
+        st = task.status
+        self.assertEqual(st["plan_sessions"], ["ses_p0", "ses_p1"])
+        self.assertEqual(st["sessions"], ["ses_p0", "ses_p1"])
+        self.assertIsNone(st.get("session"))
+        self.assertIsNone(st.get("api"))
+        self.assertIsNone(st.get("served"))
+        # Paid fallback failed before creating any session: no reconcile, live_spend unknown, results $0 none
+        with mock.patch.object(transcript, "finished_export",
+                               side_effect=AssertionError("plan session must not be exported")):
+            runner._spend_end(task)
+        self.assertEqual(meter.today()["usd"], 0.0)
+        self.assertIsNone(results.live_spend(FB_OTHER, task.status, 0.40))
+        u0 = results.api_usage(task)
+        self.assertEqual((u0["cost"], u0["source"]), (0.0, "none"))
+        # Now a paid session runs and books $0.12 (plan sessions still excluded from end_round & results)
+        task.set_status(session="ses_paid")
+        mt = meter.for_task(task)
+        mt.begin(1)
+        mt.step({"cost": 0.12, "tokens": {"input": 100, "output": 20}})
+        exports = {"ses_p0": {"info": {"cost": 0.40}}, "ses_p1": {"info": {"cost": 0.40}},
+                   "ses_paid": {"info": {"cost": 0.12}}}
+        with mock.patch.object(transcript, "finished_export",
+                               side_effect=lambda t, s: self.fail(f"plan session {s} exported")), \
+                mock.patch.object(transcript, "export", side_effect=lambda s, task=None: exports[s]):
+            runner._spend_end(task)
+            mt.end_round(exports)  # direct end_round with mixed sessions also ignores plan_sessions
+            self.assertEqual(meter.today()["usd"], 0.12)
+            self.assertEqual(results.api_usage(task)["cost"], 0.12)
+
 
 class MediaDefaults(Base):
     """The default image and audio engines (#1047): images.json's "default" and audio.json's
