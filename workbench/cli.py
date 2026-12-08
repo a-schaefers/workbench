@@ -1141,7 +1141,7 @@ def _routed_keys(routed: dict) -> dict:
 def _busy_api(role: str, a, repo: Path, sub: str | None, tokens: int | None = None):
     """When the GPU is busy and the user opted in (routes.json `busy` api, #1023): the role's API
     model as pick_model gives one, (m, state, why, routed); "" when the opt-in doesn't apply (off,
-    Agents GPU, a --model asked for, a role with no API model: it queues as before); a
+    Agents GPU, a --model asked for, a role with no API model or a claude-code/* one: it queues as before); a
     line saying why the role's API model can't take it now, which never changes the start either.
     Only here, at a start: a running task never moves, and nothing goes from API to the GPU, but
     by the role's fallback, the user's explicit exception (_fallback_start, #1196). Never a run's
@@ -1157,9 +1157,15 @@ def _busy_api(role: str, a, repo: Path, sub: str | None, tokens: int | None = No
         return ""
     if not (mid := routes.busy_api(doc, role)):
         return ""
+    if mid.startswith(claude_code.PREFIX):
+        # #1916 (2026-12-08): claude-code/* runs only a sandbox profile's turns (#1895), never a
+        # coding task, so treat it as "doesn't apply" and queue on the GPU as before
+        return ""
     m = models.lookup(mid)
     if m is None or m.kind != "api":
         return f"the GPU is busy, and the {role} role's API model {mid} isn't in OpenCode's catalog now"
+    if claude_code.is_model(m):
+        return ""
     state = models.status(m)
     why = None if state["available"] else state["why"]
     if why is None and not _api_slots_free(m, getattr(a, "name", None)):
@@ -6380,6 +6386,13 @@ def _route_fallback(a) -> None:
         die(f"wb route {role} fallback <provider/model>|gpu|none: one choice, in a wb route of its own")
     fb = a.more[0]
     if fb not in (routes.FALLBACK_GPU, routes.FALLBACK_OFF):
+        if fb.startswith(claude_code.PREFIX):
+            # #1916 (2026-12-08): refuse claude-code/* as a role fallback before _route_api checks
+            # whether Claude Code or a subscription token is present
+            try:
+                routes._fallback_check(role, fb, None)
+            except routes.RoutesError as e:
+                die(str(e), 3)
         fb = _route_api(fb, role).id
     argv = ["route", role, "fallback", fb]
 

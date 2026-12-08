@@ -1018,7 +1018,7 @@ def _fallback_pick(doc: dict, role: str, size: str, stack, name: str | None, pri
     provider than ``primary``'s, able to run now and within the day cap (meter.refusal, with the
     first request's input ``tokens``); `gpu` is the role's pin, else the router's pick, and must
     be able to run. Shared by wb start (cli._fallback_start) and the runner (runner._fallback_move)."""
-    from . import meter, models, router  # they import more than routes needs at its import
+    from . import claude_code, meter, models, router  # they import more than routes needs at its import
     fb = fallback_of(doc, role)
     if not fb:
         return ""
@@ -1043,9 +1043,17 @@ def _fallback_pick(doc: dict, role: str, size: str, stack, name: str | None, pri
         if not state["available"]:
             return f"the {role} role's GPU fallback {m.id} can't run: {state['why']}"
         return m, state, f"{why} · {FALLBACK_LINE}", fallback_routed(doc, role, m, primary.id)
+    cc_why = (f"the {role} role's fallback {fb} runs on the Claude Code subscription, which Workbench "
+              "uses only for sandboxed turns, never a coding task")
+    if fb.startswith(claude_code.PREFIX):
+        # #1916 (2026-12-08): claude-code/* runs only a sandbox profile's turns (#1895), never a
+        # coding task, so an existing routes.json holding one must not move a coding task onto it
+        return cc_why
     m = models.lookup(fb)
     if m is None or m.kind != "api":
         return f"the {role} role's fallback {fb} isn't in OpenCode's catalog now"
+    if claude_code.is_model(m):
+        return cc_why
     if m.provider == primary.provider:  # a hand edit's: wb route refuses one
         return f"the {role} role's fallback {fb} is on {primary.provider} too"
     if local:
@@ -1665,9 +1673,16 @@ def _change(doc: dict, role: str | None, via: str | None, gpu: str | None, api: 
 
 def _fallback_check(r: str, fb: str, api: str | None) -> None:
     """An API fallback wb route refuses (#1196): the role's own API model, one on its provider (a
-    provider down or out of credit stops both), or OpenRouter's (its backends are the role's own
-    model's, chosen with --order, which already fail over among themselves)."""
+    provider down or out of credit stops both), OpenRouter's (its backends are the role's own
+    model's, chosen with --order, which already fail over among themselves), or claude-code/*
+    (which runs only sandboxed profile turns, never coding tasks, #1916)."""
+    from . import claude_code
     p = fb.split("/", 1)[0]
+    if p == claude_code.PROVIDER:
+        # #1916 (2026-12-08): claude-code/* runs only sandboxed profile turns (#1895), never coding
+        # tasks, so it cannot be set as a role fallback
+        raise RoutesError(f"{fb}: a {claude_code.PROVIDER} model can't be a fallback; it runs only a sandbox "
+                          "profile's turns (conversations and doors), never a coding task")
     if p == OPENROUTER:
         raise RoutesError(f"{fb}: an OpenRouter model can't be a fallback; an OpenRouter role's own backends "
                           "(--order) already fail over among themselves")
