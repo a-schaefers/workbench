@@ -4872,7 +4872,7 @@ async function deliver($: any, now: number) {
 const RUN_NAME = /^[a-z0-9][a-z0-9-]{0,23}$/ // runs.RUN_RE
 const RUN_HEADLINE: Record<string, string> = { run_checkpoint: 'is at a checkpoint', run_done: 'is done',
   run_paused: 'is paused', run_stopped: 'was stopped', run_failed: 'has failed' }
-type RunFile = { session?: string; session_kind?: string; cwd?: string; repo?: string; claude_pid?: number; claude_start?: string;
+type RunFile = { session?: string; session_kind?: string; cwd?: string; repo?: string; subdir?: string; claude_pid?: number; claude_start?: string;
   headless_thread?: unknown }
 async function deliverRuns($: any, now: number, rows: NoticeRow[]): Promise<boolean> {
   const mine0 = rows.filter(r => typeof r.run === 'string' && !('task' in r))
@@ -4887,7 +4887,7 @@ async function deliverRuns($: any, now: number, rows: NoticeRow[]): Promise<bool
     const picks = d.picks.map(i => mine0[i]!)
     if (picks.every(r => r.ts <= acked)) continue
     const spec = await readJson<RunFile>($, `${dir}/run.json`)
-    const keys = { session: spec.session, cwd: spec.cwd, repo: spec.repo, claude_pid: spec.claude_pid,
+    const keys = { session: spec.session, cwd: spec.cwd, repo: spec.repo, subdir: spec.subdir, claude_pid: spec.claude_pid,
       claude_start: spec.claude_start, driver: spec.session_kind === 'opencode' ? 'opencode' : spec.session ? 'claude' : '',
       // a run a conversation wb runs started (runs.py's run.json `headless_thread`): noteClaude's
       // fence keeps its `claude -p` turn's pid from being read as gone, so no session near it is

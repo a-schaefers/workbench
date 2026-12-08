@@ -5535,7 +5535,9 @@ The wake is a compare-and-set: `wb ack <task> <ts>` raises `acked` under the `ac
 `ts` (`cli.claim_ack`, shared with `wb wait`); exit 3 wakes no one. An undelivered wake is released
 by `wb ack <task> <prev> --if <ts>` (`cli.release_ack`), only while the mark is still that `ts`
 (#786). A `wb` that can't run leaves the mod's own write, which only raises the mark (`raiseAck`).
-A run's own notices (`run`, no `task`: *Deep workflows*) take the same path through `deliverRuns`, with `--run`
+A run's own notices (`run`, no `task`: *Deep workflows*) take the same path through `deliverRuns` (passing
+`run.json`'s `session`, `cwd`, `repo`, `subdir`, `claude_pid`, `claude_start`, `driver` and `headless_thread`
+to `mine`, #1936), with `--run`
 on each `wb ack`; read as a task named `''` before #1278's S9, they woke no one.
 Two live sessions in one repo keep their own; a task with a `session` but no `claude_pid` stays its
 session's. One without a `session` goes by
@@ -16304,7 +16306,7 @@ the jobs' `update-told.json`, below).
   delivered to the session here that ran `wb run start` (run.json `session` with `session_kind`
   `opencode`, `driver.headless` and `headless_thread` passed through `ownerOf`, judged as a task's,
   except a dead scheduled OpenCode fire's run routes directly by `nearest` since `wb adopt` takes
-  tasks only, #1906; a run with no session, a scheduled flow's, by its `cwd` and `repo`
+  tasks only, #1906; a run with no session, a scheduled flow's, by its `cwd`, `repo` and `subdir`
   as a sessionless task's), by core.ts's `runNoticesDue` (each run's newest within twelve hours, not
   an hour: a flow done overnight is told in the morning, #1491, #1493) and `runNoticePlan` (still true while
   the run is in the row's `phase`), `wb ack <run> <ts> --run`, then a queued synthetic, `noticeId("run:<run>",
@@ -17139,7 +17141,7 @@ too; never by the name's prefix, which charged a user's own `<run>-x`). Each row
 text}`, no `task`: `phase` (`runs.NOTICE_PHASE`) is the run's phase it was raised in, and a notice is still true
 only while the run is in it (a pause since resumed, a checkpoint since fed, is acknowledged unsaid). Both hosts
 deliver them (#1278's S9) as a task's, to the session the run is `mine` to (run.json's `session` and
-`session_kind`, else by directory: a scheduled run's is the session near its repo; the kernel's `owns`), once,
+`session_kind`, else by directory: `cwd`, `repo` and `subdir`—a scheduled or package run's is the session near its spot; the kernel's `owns`, #1936), once,
 while still true: core.ts's `runNoticesDue` (the kernel's `noticesDue` over the run rows, keyed by run, `runs`:
 each run's newest due twelve hours, `oldestRunWakeMs`, not a task's hour, as a run has no rewake and the hour
 left a flow done overnight unsaid, #1491, #1493; not forever, so a run left unacknowledged isn't toasted at
