@@ -907,17 +907,26 @@ def share_lfs(repo: Path, clone: Path) -> None:
     git(clone, "config", "lfs.storage", str((common / (storage or "lfs")).resolve()))
 
 
+def _submodule_specs(repo: Path, commit: str) -> list[tuple[str, str]]:
+    """(name, path) for each submodule ``commit`` lists in `.gitmodules`. Read NUL-terminated,
+    each record `key\\nvalue`: split at the first space, a submodule named `my lib` (git's default
+    for that path) read as `lib.path my lib`, never filled (#791, the second 2026-11-21 audit)."""
+    out = git(repo, "config", "-z", "--blob", f"{commit}:.gitmodules", "--get-regexp",
+              r"^submodule\..*\.path$", check=False)
+    specs = []
+    for rec in out.split("\0"):
+        if "\n" in rec:
+            key, path = rec.split("\n", 1)
+            specs.append((key.removeprefix("submodule.").removesuffix(".path"), path))
+    return specs
+
+
 def submodules(repo: Path, commit: str) -> list[str]:
     """The submodule paths ``commit`` lists. In a task's worktree each is filled read-only by
     fill_submodules, never checked out: a `.git` there would be a file the agent could point at a
     git dir of its own, whose config git then obeys outside the lane (see _pinned; the 2026-11-16
-    audit). wb start names only the ones it couldn't fill. Read NUL-terminated, each record
-    `key\nvalue`: split at the first space, a submodule named `my lib` (git's default for that
-    path) read as `lib.path my lib`, never filled, and wb start named a path that isn't there
-    (#791, the second 2026-11-21 audit)."""
-    out = git(repo, "config", "-z", "--blob", f"{commit}:.gitmodules", "--get-regexp",
-              r"^submodule\..*\.path$", check=False)
-    return [rec.split("\n", 1)[1] for rec in out.split("\0") if "\n" in rec]
+    audit). wb start names only the ones it couldn't fill."""
+    return [path for _, path in _submodule_specs(repo, commit)]
 
 
 def submodule_sources(repo: Path, commit: str) -> list[Path]:
@@ -973,10 +982,30 @@ def fill_submodules(repo: Path, commit: str, checkout: Path, dry: bool = False) 
     return left
 
 
+def _is_git_dir(path: Path) -> bool:
+    """Whether ``path`` is a git repository or worktree admin directory."""
+    return path.is_dir() and (path / "HEAD").is_file() and (
+        (path / "objects").is_dir() or (path / "commondir").is_file())
+
+
+def _git_dir(checkout: Path) -> Path | None:
+    """The real path of ``checkout``'s own git dir, or None. Requires ``checkout/.git`` to exist
+    so an uninitialized empty submodule directory never walks up to a superproject's `.git`
+    (#1903, 2026-12-08)."""
+    if not (Path(checkout) / ".git").exists():
+        return None
+    out = git(checkout, "rev-parse", "--git-dir", check=False).strip()
+    if not out:
+        return None
+    real = Path(os.path.realpath(Path(checkout) / out))
+    return real if _is_git_dir(real) else None
+
+
 def _fill(repo: Path, commit: str, checkout: Path, keep: Path | None, filled: list, at: str,
-          dry: bool = False) -> list[str]:
+          dry: bool = False, mod_at: str = "") -> list[str]:
     left = []
-    for path in submodules(repo, commit):
+    for sub_name, path in _submodule_specs(repo, commit):
+        mod = mod_at + sub_name
         row = git(repo, "ls-tree", commit, "--", path, check=False).split()
         sha = row[2] if len(row) >= 3 and row[1] == "commit" else ""
         src, dest = Path(repo) / path, Path(checkout) / path
@@ -1007,15 +1036,56 @@ def _fill(repo: Path, commit: str, checkout: Path, keep: Path | None, filled: li
             if keep is not None:  # its index, the files' stat info fresh, for submodule_edits
                 _run(src, (f"--work-tree={dest}", "update-index", "-q", "--refresh"), env=env,
                      check=False)
-                name = f"submodule-{len(filled)}.index"
+                idx_name = f"submodule-{len(filled)}.index"
                 try:  # copy2: its time is git's racy-file guard
-                    shutil.copy2(env["GIT_INDEX_FILE"], keep / name)
+                    shutil.copy2(env["GIT_INDEX_FILE"], keep / idx_name)
                 except OSError as e:  # submodule_check then reads the commit's tree afresh
-                    console.detail("git", "a filled submodule's index was not kept", index=name,
+                    console.detail("git", "a filled submodule's index was not kept", index=idx_name,
                                    err=console.err(e))
-                filled.append({"path": at + path, "src": str(src), "sha": sha, "index": name})
-        left += [f"{path}/{p}" for p in _fill(src, sha, dest, keep, filled, f"{at}{path}/")]
+                entry = {"path": at + path, "src": str(src), "sha": sha, "index": idx_name,
+                         "module": mod}
+                if gd := _git_dir(src):
+                    entry["gitdir"] = str(gd)
+                filled.append(entry)
+        left += [f"{path}/{p}" for p in _fill(src, sha, dest, keep, filled, f"{at}{path}/",
+                                              mod_at=f"{mod}/modules/")]
     return left
+
+
+def _submodule_gitdir(rec: Path, worktree: Path, sub: dict) -> Path | None:
+    """Resolve a filled submodule's git dir without walking up to a superproject's `.git`.
+    When a task started from a linked worktree that was later removed (e.g. `claude --worktree`),
+    `sub['src']` is gone and git removed `<common>/worktrees/<wt>/modules/...`, while the
+    submodule's git dir still lives in another live checkout (typically the main one via repo_of)
+    or under `<git_common>/modules/<module>` (#1903, 2026-12-08)."""
+    if (gd := sub.get("gitdir")) and _is_git_dir(real := Path(os.path.realpath(gd))):
+        return real
+    if (src := sub.get("src")) and (gd := _git_dir(Path(src))):
+        return gd
+    task = rec.parent.name
+    spec = store.Task(task).spec
+    common = spec.get("git_common") or _common_recorded(task)
+    if not common or not Path(common).is_dir():
+        return None
+    # Never trust a `.git` inside the task's own (or another task's) worktree: an agent could plant one.
+    tasks_real = Path(os.path.realpath(store.tasks_dir()))
+    seen = {os.path.realpath(worktree)}
+    worktrees = [
+        Path(ln[9:]) for ln in git(common, "worktree", "list", "--porcelain", check=False).splitlines()
+        if ln.startswith("worktree ")]
+    for checkout in [repo_of(spec), *worktrees]:
+        if not checkout.is_dir():
+            continue
+        real = os.path.realpath(checkout)
+        if real in seen or Path(real).is_relative_to(tasks_real):
+            continue
+        seen.add(real)
+        if gd := _git_dir(checkout / sub["path"]):
+            return gd
+    mod = sub.get("module") or sub.get("path")
+    if mod and _is_git_dir(cand := Path(os.path.realpath(Path(common) / "modules" / mod))):
+        return cand
+    return None
 
 
 def submodule_edits(worktree: Path) -> list[str]:
@@ -1023,8 +1093,8 @@ def submodule_edits(worktree: Path) -> list[str]:
     longer match its commit (changed or deleted): why it can't land. The gitlink keeps them out
     of the diff and the commit, and read-only files stop no `sed -i`, which replaces a file
     through its directory: an edit the tests passed on vanished at wb accept (#419, the audit of
-    1.8). Checked with the user's checkout of it as git dir and a copy of the index made at fill
-    time, so the agent's files are only read; a submodule that can't be checked is said too.
+    1.8). Checked with the submodule's git dir and a copy of the index made at fill time, so the
+    agent's files are only read; a submodule that can't be checked is said too.
     New untracked files aren't edits: submodule_check."""
     return submodule_check(worktree)[0]
 
@@ -1044,9 +1114,17 @@ def submodule_check(worktree: Path) -> tuple[list[str], list[str]]:
             continue
         store.home().mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=store.scratch(".submodule-"), dir=store.home()) as scratch:
-            env = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
-            opts = (*NO_HOOKS, "-c", "core.fsmonitor=false", f"--work-tree={dest}")
             try:
+                gd = _submodule_gitdir(rec, worktree, sub)
+                if gd is None:
+                    raise GitError("submodule git dir is gone or unreadable",
+                                   err="submodule git dir is gone or unreadable")
+                # Pin GIT_DIR and GIT_WORK_TREE so a missing `.git` never walks up to a superproject
+                # and core.worktree in `<common>/modules/...` never overrides `dest` (#1903, 2026-12-08).
+                env = {"GIT_INDEX_FILE": os.path.join(scratch, "index"),
+                       "GIT_DIR": str(gd), "GIT_WORK_TREE": str(dest)}
+                opts = (*NO_HOOKS, "-c", "core.fsmonitor=false",
+                        f"--git-dir={gd}", f"--work-tree={dest}")
                 try:
                     # with its own time: git trusts an entry's stat (whole seconds, inode, size)
                     # unless the file is as new as the index. A fresh copy made every entry look
@@ -1055,11 +1133,12 @@ def submodule_check(worktree: Path) -> tuple[list[str], list[str]]:
                     # (#419 again; CI on ext4, batch 7 of 2026-11-21)
                     shutil.copy2(rec.parent / sub["index"], env["GIT_INDEX_FILE"])
                 except OSError:
-                    _run(sub["src"], ("read-tree", sub["sha"]), env=env)
-                _run(sub["src"], (*opts, "update-index", "-q", "--refresh"), env=env, check=False)
-                changed = _run(sub["src"], (*opts, "diff-files", "--name-only", "-z",
-                                            "--ignore-submodules=all"), env=env).stdout
-                new = _run(sub["src"], (*opts, "ls-files", "--others", "--exclude-standard", "-z"),
+                    _run(dest, (*NO_HOOKS, "-c", "core.fsmonitor=false",
+                                f"--git-dir={gd}", "read-tree", sub["sha"]), env=env)
+                _run(dest, (*opts, "update-index", "-q", "--refresh"), env=env, check=False)
+                changed = _run(dest, (*opts, "diff-files", "--name-only", "-z",
+                                      "--ignore-submodules=all"), env=env).stdout
+                new = _run(dest, (*opts, "ls-files", "--others", "--exclude-standard", "-z"),
                            env=env).stdout
             except (GitError, OSError) as e:
                 # skipped, an edit there went unreported and vanished at accept: the #419
