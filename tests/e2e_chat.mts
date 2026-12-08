@@ -2339,9 +2339,11 @@ async function run(engine: string, device?: string) {
         { ...plUser, received: { how: plUser.received.how, ts: plUser.received.ts } },
         { id: plReply.id, ts: plReply.ts, from: plReply.from, text: plReply.text },
         ...extra] })
-    let streamedState = false, pendingPatch: any = null, wake: (() => void) | null = null, patches = 0
+    let streamedState = false, pendingPatch: any = null, patches = 0
+    const wakes: Array<() => void> = []
     let sentMsg: any = null, withdrawnMsg: any = null, sendBody: any = null
-    const nextPatch = () => new Promise<void>(res => { wake = res })
+    const nextPatch = () => new Promise<void>(res => { wakes.push(res) })
+    const flushPatch = () => { for (const fn of wakes.splice(0)) fn() }
     await c.route((u: URL) => /^\/api\/(state|stream|send|withdraw|seen|active)$/.test(u.pathname), async (r: any) => {
       const u = new URL(r.request().url())
       const json = (body: unknown) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(body) })
@@ -2393,7 +2395,7 @@ async function run(engine: string, device?: string) {
       if (desktop && !(await p.textContent('#tasks') || '').includes('Plain work')) throw new Error('task stamp lost after send: ' + await p.textContent('#tasks'))
       // Followed by SSE delta patch restoring `threads` without re-sending unchanged PL rows
       pendingPatch = { now: Date.now() / 1000, threads: [plainTh, sbTh], tasks: [plTask], messages: { put: [sentMsg], drop: [] } }
-      wake?.(); wake = null
+      flushPatch()
       await until(() => patches === 1)
       if ((await texts()).join('|') !== 'Earlier ask.|Plain says hello.|Next ask.') {
         throw new Error('PL history lost after send patch: ' + JSON.stringify(await texts()))
@@ -2409,7 +2411,7 @@ async function run(engine: string, device?: string) {
       }
       if (desktop && !(await p.textContent('#tasks') || '').includes('Plain work')) throw new Error('task stamp lost after withdraw: ' + await p.textContent('#tasks'))
       pendingPatch = { now: Date.now() / 1000, threads: [plainTh, sbTh], tasks: [plTask], messages: { put: [withdrawnMsg], drop: [] } }
-      wake?.(); wake = null
+      flushPatch()
       await until(() => patches === 2)
       if ((await texts()).join('|') !== 'Earlier ask.|Plain says hello.|Next ask.') {
         throw new Error('PL history lost after withdraw patch: ' + JSON.stringify(await texts()))
@@ -2419,7 +2421,7 @@ async function run(engine: string, device?: string) {
       if (kept.find((m: any) => m.id === plReply.id)?.thread !== PL || kept.find((m: any) => m.id === plUser.id)?.received?.thread !== PL) {
         throw new Error('PL stamps missing in localStorage: ' + JSON.stringify(kept))
       }
-    } finally { pendingPatch = null; wake?.(); wake = null; await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
+    } finally { pendingPatch = null; flushPatch(); await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
   })
   await check('a message from a conversation\'s own view goes to it; from All the box asks which; one not read can be withdrawn; a gone one\'s view says it can\'t take one (#1704)', async () => {
     const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
