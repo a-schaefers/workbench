@@ -742,9 +742,13 @@ class DocsFor20(unittest.TestCase):
         pitch = readme.split("\n# ", 1)[1].split("\n\n")[1]
         # the owner's own words, 2026-12-04, the GitHub About too: "the lead agent" is the pitch's
         # name for the orchestrator agent, and the pitch's alone
-        self.assertIn("The lead agent plans, reviews, and makes media", " ".join(pitch.split()))
-        self.assertIn("OpenCode subagents (local GPU or API) write, test, and execute the work", " ".join(pitch.split()))
-        self.assertIn("OpenCode and Claude Code", pitch)
+        # the owner's words, 2026-12-08, the About too: no host named, so a third (Antigravity's CLI)
+        # or a fourth costs the pitch nothing
+        self.assertIn("The lead agent plans, reviews and makes media", " ".join(pitch.split()))
+        self.assertIn("subagents, on your GPU or an API, write, test and run the work", " ".join(pitch.split()))
+        self.assertIn("turns your coding agent into", " ".join(pitch.split()))
+        for host in ("OpenCode", "Claude Code", "Antigravity"):
+            self.assertNotIn(host, pitch)
         self.assertLess(len(pitch), 350)                     # it is the About text too: GitHub's limit
         # the model for the coding agents: connected in OpenCode, or local (facts, not wording:
         # the README's prose passes of 2026-11-27 rewrote the line twice)
