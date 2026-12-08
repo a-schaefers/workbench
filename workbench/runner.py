@@ -3654,7 +3654,10 @@ def prepare(task: store.Task, prepared: Path | None = None) -> tuple[int | str, 
     wb shot each ran it from nothing, up to SETUP_SECS: a first build compiled three to five
     times a task (#249, the audit of 1.2)."""
     spec, wt = task.spec, task.worktree
-    repo = Path(spec["repo"])
+    # a removed starting linked worktree: in-repo copies resolve in the live checkout via repo_of
+    # (#1912, 2026-12-08), while siblings stay relative to spec["repo"] where the task ran (#909)
+    where = Path(spec["repo"])
+    repo = gitops.repo_of(spec)
     record = prepared_record(task) if prepared else {}
     made = record.get("paths") if prepared else None
     # A virtualenv names the checkout it was made in (pyvenv.cfg's home is fine, its activate
@@ -3676,12 +3679,12 @@ def prepare(task: store.Task, prepared: Path | None = None) -> tuple[int | str, 
     # a scratch checkout (the base check's, wb verify's, wb shot's), not the task's own worktree
     own = store.Task(task.name).worktree if getattr(task, "name", None) else prepared
     scratch = own is None or os.path.realpath(wt) != os.path.realpath(own)
-    others = [repo, *(p for p in (prepared, own) if p)]
+    others = [where, repo, *(p for p in (prepared, own) if p)]
     try:
-        for name in spec.get("siblings") or ():  # where the repo's own paths reach them (#261)
+        for name in spec.get("siblings") or ():  # where the repo's own paths reach them (#261, #909)
             if not (at := context.sibling_link(wt, name)).is_symlink():
                 at.parent.mkdir(parents=True, exist_ok=True)
-                at.symlink_to(context.sibling_real(repo, name))
+                at.symlink_to(context.sibling_real(where, name))
         if made is not None:
             # The two worktrees resolved first: a symlinked state directory (WB_HOME a link to
             # another volume, which store.absolute_env keeps) is trusted, and only a link inside
@@ -4253,7 +4256,8 @@ def checkout(task: store.Task) -> bool:
         return _checkout_failed(task, f"the worktree was handed to {reviewer(task)} before its checkout "
                                 "finished", f"wb discard {task.name} and start again",
                                 why="taken over before its checkout finished")
-    repo = Path(spec["repo"])
+    # a removed starting linked worktree: repo-level git runs in the main one (#1912, 2026-12-08)
+    repo = gitops.repo_of(spec)
     task.set_status(last="checking out the base")
     # the disk may have filled since wb start measured it: a checkout cut short by a full disk
     # failed the status writes that would have said so (#342, #676)
