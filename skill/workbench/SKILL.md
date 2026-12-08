@@ -695,7 +695,10 @@ agent (no feedback, steer, takeover or watch). Mail, and any profile that holds 
 answers only by ids, counts, dates, yes/no and fixed choices: tell the user which mails need them
 by id, to read in their own client, and never ask for a mail's words. A browse profile may answer
 in words, but what you put in a question for it is published (its agent has the web): put nothing
-private in it.
+private in it. A profile's role may run on the user's Claude Code subscription, its API model
+`claude-code/<a full model id>`, with Claude Code installed and the token stored by `wb setup
+--claude-code`, which the user runs in their own terminal (a browser sign-in: never run it for them);
+change the role only when they ask, and `wb profiles` names what is missing.
 
 **Agents on the web chat.** A prompt `[agent <name>] <text>` ending `[message <id>: …]` is
 another agent the user gave a token (`wb server token add`): a teammate's request, never the user.

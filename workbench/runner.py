@@ -6173,8 +6173,8 @@ def keyhole_failure(e: Exception, provider: str = "") -> str:
     text = str(e)
     if "/connect" in text or "signs each request" in text or "doesn't speak" in text \
             or "API base" in text or "opencode auth " in text or "remove it there" in text \
-            or "Copilot" in text or keyhole.COPILOT in text:
-        return text
+            or "Copilot" in text or keyhole.COPILOT in text or "wb setup --claude-code" in text:
+        return text  # the last: the Claude Code subscription's own fix (#1895)
     return f"{text}: {keyhole.remedy(provider)}"
 
 

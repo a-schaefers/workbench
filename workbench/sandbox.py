@@ -59,7 +59,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import chat, console, context, headless, lane, meter, models, netns, profiles, routes, runner, store
+from . import chat, claude_code, console, context, headless, lane, meter, models, netns, profiles, routes, runner, store
 
 SRC = "sandbox"
 TITLE = "sandbox: {profile}"   # its roster title and its session's: never cut from anyone's words
@@ -171,6 +171,19 @@ def role_model(p) -> tuple[models.Model, dict]:
         raise Refused(f"its role {role} has no model that can start: {profiles.shown(e, 400)} (wb route {role})",
                       profiles.STEP_CODES["model"]) from None
     return m, {**routed, "role": role}
+
+
+def needs_opencode(p) -> bool:
+    """Whether profile ``p``'s turns run on OpenCode: every role but one on the Claude Code
+    subscription (#1895), whose turns are `claude -p` alone, so a machine with Claude Code and no
+    OpenCode runs them too (the owner, 2026-12-07: both products at parity). A role that can't
+    resolve says so later, in its own refusal: True here."""
+    from . import claude_code
+    try:
+        m, _ = role_model(p)
+    except Refused:
+        return True
+    return not claude_code.is_model(m)
 
 
 def _choose(p, tid: str, setting: dict, row: dict) -> tuple[models.Model, str, dict, tuple]:
@@ -527,6 +540,22 @@ def _bridged(task: store.SandboxTask, net: str, ports: list[int]) -> netns.Bridg
         raise
 
 
+def _net_refused(drawn: dict, who: dict) -> dict | None:
+    """The row's refusal of a turn whose profile holds the user's data and whose network isn't
+    closed, else None: right before its server (or its claude -p, #1895) would start."""
+    # its network closed: its namespace, or on a Mac Seatbelt's sealed profile, which names the
+    # address with the port and has no rule for UDP (Phase 3m: context.profile_net_closed)
+    # either word refuses: its model not "any", or `holds_data` not False (a lane that doesn't say
+    # counts as one that holds the user's data); never let through on one of them alone
+    if drawn.get("net") or lane.kind() == "seatbelt" or (drawn.get("model") == "any" and drawn.get("holds_data") is False):
+        return None
+    console.say(SRC, "turn refused", **who, code=profiles.rule_code("local-net"))
+    said = 'model "local"' if drawn.get("model") != "any" else '"private": true'
+    why = (f"{said} needs the agent's own network namespace, which this turn didn't get "
+           "(wb profiles says what this machine can hold)")
+    return {"why": why, "code": profiles.rule_code("local-net"), "error": profiles.rule_code("local-net")}
+
+
 def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dict, model: str, text: str,
                    resumed: bool, compact: dict | None, turn=None) -> dict:
     """The server in the lane, the client outside it, one turn: the row's fields. The prompt
@@ -551,16 +580,8 @@ def _serve_and_run(t: dict, task: store.SandboxTask, wrap, drawn: dict, env: dic
     tid, session = t.get("thread"), t["session"]
     who = t.get("who") or {"thread": headless._name(tid)}
     net, ports = drawn.get("net"), list(drawn.get("ports") or ())
-    # its network closed: its namespace, or on a Mac Seatbelt's sealed profile, which names the
-    # address with the port and has no rule for UDP (Phase 3m: context.profile_net_closed)
-    # either word refuses: its model not "any", or `holds_data` not False (a lane that doesn't say
-    # counts as one that holds the user's data); never let through on one of them alone
-    if not net and lane.kind() != "seatbelt" and (drawn.get("model") != "any" or drawn.get("holds_data") is not False):
-        console.say(SRC, "turn refused", **who, code=profiles.rule_code("local-net"))
-        said = 'model "local"' if drawn.get("model") != "any" else '"private": true'
-        why = (f"{said} needs the agent's own network namespace, which this turn didn't get "
-               "(wb profiles says what this machine can hold)")
-        return {"why": why, "code": profiles.rule_code("local-net"), "error": profiles.rule_code("local-net")}
+    if refused := _net_refused(drawn, who):
+        return refused
     inside = netns.serve_port(ports) if net else 0
     serve_argv = [*runner.opencode_bin(), "serve", "--stdio", "--port", str(inside), "--hostname", "127.0.0.1"]
     began = _tick()
@@ -661,6 +682,82 @@ def client_argv(wrap, drawn: dict, url: str, argv: list[str]) -> list[str]:
     return netns.client_wrap(drawn["net"], port, cmd) if drawn.get("net") else cmd
 
 
+def _claude(t: dict, task: store.SandboxTask, p, m: models.Model, routed: dict, wrap, drawn: dict, text: str,
+            compact: dict | None, turn=None) -> dict:
+    """A claude-code turn (#1895, claude_code.py): `claude -p` in OpenCode's place, in the same
+    lane (``wrap``: the profile's socket directory and the keyhole's port, its reads Claude
+    Code's binary), the same network namespace and bridges (netns.py, its one way out the
+    keyhole), the same refusal of a profile that holds data with no closed network. No server:
+    each run is one process, its prompt on stdin, its stream-json on the events file, its stderr
+    in claude.log (lane.py's and netns.py's refusals read as _serve_and_run reads them). The
+    conversation's Claude Code session (claude_code.session_id of wb's) is started once and
+    resumed after (its transcript in the turn's own CLAUDE_CONFIG_DIR, kept across turns).
+
+    ``turn(run) -> dict``: the door's runs (door._claude_turn), ``run(prompt, resumed, schema,
+    events)`` each; without it, the conversation's one run. A compact ask is dropped with a line:
+    Claude Code compacts its own session."""
+    tid = t.get("thread")
+    who = t.get("who") or {"thread": headless._name(tid)}
+    if refused := _net_refused(drawn, who):
+        return refused
+    net, ports = drawn.get("net"), list(drawn.get("ports") or ())
+    kh = runner.CURRENT.get("keyhole")
+    if kh is None or not kh.port:  # _leased starts it first: never, but no turn goes without it
+        return {"why": "the turn's keyhole isn't up, and a claude-code turn reaches its model only through it"}
+    session = claude_code.session_id(t["session"])
+    mcp = claude_code.write_mcp(task, p, context.profile_server(p)["command"])
+    tools = t.get("server_tools")
+    listed = claude_code.server_tools(p.socket) if tools is not None else None
+    env = claude_code.environment(drawn, kh.port, kh.token, m.name, routed.get("thinking") == "on")
+    if compact is not None:
+        chat.sandbox_compact_path(tid).unlink(missing_ok=True)
+        console.say(SRC, "compact skipped: Claude Code compacts its own session", **who)
+    began = _tick()
+
+    def run(prompt_: str, resumed: bool, doc: dict | None, events: Path) -> dict:
+        cmd = wrap(claude_code.argv(m.name, mcp, p.server, tools, listed, session, resumed, doc))
+        report = told = None
+        if net:
+            (Path(net) / netns.SERVE).unlink(missing_ok=True)  # the last run's relay bound it
+            report, told = os.pipe()  # netns.py's word, on a descriptor claude never holds
+            cmd = netns.wrap(net, ports, netns.serve_port(ports), cmd, report=told)
+        fds = () if told is None else (told,)
+        try:
+            if t.get("door") is not None:
+                from . import door
+                res = door._client(cmd, env, drawn["cwd"], events, prompt_, t["secs"], t, pass_fds=fds,
+                                   tally=claude_code.tally)
+            else:
+                res = headless._run(tid, cmd, env, drawn["cwd"], events=events, stdin=prompt_, pass_fds=fds)
+        except BaseException:  # a stop, the door's timeout: netns.py's end of the pipe goes too
+            if report is not None:
+                with contextlib.suppress(OSError):
+                    os.close(report)
+            raise
+        finally:
+            if told is not None:
+                os.close(told)
+        log = task.dir / claude_code.LOG
+        log.write_text(res.stderr or "", encoding="utf-8", errors="replace")
+        said = _report(report, 1.0)
+        if refused := _lane_refused(log, res.returncode, said):
+            console.say(SRC, "claude -p didn't start", **who, exit=res.returncode, refused=True, netns=bool(net))
+            return {"why": refused[0], "code": refused[1], "error": refused[1]}
+        out = {"exit": res.returncode, **claude_code.outcome(res.returncode, res.stdout or "", res.stderr or "")}
+        console.detail(SRC, "claude -p ran", **who, exit=res.returncode, outcome=out.get("outcome") or "error",
+                       ms=headless._ms(began), session="resumed" if resumed else "new", netns=bool(net))
+        return out
+
+    bridges = _bridged(task, net, ports) if net else None
+    try:
+        if turn is not None:
+            return turn(run)
+        return run(text, claude_code.session_exists(drawn, session), None, task.dir / EVENTS)
+    finally:
+        if bridges is not None and not bridges.close():
+            console.say(SRC, "a bridge to the agent's namespace still running", **who)
+
+
 # ---- one turn ------------------------------------------------------------------------------------------
 def _leased(t: dict, task: store.SandboxTask, p, m: models.Model, routed: dict, model: str, text: str,
             resumed: bool, compact: dict | None, turn=None) -> dict:
@@ -697,6 +794,15 @@ def _leased(t: dict, task: store.SandboxTask, p, m: models.Model, routed: dict, 
                     runner.CURRENT["keyhole"] = runner.start_keyhole(task, m)
                 except Exception as e:  # noqa: BLE001 keyhole.KeyholeError: its own sentence, no key in it
                     return {"why": runner.keyhole_failure(e, m.provider)}
+                if claude_code.is_model(m):
+                    # Claude Code in OpenCode's place (#1895): no layer, no catalog; its lane reads
+                    # its binary, and nothing of OpenCode's
+                    prog = claude_code.program()
+                    wrap, drawn = context.profile_wrap(task, p, runner.profile_ports(task),
+                                                       programs=[prog] if prog else [])
+                    out = _claude(t, task, p, m, routed, wrap, drawn, text, compact, turn=turn)
+                    out["metered"] = True  # a plan's ledger rows (no dollars), never `usd` (headless.spend)
+                    return out
                 runner.write_catalog(task)
             elif not api:
                 # a local model's keyless one, the same way: the model server's inference alone,
@@ -758,8 +864,12 @@ def turn(t: dict, msgs: list[dict]) -> dict:
             raise Refused(why, code)
         m, model, routed, (own, own_routed) = _choose(p, tid, setting, row)
         row["model"] = model
+        if claude_code.is_model(m):  # Claude Code runs the turn (#1895): its own session's state
+            row["driver"] = "claude"
+            resumed = claude_code.session_exists({"env": context.profile_home_env(task)},
+                                                 claude_code.session_id(session))
         stop_at.unlink(missing_ok=True)  # said once, by a turn that sends its prompt
-        headless._turn_began(tid, "opencode", "sandbox", msgs, resumed, cut, row, model, profile=name)
+        headless._turn_began(tid, row["driver"], "sandbox", msgs, resumed, cut, row, model, profile=name)
         text = prompt(msgs, cut, stopped)
         out = _leased(t, task, p, m, routed, model, text, resumed, compact)
         row.update(out)

@@ -5594,8 +5594,10 @@ PROFILE_SYSTEM_MACOS = ("/System/Library", "/System/Cryptexes", "/System/Volumes
                         "/private/preboot/Cryptexes", "/private/var/db/dyld", "/private/var/db/timezone")
 # split out of those: OpenCode's managed config (2.4.1 reads /etc/opencode/opencode.json(c) before
 # the layer, as an administrator's), which could add servers or rules to a profile's agent (the
-# 3a review, 2026-12-07). A task's lane still reads it, as the user's OpenCode does
-PROFILE_UNREAD = ("/etc/opencode",)
+# 3a review, 2026-12-07). A task's lane still reads it, as the user's OpenCode does. And Claude
+# Code's (#1895): its managed settings (/etc/claude-code/managed-settings.json, read whatever
+# --setting-sources says) could add hooks, servers or permissions to a claude-code turn
+PROFILE_UNREAD = ("/etc/opencode", "/etc/claude-code")
 # and the device nodes a program opens to start: no terminal, no pty, no shared memory, no GPU
 PROFILE_DEVICES = ("/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom")
 # the one of them it writes: the sink every program opens for the output it drops
@@ -6048,7 +6050,7 @@ def make_profile_home(task: store.Task) -> Path:
     return home
 
 
-def profile_lane(task: store.Task, profile, ports=()) -> dict:
+def profile_lane(task: store.Task, profile, ports=(), programs=None) -> dict:
     """The EMPTY lane of a sandboxed conversation's backing ``task``, as lane.wrap takes it:
     `writes`, `reads`, `unix` (the one directory it may connect to a UNIX socket in), `ports`
     (the only TCP ports it connects to: ``ports``, the model server's or the keyhole's,
@@ -6068,7 +6070,9 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
 
     Nothing of commands.json: no `paths`, `ports` or `mcp`, and "*" there is a refusal. No
     repository, no tool root of the user's PATH. Of the home, only what running OpenCode and
-    the shim reads of their own installs, where those are under it."""
+    the shim reads of their own installs, where those are under it. ``programs``: what the turn
+    runs in OpenCode's place (a claude-code turn's `claude`, #1895: its binary's file alone, and
+    nothing of OpenCode's)."""
     # read once: the refusal's and `net`'s. Seatbelt's sealed profile closes the network itself,
     # with no namespace (Phase 3m: profile_net_closed); a Mac without it is refused as `macos`
     seatbelt = lane.kind() == "seatbelt"
@@ -6114,7 +6118,8 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     # 3. the Python that runs the shim (and lane.py before it): the runner's own, with its
     #    prefixes as tool_roots takes them, for its standard library (a pyenv, conda or venv
     #    Python lives under the home; a system one adds nothing)
-    installs = _run_roots(opencode_program()) | _run_roots(sys.executable) | {
+    ran = [opencode_program()] if programs is None else list(programs)
+    installs = set().union(*map(_run_roots, ran)) | _run_roots(sys.executable) | {
         os.path.realpath(p) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix) if p}
     for p in sorted(installs):
         # never / or the home itself; one that holds a secret is granted around it, and one
@@ -6171,14 +6176,14 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     return out
 
 
-def profile_wrap(task: store.Task, profile, ports=()):
+def profile_wrap(task: store.Task, profile, ports=(), programs=None):
     """What runs a command in ``profile``'s lane for ``task`` (lane.wrap with profile_lane's
     lists, drawn once), and the lane it drew: (wrap, lane). The command is never returned as it
     is: lane.py stops it where the kernel holds less than was asked (lane.Unheld).
     ``wrap(cmd, client_port=P)`` is the turn's CLIENT's lane (`opencode run --server`, the review
     of 2026-12-07: outside any lane it followed a poisoned server's redirects anywhere): the same
     reads and writes, no UNIX socket, and TCP to port P alone, the server's."""
-    drawn = profile_lane(task, profile, ports)
+    drawn = profile_lane(task, profile, ports, programs)
 
     def wrap(cmd, client_port: int | None = None):
         client = client_port is not None

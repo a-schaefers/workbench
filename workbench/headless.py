@@ -285,6 +285,17 @@ def _opencode_id() -> str:
         + "".join(secrets.choice(B62) for _ in range(14))
 
 
+def _profile_on_opencode(name: str) -> bool:
+    """Whether sandbox profile ``name``'s turns run on OpenCode (sandbox.needs_opencode): not on
+    the Claude Code subscription (#1895), whose turns need only `claude`. A profile that can't be
+    read: True, and the turn's own refusal names why."""
+    from . import profiles, sandbox
+    try:
+        return sandbox.needs_opencode(profiles.load(name))
+    except Exception:  # noqa: BLE001 profiles.load's errors: the turn's refusal names them
+        return True
+
+
 def open_thread(repo: str, name: str, rec: dict, title: str | None = None, created: bool = False) -> dict | None:
     """A new headless conversation in ``repo`` for token ``name`` (its chat-agents.json entry
     ``rec``: `dispatch`, `driver`), or for the user (``name`` "user", reserved: no token's; the web
@@ -299,7 +310,7 @@ def open_thread(repo: str, name: str, rec: dict, title: str | None = None, creat
     runs on (its turns run on its profile's role: sandbox.turn), so only the binary is asked."""
     profile = rec.get("profile") if isinstance(rec.get("profile"), str) and rec.get("profile") else ""
     driver = "opencode" if profile else rec.get("driver") if rec.get("driver") in DRIVERS else "claude"
-    if profile and not schedule._opencode_bin():
+    if profile and not schedule._opencode_bin() and _profile_on_opencode(profile):
         console.say(SRC, "conversation not opened: its driver can't run here", driver=driver, by=_name(name),
                     why="opencode isn't on this PATH", profile=_name(profile))
         return None
@@ -880,7 +891,7 @@ EVENTS = "turn.events.jsonl"  # a turn's driver output, one event a line, made a
 
 
 def _run(tid: str, argv: list[str], env: dict, cwd: str, events: Path | None = None,
-         stdin: str | None = None) -> subprocess.CompletedProcess:
+         stdin: str | None = None, pass_fds=()) -> subprocess.CompletedProcess:
     """A turn's driver, as media.run_group runs it (a session of its own, its group killed after,
     on TURN_HOURS, or when the driver is ended), its stdout written to EVENTS as it comes (`wb
     attach` follows it) and its group named in turn.json (`child`), so `wb attach --stop` ends it.
@@ -888,14 +899,16 @@ def _run(tid: str, argv: list[str], env: dict, cwd: str, events: Path | None = N
     the agent's tool output is the conversation's text, kept nowhere but there and its rows).
     ``stdin``: what its stdin reads, then its end: a sandboxed turn's prompt, which `opencode run`
     takes from a pipe as from its argv (2.4.1, run 2026-12-07), and which in argv any process of
-    any user reads in /proc/<pid>/cmdline for the whole turn (the reach review, 2026-12-07)."""
+    any user reads in /proc/<pid>/cmdline for the whole turn (the reach review, 2026-12-07).
+    ``pass_fds``: what it inherits besides, netns.py's report descriptor for a claude-code turn
+    (sandbox._claude, #1895)."""
     d = thread_dir(tid)
     events = events or d / EVENTS
     began = _tick()
     with open(events, "w") as out:
         p = subprocess.Popen(argv, start_new_session=True, cwd=cwd, env=env, stdout=out,
                              stderr=subprocess.PIPE, text=True,
-                             stdin=subprocess.PIPE if stdin is not None else None)
+                             stdin=subprocess.PIPE if stdin is not None else None, pass_fds=tuple(pass_fds))
         with store.locked(d / "turn.lock"):
             cur = store.read_json(d / "turn.json", None)
             if isinstance(cur, dict) and cur.get("pid") == os.getpid():
