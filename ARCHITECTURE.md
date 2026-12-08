@@ -15277,7 +15277,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   `opencode-plugin/package.json` (`type: module`, `files` the parts and their modules:
   `server.ts`, `tui.ts`, `rpc.ts`, `wb.ts`, `chat.ts`, `answers.ts` (#1708), `driver.ts`, `skill.ts`, `agent.ts`, `notices.ts`,
   `notices-tui.ts`, `jobs.ts`, `spans.ts`, `splash.tsx`, `upkeep.ts`, `commands.ts`, `deep.ts`, `flows.ts`, `consent.ts`, `consent-tui.ts`, `tools.ts`, `gates.ts`, `upstream.ts`, `words.ts`, `calls.ts`,
-  `pane.ts`, `pane-view.ts`, `pane.tsx`, `children.ts`, `children-tui.ts`) is the one a clone's
+  `pane.ts`, `pane-view.ts`, `pane.tsx`, `paths.ts`, `children.ts`, `children-tui.ts`) is the one a clone's
   entry loads (`wb setup --opencode`'s `opencode-plugin/` directory). Each part is TypeScript, run
   as it is by OpenCode's Bun, a package's in `node_modules` too.
   - `server.ts`: `{id: "workbench", setup}` (OpenCode's check is that shape alone,
@@ -15592,7 +15592,9 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     the theme's: `claude` → `accent`, `suggestion` → `info`, `subtle` → `muted`, `inactive` →
     `faint`, `permission` → `interactive`). `NAME` and `WHO`, `Workbench`: the panel's title and the
     one who acts next (`… · Workbench steers it next`, `Workbench reviews next.`: tasks.ts's `who`,
-    Claude in Claude Code). `mine(task, here)`: the kernel's `owns` with `host: "opencode"`, the
+    Claude in Claude Code). `hereOf(sessionID, dir, home, paths)`: resolves `dir` and `$HOME` with
+    `realpath` and probes case-folding through `paths.ts` (`createPathResolver`), cached per
+    resolved directory. `mine(task, here)`: the kernel's `owns` with `host: "opencode"`, the
     session's id and directory; `scoped`: every open task while the session is on the Workbench
     agent, else only its own. `footer`: `⚒ wb · 1 running · 1 review …` (`openCounts`, a stopped
     count in the error colour; a parked task left out, as the strip's `taskParts` leaves it out:
@@ -15802,8 +15804,9 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       closed; `openListed`: with no task open the run lines and the `owed:` line alone, #1491, #1705), read again when their names
       or phases change.
       `refresh` reads those facts (`openTasks`: `tasks/*/status.json` active or waiting, `task.json`
-      `session` the session's, or none and near the session's directory by the kernel's `owns`, as
-      notices.ts wakes it for them, #1493; no bench replay; `notes.md`, `coding.json`, `workflows.json`) at a
+      `session` the session's, or none and near the session's directory by the kernel's `owns` with
+      `dir` and `$HOME` realpath-resolved and case-folding probed via `paths.ts`, as
+      notices.ts wakes it for them, #1493, #1928; no bench replay; `notes.md`, `coding.json`, `workflows.json`) at a
       prompt (waited for at most `REFRESH_WAIT_MS` 3 s, `within`), a switch of agent (the event, which
       names a session switched to the Workbench agent before any hook has, or
       the `context` hook seeing a new one), each idle look, and before each wake notices.ts sends
@@ -15871,6 +15874,13 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     `mod/hooks/flows.ts`'s `FLOW_NOTE` with the line typed (`prompt.text`) as a `synthetic` turn (`resume:
     true`: the user's ask), which has the driver run `wb run start --flow <flow> --args '<line>'`. No flow
     with a command (or no wb) registers nothing; the root package.json's `files` brings `mod/hooks/flows.ts`.
+  - `paths.ts`, `paths-env.d.ts` (#1928): shared path resolution (`resolveReal`), per-component
+    case-folding probe (`foldsCase`: swaps ASCII letters in each component of the resolved path and
+    checks whether `statSync` shares `(dev, ino)` in its parent, matching `store.folds_case` and the
+    mod's `mem.fold`, so WSL2 drvfs folds case without hardcoding `darwin`), and `createPathResolver`
+    (caches `real` and `fold` by resolved directory so repeated `pane.tsx` renders and `upkeep.ts`
+    refreshes avoid re-probing `statSync`), shared by `notices.ts`, `upkeep.ts`, `pane-view.ts` and
+    `pane.tsx`.
   - `upkeep-env.d.ts`: the runtime `upkeep.ts` and `commands.ts` use beyond the others'
     (`writeFileSync`), in a file of its own as `chat-env.d.ts` is.
   - `chat.ts`: the web chat (*The web chat on OpenCode*, below); `chat-env.d.ts`, the runtime only
@@ -16142,7 +16152,11 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   without commands; ownership through the kernel; the footer, the sidebar (its head cut to its
   width), the panel's rows (a press on each first line, the followed name underlined, the compact
   form, `Workbench steers it next`), the separator, the theme tokens, the splash target at the
-  modeline; no `location`, `move` or `vcs` in the pane's modules), `opencode-plugin/test/skill.test.ts` (#1335: Claude Code's copy of every skill file
+  modeline; no `location`, `move` or `vcs` in the pane's modules), `opencode-plugin/test/paths.test.ts`
+  (#1928: `resolveReal`, `foldsCase` `(dev, ino)` probe on a WSL2-style fake FS and distinct-inode
+  case-sensitive Linux FS, `createPathResolver` caching by resolved directory, symlinked project
+  directory and symlinked `$HOME` broad-check across `notices.ts`, `upkeep.ts` and `pane-view.ts`,
+  and no hardcoded `darwin` fold check), `opencode-plugin/test/skill.test.ts` (#1335: Claude Code's copy of every skill file
   is the file byte for byte; every host line matches, in the text the lines before it left (a
   recurring rule ahead of an exact one fails it); OpenCode's copy has no `run_in_background`,
   no `$CLAUDE_CODE_SESSION_ID`, `Claude` only in `Claude Code`, no plan mode, Bash, the mod or a
@@ -16256,7 +16270,7 @@ the jobs' `update-told.json`, below).
   executions started here and a TUI has shown (`shownHere`, chat.ts's `shownAt`, true with no chat
   lane: a script's or git hook's `opencode run` once acked a run's one wake and got an unwatched
   turn on it, #1542), newest first, the first whose directory (`session.get`'s `location`,
-  realpathed) the kernel's `owns` finds near its `cwd` or `repo` (a session in `~` or `/` claims
+  realpath-resolved alongside `$HOME` and probed for case-folding via `paths.ts`, #1928) the kernel's `owns` finds near its `cwd` or `repo` (a session in `~` or `/` claims
   none; one with neither key goes to none; a headless conversation `isHeadless` marks in `owns`
   never matches unless the user typed in it here and a TUI shows it now, `showingHere`: taken over,
   the user's, #1815, #1906); `wb ack`'s compare-and-set keeps it to one session, or

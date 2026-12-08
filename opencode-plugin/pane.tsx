@@ -21,10 +21,11 @@ import { Apprentice, mountSplash, PANEL, replaySplash, type Panel, type SplashHo
 import { AGENT, WorkbenchPane, type Link, type Live, type PaneTask, type Tasks } from './pane.ts'
 import { WorkbenchDriver } from './driver.ts'
 import {
-  driverRow, FOCUS_PROMPT, footer, Landing, lineRun, LinkPoll, MODELS, modelineOf, panelRows, pixels, Poll, PromptFocus, runOf, scoped,
+  driverRow, FOCUS_PROMPT, footer, hereOf as resolveHere, Landing, lineRun, LinkPoll, MODELS, modelineOf, panelRows, pixels, Poll, PromptFocus, runOf, scoped,
   separator, sidebar, spinAt, target,
   TOKEN, WHO, wrap, type DriverInfo, type Here, type Run, type Token,
 } from './pane-view.ts'
+import { createPathResolver, type PathResolver } from './paths.ts'
 import { capRow, focusOf, frameOf, speechOf } from '../mod/hooks/tasks.ts'
 import { CLOSED } from '../mod/hooks/core.ts'
 import { COLUMNS, FACE, ROWS } from '../mod/hooks/apprentice.ts'
@@ -129,10 +130,8 @@ class Feed {
   wantLink() { void this.links.want() }
 }
 
-const hereOf = (host: Host, sessionID: string): Here => ({
-  sessionID, dir: host.data.session.get(sessionID)?.location?.directory ?? '',
-  home: process.env.HOME ?? '', fold: process.platform === 'darwin',
-})
+const hereOf = (host: Host, sessionID: string, paths: PathResolver): Here =>
+  resolveHere(sessionID, host.data.session.get(sessionID)?.location?.directory ?? '', process.env.HOME ?? '', paths)
 const modeOf = (host: Host, sessionID: string | undefined) => !!sessionID && host.data.session.get(sessionID)?.agent === AGENT
 // the TUI's selected model as OpenCode writes a ref, `provider/id#variant`; '' in a TUI without `ui.model`
 const selectedRef = (host: Host): string => {
@@ -290,14 +289,15 @@ function Page(props: { readonly host: Host; readonly feed: Feed; readonly panel:
 }
 
 /** The sidebar's Workbench section: its counts, a line a task; a press opens the panel on it. */
-function Section(props: { readonly host: Host; readonly feed: Feed; readonly sessionID: string; readonly open: (task: string) => void }): JSX.Element {
+function Section(props: { readonly host: Host; readonly feed: Feed; readonly sessionID: string;
+  readonly paths: PathResolver; readonly open: (task: string) => void }): JSX.Element {
   const [w, setW] = createSignal(38)
   const theme = props.host.theme
   const shown = () => {
     const s = props.feed.state[0]()
     if (!s) return null
     const mode = modeOf(props.host, props.sessionID)
-    return sidebar(scoped(s.tasks, hereOf(props.host, props.sessionID), mode), w(), s.now, spinAt(s.now), '')
+    return sidebar(scoped(s.tasks, hereOf(props.host, props.sessionID, props.paths), mode), w(), s.now, spinAt(s.now), '')
   }
   return (
     <Show when={shown()}>
@@ -312,11 +312,12 @@ function Section(props: { readonly host: Host; readonly feed: Feed; readonly ses
 }
 
 /** The footer's status item (#1332: in place of the strip): a press opens or closes the panel. */
-function Footer(props: { readonly host: Host; readonly feed: Feed; readonly sessionID: string; readonly toggle: () => void }): JSX.Element {
+function Footer(props: { readonly host: Host; readonly feed: Feed; readonly sessionID: string;
+  readonly paths: PathResolver; readonly toggle: () => void }): JSX.Element {
   const runs = () => {
     const s = props.feed.state[0]()
     const mode = modeOf(props.host, props.sessionID)
-    return footer(scoped(s?.tasks ?? [], hereOf(props.host, props.sessionID), mode), mode)
+    return footer(scoped(s?.tasks ?? [], hereOf(props.host, props.sessionID, props.paths), mode), mode)
   }
   return (
     <Show when={runs()}>
@@ -339,6 +340,7 @@ export function mountPane(host: Host, home: string): () => void {
   const feed = new Feed(rpc, panelOpen)
   const focus = new PromptFocus()
   const landing = new Landing()
+  const paths = createPathResolver()
   // `prompt`: the open came from the mode's start, not a press: the prompt keeps the keyboard (#1509)
   const open = (task = '', prompt = false) => {
     if (task) pick(task)
@@ -359,11 +361,11 @@ export function mountPane(host: Host, home: string): () => void {
     }))
   stops.push(host.ui.slot({
     append: 'sidebar.content',
-    render: input => <Section host={host} feed={feed} sessionID={input.sessionID ?? ''} open={open} />,
+    render: input => <Section host={host} feed={feed} sessionID={input.sessionID ?? ''} paths={paths} open={open} />,
   }))
   stops.push(host.ui.slot({
     append: 'prompt.footer.status',
-    render: input => (input.sessionID ? <Footer host={host} feed={feed} sessionID={input.sessionID} toggle={toggle} /> : null),
+    render: input => (input.sessionID ? <Footer host={host} feed={feed} sessionID={input.sessionID} paths={paths} toggle={toggle} /> : null),
   }))
   // global, as OpenCode's own /diff: the palette lists what is reachable while it is open
   host.keymap.layer(() => ({
