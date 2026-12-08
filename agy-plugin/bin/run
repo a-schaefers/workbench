@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+SELF="$0"
+while [ -L "$SELF" ]; do
+  TARGET="$(readlink "$SELF" 2>/dev/null || true)"
+  [ -n "$TARGET" ] || break
+  case "$TARGET" in
+    /*) SELF="$TARGET" ;;
+    *) SELF="$(dirname "$SELF")/$TARGET" ;;
+  esac
+done
+DIR="$(CDPATH= cd -- "$(dirname "$SELF")/.." && pwd)"
+if command -v bun >/dev/null 2>&1; then
+  exec bun "$DIR/cli.ts" "$@"
+elif command -v opencode >/dev/null 2>&1; then
+  export BUN_BE_BUN=1
+  exec opencode "$DIR/cli.ts" "$@"
+elif command -v node >/dev/null 2>&1; then
+  exec node "$DIR/cli.ts" "$@"
+fi
+if [ "${1:-}" = "hook" ]; then
+  printf '{}\n'
+  exit 0
+fi
+printf 'agy-workbench: no bun, opencode, or node found on PATH\n' >&2
+exit 1

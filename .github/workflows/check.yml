@@ -191,6 +191,8 @@ jobs:
       - run: scripts/install-opencode.sh "$OPENCODE_VERSION" "$OPENCODE_SHA256" >> "$GITHUB_PATH"
       - run: BUN_BE_BUN=1 opencode test opencode-plugin/test
       - run: BUN_BE_BUN=1 opencode check -p opencode-plugin --no-pretty
+      - run: BUN_BE_BUN=1 opencode test agy-plugin/test
+      - run: BUN_BE_BUN=1 opencode check -p agy-plugin --no-pretty
 
   # The ruleset's required check (.github/rulesets/main.json): one name whatever the shards are
   # called. always(): a failed or cancelled shard must fail it, not skip it, as a skip passes.

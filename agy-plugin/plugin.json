@@ -1,0 +1,6 @@
+{
+  "name": "workbench",
+  "version": "0.0.0",
+  "description": "Workbench orchestrator plugin for Antigravity CLI: delegate coding to OpenCode subagents through wb, review diffs, and keep consent gates fail-closed.",
+  "logo": "assets/logo.svg"
+}
