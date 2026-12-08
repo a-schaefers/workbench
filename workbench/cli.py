@@ -12503,6 +12503,20 @@ def _boot_off() -> str:
                  f"{(said.splitlines() or ['nothing'])[-1]}")
 
 
+def _user_systemd() -> dict[str, str] | None:
+    """The systemd user manager's environment when it answers and serves this HOME, else None
+    (WSL without systemd, a container, or a HOME not the manager's, #1964)."""
+    if not shutil.which("systemctl"):
+        return None
+    good, said = _service_run(["systemctl", "--user", "show-environment"])
+    if not good:
+        return None
+    env = dict(x.split("=", 1) for x in said.splitlines() if "=" in x)
+    if Path(env.get("HOME") or Path.home()).resolve() != Path.home().resolve():
+        return None  # it would never read a unit linked under this HOME
+    return env
+
+
 def boot_lines() -> list[tuple[bool | None, str]]:
     """wb doctor's, only once chat.json `boot` is set or a token dispatches: whether the web app
     starts at boot (Linux: linger on and wb-chat enabled), else the one command that makes it."""
@@ -12512,7 +12526,7 @@ def boot_lines() -> list[tuple[bool | None, str]]:
         return []
     if chat._macos():
         return [(None, "the web app starts when you log in (launchd): turn on automatic login for a start at boot")]
-    if not shutil.which("systemctl") or not shutil.which("loginctl"):
+    if not shutil.which("loginctl") or _user_systemd() is None:
         return [(None, schedule.wsl_idle_note() or "the web app can't start at boot here (no systemd user manager)")]
     user = os.environ.get("USER") or str(os.getuid())
     linger = _loginctl("show-user", user, "-p", "Linger", "--value") == "yes"
@@ -12772,14 +12786,8 @@ def install_service(force: bool = False) -> str | None:
         return "--  web app off: no service installed (wb server on, then wb setup)"
     if chat._macos():
         return _install_launchd()
-    if not shutil.which("systemctl"):
+    if (env := _user_systemd()) is None:
         return None
-    good, said = _service_run(["systemctl", "--user", "show-environment"])
-    if not good:
-        return None
-    env = dict(x.split("=", 1) for x in said.splitlines() if "=" in x)
-    if Path(env.get("HOME") or Path.home()).resolve() != Path.home().resolve():
-        return None  # it would never read a unit linked under this HOME
     units = Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
     at, to = units / "wb-chat.service", PKG_ROOT / "systemd/wb-chat.service"
     made, theirs = "", False

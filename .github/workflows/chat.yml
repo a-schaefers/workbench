@@ -65,9 +65,10 @@ concurrency:
 jobs:
   browsers:
     runs-on: ubuntu-latest
-    # three engines' chat test grew to ~19 minutes with #1793's checks: at 20 the job was cancelled
-    # just after both tests had passed (PR #1845, 2026-12-05)
-    timeout-minutes: 30
+    # three engines' chat test grew to ~19 minutes with #1793's checks (PR #1845, 2026-12-05) and
+    # ~25 minutes with sandboxed thread checks: at 30 a slow runner cancelled the job 29 ms after
+    # both tests printed `all passed` (run 48103288642, 2026-12-08)
+    timeout-minutes: 45
     env:
       # The Playwright the browser test was last verified with.
       PLAYWRIGHT_VERSION: '1.62.1'
