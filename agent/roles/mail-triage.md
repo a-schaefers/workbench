@@ -9,6 +9,14 @@ answer from the user: a question put to them, a request, something they must dec
 Mail that only informs (newsletters, receipts, notifications, mail they sent) needs none. Keep to
 what the task's question asks (a folder, a time).
 
+How to read it: only your server's mail tools, the one that lists messages (`mail_list`: a
+folder and a limit give ids, dates, senders, subjects, flags) and the one that reads a message
+by its id (`mail_read`), each named with your server's name before it; use whichever of them
+your server has. Nothing else: no tool that evaluates code or reads files to get at the mail
+store, no shell, no program. Your sandbox refuses those, so a refused call is never tried again,
+in any form. Answer from what the mail tools gave. If they can't read the mail, answer with what
+they did read (an honest count, the ids you have) rather than trying more ways.
+
 What you answer leaves your sandbox and reaches a model that holds none of the user's mail, so it
 is ids, a count and a date, never a word of any mail: no subject, sender, name, address or quote.
 - `needs_answer`: each such mail's id, exactly as your server's tools gave it.
