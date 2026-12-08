@@ -363,6 +363,93 @@ class SandboxTurn(SandboxCase):
             self.assertNotIn(v2k, own)
         self.assertEqual(layer["compaction"]["buffer"], runner.compaction_buffer(own))
 
+    def test_an_api_alias_and_custom_provider_carry_npm_and_model_id_without_user_secrets(self):
+        # #1933 (2026-12-08): profile_config started the API branch from `base = {}`, so in a
+        # sandboxed turn's isolated HOME an alias lost its `id` (403 from keyhole.other_model) and
+        # an off-catalog custom provider lost its `npm`, while copying the user's entry would leak
+        # apiKey/headers/env/baseURL/sibling models.
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 100, "roles": {}})
+        cfg_path = Path(os.environ["WB_OPENCODE_CONFIG"])
+        cfg_path.write_text(json.dumps({
+            "provider": {
+                "customco": {
+                    "npm": "@ai-sdk/anthropic",
+                    "env": ["CUSTOMCO_SECRET_ENV"],
+                    "options": {
+                        "apiKey": "sk-USER-SECRET-KEY",
+                        "baseURL": "https://user-secret-base.invalid/v1",
+                        "headers": {"X-User-Header": "secret-hdr"},
+                    },
+                    "models": {
+                        "alias-1": {
+                            "id": "upstream/real-model",
+                            "headers": {"X-Model-Header": "model-secret"},
+                            "limit": {"context": 128000, "output": 4096},
+                        },
+                        "sibling-secret": {"id": "upstream/sibling-model"},
+                    },
+                }
+            }
+        }))
+        m = self.api(
+            id="customco/alias-1", provider="customco", name="upstream/real-model",
+            base_url="https://api.customco.example/v1", package="@ai-sdk/anthropic",
+            config={"limit": {"context": 128000, "output": 4096},
+                    "cost": [{"input": 1000, "output": 2000, "cache": {"read": 0, "write": 0}}],
+                    "variants": []},
+        )
+        self.routed(m)
+        kh = self.keyhole()
+        row = self.turn()
+        self.assertEqual(row["outcome"], "ran", row)
+        layer_text = (context.rules_dir(self.task) / "opencode.json").read_text()
+        layer = json.loads(layer_text)
+        prov = layer["provider"]["customco"]
+        self.assertEqual(prov["npm"], "@ai-sdk/anthropic")
+        self.assertEqual((prov["options"]["baseURL"], prov["options"]["apiKey"]), (kh.base, kh.token))
+        self.assertNotIn("env", prov)
+        self.assertNotIn("headers", prov["options"])
+        self.assertEqual(list(prov["models"]), ["alias-1"])
+        own = prov["models"]["alias-1"]
+        self.assertEqual(own["id"], "upstream/real-model")
+        self.assertEqual(own["limit"], {"context": 128000, "output": 4096})
+        self.assertEqual((own["options"]["baseURL"], own["options"]["apiKey"]), (kh.base, kh.token))
+        self.assertNotIn("headers", own)
+        for secret in ("sk-USER-SECRET-KEY", "user-secret-base.invalid", "X-User-Header", "secret-hdr",
+                       "X-Model-Header", "model-secret", "CUSTOMCO_SECRET_ENV", "sibling-secret",
+                       "upstream/sibling-model"):
+            self.assertNotIn(secret, layer_text)
+
+        # Even when user config has no entry for the model (isolated / empty config) or without a
+        # keyhole, npm and models.<key>.id are preserved cleanly alongside keyhole/routing/pins.
+        cfg_path.write_text("{}")
+        runner.CURRENT["keyhole"] = kh
+        kh.task, kh.model = self.task, m
+        self.addCleanup(runner.CURRENT.clear)
+        isolated = runner.profile_config(self.task, m)
+        self.assertEqual(isolated["provider"]["customco"]["npm"], "@ai-sdk/anthropic")
+        self.assertEqual(isolated["provider"]["customco"]["models"]["alias-1"]["id"], "upstream/real-model")
+        self.assertEqual(isolated["provider"]["customco"]["options"]["baseURL"], kh.base)
+        self.assertEqual(isolated["provider"]["customco"]["options"]["apiKey"], kh.token)
+
+        # Without a keyhole, npm and id remain intact
+        runner.CURRENT.pop("keyhole", None)
+        no_kh = runner.profile_config(self.task, m)
+        self.assertEqual(no_kh["provider"]["customco"]["npm"], "@ai-sdk/anthropic")
+        self.assertEqual(no_kh["provider"]["customco"]["models"]["alias-1"]["id"], "upstream/real-model")
+
+        # OpenRouter alias + routing preserves both `id` and `options.provider`
+        runner.CURRENT["keyhole"] = kh
+        m_or = self.api(id="openrouter/or-alias", provider="openrouter", name="vendor/real-target",
+                        base_url="https://openrouter.ai/api/v1", package="@openrouter/ai-sdk-provider")
+        store.write_json(self.task.dir / "task.json", {**self.task.spec, "model": m_or.id, "order": ["deepinfra"]})
+        kh.model = m_or
+        or_cfg = runner.profile_config(self.task, m_or)
+        self.assertEqual(or_cfg["provider"]["openrouter"]["npm"], "@openrouter/ai-sdk-provider")
+        or_own = or_cfg["provider"]["openrouter"]["models"]["or-alias"]
+        self.assertEqual(or_own["id"], "vendor/real-target")
+        self.assertEqual(or_own["options"]["provider"], {"order": ["deepinfra"], "allow_fallbacks": False})
+
     def test_an_any_profile_on_a_lan_gpu_or_an_ollama_cloud_model_is_refused_with_its_code(self):
         # the lane's one TCP port is the keyhole's or a loopback server's: a model elsewhere would
         # fail every turn on its first request, so none starts (the integrator's code, 2026-12-07)
