@@ -467,3 +467,16 @@ export type FlowRow = {
   command: string | null
   params: Record<string, { type: string; description?: string; default?: unknown; choices?: (string | number)[]; optional?: boolean }>
 }
+
+/** `wb route --dry-run --json` (#1014, #1720, #1965): the change line, whether Asking first asks now
+ * (`ask`, also as `gate` for older readers), the Asking first topics and reasons (`why`, also as
+ * `asks`), and the approval object when asked. */
+export type RouteDryJson = {
+  change: string
+  gate?: boolean
+  ask?: boolean
+  topics?: string[]
+  asks?: string
+  why?: string
+  approval?: Record<string, unknown>
+}

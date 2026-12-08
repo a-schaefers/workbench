@@ -5730,7 +5730,7 @@ def _route_start(a) -> None:
     if refused := user_decides("an API model starts", f"wb start {ns.name} … --model {m.id}"):
         die(refused, 3)
     ask, why = routes.asked(["spend"])  # the dialog only when Asking first asks (#1720)
-    print(json.dumps({"change": line, "gate": ask, "topics": ["spend"], "asks": why,
+    print(json.dumps({"change": line, "gate": ask, "ask": ask, "topics": ["spend"], "asks": why, "why": why,
                       **({"approval": {"start": {"task": ns.name, "model": m.id}, "change": line}} if ask else {})})
           if a.json else line)
 
@@ -6807,12 +6807,12 @@ def _route_apply(a, argv: list[str], changed, after=None) -> None:
                 (refused := user_decides("a role changes", "wb " + shlex.join(argv))):
             die(refused, 3)
         if a.json:
-            # `gate`: whether the host's dialog asks now (Asking first, #1720), so a change it
+            # `ask`/`gate`: whether the host's dialog asks now (Asking first, #1720), so a change it
             # doesn't ask about runs with no dialog and the host shows its line instead
             ask, why = routes.asked(ch.topics, ch.usd, ch.usd_unknown) if ch.gated else (False, "")
-            print(json.dumps({"change": ch.line, "gate": ask,
+            print(json.dumps({"change": ch.line, "gate": ask, "ask": ask,
                               # what Asking first decided it by: the host's toast says the line
-                              **({"topics": ch.topics, "asks": why} if ch.gated else {}),
+                              **({"topics": ch.topics, "asks": why, "why": why} if ch.gated else {}),
                               **({"approval": {"argv": argv, "change": ch.line}} if ask else {})}))
         else:
             print(ch.line or "unchanged")

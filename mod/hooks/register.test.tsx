@@ -10402,12 +10402,13 @@ test('#1720: at Asking first\'s default a role change and an API start run with 
   // dialog, after the user had already named the model; Claude Code asks no one before running it
   const { clock, bash, files, w } = await routeProbe($, on)
   w.verdicts = VERDICTS('github', 'delete')                      // the normal level: roles and spend not asked
+  w.reply = { ...w.reply, ask: false }
   const r = await bash('wb route trivial deepseek/deepseek-flash --day-usd 5')
   expect([r.deny, r.asked]).toEqual([undefined, 0])
   expect(w.toasts).toContain(`workbench: ${ROUTE_LINE}`)        // said, not asked
   expect('/wb/route-ok.json' in files).toBe(false)               // no yes forged: wb decides by the same verdict
   const start = 'start fix on API deepseek/deepseek-flash (not a role\'s choice) · your code goes to DeepSeek · thinking off'
-  w.reply = { change: start, gate: true, approval: { start: { task: 'fix', model: 'deepseek/deepseek-flash' }, change: start } }
+  w.reply = { change: start, gate: true, ask: false, approval: { start: { task: 'fix', model: 'deepseek/deepseek-flash' }, change: start } }
   // bundled with another call: refused only while the dialog would ask (ROUTE_OWN)
   const both = await bash('cd /home/u/project && wb start fix --spec s.md --model deepseek/deepseek-flash && wb status')
   expect([both.deny, both.asked]).toEqual([undefined, 0])
@@ -10421,6 +10422,275 @@ test('#1720: at Asking first\'s default a role change and an API start run with 
   w.verdicts = VERDICTS('roles', 'spend')
   files[STUDIO_JSON] = JSON.stringify({ ask_level: 'careful' })    // a file a verdict reads moved: read again
   expect((await bash(fed)).deny).toContain('as a command of its own')
+  await clock.advance(1000)
+})
+
+// #1965: pinned equal to tests/fixtures/route_dry_run.json by tests/test_workbench.py (a hooks test reads no file outside mod/)
+const ROUTE_DRY_FIXTURE = /* route_dry_run.json:start */ {
+  "about": "Real JSON payloads from `wb studio asks --json`, `wb route --dry-run --json`, and `wb route --dry-run --json --start` (#1965), verified by tests/test_workbench.py and read by both hosts.",
+  "asks_normal_with_limit": {
+    "github": {
+      "ask": true,
+      "why": "normal level",
+      "how": "every",
+      "line": "default"
+    },
+    "spend": {
+      "ask": false,
+      "why": "normal level; your paid limit asks over $0.05 a request",
+      "how": "no",
+      "line": "default"
+    },
+    "roles": {
+      "ask": false,
+      "why": "normal level",
+      "how": "no",
+      "line": "default"
+    },
+    "installs": {
+      "ask": false,
+      "why": "normal level",
+      "how": "no",
+      "line": "default"
+    },
+    "settings": {
+      "ask": false,
+      "why": "normal level",
+      "how": "no",
+      "line": "default"
+    },
+    "gpu-time": {
+      "ask": false,
+      "why": "normal level",
+      "how": "no",
+      "line": "default"
+    },
+    "delete": {
+      "ask": true,
+      "why": "normal level: an erase that can't be undone",
+      "how": "every",
+      "line": "default"
+    },
+    "real-person": {
+      "ask": true,
+      "why": "normal level: once per person, the answer remembered",
+      "how": "once",
+      "line": "default"
+    },
+    "offers": {
+      "ask": false,
+      "why": "normal level: a one-line mention, never a question",
+      "how": "mention",
+      "line": "default"
+    },
+    "merge": {
+      "ask": true,
+      "why": "normal level: left on its branch with the merge command said",
+      "how": "branch",
+      "line": "default"
+    },
+    "media-picks": {
+      "ask": false,
+      "why": "normal level: picks itself and says which",
+      "how": "no",
+      "line": "default"
+    },
+    "coding": {
+      "ask": false,
+      "why": "normal level: decides",
+      "how": "no",
+      "line": "default"
+    },
+    "updates": {
+      "ask": false,
+      "why": "normal level: updates and says so",
+      "how": "no",
+      "line": "default"
+    }
+  },
+  "asks_careful": {
+    "github": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "spend": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "roles": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "installs": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "settings": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "gpu-time": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "delete": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "real-person": {
+      "ask": true,
+      "why": "careful level: once per person, the answer remembered",
+      "how": "once",
+      "line": "default"
+    },
+    "offers": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "merge": {
+      "ask": true,
+      "why": "careful level: left on its branch with the merge command said",
+      "how": "branch",
+      "line": "default"
+    },
+    "media-picks": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "coding": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "updates": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    }
+  },
+  "route_normal_unasked": {
+    "change": "trivial: API deepseek/deepseek-flash → API deepseek/deepseek-v4-pro · your code goes to DeepSeek · thinking off · cap $5/day · learned: 4/4 · undo: wb route undo trivial",
+    "gate": false,
+    "ask": false,
+    "topics": [
+      "roles",
+      "spend"
+    ],
+    "asks": "roles: normal level; spend: normal level",
+    "why": "roles: normal level; spend: normal level"
+  },
+  "route_paid_limit_normal": {
+    "change": "trivial: API deepseek/deepseek-flash → API deepseek/deepseek-v4-pro · your code goes to DeepSeek · thinking off · cap $5/day · learned: 4/4 · undo: wb route undo trivial",
+    "gate": true,
+    "ask": true,
+    "topics": [
+      "roles",
+      "spend"
+    ],
+    "asks": "spend: over your paid limit, $0.05 a request",
+    "why": "spend: over your paid limit, $0.05 a request",
+    "approval": {
+      "argv": [
+        "route",
+        "trivial",
+        "deepseek/deepseek-v4-pro",
+        "--learned",
+        "4/4"
+      ],
+      "change": "trivial: API deepseek/deepseek-flash → API deepseek/deepseek-v4-pro · your code goes to DeepSeek · thinking off · cap $5/day · learned: 4/4 · undo: wb route undo trivial"
+    }
+  },
+  "start_normal": {
+    "change": "start fix on API deepseek/deepseek-flash (not a role's choice) · your code goes to DeepSeek · thinking off",
+    "gate": false,
+    "ask": false,
+    "topics": [
+      "spend"
+    ],
+    "asks": "spend: normal level",
+    "why": "spend: normal level"
+  },
+  "start_asked": {
+    "change": "start fix on API deepseek/deepseek-flash (not a role's choice) · your code goes to DeepSeek · thinking off",
+    "gate": true,
+    "ask": true,
+    "topics": [
+      "spend"
+    ],
+    "asks": "spend: careful level",
+    "why": "spend: careful level",
+    "approval": {
+      "start": {
+        "task": "fix",
+        "model": "deepseek/deepseek-flash"
+      },
+      "change": "start fix on API deepseek/deepseek-flash (not a role's choice) · your code goes to DeepSeek · thinking off"
+    }
+  }
+} /* route_dry_run.json:end */
+
+test('#1965: paid-limit role changes and starts read wb\'s real --dry-run --json fixture at normal level', async ($, on) => {
+  const fixture = ROUTE_DRY_FIXTURE
+  const { clock, bash, files, w } = await routeProbe($, on)
+  w.verdicts = fixture.asks_normal_with_limit
+  expect([w.verdicts.spend.ask, w.verdicts.roles.ask]).toEqual([false, false])
+
+  // normal level, under no paid limit: runs unasked, no approval written
+  w.reply = fixture.route_normal_unasked
+  const unasked = await bash('wb route trivial deepseek/deepseek-v4-pro --learned 4/4')
+  expect([unasked.deny, unasked.asked, '/wb/route-ok.json' in files]).toEqual([undefined, 0, false])
+
+  // normal level, over paid limit: wb's own ask/gate=true wins over spend.ask=false, asks with no "don't ask again"
+  w.reply = fixture.route_paid_limit_normal
+  w.answer = 'Allow'
+  const paid = await bash('wb route trivial deepseek/deepseek-v4-pro --learned 4/4')
+  expect([paid.deny, paid.asked]).toEqual([undefined, 1])
+  expect(w.asked.at(-1)).toBe(fixture.route_paid_limit_normal.change)
+  expect(w.options.at(-1)).toEqual(['Allow', "Don't"])
+  expect(JSON.parse(files['/wb/route-ok.json']!)).toEqual({ ...fixture.route_paid_limit_normal.approval, at: expect.any(Number) })
+  delete files['/wb/route-ok.json']
+
+  // _route_start at normal level runs unasked; at careful level asks and writes approval
+  w.reply = fixture.start_normal
+  const startUnasked = await bash('wb start fix --spec s.md --model deepseek/deepseek-flash')
+  expect([startUnasked.deny, startUnasked.asked, '/wb/route-ok.json' in files]).toEqual([undefined, 0, false])
+
+  w.verdicts = fixture.asks_careful
+  files[STUDIO_JSON] = JSON.stringify({ ask_level: 'careful' })
+  w.reply = fixture.start_asked
+  const startAsked = await bash('wb start fix --spec s.md --model deepseek/deepseek-flash')
+  expect([startAsked.deny, startAsked.asked]).toEqual([undefined, 1])
+  expect(w.options.at(-1)).toEqual(['Allow', "Don't", "Allow, and don't ask again"])
+  expect(JSON.parse(files['/wb/route-ok.json']!)).toEqual({ ...fixture.start_asked.approval, at: expect.any(Number) })
+  delete files['/wb/route-ok.json']
+
+  // older wb sending only gate/asks (no ask/why) still triggers the dialog at normal level
+  w.verdicts = fixture.asks_normal_with_limit
+  files[STUDIO_JSON] = JSON.stringify({ ask_level: 'normal', ask_paid_over_usd: 0.05 })
+  const { ask: _a, why: _w, ...legacy } = fixture.route_paid_limit_normal
+  w.reply = legacy
+  const legacyRun = await bash('wb route trivial deepseek/deepseek-v4-pro --learned 4/4')
+  expect([legacyRun.deny, legacyRun.asked]).toEqual([undefined, 1])
   await clock.advance(1000)
 })
 

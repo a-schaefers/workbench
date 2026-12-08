@@ -284,14 +284,19 @@ function answer(r: Ran): { content: string } {
 
 // a dry run's gated change, or null (a GPU pin, nothing gated, or wb refuses it: the real call says
 // why); with wb's own Asking first verdict (`ask`, its `why`) and `topics` when it gives them
-export interface Gated { change: string; approval: Row; ask?: boolean; why?: string; topics?: string[] }
+export interface Gated { change: string; approval: Row; ask?: boolean; gate?: boolean; why?: string; asks?: string; topics?: string[] }
 export function gatedChange(r: Ran): Gated | null {
   if (r.code) return null
   try {
     const q = JSON.parse(r.out)
-    if (!(q?.gate && typeof q.change === 'string' && q.change && q.approval && typeof q.approval === 'object')) return null
-    return { change: q.change, approval: q.approval, ...(typeof q.ask === 'boolean' ? { ask: q.ask } : {}),
-      ...(typeof q.why === 'string' ? { why: q.why } : {}),
+    if (!((q?.gate || q?.ask) && typeof q.change === 'string' && q.change && q.approval && typeof q.approval === 'object')) return null
+    const ask = typeof q.ask === 'boolean' ? q.ask : typeof q.gate === 'boolean' ? q.gate : undefined
+    const why = typeof q.why === 'string' ? q.why : typeof q.asks === 'string' ? q.asks : undefined
+    return { change: q.change, approval: q.approval,
+      ...(ask !== undefined ? { ask } : {}),
+      ...(typeof q.gate === 'boolean' ? { gate: q.gate } : {}),
+      ...(why !== undefined ? { why } : {}),
+      ...(typeof q.asks === 'string' ? { asks: q.asks } : {}),
       ...(Array.isArray(q.topics) && q.topics.length ? { topics: q.topics.map(String) } : {}) }
   } catch {
     return null
@@ -319,9 +324,10 @@ export function parseVerdicts(out: string): Verdicts | null {
 // (its verdict holds the change's cost, the paid limit). Asked by wb's alone, no topic's verdict
 // asking (a request over the user's paid limit), nothing is known to stop: "don't ask again" would
 // write no line, and a `never ask: spend` would waive the limit they set (the hosts' review, 2026-12-03)
-export function askedFor(all: Verdicts | null, topics: string[], q?: Pick<Gated, 'ask'>): { ask: boolean; topics: string[]; known: boolean } {
+export function askedFor(all: Verdicts | null, topics: string[], q?: Pick<Gated, 'ask' | 'gate'>): { ask: boolean; topics: string[]; known: boolean } {
   const got = all ? topics.filter(t => all[t]) : []
-  const ask = typeof q?.ask === 'boolean' ? q.ask : !got.length || got.some(t => all![t]!.ask)
+  const qAsk = typeof q?.ask === 'boolean' ? q.ask : typeof q?.gate === 'boolean' ? q.gate : undefined
+  const ask = qAsk !== undefined ? qAsk : !got.length || got.some(t => all![t]!.ask)
   const asking = got.filter(t => all![t]!.ask)
   return { ask, topics: asking, known: got.length > 0 && (!ask || asking.length > 0) }
 }
