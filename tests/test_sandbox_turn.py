@@ -301,6 +301,68 @@ class SandboxTurn(SandboxCase):
         self.assertNotIn("keyhole", runner.CURRENT)
         self.assertNotIn("metered", row)
 
+    def test_a_v2_local_provider_is_converted_to_v1_in_the_turns_layer_and_discovered(self):
+        # #1905 (2026-12-08): discovery reads both `provider` and V2 `providers`, while
+        # profile_config read only `provider` and left a V2-only local server empty
+        cfg_path = Path(os.environ["WB_OPENCODE_CONFIG"])
+        cfg_path.write_text(json.dumps({
+            "providers": {
+                "v2srv": {
+                    "package": "@ai-sdk/openai-compatible",
+                    "name": "Local V2",
+                    "settings": {"baseURL": "http://127.0.0.1:1234/v1", "apiKey": "secret-v2", "timeout": 120000},
+                    "models": {
+                        "v2-coder": {
+                            "id": "coder-id",
+                            "name": "V2 Coder",
+                            "limit": {"context": 32768, "output": 4096},
+                            "settings": {"temperature": 0.1, "max_tokens": 2048,
+                                         "baseURL": "http://127.0.0.1:1234/v1"},
+                            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                            "variants": [{"id": "low", "settings": {"reasoningEffort": "low"}}],
+                        },
+                        "other": {"limit": {"context": 8192, "output": 1024}},
+                    },
+                },
+                "ollama": {
+                    "package": "ollama-ai-provider",
+                    "settings": {"baseURL": "http://127.0.0.1:11434"},
+                    "models": {"native": {"limit": {"context": 16384, "output": 2048}}},
+                },
+            }
+        }))
+        with mock.patch.object(models, "ollama_answers", return_value=True):
+            found = models.discover()
+        self.assertEqual(found["ollama/native"].problem, "")
+        m = found["v2srv/v2-coder"]
+        self.routed(m)
+        row = self.turn()
+        self.assertEqual(row["outcome"], "ran", row)
+        kh = self.drawn[0]["keyhole"]
+        layer = json.loads((context.rules_dir(self.task) / "opencode.json").read_text())
+        self.assertNotIn("providers", layer)
+        prov = layer["provider"]["v2srv"]
+        self.assertEqual(prov["npm"], "@ai-sdk/openai-compatible")
+        self.assertEqual(prov["name"], "Local V2")
+        for v2k in ("package", "settings"):
+            self.assertNotIn(v2k, prov)
+        self.assertEqual(prov["options"]["timeout"], 120000)
+        self.assertEqual((prov["options"]["baseURL"], prov["options"]["apiKey"]), (kh.base, kh.token))
+        self.assertEqual(list(prov["models"]), ["v2-coder"])
+        own = prov["models"]["v2-coder"]
+        self.assertEqual((own["id"], own["name"]), ("coder-id", "V2 Coder"))
+        self.assertEqual(own["limit"], {"context": 32768, "output": 4096})
+        self.assertEqual(own["options"]["temperature"], 0.1)
+        self.assertEqual(own["options"]["max_tokens"], 2048)
+        self.assertEqual((own["options"]["baseURL"], own["options"]["apiKey"]), (kh.base, kh.token))
+        self.assertEqual(own["provider"]["api"], kh.base)
+        self.assertEqual(own["modalities"], {"input": ["text"], "output": ["text"]})
+        self.assertIs(own["tool_call"], True)
+        self.assertEqual(own["variants"], {"low": {"reasoningEffort": "low"}})
+        for v2k in ("settings", "capabilities"):
+            self.assertNotIn(v2k, own)
+        self.assertEqual(layer["compaction"]["buffer"], runner.compaction_buffer(own))
+
     def test_an_any_profile_on_a_lan_gpu_or_an_ollama_cloud_model_is_refused_with_its_code(self):
         # the lane's one TCP port is the keyhole's or a loopback server's: a model elsewhere would
         # fail every turn on its first request, so none starts (the integrator's code, 2026-12-07)

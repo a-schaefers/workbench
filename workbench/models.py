@@ -946,7 +946,8 @@ def url_problem(url: str, engine: str, npm: str | None = None) -> str:
     """Why a provider's baseURL would fail every request, or "". Ollama's OpenAI API lives under
     /v1: without it OpenCode posts to /chat/completions and gets 404 after the model is loaded,
     while the /api probes said ready (the 2026-11-16 audit). A native Ollama SDK provider differs."""
-    if engine == "ollama" and (npm or "@ai-sdk/openai-compatible") == "@ai-sdk/openai-compatible" \
+    if engine == "ollama" and (npm or "@ai-sdk/openai-compatible") in (
+            "@ai-sdk/openai-compatible", "@opencode/ai/providers/openai-compatible") \
             and not urlparse(url).path.rstrip("/").endswith("/v1"):
         return f"its baseURL {url} needs /v1 (Ollama's OpenAI API is at {url.rstrip('/')}/v1)"
     return ""
@@ -1089,7 +1090,7 @@ def discover() -> dict[str, Model]:
     found: dict[str, Model] = {}
     for pid, prov, url, engine, remote in _local_providers(read_config(), extra, dirs):
         opts = prov.get("options") or prov.get("settings") or {}
-        problem = url_problem(url, engine, prov.get("npm"))
+        problem = url_problem(url, engine, prov.get("npm") or prov.get("package"))
         # the key the agent's OpenCode will send: probed with wb's own, a key the agent never got
         # read as running and every request of the task was refused (the 0.90 review)
         raw_key = str(opts.get("apiKey") or "")
@@ -1830,7 +1831,7 @@ def _build_hosted() -> dict:
     for pid, (prov, url) in off.items():  # its own entries, which the catalog may not list
         if not loads(pid):
             continue
-        provider(pid, url, prov.get("npm"), name=prov.get("name"))
+        provider(pid, url, prov.get("npm") or prov.get("package"), name=prov.get("name"))
         for name, spec in (prov.get("models") or {}).items():
             mid = f"{pid}/{name}"
             if mid in found or (extra.get(mid) or {}).get("skip") or not isinstance(spec, dict):
@@ -1843,7 +1844,7 @@ def _build_hosted() -> dict:
             mid = f"{pid}/{name}"
             if not _cloud_name(name) or (extra.get(mid) or {}).get("skip") or not isinstance(spec, dict):
                 continue
-            provider(pid, url, prov.get("npm"), name=OLLAMA_CLOUD, key="ollama")
+            provider(pid, url, prov.get("npm") or prov.get("package"), name=OLLAMA_CLOUD, key="ollama")
             found[mid] = {**spec, "name": str(spec.get("id") or name), "free": False, "cloud": True}
     # a key from $VAR that this environment lacks: `auth list` lists no variable its reader's
     # environment lacks, so this read says nothing of it. The web app's service (or a timer's
@@ -5141,7 +5142,7 @@ def providers() -> dict[str, dict]:
                   "engine_known": engine_known(url, extra.get(pid) or {}),
                   "engine_note": engine_note(pid, url, extra.get(pid) or {}),
                   "start": (extra.get(pid) or {}).get("start"),
-                  "problem": url_problem(url, engine, prov.get("npm"))}
+                  "problem": url_problem(url, engine, prov.get("npm") or prov.get("package"))}
             for pid, prov, url, engine, _ in _local_providers(read_config(), extra, dirs)}
 
 
