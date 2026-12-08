@@ -127,6 +127,17 @@ def v1(route: str) -> str:
 class DocsMatchTheCode(unittest.TestCase):
     """CLAUDE.md and ARCHITECTURE.md name everything a reader looks up."""
 
+    # Only the owner moves a number left of -N (2026-12-08: patches and minors were jumping too
+    # fast, 2.6.3 to 2.6.5 in a week, and a minor was proposed for one new host): a base joins
+    # this list on their word alone
+    OWNER_BASES = ("2.6.5", "2.6.7")
+
+    def test_the_version_is_a_base_the_owner_set_and_a_release_number_up_to_99(self):
+        from workbench import __version__
+        m = re.fullmatch(r"(\d+\.\d+\.\d+)-([1-9][0-9]?)", __version__)
+        self.assertIsNotNone(m, f"{__version__}: a version is <base>-N, N from 1 to 99 (CLAUDE.md, Versions)")
+        self.assertIn(m[1], self.OWNER_BASES, f"{__version__}: only the owner moves a base (CLAUDE.md, Versions)")
+
     def test_every_command_and_flag_is_in_the_command_reference(self):
         ref = section(ARCH, "## Every `wb` command")
         missing = []

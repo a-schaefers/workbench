@@ -15187,11 +15187,9 @@ Two paths, one backend (#1296, 2.2). **Claude Code with Claude's Workbench**: th
 OpenCode's TUI, and the driver (the model with the final say: review, accept, the bar) is whatever
 the session runs on, picked in OpenCode's own `/models`, a GPU model, an API model or Claude through
 OpenCode's `claude-agent` provider. Everything below the driver is one copy: `wb`, the runner, the
-lanes, the keyhole, routes.json and the roles, the web app, results.jsonl, the skill library. The
-supported hosts are the CLIs (the owner, locked 2026-11-25): OpenCode's TUI and Claude Code's, and
-from 2026-12-08 Antigravity's CLI (`agy`), whose plugin is yet to be built (it follows the same
-host-shape rule, agy-native); OpenCode Desktop, `opencode web` and IDE or desktop surfaces are
-neither built for nor tested, and whatever of a plugin works there is incidental. How the plugin is built: *The OpenCode plugin*; its rule is the
+lanes, the keyhole, routes.json and the roles, the web app, results.jsonl, the skill library. A
+third host, Antigravity's CLI (`agy`), is next (the owner, 2026-12-08), on the same rule as OpenCode's.
+How the plugin is built: *The OpenCode plugin*; its rule is the
 host-shape decision (https://github.com/a-schaefers/workbench/issues/1296#issuecomment-7158435888):
 the same outcomes, OpenCode-native, wb the system of record, the kernel pure decisions only, and
 Claude Code's path unchanged by a byte (its tests unedited, SKILL.md its own copy).
@@ -21111,7 +21109,8 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   `scripts/suite.sh`'s process count, which matches the runner's CPUs; the nightly's `check` shards too, and its `PLATFORM_TESTS`) →
   `tests/test_workflows.py`, `scripts/github-settings.sh apply`, *Shipping to main*.
 - **`mod/` for users** → nothing: no `version` in plugin.json (*Installing*). **A release** (by hand, when the owner
-  calls it) → `__version__` in `workbench/__init__.py` (`wb --version`, `wb_version`, the ask server's `serverInfo`),
+  calls it) → `__version__` in `workbench/__init__.py` (`<base>-N`: each release adds 1 to `N`, up to 99; only the owner
+  moves the base, `tests/test_docs.py`'s `OWNER_BASES`, 2026-12-08; `wb --version`, `wb_version`, the ask server's `serverInfo`),
   `docs/release-checklist.md` filled in as `docs/releases/<version>.md` (a green nightly on the commit, every README
   command run at the tagged commit (#422), platforms by hand, each run recorded with SHA, OS, filesystem, versions,
   hardware, result, skip reason; a skip is not a gate), a `v<version>` tag (trailing `.0` dropped, `v0.90`), `gh release
