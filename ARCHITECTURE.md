@@ -4634,9 +4634,10 @@ conversation's message is None unless `sandbox_may` lets the caller see it, and 
 that conversation's rows; a wait on any other message never answers a sandboxed one's, with the
 flag or without (fixed first: it answered every reply to the user after the message, so a
 commander waiting with its delegate token on an orchestrator message was handed a sandboxed agent's
-reply); a wait on any other threaded row (`row_thread(after)`, or for a reply inferred from `re`, #1951)
-answers only that conversation's rows (direct or inferred from `re`) or rows naming `after` in `re`
-(#1937). `latest(agent, delegate)` shows such a row only to a caller `sandbox_may` lets reach it (flag
+reply); a wait on any other row resolves its conversation from its `thread`, an inbound row's active
+receipt `thread` in `receipts.jsonl` (#1956), or (for a reply) its `re` targets (#1951), and
+answers only non-sandboxed rows in that same conversation (including unthreaded when no thread has
+taken `after`) or rows naming `after` in `re` (#1937, #1956). `latest(agent, delegate)` shows such a row only to a caller `sandbox_may` lets reach it (flag
 set: GET /api/latest is the push's), with its text replaced by `a reply from sandbox: <profile>`
 (`SANDBOX_PUSH`, the commander's own line) and only `SANDBOX_LATEST`'s fields, so a push never shows the
 reply, and another delegate never learns the thread or profile (the reach review, 2026-12-07). A2A takes no flag (`may_name` false, the send's `route(…, flag=False)`, `a2a_task`'s
@@ -10326,17 +10327,20 @@ client; the server needs no browser.
   (whose: `"user"` or agent names; `chat.reply`; an unknown `--to` exits 1). `GET /api/wait?after=
   <id>&timeout=<0–600, WAIT_DEFAULT 300>&until=done|reply` (`Handler._wait`, `chat.wait_state`)
   returns Claude's rows after `after` `addressed` to the caller (`to` names it; no `to` is the
-  user's; when `after` belongs to a conversation — its own `thread`, or for a reply
-  inferred from `re`, #1951 — only that conversation's rows, direct or inferred from `re`, or rows
-  naming `after` in `re`, #1937, and never crossing a sandbox boundary) and `done`: for a message to
+  user's; one conversation rule resolves each row's conversation from its `thread`, an inbound
+  row's active receipt `thread` in `receipts.jsonl` (#1956), or a reply's `re` targets (#1951),
+  returning only non-sandboxed rows in `after`'s conversation — including unthreaded while no
+  thread has taken `after` — or rows naming `after` in `re`, #1937/#1956, and never crossing a
+  sandbox boundary) and `done`: for a message to
   Claude, a `turns.jsonl` row lists `after` or a turn of the session that wrote the newest
   non-`handed` reply naming `after` in `re` ended at or after it (`turn_by` when it has one:
   another session's turn end with no ids, which every mod records once messages.jsonl grew in its
   turn, made the listener's "On it" done, #1303), never an earlier or another conversation's reply
   or turn end (#1950/#1951, subsuming #1802 across live terminal and headless `chat.dispatched`
   threads); for a reply, since the newest reply returned, else since `after`. `ask_workbench.py`'s
-  `follow` skips replies stamped with `re` for another request while advancing its poll cursor
-  (checking `last` when skipped, #1950), and `mcp_server.py`'s `get_reply` trusts `wait_state`
+  `follow` skips replies stamped with `re` for another request while advancing its poll cursor only
+  when the request's thread is known and matches (checking `last` when skipped, #1950/#1956), and
+  `mcp_server.py`'s `get_reply` trusts `wait_state`
   for its row (`rows[n]`), not `rows[-1]` (#1951). It holds on
   the `Hub` until a reply, `done` (with `until=done`), nobody listening (at once: `listener:
   null`; both clients then look again, below) or the timeout; at most `MAX_WAITS` 16 at once (503), each looking every `WAIT_LOOK` 1 s

@@ -1811,38 +1811,47 @@ def wait_state(after: str, caller: str, delegate: str | None = None, flag: bool 
     Replies never cross into or out of a sandboxed conversation (2026-12-07): a wait on a message
     of one is None unless sandbox_may lets the caller see it, and then answers only that
     conversation's rows; a wait on any other message never answers a sandboxed one's, with the
-    flag or without. When ``after`` belongs to a non-sandboxed conversation (its own `thread`,
-    or for a reply inferred from `re`, #1951), only that conversation's replies (direct
-    or inferred from `re`) or rows naming ``after`` in `re` are returned (#1937); an unthreaded
-    ``after`` keeps every non-sandboxed reply."""
+    flag or without. A row's conversation is resolved by `_thread_of`: its own `thread`, an
+    inbound row's active receipt `thread` in `receipts.jsonl` (#1956), or (for an unstamped `--to`
+    reply) from its `re` targets (#1951). A non-sandboxed wait keeps only non-sandboxed rows in
+    that same conversation (including unthreaded when no thread has taken ``after``) or rows
+    naming ``after`` in `re` (#1937, #1956)."""
     rows = store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
     at = next((n for n, r in enumerate(rows) if isinstance(r, dict) and r.get("id") == after), None)
     if at is None or (caller != "user" and not in_view(rows[at], caller)):  # another's is no message to it
         return None
     boxes = sandbox_ids()
     by_id = {r["id"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
+    receipts = newest_receipts()
 
-    def _thread_of(r: dict) -> str:
-        # #1951 (2026-12-08): infer a reply's conversation from `re` when the row carries no
-        # `thread` (unstamped `--to` reply), so advancing `after` to it keeps its conversation
+    def _thread_of(r: dict, _depth: int = 0) -> str:
+        # #1951 / #1956 (2026-12-08): resolve a row's conversation across all branches from its own
+        # `thread`, an inbound row's receipt (`receipts.jsonl`), or (for an unstamped `--to` reply)
+        # the conversation of the message(s) named in `re`
         if t := row_thread(r):
             return t
         if _inbound(r):
+            got = receipts.get(r.get("id") or "")
+            if isinstance(got, dict) and got.get("how") not in ("withdrawn", "expired") \
+                    and isinstance(got.get("thread"), str):
+                return got["thread"]
             return ""
-        return next((t for i in (r.get("re") or ()) if (t := row_thread(by_id.get(i) or inbound_at(i) or {}))), "")
+        if _depth:
+            return ""
+        return next((t for i in (r.get("re") or ())
+                     if (t := _thread_of(by_id.get(i) or inbound_at(i) or {}, 1))), "")
 
     ta = _thread_of(rows[at])
     if ta in boxes and not sandbox_may(boxes[ta], None if caller == "user" else caller, delegate, flag):
         return None
     if ta in boxes:
-        ours = lambda r: row_thread(r) == ta
-    elif ta:
-        # #1937 / #1951: when `after` belongs to a conversation (`ta`), keep only rows in `ta`
-        # (including unstamped `--to` replies inferred from `re`, #1935) or explicitly answering
-        # `after` via `re`, never another conversation's reply whose turn end would close it early
-        ours = lambda r: row_thread(r) not in boxes and (_thread_of(r) == ta or after in (r.get("re") or ()))
+        ours = lambda r: row_thread(r) == ta and _thread_of(r) == ta
     else:
-        ours = lambda r: row_thread(r) not in boxes
+        # #1937 / #1951 / #1956: keep only rows in the same non-sandboxed conversation as `after`
+        # (including `""` when `after` is unthreaded and unclaimed, keeping plain `#chat` identical)
+        # or explicitly answering `after` via `re`, excluding other conversations' replies
+        ours = lambda r: row_thread(r) not in boxes and _thread_of(r) not in boxes \
+            and (_thread_of(r) == ta or after in (r.get("re") or ()))
     replies = [r for r in rows[at + 1:] if isinstance(r, dict) and addressed(r, caller) and ours(r)]
     replies = replies if not replies or threads_shown() else [unstamped(r) for r in replies]  # #1702
     if not replies and _inbound(rows[at]) and _expired(rows[at], store.now()) and expired(after):
