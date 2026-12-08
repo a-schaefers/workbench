@@ -16,8 +16,8 @@ import {
 } from '../mod/hooks/shell.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
 import {
-  CONSENT_WAITING, LOCAL_ASK, LOCAL_QUESTION, SESSION_RE, WAITING_YES, askedFor, gatedChange, parseVerdicts,
-  topicsOf, type Verdicts,
+  CONSENT_WAITING, LOCAL_ASK, LOCAL_QUESTION, SESSION_RE, WAITING_YES, askedFor, gatedChange,
+  parseVerdicts, topicsOf, type Verdicts,
 } from '../opencode-plugin/consent.ts'
 import {
   AGENTS_FILE, APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT,
@@ -32,6 +32,7 @@ import {
   queryGateSocket, stripToolSummary,
   type GateDecision, type GateReq, type Promptable, type Ran, type RunWb,
 } from './mcp.ts'
+import { WAITER_FUTURE_SKEW_S, WAITER_STALE_S, waiterFilePath } from './notices.ts'
 import { wbHome } from './wb.ts'
 
 export type HookEvent = 'PreToolUse' | 'PostToolUse'
@@ -401,6 +402,12 @@ const isPluginRootPath = (abs: string, d: ConsentDeps): boolean => {
   return inside(abs, root) || inside(d.real(abs), d.real(root))
 }
 
+const isWaitWrapperPath = (abs: string, d: ConsentDeps): boolean => {
+  const own = join(d.pluginRoot, 'bin', 'wb-agy-wait')
+  const ownReal = join(d.real(d.pluginRoot), 'bin', 'wb-agy-wait')
+  return abs === own || d.real(abs) === ownReal
+}
+
 const isKeyPath = (abs: string, p: Places, real: (x: string) => string, orDir: boolean): boolean => {
   const file = chatKeyFile(p)
   const tokDir = join(p.user, TOKENS_DIR)
@@ -643,7 +650,7 @@ function commandTouchesPluginRoot(command: string, dir: string, d: ConsentDeps):
         }
       }
     }
-    if (cmdPath && isPluginRootPath(cmdPath, d)) return true
+    if (cmdPath && isPluginRootPath(cmdPath, d) && !isWaitWrapperPath(cmdPath, d)) return true
     // Redirect writes into plugin root
     for (const w of info.writes.get(r.words) ?? []) {
       const wp = pluginWordPath(w, dir, p, d)
@@ -1206,6 +1213,49 @@ export async function handlePostToolUse(
 
   if (toolName.startsWith('mcp_workbench_wb_') && error) {
     await d.queryGate(d.dataDir, { op: 'clear', toolName, args }).catch(() => null)
+  }
+
+  if (toolName === 'run_command') {
+    const command = String(args.CommandLine ?? args.command ?? '')
+    if (command.includes('wb-agy-wait')) {
+      const parsed = runs(command, false, newShell())
+      let session = conversationId
+      let cmdToken = ''
+      for (const r of parsed) {
+        for (let i = 0; i < r.words.length; i++) {
+          const w = r.words[i]!
+          if (w === '--session' && i + 1 < r.words.length) session = r.words[++i]!
+          else if (w.startsWith('--session=')) session = w.slice('--session='.length)
+          else if (w === '--token' && i + 1 < r.words.length) cmdToken = r.words[++i]!
+          else if (w.startsWith('--token=')) cmdToken = w.slice('--token='.length)
+        }
+      }
+      if (SESSION_RE.test(session)) {
+        const wPath = waiterFilePath(wbHome(d.env, cwd), session)
+        const raw = d.read(wPath)
+        if (raw !== undefined) {
+          let parsedWaiter: Row | null = null
+          try {
+            const v = JSON.parse(raw)
+            if (isObj(v)) parsedWaiter = v
+          } catch { /* corrupt waiter */ }
+          const tokenMatches = !!cmdToken && parsedWaiter?.token === cmdToken
+          const beatAt = parsedWaiter?.beat_at
+          const nowS = d.now() / 1000
+          const stale = !parsedWaiter
+            || parsedWaiter.conversation !== session
+            || typeof parsedWaiter.token !== 'string'
+            || !parsedWaiter.token
+            || typeof beatAt !== 'number'
+            || !Number.isFinite(beatAt)
+            || (nowS - beatAt) > WAITER_STALE_S
+            || (beatAt - nowS) > WAITER_FUTURE_SKEW_S
+          if (tokenMatches || stale) {
+            d.unlink(wPath)
+          }
+        }
+      }
+    }
   }
 
   if (callId.trim() && SESSION_RE.test(conversationId)) {

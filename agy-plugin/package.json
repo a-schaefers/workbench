@@ -10,6 +10,7 @@
     "mode.ts",
     "consent.ts",
     "mcp.ts",
+    "notices.ts",
     "cli.ts",
     "plugin.json",
     "hooks.json",
@@ -17,6 +18,7 @@
     "assets/logo.svg",
     "rules/workbench.md",
     "bin/run",
-    "bin/pretool-fast"
+    "bin/pretool-fast",
+    "bin/wb-agy-wait"
   ]
 }

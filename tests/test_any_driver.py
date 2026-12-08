@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import (chat, cli, headless, models, patches, results, router, routes, runner,  # noqa: E402
+from workbench import (chat, cli, headless, models, patches, results, router, routes, runner, runs,  # noqa: E402
                        savings, schedule, settings, store, story, studio, transcript, upstream)
 from tests.test_workbench import Base, run_wb  # noqa: E402
 
@@ -409,6 +409,45 @@ class AgyDriver(Base):
         with mock.patch.object(chat, "driver_state", return_value={"driver": "any"}):
             self.assertEqual(settings._driver_key("Antigravity"), "agy")
         self.assertEqual(story.who("agy"), "Antigravity")
+
+    def test_agy_run_start_and_adopt_record_agy_ownership(self):
+        # wb run start under agy records session + session_kind: "agy" (#1977)
+        plan_file = Path(self.tmp.name) / "flow.json"
+        plan_file.write_text(json.dumps({
+            "v": 1, "name": "f-agy",
+            "stages": [{"id": "code", "kind": "code", "items": ["a"]},
+                       {"id": "claude", "final": True, "from": "code"}],
+        }))
+        with mock.patch.object(runs, "spawn", return_value=0), \
+                mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-1",
+                                             "CLAUDECODE": "", "CLAUDE_CODE_SESSION_ID": "",
+                                             "OPENCODE_SESSION_ID": ""}):
+            run_wb("run", "start", "r-agy", "--plan", str(plan_file), "--repo", str(self.repo))
+        rspec = runs.Run("r-agy").spec
+        self.assertEqual(rspec["session"], "conv-1")
+        self.assertEqual(rspec["session_kind"], "agy")
+
+        # wb adopt under agy claims a gone Claude Code task and stamps driver: {"tool": "agy", ...}
+        t = store.Task("t-dead-cc")
+        t.dir.mkdir(parents=True)
+        store.write_json(t.dir / "task.json", {
+            "name": "t-dead-cc", "repo": str(self.repo), "model": "m", "size": "trivial",
+            "created_at": store.now(), "session": "cc-old", "claude_pid": 999999,
+            "claude_start": "0", "claude_machine": store.machine(),
+        })
+        t.set_status(phase="review")
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-1",
+                                          "CLAUDECODE": "", "CLAUDE_CODE_SESSION_ID": "",
+                                          "OPENCODE_SESSION_ID": ""}), \
+                mock.patch.object(models, "_alive", return_value=False):
+            self.assertEqual(cli._adopt_hint("t-dead-cc"), "wb adopt t-dead-cc")
+            out = run_wb("adopt", "t-dead-cc")
+        self.assertIn("adopted t-dead-cc", out)
+        tspec = store.Task("t-dead-cc").spec
+        self.assertEqual(tspec["session"], "conv-1")
+        self.assertEqual(tspec["driver"], {"tool": "agy", "machine": store.machine()})
+        self.assertEqual(store.driver_of(tspec), "agy")
+        self.assertNotIn("claude_pid", tspec)
 
 if __name__ == "__main__":
     unittest.main()

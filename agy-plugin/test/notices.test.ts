@@ -1,0 +1,653 @@
+import { expect, test } from 'bun:test'
+import { spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  AGY_AWAY_TAIL,
+  defaultNoticesDeps,
+  handleStopHook,
+  isWaiterArmed,
+  rearmNote,
+  runIdleJobsIfDue,
+  waiterFilePath,
+  type NoticesDeps,
+} from '../notices.ts'
+import { McpBroker, defaultMcpDeps, type McpDeps } from '../mcp.ts'
+
+const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
+const WAIT_BIN = join(PLUGIN_ROOT, 'bin', 'wb-agy-wait')
+
+function makeScratch(tag: string): string {
+  const base = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
+  mkdirSync(base, { recursive: true })
+  return mkdtempSync(join(base, `wb-agy-${tag}-`))
+}
+
+function makeNoticesDeps(
+  home: string,
+  opts?: {
+    now?: () => number
+    cwd?: string
+    env?: Record<string, string | undefined>
+    run?: NoticesDeps['run']
+    runJobs?: boolean
+  },
+): NoticesDeps {
+  const cwd = opts?.cwd ?? join(home, 'repo')
+  const env = {
+    HOME: home,
+    WB_HOME: home,
+    WB_ROUTES: join(home, '.config', 'workbench', 'routes.json'),
+    ...opts?.env,
+  }
+  const base = defaultNoticesDeps(env)
+  return {
+    ...base,
+    env,
+    cwd: () => cwd,
+    home: home,
+    routes: env.WB_ROUTES,
+    userHome: home,
+    fold: false,
+    now: opts?.now ?? (() => 1_700_000_000_000),
+    run: opts?.run ?? (async () => ({ code: 0, out: 'acknowledged', err: '' })),
+    runJobs: opts?.runJobs ?? false,
+  }
+}
+
+function makeMcpDeps(
+  home: string,
+  opts?: {
+    now?: () => number
+    env?: Record<string, string | undefined>
+    run?: McpDeps['run']
+  },
+): McpDeps {
+  const env = { HOME: home, WB_HOME: home, ...opts?.env }
+  const base = defaultMcpDeps(env)
+  return {
+    ...base,
+    env,
+    pluginRoot: PLUGIN_ROOT,
+    home: () => home,
+    now: opts?.now ?? (() => 1_700_000_000_000),
+    run: opts?.run ?? (async () => ({ code: 0, out: 'ok', err: '' })),
+    git: async () => '',
+  }
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms))
+}
+
+async function waitForFile(path: string, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (existsSync(path)) return
+    await sleepMs(20)
+  }
+  throw new Error(`timed out waiting for ${path}`)
+}
+
+test('real wb-agy-wait lifecycle, zero PIDs, token-matched cleanup, 45s stale threshold, and re-arm reminder', async () => {
+  const home = makeScratch('notices-waiter')
+  try {
+    const fakeWb = join(home, 'fake-wb')
+    const gateFile = join(home, 'release-wait')
+    const startedFile = join(home, 'wait-started')
+    const capturedFile = join(home, 'captured.json')
+    writeFileSync(
+      fakeWb,
+      [
+        '#!/bin/sh',
+        'set -eu',
+        `printf '%s\n' "$*" > "${capturedFile}.args"`,
+        `printf '%s\n' "\${ANTIGRAVITY_AGENT:-}|\${ANTIGRAVITY_CONVERSATION_ID:-}|\${ANTIGRAVITY_SOURCE_METADATA:-}" > "${capturedFile}.env"`,
+        `touch "${startedFile}"`,
+        `while [ ! -f "${gateFile}" ]; do sleep 0.02; done`,
+        'printf "[review] t-wait\\nTask t-wait is ready for review\\n"',
+        'exit 0',
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    chmodSync(fakeWb, 0o755)
+
+    // 1. Spawn real wb-agy-wait with ANTIGRAVITY_SOURCE_METADATA rootConversationId
+    const conv = 'conv-root-1'
+    const child = spawn(WAIT_BIN, ['t-wait', '--timeout', '60'], {
+      env: {
+        ...process.env,
+        HOME: home,
+        WB_HOME: home,
+        WB_BIN: fakeWb,
+        ANTIGRAVITY_CONVERSATION_ID: 'sub-child-9',
+        ANTIGRAVITY_SOURCE_METADATA: JSON.stringify({ rootConversationId: conv }),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = ''
+    let err = ''
+    child.stdout.on('data', (b) => { out += String(b) })
+    child.stderr.on('data', (b) => { err += String(b) })
+    const exited = new Promise<number | null>((done) => {
+      child.on('close', (code) => done(code))
+    })
+
+    await waitForFile(startedFile)
+    const wFile = waiterFilePath(home, conv)
+    await waitForFile(wFile)
+
+    // Waiter record exists, has zero pid field, and is armed
+    const rawWaiter = JSON.parse(readFileSync(wFile, 'utf8')) as Record<string, unknown>
+    expect(rawWaiter.conversation).toBe(conv)
+    expect(typeof rawWaiter.token).toBe('string')
+    expect((rawWaiter.token as string).length).toBeGreaterThan(0)
+    expect(typeof rawWaiter.started_at).toBe('number')
+    expect(typeof rawWaiter.beat_at).toBe('number')
+    expect('pid' in rawWaiter).toBe(false)
+
+    const nowMs = Date.now()
+    expect(isWaiterArmed(home, conv, nowMs)).toBe(true)
+
+    // While armed, mcp_workbench_wb_start / feedback / resume do NOT append re-arm line
+    let currentNow = nowMs
+    const broker = new McpBroker(makeMcpDeps(home, {
+      now: () => currentNow,
+      run: async (args) => ({ code: 0, out: `ran ${args.join(' ')}`, err: '' }),
+    }))
+    for (const [toolName, args] of [
+      ['start', { name: 't1', spec: 'do x', repo: '/r' }],
+      ['feedback', { task: 't1', text: 'fix y' }],
+      ['resume', { task: 't1' }],
+    ] as const) {
+      await broker.pretool({
+        op: 'pretool',
+        toolName: `mcp_workbench_wb_${toolName}`,
+        args,
+        conversationId: conv,
+        cwd: '/r',
+        promptable: { ok: true },
+      })
+      const res = await broker.callTool(toolName, args)
+      expect(res.isError).toBe(false)
+      expect(res.text).not.toContain('wb-agy-wait')
+    }
+
+    // Release fake wb wait and wait for wb-agy-wait exit
+    writeFileSync(gateFile, 'go\n', 'utf8')
+    const rc = await exited
+    expect(rc).toBe(0)
+    expect(err).toBe('')
+    expect(out).toContain('[review] t-wait')
+    expect(readFileSync(`${capturedFile}.args`, 'utf8').trim()).toBe('wait t-wait --timeout 60')
+    expect(readFileSync(`${capturedFile}.env`, 'utf8').trim()).toContain(`1|${conv}|`)
+
+    // EXIT trap removed the waiter file -> immediately unarmed -> next start/feedback/resume emits re-arm reminder
+    expect(existsSync(wFile)).toBe(false)
+    expect(isWaiterArmed(home, conv, currentNow)).toBe(false)
+    const expectedLine = rearmNote(PLUGIN_ROOT)
+    expect(expectedLine).toContain(WAIT_BIN)
+
+    for (const [toolName, args] of [
+      ['start', { name: 't2', spec: 'do x', repo: '/r' }],
+      ['feedback', { task: 't2', text: 'fix y' }],
+      ['resume', { tasks: ['t2', 't3'] }],
+    ] as const) {
+      await broker.pretool({
+        op: 'pretool',
+        toolName: `mcp_workbench_wb_${toolName}`,
+        args,
+        conversationId: conv,
+        cwd: '/r',
+        promptable: { ok: true },
+      })
+      const res = await broker.callTool(toolName, args)
+      expect(res.isError).toBe(false)
+      expect(res.text).toContain(expectedLine)
+    }
+
+    // 2. Token-matched exit trap: a newer waiter's token is NEVER deleted by an older waiter exiting
+    const conv2 = 'conv-overlap'
+    const gate2 = join(home, 'release-2')
+    const started2 = join(home, 'started-2')
+    const fakeWb2 = join(home, 'fake-wb-2')
+    writeFileSync(
+      fakeWb2,
+      [
+        '#!/bin/sh',
+        'set -eu',
+        `touch "${started2}"`,
+        `while [ ! -f "${gate2}" ]; do sleep 0.02; done`,
+        'exit 0',
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    chmodSync(fakeWb2, 0o755)
+    const child2 = spawn(WAIT_BIN, ['--session', conv2, 't-ov'], {
+      env: { ...process.env, HOME: home, WB_HOME: home, WB_BIN: fakeWb2 },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const exited2 = new Promise<number | null>((done) => child2.on('close', (c) => done(c)))
+    await waitForFile(started2)
+    const wFile2 = waiterFilePath(home, conv2)
+    await waitForFile(wFile2)
+    // Simulate newer waiter replacing the token
+    writeFileSync(
+      wFile2,
+      JSON.stringify({ conversation: conv2, token: 'newer-token-999', started_at: Math.floor(Date.now() / 1000), beat_at: Math.floor(Date.now() / 1000) }),
+      'utf8',
+    )
+    writeFileSync(gate2, 'go\n', 'utf8')
+    expect(await exited2).toBe(0)
+    // Newer waiter's record survived!
+    expect(existsSync(wFile2)).toBe(true)
+    expect((JSON.parse(readFileSync(wFile2, 'utf8')) as { token: string }).token).toBe('newer-token-999')
+
+    // 3. Stale threshold (> 45s): 44s is armed, 46s is unarmed & unlinked, re-arm reminder emitted
+    const convStale = 'conv-stale'
+    const wStale = waiterFilePath(home, convStale)
+    const beatS = 1_700_000_000
+    writeFileSync(
+      wStale,
+      JSON.stringify({ conversation: convStale, token: 'tok-s', started_at: beatS, beat_at: beatS }),
+      'utf8',
+    )
+    expect(isWaiterArmed(home, convStale, (beatS + 44) * 1000)).toBe(true)
+    expect(existsSync(wStale)).toBe(true)
+
+    currentNow = (beatS + 46) * 1000
+    expect(isWaiterArmed(home, convStale, currentNow)).toBe(false)
+    expect(existsSync(wStale)).toBe(false)
+
+    // 4. WB_AGY_WAKE=off suppresses re-arm reminder
+    const offBroker = new McpBroker(makeMcpDeps(home, {
+      env: { WB_AGY_WAKE: 'off' },
+      now: () => currentNow,
+    }))
+    await offBroker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: { name: 't-off', spec: 's', repo: '/r' },
+      conversationId: convStale,
+      cwd: '/r',
+      promptable: { ok: true },
+    })
+    const offRes = await offBroker.callTool('start', { name: 't-off', spec: 's', repo: '/r' })
+    expect(offRes.text).not.toContain('wb-agy-wait')
+
+    // 5. rearmNote resolves symlinked ~/.gemini/config/plugins/workbench to its real target path outside .gemini/config
+    const realShareDir = join(home, '.local', 'share', 'workbench', 'agy-plugin', 'abc123', 'agy-plugin')
+    const linkDir = join(home, '.gemini', 'config', 'plugins', 'workbench')
+    mkdirSync(realShareDir, { recursive: true })
+    mkdirSync(join(home, '.gemini', 'config', 'plugins'), { recursive: true })
+    symlinkSync(realShareDir, linkDir)
+    expect(rearmNote(linkDir, {})).toContain(join(realpathSync(realShareDir), 'bin', 'wb-agy-wait'))
+    expect(rearmNote(linkDir, {})).not.toContain('.gemini/config/plugins')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('wb ack failure (exit 3 / 1 / 127) returns {} instead of continue; exit 0 delivers task & run wakes once', async () => {
+  const home = makeScratch('notices-ack')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const ts = Math.floor(nowMs / 1000) - 10
+
+    // Setup task owned by conv-1 in review phase
+    const taskDir = join(home, 'tasks', 't-rev')
+    mkdirSync(taskDir, { recursive: true })
+    writeFileSync(join(taskDir, 'task.json'), JSON.stringify({
+      name: 't-rev',
+      session: 'conv-1',
+      driver: { tool: 'agy' },
+      repo,
+      cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(taskDir, 'status.json'), JSON.stringify({
+      phase: 'review',
+      updated_at: ts,
+    }), 'utf8')
+    writeFileSync(
+      join(home, 'notify.jsonl'),
+      JSON.stringify({ task: 't-rev', kind: 'review', ts, text: 'Diff summary here' }) + '\n',
+      'utf8',
+    )
+
+    // 1. wb ack exits 3 (already claimed by wb wait) -> {}
+    const ackCalls: string[][] = []
+    for (const exitCode of [3, 1, 127]) {
+      const res = await handleStopHook(
+        { conversationId: 'conv-1', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+        makeNoticesDeps(home, {
+          now: () => nowMs,
+          run: async (args) => {
+            ackCalls.push([...args])
+            return { code: exitCode, out: '', err: 'not claimed' }
+          },
+        }),
+      )
+      expect(res).toEqual({})
+    }
+    expect(ackCalls).toEqual([
+      ['ack', 't-rev', String(ts)],
+      ['ack', 't-rev', String(ts)],
+      ['ack', 't-rev', String(ts)],
+    ])
+
+    // 2. wb ack exits 0 -> decision: 'continue' with wake text
+    const okRes = await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, {
+        now: () => nowMs,
+        run: async (args) => {
+          if (args[0] === 'ack') {
+            writeFileSync(join(taskDir, 'acked'), String(args[2]), 'utf8')
+            return { code: 0, out: 'acknowledged t-rev', err: '' }
+          }
+          return { code: 1, out: '', err: '' }
+        },
+      }),
+    )
+    expect((okRes as { decision?: string }).decision).toBe('continue')
+    const reason = (okRes as { reason?: string }).reason ?? ''
+    expect(reason).toContain('[workbench] Task `t-rev` is ready for review.')
+    expect(reason).toContain('Diff summary here')
+
+    // Subsequent Stop with acked updated returns {} without re-acking
+    const again = await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo },
+      makeNoticesDeps(home, { now: () => nowMs }),
+    )
+    expect(again).toEqual({})
+
+    // 3. Run notices: run_checkpoint & run_done with `wb ack <run> <ts> --run` (agy only, never opencode)
+    const runAgy = join(home, 'runs', 'r-agy')
+    const runOc = join(home, 'runs', 'r-oc')
+    mkdirSync(runAgy, { recursive: true })
+    mkdirSync(runOc, { recursive: true })
+    writeFileSync(join(runAgy, 'run.json'), JSON.stringify({
+      name: 'r-agy', session: 'conv-1', session_kind: 'agy', repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(runAgy, 'status.json'), JSON.stringify({ phase: 'done' }), 'utf8')
+    writeFileSync(join(runOc, 'run.json'), JSON.stringify({
+      name: 'r-oc', session: 'conv-1', session_kind: 'opencode', repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(runOc, 'status.json'), JSON.stringify({ phase: 'checkpoint' }), 'utf8')
+
+    const runTs = ts + 1
+    writeFileSync(
+      join(home, 'notify.jsonl'),
+      [
+        JSON.stringify({ run: 'r-oc', kind: 'run_checkpoint', phase: 'checkpoint', ts: runTs, text: 'oc run' }),
+        JSON.stringify({ run: 'r-agy', kind: 'run_done', phase: 'done', ts: runTs, text: '[workbench] run r-agy finished all items.' }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+
+    const runAcks: string[][] = []
+    const runRes = await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo },
+      makeNoticesDeps(home, {
+        now: () => nowMs,
+        run: async (args) => {
+          runAcks.push([...args])
+          if (args[0] === 'ack' && args[1] === 'r-agy' && args.includes('--run')) {
+            writeFileSync(join(runAgy, 'acked'), String(args[2]), 'utf8')
+            return { code: 0, out: 'ok', err: '' }
+          }
+          return { code: 3, out: '', err: '' }
+        },
+      }),
+    )
+    expect(runAcks).toEqual([['ack', 'r-agy', String(runTs), '--run']])
+    expect(runRes).toEqual({
+      decision: 'continue',
+      reason: '[workbench] run r-agy finished all items.',
+    })
+
+    // 4. Rewake safety net + away tail
+    const taskMissed = join(home, 'tasks', 't-missed')
+    mkdirSync(taskMissed, { recursive: true })
+    writeFileSync(join(taskMissed, 'task.json'), JSON.stringify({
+      name: 't-missed', session: 'conv-1', driver: { tool: 'agy' }, repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(taskMissed, 'status.json'), JSON.stringify({
+      phase: 'stuck',
+      updated_at: Math.floor(nowMs / 1000) - 120,
+    }), 'utf8')
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    writeFileSync(join(home, 'chat', 'away.json'), JSON.stringify({ at: Math.floor(nowMs / 1000) }), 'utf8')
+
+    const rewakeRes = await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo },
+      makeNoticesDeps(home, {
+        now: () => nowMs,
+        run: async (args) => {
+          if (args[0] === 'ack' && args[1] === 't-missed') return { code: 0, out: 'ok', err: '' }
+          if (args[0] === 'chat' && args[1] === 'away') return { code: 0, out: 'away\n', err: '' }
+          return { code: 1, out: '', err: '' }
+        },
+      }),
+    )
+    expect((rewakeRes as { decision?: string }).decision).toBe('continue')
+    const rwReason = (rewakeRes as { reason?: string }).reason ?? ''
+    expect(rwReason).toContain('[workbench] Task `t-missed` was stopped: it got stuck')
+    expect(rwReason).toContain('no notice reached you')
+    expect(rwReason).toContain(AGY_AWAY_TAIL)
+    expect(rwReason).toContain('mcp_workbench_wb_chat_reply')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('continuationActive: true, USER_CANCELED, WB_TASK, and WB_AGY_WAKE=off return {} immediately without wb ack', async () => {
+  const home = makeScratch('notices-guards')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const ts = Math.floor(nowMs / 1000) - 5
+
+    const taskDir = join(home, 'tasks', 't-guard')
+    mkdirSync(taskDir, { recursive: true })
+    writeFileSync(join(taskDir, 'task.json'), JSON.stringify({
+      name: 't-guard', session: 'conv-1', driver: { tool: 'agy' }, repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(taskDir, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+    writeFileSync(
+      join(home, 'notify.jsonl'),
+      JSON.stringify({ task: 't-guard', kind: 'review', ts, text: 'ready' }) + '\n',
+      'utf8',
+    )
+
+    let calls = 0
+    const countRun = async () => { calls++; return { code: 0, out: 'ok', err: '' } }
+
+    // 1. continuationActive: true -> strict no-loop exit
+    expect(await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo, continuationActive: true, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, { now: () => nowMs, run: countRun }),
+    )).toEqual({})
+
+    // 2. Non-NO_TOOL_CALL terminationReason (USER_CANCELED, ERROR, MAX_INVOCATIONS)
+    for (const reason of ['USER_CANCELED', 'ERROR', 'MAX_INVOCATIONS']) {
+      expect(await handleStopHook(
+        { conversationId: 'conv-1', cwd: repo, continuationActive: false, terminationReason: reason },
+        makeNoticesDeps(home, { now: () => nowMs, run: countRun }),
+      )).toEqual({})
+    }
+
+    // 3. WB_TASK set (worker agent)
+    expect(await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, { env: { WB_TASK: 't-guard' }, now: () => nowMs, run: countRun }),
+    )).toEqual({})
+
+    // 4. WB_AGY_WAKE=off
+    expect(await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, { env: { WB_AGY_WAKE: 'off' }, now: () => nowMs, run: countRun }),
+    )).toEqual({})
+
+    // 5. Missing/invalid conversationId
+    expect(await handleStopHook(
+      { conversationId: '../bad', cwd: repo },
+      makeNoticesDeps(home, { now: () => nowMs, run: countRun }),
+    )).toEqual({})
+
+    expect(calls).toBe(0)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('end-to-end conversation attribution from McpBroker registration: Conv 2 ignores Conv 1 task; Conv 1 wakes once', async () => {
+  const home = makeScratch('notices-e2e')
+  try {
+    const repo1 = join(home, 'repo1')
+    const repo2 = join(home, 'repo2')
+    mkdirSync(repo1, { recursive: true })
+    mkdirSync(repo2, { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const ts = Math.floor(nowMs / 1000) - 5
+
+    // Shared McpBroker simulates Row D's wb start under Conv 1
+    const broker = new McpBroker(makeMcpDeps(home, {
+      now: () => nowMs,
+      run: async (args, opts) => {
+        if (args[0] === 'start') {
+          const name = args[1]!
+          const td = join(home, 'tasks', name)
+          mkdirSync(td, { recursive: true })
+          writeFileSync(join(td, 'task.json'), JSON.stringify({
+            name,
+            session: opts.session,
+            driver: { tool: 'agy', machine: 'host-a' },
+            repo: repo1,
+            cwd: repo1,
+          }), 'utf8')
+          writeFileSync(join(td, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+          return { code: 0, out: `started ${name}`, err: '' }
+        }
+        return { code: 0, out: 'ok', err: '' }
+      },
+    }))
+
+    const startArgs = { name: 't-c1', spec: 'implement feature', repo: repo1 }
+    expect(await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: startArgs,
+      conversationId: 'conv-1',
+      cwd: repo1,
+      promptable: { ok: true },
+    })).toEqual({ decision: 'allow' })
+    const startRes = await broker.callTool('start', startArgs)
+    expect(startRes.isError).toBe(false)
+
+    // Also plant an OpenCode task and a Claude Code task in the same store, plus a review notice for t-c1
+    const ocDir = join(home, 'tasks', 't-oc')
+    mkdirSync(ocDir, { recursive: true })
+    writeFileSync(join(ocDir, 'task.json'), JSON.stringify({
+      name: 't-oc', session: 'conv-2', driver: { tool: 'opencode' }, repo: repo2, cwd: repo2,
+    }), 'utf8')
+    writeFileSync(join(ocDir, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+
+    const ccDir = join(home, 'tasks', 't-cc')
+    mkdirSync(ccDir, { recursive: true })
+    writeFileSync(join(ccDir, 'task.json'), JSON.stringify({
+      name: 't-cc', session: 'conv-2', claude_pid: 9999, repo: repo2, cwd: repo2,
+    }), 'utf8')
+    writeFileSync(join(ccDir, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+
+    writeFileSync(
+      join(home, 'notify.jsonl'),
+      [
+        JSON.stringify({ task: 't-c1', kind: 'review', ts, text: 't-c1 diff ready' }),
+        JSON.stringify({ task: 't-oc', kind: 'review', ts, text: 't-oc diff ready' }),
+        JSON.stringify({ task: 't-cc', kind: 'review', ts, text: 't-cc diff ready' }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+
+    // Conv 2 Stop hook ignores t-c1 (and never steals t-oc or t-cc!)
+    const conv2Acks: string[][] = []
+    const conv2Res = await handleStopHook(
+      { conversationId: 'conv-2', cwd: repo2, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, {
+        now: () => nowMs,
+        cwd: repo2,
+        run: async (args) => { conv2Acks.push([...args]); return { code: 0, out: '', err: '' } },
+      }),
+    )
+    expect(conv2Res).toEqual({})
+    expect(conv2Acks).toEqual([])
+
+    // Conv 1 Stop hook claims t-c1 via wb ack and returns decision: "continue"
+    const conv1Acks: string[][] = []
+    const conv1Res = await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo1, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, {
+        now: () => nowMs,
+        cwd: repo1,
+        run: async (args) => {
+          conv1Acks.push([...args])
+          writeFileSync(join(home, 'tasks', 't-c1', 'acked'), String(args[2]), 'utf8')
+          return { code: 0, out: 'acknowledged t-c1', err: '' }
+        },
+      }),
+    )
+    expect(conv1Acks).toEqual([['ack', 't-c1', String(ts)]])
+    expect((conv1Res as { decision?: string }).decision).toBe('continue')
+    expect((conv1Res as { reason?: string }).reason).toContain('[workbench] Task `t-c1` is ready for review.')
+    expect((conv1Res as { reason?: string }).reason).toContain('t-c1 diff ready')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('runIdleJobsIfDue runs throttled idle background jobs when no task is active', async () => {
+  const home = makeScratch('notices-jobs')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    writeFileSync(join(home, 'workflows.json'), JSON.stringify({ mode: 'on' }), 'utf8')
+
+    const jobCalls: string[][] = []
+    const nowMs = 1_700_000_000_000
+    const deps = makeNoticesDeps(home, {
+      now: () => nowMs,
+      runJobs: true,
+      run: async (args) => {
+        jobCalls.push([...args])
+        if (args[0] === 'update') return { code: 0, out: 'update available 2.6.6-1', err: '' }
+        return { code: 0, out: '', err: '' }
+      },
+    })
+
+    await runIdleJobsIfDue(home, 'conv-1', repo, deps)
+    expect(jobCalls).toEqual([
+      ['deepmode', '--moved'],
+      ['update', '--check', '--if-due'],
+      ['optimize', 'start', '--if-due'],
+    ])
+    const told = JSON.parse(readFileSync(join(home, 'update-told.json'), 'utf8')) as { said: string }
+    expect(told.said).toBe('update available 2.6.6-1')
+
+    // Within cooldown, no update/optimize re-spawn
+    writeFileSync(join(home, 'workflows.json'), JSON.stringify({ deepmode: 'off' }), 'utf8')
+    const jobCalls2: string[][] = []
+    await runIdleJobsIfDue(home, 'conv-1', repo, {
+      ...deps,
+      now: () => nowMs + 60_000,
+      run: async (args) => { jobCalls2.push([...args]); return { code: 0, out: '', err: '' } },
+    })
+    expect(jobCalls2).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

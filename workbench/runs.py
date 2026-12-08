@@ -3752,6 +3752,7 @@ def cmd_start(a) -> None:
     flow = settled(flow)
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
     oc = "" if sid else store.opencode_session()
+    ag = "" if (sid or oc) else store.agy_session()
     spec = {"name": a.name, "flow": flow, "flow_name": flow["name"], "flow_sha": sha, "source": source,
             "params": params, **({"exists": exists} if exists else {}),
             "context": ctx, "repo": str(repo),
@@ -3776,8 +3777,9 @@ def cmd_start(a) -> None:
             # `wb stop --all` there take its runs, the Claude Code mod's never by directory; under a
             # scheduled OpenCode fire, its fire pid (`cli._headless_fire`, #1906)
             **({"session": oc, "session_kind": "opencode"} if oc else {}),
+            **({"session": ag, "session_kind": "agy"} if ag else {}),
             "driver": {"python": sys.executable, "machine": store.machine(),
-                       **(cli._headless_fire() if oc else {})},
+                       **(cli._headless_fire() if (oc or ag) else {})},
             **({"claude_pid": int(pid), "claude_start": models._started(int(pid))}
                if (pid := os.environ.get("CLAUDE_PID", "")).isdigit() else {})}
     store.write_json(d / "run.json", spec)

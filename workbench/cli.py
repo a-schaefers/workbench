@@ -3595,7 +3595,7 @@ def cmd_adopt(a):
     --resume`, owned it for good, and both woke for its review. The resumed session (its id is the
     task's `session`) stamps its new process the same way. Refused (exit 1) while the recorded
     process lives and isn't the claimer. From an OpenCode driver (#1309): `_adopt_opencode`."""
-    if a.pid is None and store.caller_kind() == "opencode":
+    if a.pid is None and store.caller_kind() in ("opencode", "agy"):
         return _adopt_opencode(a)
     if not a.session:  # argparse's own words: required under Claude Code, as before #1309
         die("wb adopt: the following arguments are required: --session", 2)
@@ -3634,20 +3634,23 @@ def cmd_adopt(a):
 
 
 def _adopt_opencode(a):
-    """`wb adopt <task>` from an OpenCode driver's tool or shell (#1309): the task becomes this
-    session's (`--session`, else OPENCODE_SESSION_ID): task.json `session` and `driver`
-    (store.driver_record), a Claude Code task's `claude_pid`, `claude_start` and `claude_machine`
-    dropped. Refused (exit 1) while the recorded owner may live: an OpenCode session not `gone`
-    by the heartbeat (store.driver_state), a Claude Code process not gone (`_gone`). Unlike the
-    directory rule, it takes a task across drivers: a user who moves a project from Claude Code
-    to OpenCode, or back, hands its tasks over with it."""
-    sid = (a.session or [store.opencode_session()])[0]
+    """`wb adopt <task>` from an OpenCode or Antigravity driver's tool or shell (#1309, #1977): the
+    task becomes this session's (`--session`, else OPENCODE_SESSION_ID / store.agy_session()):
+    task.json `session` and `driver` (store.driver_record for OpenCode, `{"tool": "agy",
+    "machine": ...}` for Antigravity), a Claude Code task's `claude_pid`, `claude_start` and
+    `claude_machine` dropped. Refused (exit 1) while the recorded owner may live: an OpenCode
+    session not `gone` by the heartbeat (store.driver_state), a Claude Code process not gone
+    (`_gone`). Unlike the directory rule, it takes a task across drivers: a user who moves a
+    project between drivers hands its tasks over with it."""
+    kind = store.caller_kind()
+    sid = (a.session or [store.agy_session() if kind == "agy" else store.opencode_session()])[0]
     if not store.SESSION_RE.fullmatch(sid or ""):
-        die("wb adopt: no OpenCode session to give the task to (--session ID)")
+        who = "Antigravity" if kind == "agy" else "OpenCode"
+        die(f"wb adopt: no {who} session to give the task to (--session ID)")
     task = need(a.name)
     with store.locked(runner.lock_file(a.name, "cmd")):
         spec = dict(task.spec)
-        if spec.get("session") == sid and store.driver_of(spec) == "opencode":
+        if spec.get("session") == sid and store.driver_of(spec) == kind:
             print(f"{a.name} is this session's already")
             return
         if not spec.get("session"):
@@ -3663,9 +3666,10 @@ def _adopt_opencode(a):
                 if pid is None else f"{a.name} belongs to a live Claude Code session (pid {pid})")
         for k in ("claude_pid", "claude_start", "claude_machine"):
             spec.pop(k, None)
-        spec.update(session=sid, driver=store.driver_record(sid))
+        drv = {"tool": "agy", "machine": store.machine()} if kind == "agy" else store.driver_record(sid)
+        spec.update(session=sid, driver=drv)
         store.write_json(task.dir / "task.json", spec)
-    console.say("wb", "adopted: the task is this session's now", task=a.name, driver="opencode", session=sid)
+    console.say("wb", "adopted: the task is this session's now", task=a.name, driver=kind, session=sid)
     print(f"adopted {a.name}")
 
 
@@ -4001,8 +4005,9 @@ def _caller(a) -> tuple:
 
 def _adopt_hint(name: str) -> str:
     """The `wb adopt` that takes a gone owner's task into the caller's session: under Claude Code
-    it needs the session's id (cmd_adopt's --session), under OpenCode none (_adopt_opencode)."""
-    if store.caller_kind() == "opencode":
+    it needs the session's id (cmd_adopt's --session), under OpenCode or Antigravity none
+    (_adopt_opencode)."""
+    if store.caller_kind() in ("opencode", "agy"):
         return f"wb adopt {name}"
     return f"wb adopt {name} --session {os.environ.get('CLAUDE_CODE_SESSION_ID') or '<id>'}"
 

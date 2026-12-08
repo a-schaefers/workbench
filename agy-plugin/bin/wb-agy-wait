@@ -1,0 +1,192 @@
+#!/bin/sh
+# Background wake waiter wrapper for Antigravity CLI (`agy`) `run_command` (#1977).
+# Pure POSIX sh (works inside `--sandbox` without Bun/Node). Writes a self-clearing,
+# zero-PID waiter marker at `$WB_HOME/agy-waiters/<conversationId>.json` with a 15s
+# heartbeat and token-matched exit cleanup, then runs `wb wait`.
+set -eu
+
+SELF="$0"
+while [ -L "$SELF" ]; do
+  TARGET="$(readlink "$SELF" 2>/dev/null || true)"
+  [ -n "$TARGET" ] || break
+  case "$TARGET" in
+    /*) SELF="$TARGET" ;;
+    *) SELF="$(dirname "$SELF")/$TARGET" ;;
+  esac
+done
+DIR="$(CDPATH= cd -- "$(dirname "$SELF")/.." && pwd)"
+if [ -f "$DIR/wb-env.sh" ]; then
+  # Optional pinned WB_BIN / WB_* defaults written into an installed copy by wb setup --agy.
+  . "$DIR/wb-env.sh"
+fi
+
+is_valid_id() {
+  case "$1" in
+    ""|*[!A-Za-z0-9_-]*) return 1 ;;
+  esac
+  [ "${#1}" -ge 1 ] && [ "${#1}" -le 128 ]
+}
+
+CONV=""
+HAS_SESSION=0
+GIVEN_TOKEN=""
+N=$#
+while [ "$N" -gt 0 ]; do
+  N=$((N - 1))
+  ARG="$1"
+  shift
+  case "$ARG" in
+    --session)
+      if [ "$N" -gt 0 ]; then
+        CONV="$1"
+        HAS_SESSION=1
+        N=$((N - 1))
+        shift
+        continue
+      fi
+      ;;
+    --session=*)
+      CONV="${ARG#--session=}"
+      HAS_SESSION=1
+      continue
+      ;;
+    --token)
+      if [ "$N" -gt 0 ]; then
+        GIVEN_TOKEN="$1"
+        N=$((N - 1))
+        shift
+        continue
+      fi
+      ;;
+    --token=*)
+      GIVEN_TOKEN="${ARG#--token=}"
+      continue
+      ;;
+  esac
+  set -- "$@" "$ARG"
+done
+
+if [ -z "$CONV" ] && [ "$HAS_SESSION" -eq 0 ] && [ -n "${ANTIGRAVITY_SOURCE_METADATA:-}" ]; then
+  META_FLAT="$(printf '%s' "$ANTIGRAVITY_SOURCE_METADATA" | tr -d '\n\r')"
+  case "$META_FLAT" in
+    *'"rootConversationId"'*)
+      ROOT_CAND="$(printf '%s' "$META_FLAT" | sed -n 's/.*"rootConversationId"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p')"
+      if [ -n "$ROOT_CAND" ] && is_valid_id "$ROOT_CAND"; then
+        CONV="$ROOT_CAND"
+      fi
+      ;;
+  esac
+fi
+
+if [ -z "$CONV" ] && [ "$HAS_SESSION" -eq 0 ]; then
+  CONV="${ANTIGRAVITY_CONVERSATION_ID:-}"
+fi
+
+if [ -n "${WB_BIN:-}" ] && [ -x "$WB_BIN" ]; then
+  WB_EXE="$WB_BIN"
+elif [ -x "$DIR/../bin/wb" ]; then
+  WB_EXE="$DIR/../bin/wb"
+else
+  WB_EXE="wb"
+fi
+
+RAW_HOME="${WB_HOME:-}"
+if [ -z "$RAW_HOME" ]; then
+  WB_HOME_DIR="${HOME:-~}/.local/state/workbench"
+else
+  case "$RAW_HOME" in
+    "~") WB_HOME_DIR="${HOME:-~}" ;;
+    "~/"*) WB_HOME_DIR="${HOME:-~}/${RAW_HOME#~/}" ;;
+    *) WB_HOME_DIR="$RAW_HOME" ;;
+  esac
+fi
+
+if [ -z "$CONV" ] || ! is_valid_id "$CONV"; then
+  exec "$WB_EXE" wait "$@"
+fi
+
+if [ -n "$GIVEN_TOKEN" ] && is_valid_id "$GIVEN_TOKEN"; then
+  TOKEN="$GIVEN_TOKEN"
+else
+  RAND="$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
+  TOKEN="$(date +%s)-$$-${RAND:-rand}"
+fi
+
+WAITERS_DIR="$WB_HOME_DIR/agy-waiters"
+mkdir -p "$WAITERS_DIR"
+WAITER_FILE="$WAITERS_DIR/$CONV.json"
+STARTED_AT="$(date +%s)"
+
+write_waiter() {
+  NOW_S="$(date +%s)"
+  TMP_FILE="$WAITERS_DIR/.${CONV}.tmp.$$.${TOKEN}"
+  printf '{"conversation":"%s","token":"%s","started_at":%s,"beat_at":%s}\n' \
+    "$CONV" "$TOKEN" "$STARTED_AT" "$NOW_S" > "$TMP_FILE"
+  mv -f "$TMP_FILE" "$WAITER_FILE"
+}
+
+BEAT_PID=""
+CLEANED=0
+
+cleanup() {
+  [ "$CLEANED" -eq 1 ] && return 0
+  CLEANED=1
+  if [ -n "$BEAT_PID" ]; then
+    kill "$BEAT_PID" 2>/dev/null || true
+    wait "$BEAT_PID" 2>/dev/null || true
+  fi
+  if [ -f "$WAITER_FILE" ]; then
+    CUR="$(cat "$WAITER_FILE" 2>/dev/null || true)"
+    case "$CUR" in
+      *"\"token\":\"$TOKEN\""*)
+        rm -f "$WAITER_FILE"
+        ;;
+    esac
+  fi
+}
+
+trap 'cleanup' EXIT
+trap 'cleanup; trap - INT; kill -INT $$ 2>/dev/null || exit 130' INT
+trap 'cleanup; trap - TERM; kill -TERM $$ 2>/dev/null || exit 143' TERM
+trap 'cleanup; trap - HUP; kill -HUP $$ 2>/dev/null || exit 129' HUP
+
+write_waiter
+
+(
+  set +e
+  SLEEP_PID=""
+  stop_beat() {
+    [ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null || true
+    exit 0
+  }
+  trap stop_beat TERM INT HUP EXIT
+  while :; do
+    sleep 15 &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || exit 0
+    SLEEP_PID=""
+    [ -f "$WAITER_FILE" ] || exit 0
+    CUR="$(cat "$WAITER_FILE" 2>/dev/null || true)"
+    case "$CUR" in
+      *"\"token\":\"$TOKEN\""*)
+        write_waiter 2>/dev/null || exit 0
+        ;;
+      *)
+        exit 0
+        ;;
+    esac
+  done
+) &
+BEAT_PID=$!
+
+set +e
+if [ "$HAS_SESSION" -eq 1 ]; then
+  ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID="$CONV" ANTIGRAVITY_SOURCE_METADATA="" "$WB_EXE" wait "$@"
+else
+  ANTIGRAVITY_AGENT=1 ANTIGRAVITY_CONVERSATION_ID="$CONV" "$WB_EXE" wait "$@"
+fi
+RC=$?
+set -e
+
+cleanup
+exit "$RC"
