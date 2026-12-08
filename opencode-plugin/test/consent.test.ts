@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { codingGate, gateOf } from '../../mod/hooks/core.ts'
 import {
   ALLOW_ALWAYS, ANSWER, Asker, CODING_SAID, CONSENT_WAITING, LOCAL_QUESTION, Consent, Gates, NOT_CHANGED, NOT_SENT, NO_FORM, WAITING_YES, askedFor,
@@ -670,9 +671,16 @@ test('#1720: not asked, a role change runs at once with no form and no approval 
   const home = scratch()
   try {
     let verdicts: Verdicts | null = VERDICTS()
+    let dry: Ran = { code: 0, out: JSON.stringify({ ...JSON.parse(GATED.out), ask: false }), err: '' }
     let asked: string[][] = []
     const calls: string[][] = []
-    const d = { ...deps(home, 'always', GATED, calls), asks: async () => verdicts,
+    const base = deps(home, 'always', GATED, calls)
+    const d: Deps = { ...base,
+      run: async (args, opts) => {
+        calls.push([opts.session, ...args])
+        return args.includes('--dry-run') ? dry : { code: 0, out: `ran ${args[0]}`, err: '' }
+      },
+      asks: async () => verdicts,
       asker: { ask: async (_: string, q: { yes: string; no: string; always?: string }) => {
         asked.push([q.yes, q.no, ...(q.always ? [q.always] : [])]); return 'always' as const } } }
     const route = tools(d).find(t => t.name === 'route')!
@@ -680,6 +688,7 @@ test('#1720: not asked, a role change runs at once with no form and no approval 
     expect(asked).toEqual([])
     expect(existsSync(join(home, 'route-ok.ses_a.json'))).toBe(false)            // never a yes forged: wb decides too
     verdicts = VERDICTS('roles')
+    dry = GATED
     calls.length = 0
     const done = await route.execute({ args: ['trivial', 'x'] }, { sessionID: 'ses_a' }) as { content: string }
     expect(asked).toEqual([['Allow', "Don't", ALLOW_ALWAYS]])
@@ -693,6 +702,93 @@ test('#1720: not asked, a role change runs at once with no form and no approval 
     asked = []
     await route.execute({ args: ['trivial', 'x'] }, { sessionID: 'ses_b' })
     expect(asked).toEqual([['Allow', "Don't"]])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1965: paid-limit role changes and starts read wb\'s real --dry-run --json fixture at normal level', async () => {
+  const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../tests/fixtures/route_dry_run.json', import.meta.url)), 'utf8'))
+  const home = scratch()
+  try {
+    let verdicts: Verdicts = fixture.asks_normal_with_limit
+    expect([verdicts.spend!.ask, verdicts.roles!.ask]).toEqual([false, false])
+    let dryOut: unknown = fixture.route_normal_unasked
+    const asked: { question: string; opts: string[] }[] = []
+    const calls: string[][] = []
+    const d: Deps = {
+      ...deps(home, 'yes', GATED, calls),
+      run: async (args, opts) => {
+        calls.push([opts.session, ...args])
+        return args.includes('--dry-run') ? { code: 0, out: JSON.stringify(dryOut), err: '' } : { code: 0, out: `ran ${args[0]}`, err: '' }
+      },
+      asks: async () => verdicts,
+      asker: { ask: async (_: string, q: { question: string; yes: string; no: string; always?: string }) => {
+        asked.push({ question: q.question, opts: [q.yes, q.no, ...(q.always ? [q.always] : [])] })
+        return 'yes' as const
+      } },
+    }
+    const route = tools(d).find(t => t.name === 'route')!
+    const start = tools(d).find(t => t.name === 'start')!
+
+    // normal level without paid limit: runs at once, no form, no approval
+    expect(await route.execute({ args: ['trivial', 'deepseek/deepseek-v4-pro', '--learned', '4/4'] }, { sessionID: 'ses_a' }))
+      .toEqual({ content: 'ran route' })
+    expect(asked).toEqual([])
+    expect(existsSync(join(home, 'route-ok.ses_a.json'))).toBe(false)
+
+    // normal level over paid limit: wb's ask/gate=true wins over spend.ask=false
+    dryOut = fixture.route_paid_limit_normal
+    const qPaid = gatedChange({ code: 0, out: JSON.stringify(dryOut), err: '' })
+    expect(qPaid).toEqual({
+      change: fixture.route_paid_limit_normal.change,
+      approval: fixture.route_paid_limit_normal.approval,
+      ask: true, gate: true,
+      why: fixture.route_paid_limit_normal.why, asks: fixture.route_paid_limit_normal.asks,
+      topics: ['roles', 'spend'],
+    })
+    expect(askedFor(verdicts, topicsOf(['route', '--dry-run', '--json'], qPaid!), qPaid!)).toEqual({ ask: true, topics: [], known: false })
+    expect(await route.execute({ args: ['trivial', 'deepseek/deepseek-v4-pro', '--learned', '4/4'] }, { sessionID: 'ses_a' }))
+      .toEqual({ content: 'ran route' })
+    expect(asked).toEqual([{ question: fixture.route_paid_limit_normal.change, opts: ['Allow', "Don't"] }])
+    expect(JSON.parse(readFileSync(join(home, 'route-ok.ses_a.json'), 'utf8'))).toEqual({
+      ...fixture.route_paid_limit_normal.approval, at: 1000,
+    })
+    rmSync(join(home, 'route-ok.ses_a.json'), { recursive: true, force: true })
+
+    // permission hook's dry gate routes paid-limit shell calls through workbench_route
+    const runDry = (args: ReadonlyArray<string>, dryPayload: unknown) => {
+      const q = gatedChange({ code: 0, out: JSON.stringify(dryPayload), err: '' })
+      return q !== null && askedFor(verdicts, topicsOf(['route', '--dry-run', '--json', ...args], q), q).ask
+    }
+    expect(await shellRefusal(words(['wb route trivial deepseek/deepseek-v4-pro --learned 4/4']), '/repo', P(home), gateOf,
+      args => Promise.resolve(runDry(args, fixture.route_paid_limit_normal)))).toBe(VIA_TOOL('workbench_route'))
+    expect(await shellRefusal(words(['wb route trivial deepseek/deepseek-v4-pro --learned 4/4']), '/repo', P(home), gateOf,
+      args => Promise.resolve(runDry(args, fixture.route_normal_unasked)))).toBe('')
+
+    // _route_start at normal level vs careful level
+    asked.length = 0
+    dryOut = fixture.start_normal
+    expect(await start.execute({ args: ['fix', '--spec', 's.md', '--model', 'deepseek/deepseek-flash'] }, { sessionID: 'ses_b' }))
+      .toEqual({ content: 'ran start' })
+    expect(asked).toEqual([])
+    expect(existsSync(join(home, 'route-ok.ses_b.json'))).toBe(false)
+
+    verdicts = fixture.asks_careful
+    dryOut = fixture.start_asked
+    expect(await start.execute({ args: ['fix', '--spec', 's.md', '--model', 'deepseek/deepseek-flash'] }, { sessionID: 'ses_b' }))
+      .toEqual({ content: 'ran start' })
+    expect(asked).toEqual([{ question: fixture.start_asked.change, opts: ['Allow', "Don't", ALLOW_ALWAYS] }])
+    expect(JSON.parse(readFileSync(join(home, 'route-ok.ses_b.json'), 'utf8'))).toEqual({
+      ...fixture.start_asked.approval, at: 1000,
+    })
+
+    // older wb sending only gate/asks (no ask/why) falls back cleanly
+    verdicts = fixture.asks_normal_with_limit
+    const { ask: _a, why: _w, ...legacy } = fixture.route_paid_limit_normal
+    const qLegacy = gatedChange({ code: 0, out: JSON.stringify(legacy), err: '' })
+    expect([qLegacy?.ask, qLegacy?.why]).toEqual([true, fixture.route_paid_limit_normal.asks])
+    expect(askedFor(verdicts, ['roles', 'spend'], qLegacy!).ask).toBe(true)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

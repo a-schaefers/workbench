@@ -71,7 +71,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { WbChat, WbLine, WbLive, WbPane, WbSaid, WbTask } from '../types'
-import type { ChatOpen, ListenerClaim, ModelsJson as WbModels, NoticeRow, RouteJson as WbRoutes, SettingsHelp, StatusFile, TaskFile } from '../types/wire.js'
+import type { ChatOpen, ListenerClaim, ModelsJson as WbModels, NoticeRow, RouteDryJson, RouteJson as WbRoutes, SettingsHelp, StatusFile, TaskFile } from '../types/wire.js'
 import { cells, COLUMNS, FACE, MOUTH, ROWS } from './apprentice'
 import type { Pose } from './apprentice'
 import { frameCells, frameCount, packed, plan, SPLASH_MS } from './splash'
@@ -1610,7 +1610,7 @@ async function routesFileRefusal($: any, path: string): Promise<string> {
 // A call's dry run when it prints a gated change (its `change` line and `approval`), else null: a
 // GPU model pin or nothing gated, a refusal (wb refuses the change itself, saying why), or no dry
 // run (wb itself refuses a gated change under Claude Code without route-ok.json)
-async function routeDry($: any, args: string[], cwd: string): Promise<Row | null> {
+async function routeDry($: any, args: string[], cwd: string): Promise<RouteDryJson | null> {
   try {
     // a start's in the directory it runs in: wb start's --repo is `.` unless given (#1125). Only a
     // start's (wb route doesn't read its directory), and only one that exists: a directory the
@@ -1623,8 +1623,8 @@ async function routeDry($: any, args: string[], cwd: string): Promise<Row | null
       : ['route', '--dry-run', '--json', ...args]
     const r = await $.process.run([mem.wb, ...dry], { timeoutMs: 60_000, ...there })
     if (r.exitCode !== 0) return null
-    const q = JSON.parse(String(r.stdout ?? ''))
-    return q?.gate && typeof q.change === 'string' && q.change ? q : null
+    const q = JSON.parse(String(r.stdout ?? '')) as RouteDryJson
+    return (q?.gate || q?.ask) && typeof q.change === 'string' && q.change ? q : null
   } catch {
     return null
   }
@@ -1672,11 +1672,13 @@ async function topicsAsked($: any, topics: string[]): Promise<Verdict & { topics
 // verdict with the change's cost in it (the paid limit), and wins. Asked by wb's alone, no topic's
 // verdict asking (over the user's paid limit), no "don't ask again": it would write no line, and a
 // `never ask: spend` would waive the limit they set (the hosts' review, 2026-12-03)
-async function askedFor($: any, args: string[], q: Row): Promise<Verdict & { topics: string[]; known: boolean }> {
+async function askedFor($: any, args: string[], q: RouteDryJson): Promise<Verdict & { topics: string[]; known: boolean }> {
   const topics = Array.isArray(q.topics) && q.topics.length ? q.topics.map(String) : args[0] === '--start' ? ['spend'] : ['roles']
   const v = await topicsAsked($, topics)
-  if (typeof q.ask !== 'boolean') return v
-  return { ...v, ask: q.ask, why: String(q.why ?? v.why), known: v.known && (!q.ask || v.topics.length > 0) }
+  const ask = typeof q.ask === 'boolean' ? q.ask : q.gate
+  if (typeof ask !== 'boolean') return v
+  const why = q.why ?? q.asks
+  return { ...v, ask, why: String(why ?? v.why), known: v.known && (!ask || v.topics.length > 0) }
 }
 // The user's "don't ask me about this again", from a dialog's ALLOW_ALWAYS: their line in How you
 // work for each topic that asked (`wb studio ask <topic> never`), their click quoted as --said
@@ -1707,7 +1709,7 @@ async function routeRefusal($: any, e: Row): Promise<string> {
   // each call's dry run: only a gated change needs a call of its own. Two Settings rows nothing
   // gates (`coding ask` and `splash off` in one line) were refused unasked, though only what
   // wb route gates waits for the dialog (the review of #1287, 2026-11-24)
-  const gated: { q: Row; v: Awaited<ReturnType<typeof askedFor>> }[] = []
+  const gated: { q: RouteDryJson; v: Awaited<ReturnType<typeof askedFor>> }[] = []
   for (const { args, cwd } of live) {
     const q = await routeDry($, args, cwd)
     if (q) gated.push({ q, v: await askedFor($, args, q) })
