@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from . import console, gitops, runs, store
 
@@ -76,6 +76,20 @@ def skills_dir() -> Path:
     return gemini_config_dir() / "skills"
 
 
+def agy_settings_path() -> Path:
+    """Antigravity CLI user settings path (`~/.gemini/antigravity-cli/settings.json`)."""
+    return Path.home() / ".gemini/antigravity-cli/settings.json"
+
+
+def statusline_config() -> dict:
+    """Workbench's `statusLine` entry for `~/.gemini/antigravity-cli/settings.json`."""
+    return {
+        "type": "command",
+        "command": str(plugin_link() / "bin" / "statusline"),
+        "stack_with_default": True,
+    }
+
+
 def installed_path() -> Path:
     """Manifest recording the installed `agy` plugin copy and managed skill names."""
     return copies_dir() / INSTALL_NOTE
@@ -121,28 +135,14 @@ def options(root: Path | None = None) -> dict:
     return {"wb": wb, **({"env": env} if env else {})}
 
 
+_TS_STRIP_RE = re.compile(
+    r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*[\s\S]*?\*/'
+)
+
+
 def _strip_ts_comments(code: str) -> str:
     """Strip `//` and `/* */` comments while preserving string literals so commented imports aren't matched."""
-    out: list[str] = []
-    i, n = 0, len(code)
-    while i < n:
-        c = code[i]
-        if code.startswith("//", i):
-            j = code.find("\n", i)
-            i = n if j < 0 else j
-        elif code.startswith("/*", i):
-            j = code.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-        elif c in "'\"`":
-            j = i + 1
-            while j < n and code[j] != c and (c == "`" or code[j] != "\n"):
-                j += 2 if code[j] == "\\" else 1
-            out.append(code[i:min(j + 1, n)])
-            i = j + 1
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
+    return _TS_STRIP_RE.sub(lambda m: m.group(0) if m.group(0)[0] in "'\"`" else "", code)
 
 
 def _relative_imports(code: str) -> list[str]:
@@ -263,8 +263,8 @@ def _disk_shared_files(root: Path) -> list[str]:
     return sorted(_collect_closure(start, has_file, read_text))
 
 
-def head_tree(root: Path | None = None) -> tuple[str, str] | None:
-    """`(commit, key)` at `HEAD` combining `HEAD:agy-plugin`, `HEAD:skill/workbench` (if committed), and `shared_files` blobs; None off git."""
+def _head_tree_with_shared(root: Path | None = None) -> tuple[str, str, list[tuple[str, str]]] | None:
+    """`(commit, key, shared)` at `HEAD` combining `HEAD:agy-plugin`, `HEAD:skill/workbench`, and `shared_files`."""
     root = (root or PKG_ROOT).resolve()
     try:
         top = Path(gitops.git(root, "rev-parse", "--show-toplevel", quiet=True).strip()).resolve()
@@ -286,7 +286,13 @@ def head_tree(root: Path | None = None) -> tuple[str, str] | None:
     joined = agy_tree + (f"\0skill/workbench\0{skill_tree}" if skill_tree else "") + "".join(
         f"\0{path}\0{blob}" for path, blob in shared
     )
-    return commit, hashlib.sha1(joined.encode()).hexdigest()
+    return commit, hashlib.sha1(joined.encode()).hexdigest(), shared
+
+
+def head_tree(root: Path | None = None) -> tuple[str, str] | None:
+    """`(commit, key)` at `HEAD` combining `HEAD:agy-plugin`, `HEAD:skill/workbench` (if committed), and `shared_files` blobs; None off git."""
+    got = _head_tree_with_shared(root)
+    return (got[0], got[1]) if got is not None else None
 
 
 def _write_pinned_files(agy_dir: Path, opts: dict) -> None:
@@ -311,20 +317,18 @@ def _write_pinned_files(agy_dir: Path, opts: dict) -> None:
     env_path.chmod(0o644)
 
 
-def make_copy(root: Path | None = None) -> tuple[Path, str] | None:
-    """Export `agy-plugin/` (excluding `test/`) + `shared_files` into an immutable copy under `copies_dir()`.
-
-    Includes a hash of pinned `(wb, env)` in the copy directory key so installs with different
-    `WB_HOME`/`WB_*` paths never clobber one another. Falls back cleanly to copying from disk
-    when ``root`` is not a git repository.
-    """
+def _make_copy_with_tree(
+    root: Path | None = None,
+    got: tuple[str, str, list[tuple[str, str]]] | None = None,
+) -> tuple[Path, str] | None:
     root = (root or PKG_ROOT).resolve()
     opts = options(root)
     opts_hash = hashlib.sha1(json.dumps(opts, sort_keys=True).encode()).hexdigest()[:8]
-    got = head_tree(root)
+    if got is None:
+        got = _head_tree_with_shared(root)
 
     if got is not None:
-        commit, tree = got
+        commit, tree, shared = got
         key = f"{tree[:12]}-{opts_hash}"
         final = copies_dir() / key
         if (note := copy_info(final / "agy-plugin")) is not None:
@@ -344,7 +348,7 @@ def make_copy(root: Path | None = None) -> tuple[Path, str] | None:
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(gitops.git_bytes(root, "cat-file", "blob", sha.decode()))
                 out.chmod(0o755 if mode == b"100755" else 0o644)
-            for rel, blob in shared_files(root, commit):
+            for rel, blob in shared:
                 out = tmp / rel
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(gitops.git_bytes(root, "cat-file", "blob", blob))
@@ -402,6 +406,16 @@ def make_copy(root: Path | None = None) -> tuple[Path, str] | None:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return final / "agy-plugin", commit
+
+
+def make_copy(root: Path | None = None) -> tuple[Path, str] | None:
+    """Export `agy-plugin/` (excluding `test/`) + `shared_files` into an immutable copy under `copies_dir()`.
+
+    Includes a hash of pinned `(wb, env)` in the copy directory key so installs with different
+    `WB_HOME`/`WB_*` paths never clobber one another. Falls back cleanly to copying from disk
+    when ``root`` is not a git repository.
+    """
+    return _make_copy_with_tree(root)
 
 
 def _prune_copies(keep: set[Path]) -> None:
@@ -463,13 +477,212 @@ def _is_our_plugin_entry(link: Path, root: Path | None = None) -> bool:
     return link.exists() and is_copy(link)
 
 
+class _TopEntry(NamedTuple):
+    key: str
+    key_start: int
+    val_start: int
+    val_end: int
+
+
+def _skip_ws(s: str, i: int) -> int:
+    n = len(s)
+    while i < n and s[i] in " \t\r\n":
+        i += 1
+    return i
+
+
+def _scan_value(s: str, i: int) -> int:
+    n = len(s)
+    c = s[i]
+    if c == '"':
+        _, end = json.decoder.scanstring(s, i + 1)
+        return end
+    if c in "{[":
+        close = "}" if c == "{" else "]"
+        i = _skip_ws(s, i + 1)
+        if i < n and s[i] == close:
+            return i + 1
+        while i < n:
+            if c == "{":
+                if s[i] != '"':
+                    raise ValueError(f"expected object key at {i}")
+                _, i = json.decoder.scanstring(s, i + 1)
+                i = _skip_ws(s, i)
+                if i >= n or s[i] != ":":
+                    raise ValueError(f"expected ':' at {i}")
+                i = _skip_ws(s, i + 1)
+            i = _scan_value(s, i)
+            i = _skip_ws(s, i)
+            if i < n and s[i] == ",":
+                i = _skip_ws(s, i + 1)
+                continue
+            if i < n and s[i] == close:
+                return i + 1
+            raise ValueError(f"expected ',' or '{close}' at {i}")
+        raise ValueError(f"unterminated '{c}'")
+    j = i
+    while j < n and s[j] not in " \t\r\n,]}":
+        j += 1
+    if j == i:
+        raise ValueError(f"unexpected character at {i}")
+    return j
+
+
+def _scan_top_object(s: str) -> tuple[int, int, list[_TopEntry]]:
+    """Scan top-level keys and value spans of a valid JSON object string ``s``."""
+    n = len(s)
+    open_brace = _skip_ws(s, 0)
+    if open_brace >= n or s[open_brace] != "{":
+        raise ValueError("expected top-level JSON object")
+    i = _skip_ws(s, open_brace + 1)
+    entries: list[_TopEntry] = []
+    if i < n and s[i] == "}":
+        return open_brace, i, entries
+    while i < n:
+        if s[i] != '"':
+            raise ValueError(f"expected object key at {i}")
+        key_start = i
+        key, after_key = json.decoder.scanstring(s, i + 1)
+        i = _skip_ws(s, after_key)
+        if i >= n or s[i] != ":":
+            raise ValueError(f"expected ':' at {i}")
+        val_start = _skip_ws(s, i + 1)
+        val_end = _scan_value(s, val_start)
+        entries.append(_TopEntry(key=key, key_start=key_start, val_start=val_start, val_end=val_end))
+        i = _skip_ws(s, val_end)
+        if i < n and s[i] == ",":
+            i = _skip_ws(s, i + 1)
+            continue
+        if i < n and s[i] == "}":
+            return open_brace, i, entries
+        raise ValueError(f"expected ',' or '}}' at {i}")
+    raise ValueError("unterminated top-level JSON object")
+
+
+def _detect_indent(s: str, key_start: int) -> str:
+    line_start = s.rfind("\n", 0, key_start)
+    if line_start >= 0:
+        prefix = s[line_start + 1 : key_start]
+        if prefix and all(c in " \t" for c in prefix):
+            return prefix
+    return "  "
+
+
+def _format_json_value(entry: dict, indent: str, multiline: bool) -> str:
+    if not multiline:
+        return json.dumps(entry)
+    return ("\n" + indent).join(json.dumps(entry, indent=2).splitlines())
+
+
+def _json_set_statusline(raw_text: str, entry: dict) -> str:
+    """Surgically set top-level `"statusLine"` in ``raw_text`` while preserving all other bytes verbatim."""
+    old_doc = json.loads(raw_text)
+    open_brace, close_brace, entries = _scan_top_object(raw_text)
+    multiline = "\n" in raw_text[open_brace:close_brace]
+    matches = [i for i, e in enumerate(entries) if e.key == "statusLine"]
+    if matches:
+        target = entries[matches[-1]]
+        indent = _detect_indent(raw_text, target.key_start)
+        val_str = _format_json_value(entry, indent, multiline)
+        new_text = raw_text[:target.val_start] + val_str + raw_text[target.val_end:]
+    elif not entries:
+        val_str = _format_json_value(entry, "  ", True)
+        new_text = raw_text[:open_brace + 1] + f'\n  "statusLine": {val_str}\n' + raw_text[close_brace:]
+    else:
+        last = entries[-1]
+        indent = _detect_indent(raw_text, last.key_start)
+        if multiline:
+            val_str = _format_json_value(entry, indent, True)
+            insertion = f',\n{indent}"statusLine": {val_str}'
+        else:
+            insertion = f', "statusLine": {_format_json_value(entry, indent, False)}'
+        new_text = raw_text[:last.val_end] + insertion + raw_text[last.val_end:]
+    if json.loads(new_text) != {**old_doc, "statusLine": entry}:
+        raise RuntimeError("internal error verifying updated Antigravity settings JSON")
+    return new_text
+
+
+def _json_remove_statusline(raw_text: str) -> str:
+    """Surgically remove top-level `"statusLine"` in ``raw_text`` while preserving all other bytes verbatim."""
+    old_doc = json.loads(raw_text)
+    if "statusLine" not in old_doc:
+        return raw_text
+    open_brace, close_brace, entries = _scan_top_object(raw_text)
+    matches = [i for i, e in enumerate(entries) if e.key == "statusLine"]
+    if not matches:
+        return raw_text
+    idx = matches[-1]
+    if len(entries) == 1:
+        new_text = raw_text[:open_brace + 1] + raw_text[close_brace:]
+    elif idx == len(entries) - 1:
+        prev = entries[idx - 1]
+        new_text = raw_text[:prev.val_end] + raw_text[entries[idx].val_end:]
+    elif idx > 0:
+        prev = entries[idx - 1]
+        comma = raw_text.index(",", entries[idx].val_end)
+        new_text = raw_text[:prev.val_end] + raw_text[comma:]
+    else:
+        new_text = raw_text[:entries[0].key_start] + raw_text[entries[1].key_start:]
+    expected = {k: v for k, v in old_doc.items() if k != "statusLine"}
+    if json.loads(new_text) != expected:
+        raise RuntimeError("internal error verifying updated Antigravity settings JSON")
+    return new_text
+
+
+def _read_settings_raw(path: Path) -> tuple[bytes, str, dict] | None:
+    """Read and validate Antigravity settings JSON, refusing malformed files by name."""
+    if path.is_symlink():
+        raise RuntimeError(f"malformed Antigravity settings at {path}: symlink is not supported; refusing to overwrite")
+    if path.parent.exists() and not path.parent.is_dir():
+        raise RuntimeError(f"malformed Antigravity settings at {path}: parent is not a directory; refusing to overwrite")
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise RuntimeError(f"malformed Antigravity settings at {path}: not a regular file; refusing to overwrite")
+    try:
+        raw_bytes = path.read_bytes()
+        raw_text = raw_bytes.decode("utf-8")
+        doc = json.loads(raw_text)
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise RuntimeError(f"malformed Antigravity settings at {path}: {e}; refusing to overwrite") from e
+    if not isinstance(doc, dict):
+        raise RuntimeError(
+            f"malformed Antigravity settings at {path}: expected JSON object, got {type(doc).__name__}; refusing to overwrite"
+        )
+    _, _, entries = _scan_top_object(raw_text)
+    if sum(1 for e in entries if e.key == "statusLine") > 1:
+        raise RuntimeError(
+            f"malformed Antigravity settings at {path}: duplicate statusLine key; refusing to overwrite"
+        )
+    return raw_bytes, raw_text, doc
+
+
+def _is_our_statusline(val: object, inst: dict | None = None) -> bool:
+    """True when ``val`` is Workbench's own `statusLine` command entry."""
+    if not isinstance(val, dict) or val.get("type") != "command":
+        return False
+    cmd = val.get("command")
+    if not isinstance(cmd, str) or not cmd:
+        return False
+    if cmd == str(plugin_link() / "bin" / "statusline"):
+        return True
+    if isinstance(inst, dict) and isinstance(sl := inst.get("status_line"), dict) and sl.get("command") == cmd:
+        return True
+    if os.path.isabs(cmd) and cmd.endswith("/agy-plugin/bin/statusline"):
+        cdir = os.path.abspath(copies_dir())
+        if os.path.abspath(cmd).startswith(cdir + os.sep):
+            return True
+    return False
+
+
 def preflight(root: Path | None = None) -> None:
-    """Fail closed before touching any file if a user skill, plugin dir, or missing TS runtime blocks install."""
+    """Fail closed before touching any file if a user skill, plugin dir, malformed settings, or missing TS runtime blocks install."""
     root = (root or PKG_ROOT).resolve()
     if _ts_runtime() is None:
         raise RuntimeError(
             "no TypeScript runtime (bun, opencode, or node) found on PATH: install one before running wb setup --agy"
         )
+    _read_settings_raw(agy_settings_path())
     link = plugin_link()
     if (link.exists() or link.is_symlink()) and not _is_our_plugin_entry(link, root):
         raise RuntimeError(
@@ -571,9 +784,9 @@ def install(root: Path | None = None) -> list[str]:
     root = (root or PKG_ROOT).resolve()
     preflight(root)
 
-    got = head_tree(root)
+    got = _head_tree_with_shared(root)
     tree = got[1] if got is not None else ""
-    made = make_copy(root)
+    made = _make_copy_with_tree(root, got)
     if made is None:
         raise RuntimeError(f"{root / 'agy-plugin'} does not hold plugin.json")
     copy_dir, commit = made
@@ -655,6 +868,39 @@ def install(root: Path | None = None) -> list[str]:
         shutil.rmtree(link)
     link.symlink_to(copy_dir)
 
+    settings_path = agy_settings_path()
+    bak_path = settings_path.with_name("settings.json.bak")
+    sl_entry = statusline_config()
+    raw_settings = _read_settings_raw(settings_path)
+    recorded_sl: dict | None
+    if raw_settings is None:
+        store.replace_bytes(settings_path, (json.dumps({"statusLine": sl_entry}, indent=2) + "\n").encode("utf-8"))
+        recorded_sl = sl_entry
+        sl_line = f"ok  statusLine configured in {settings_path} (stack_with_default)"
+    else:
+        raw_bytes, raw_text, doc = raw_settings
+        if "statusLine" not in doc:
+            new_text = _json_set_statusline(raw_text, sl_entry)
+            if not bak_path.exists() and not bak_path.is_symlink():
+                store.replace_bytes(bak_path, raw_bytes)
+            store.replace_bytes(settings_path, new_text.encode("utf-8"))
+            recorded_sl = sl_entry
+            sl_line = f"ok  statusLine configured in {settings_path} (stack_with_default)"
+        elif _is_our_statusline(doc["statusLine"], prev_installed):
+            if doc["statusLine"] != sl_entry:
+                new_text = _json_set_statusline(raw_text, sl_entry)
+                if not bak_path.exists() and not bak_path.is_symlink():
+                    store.replace_bytes(bak_path, raw_bytes)
+                store.replace_bytes(settings_path, new_text.encode("utf-8"))
+            recorded_sl = sl_entry
+            sl_line = f"ok  statusLine configured in {settings_path} (stack_with_default)"
+        else:
+            recorded_sl = None
+            sl_line = (
+                f"--  kept existing statusLine in {settings_path}; Workbench's was not added "
+                f"— to stack {sl_entry['command']} with yours, see README.md"
+            )
+
     opts = options(root)
     store.write_json(installed_path(), {
         "clone": str(root),
@@ -663,6 +909,7 @@ def install(root: Path | None = None) -> list[str]:
         "plugin": str(copy_dir),
         "wb": opts["wb"],
         "skills": installed_skills,
+        "status_line": recorded_sl,
     })
     _prune_copies({copy_dir.parent, *prev_copy})
     console.say("agyplugin", "agy plugin installed", copy=console.where(copy_dir),
@@ -671,6 +918,7 @@ def install(root: Path | None = None) -> list[str]:
     lines = [
         f"ok  agy plugin {link} → {copy_dir}" + (f" (as committed at {commit[:7]})" if commit else ""),
         f"ok  managed skills in {skills_dir()}: {', '.join(installed_skills)}",
+        sl_line,
     ]
     if commit and gitops.git(root, "status", "--porcelain", "--", "agy-plugin", check=False).strip():
         lines.append("--  agy-plugin/ has uncommitted changes, which the copy leaves out: commit them, then wb setup --agy")
@@ -678,16 +926,27 @@ def install(root: Path | None = None) -> list[str]:
         "--  optional: add \"mcp(workbench_wb/*)\" to permissions.allow in ~/.gemini/antigravity-cli/settings.json "
         "to allow Workbench MCP tools without repeated prompts"
     )
-    lines.append("--  optional: run /statusline inside agy to show Workbench status")
     return lines
 
 
 def uninstall() -> list[str]:
-    """`wb setup --agy --uninstall`: remove Workbench's plugin link and marked skills, preserving user skills."""
+    """`wb setup --agy --uninstall`: remove Workbench's plugin link, marked skills, and its `statusLine` key."""
     inst = read_installed()
+    settings_path = agy_settings_path()
+    raw_settings = _read_settings_raw(settings_path)
     extra = inst.get("skills") if isinstance(inst, dict) and isinstance(inst.get("skills"), list) else []
     clone_hint = Path(inst["clone"]) if isinstance(inst, dict) and isinstance(inst.get("clone"), str) else PKG_ROOT
     lines: list[str] = []
+
+    if raw_settings is not None:
+        _, raw_text, doc = raw_settings
+        if "statusLine" in doc:
+            if _is_our_statusline(doc["statusLine"], inst):
+                new_text = _json_remove_statusline(raw_text)
+                store.replace_bytes(settings_path, new_text.encode("utf-8"))
+                lines.append(f"ok  removed statusLine from {settings_path}")
+            else:
+                lines.append(f"--  preserved existing statusLine in {settings_path} (not Workbench's)")
 
     link = plugin_link()
     if link.is_symlink() or link.exists():
@@ -805,6 +1064,11 @@ def doctor_lines() -> list[tuple[bool | None, str]]:
     if _ts_runtime() is None:
         out.append((False, "agy plugin: no TS runtime (bun, opencode, or node) found on PATH; "
                            "install one or add it to PATH, then run wb setup --agy"))
+        bad = True
+
+    sl_bin = resolved / "bin" / "statusline"
+    if not (sl_bin.is_file() and os.access(sl_bin, os.X_OK)):
+        out.append((False, f"agy plugin: statusline wrapper {sl_bin} is missing or not executable; run wb setup --agy"))
         bad = True
 
     for name in MANAGED_SKILLS:

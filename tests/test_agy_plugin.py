@@ -162,7 +162,7 @@ class AgyPluginSetupTests(unittest.TestCase):
             str(other_wb_home),
         )
 
-        # All 7 managed skills installed with .workbench-skill.json, custom preserved, settings.json untouched
+        # All 7 managed skills installed with .workbench-skill.json, custom preserved, statusLine configured
         for name in agyplugin.MANAGED_SKILLS:
             sdir = skills / name
             self.assertTrue((sdir / "SKILL.md").is_file(), name)
@@ -172,7 +172,17 @@ class AgyPluginSetupTests(unittest.TestCase):
         self.assertTrue((skills / "workbench/references/planning-and-roles.md").is_file())
         self.assertNotIn(".tmp-", (skills / "workbench/SKILL.md").read_text())
         self.assertEqual((custom / "SKILL.md").read_bytes(), custom_bytes)
-        self.assertFalse((self.home / ".gemini/antigravity-cli/settings.json").exists())
+        settings_file = self.home / ".gemini/antigravity-cli/settings.json"
+        self.assertTrue(settings_file.is_file())
+        self.assertEqual(
+            json.loads(settings_file.read_text())["statusLine"],
+            {
+                "type": "command",
+                "command": str(link / "bin" / "statusline"),
+                "stack_with_default": True,
+            },
+        )
+        self.assertFalse((self.home / ".gemini/antigravity-cli/settings.json.bak").exists())
 
         # Replace deepmode marker with an unmarked user skill after install -> uninstall must preserve it too
         (skills / "deepmode" / agyplugin.SKILL_MARKER).unlink()
@@ -182,7 +192,7 @@ class AgyPluginSetupTests(unittest.TestCase):
         bad_un = self._run_wb("setup", "--uninstall")
         self.assertNotEqual(bad_un.returncode, 0)
 
-        # `wb setup --agy --uninstall` removes plugin link + marked skills, preserves custom & unmarked deepmode
+        # `wb setup --agy --uninstall` removes plugin link + marked skills + Workbench statusLine, preserves custom & unmarked deepmode
         res_un = self._run_wb("setup", "--agy", "--uninstall")
         self.assertEqual(res_un.returncode, 0, res_un.stderr + res_un.stdout)
         self.assertFalse(link.exists())
@@ -193,7 +203,7 @@ class AgyPluginSetupTests(unittest.TestCase):
             self.assertFalse((skills / name).exists(), name)
         self.assertEqual((custom / "SKILL.md").read_bytes(), custom_bytes)
         self.assertEqual((skills / "deepmode/SKILL.md").read_bytes(), conflict_bytes)
-        self.assertFalse((self.home / ".gemini/antigravity-cli/settings.json").exists())
+        self.assertEqual(json.loads(settings_file.read_text()), {})
 
     def test_make_copy_exports_exact_relative_import_closure_and_passes_checks(self):
         with mock.patch.dict(os.environ, self.env, clear=True):
@@ -204,7 +214,7 @@ class AgyPluginSetupTests(unittest.TestCase):
 
         # Executable permissions preserved and test/ excluded
         self.assertFalse((copy_agy / "test").exists())
-        for exe in ("bin/run", "bin/pretool-fast", "bin/wb-agy-wait"):
+        for exe in ("bin/run", "bin/pretool-fast", "bin/wb-agy-wait", "bin/statusline"):
             self.assertTrue((copy_agy / exe).is_file(), exe)
             self.assertTrue((copy_agy / exe).stat().st_mode & stat.S_IXUSR, exe)
 
@@ -490,6 +500,120 @@ class AgyPluginSetupTests(unittest.TestCase):
         self.assertEqual(res_un.returncode, 0, res_un.stderr + res_un.stdout)
         self.assertFalse(flow_skill.exists())
         self.assertEqual((user_custom / "SKILL.md").read_bytes(), user_bytes)
+
+    def test_statusline_settings_byte_preserving_edit_backup_ownership_and_malformed_refusal(self):
+        settings_dir = self.home / ".gemini/antigravity-cli"
+        settings_dir.mkdir(parents=True, exist_ok=True)
+        settings_path = settings_dir / "settings.json"
+        bak_path = settings_dir / "settings.json.bak"
+
+        # 1. Existing multi-key settings.json with unusual spacing, 4-space indent, and \u2022 escape
+        original_bytes = (
+            b'{\n'
+            b'    "a":  [1, 2,   3],\n'
+            b'    "label": "hi \\u2022 there"\n'
+            b'}\n'
+        )
+        settings_path.write_bytes(original_bytes)
+
+        res1 = self._run_wb("setup", "--agy", "--no-service")
+        self.assertEqual(res1.returncode, 0, res1.stderr + res1.stdout)
+        self.assertIn("statusLine configured", res1.stdout)
+
+        # First-time backup created with exact original bytes; other keys preserved byte-for-byte
+        self.assertEqual(bak_path.read_bytes(), original_bytes)
+        after1_bytes = settings_path.read_bytes()
+        self.assertIn(b'    "a":  [1, 2,   3],\n    "label": "hi \\u2022 there"', after1_bytes)
+        doc1 = json.loads(after1_bytes.decode("utf-8"))
+        self.assertEqual(doc1["a"], [1, 2, 3])
+        self.assertEqual(doc1["label"], "hi \u2022 there")
+        self.assertEqual(doc1["statusLine"]["stack_with_default"], True)
+        expected_cmd = str(self.home / ".gemini/config/plugins/workbench/bin/statusline")
+        self.assertEqual(doc1["statusLine"]["command"], expected_cmd)
+
+        inst = json.loads((self.home / ".local/share/workbench/agy-plugin/installed.json").read_text())
+        self.assertEqual(inst["status_line"], doc1["statusLine"])
+
+        # Modify settings.json after install (add key) and re-run setup -> .bak must NOT be overwritten
+        modified_bytes = after1_bytes.replace(b'"a":  [1, 2,   3],', b'"a":  [1, 2,   9],')
+        settings_path.write_bytes(modified_bytes)
+        res2 = self._run_wb("setup", "--agy", "--no-service")
+        self.assertEqual(res2.returncode, 0, res2.stderr + res2.stdout)
+        self.assertEqual(bak_path.read_bytes(), original_bytes)
+
+        # Restore original modified-free after1, then uninstall -> restores original_bytes byte-for-byte!
+        settings_path.write_bytes(after1_bytes)
+        res_un1 = self._run_wb("setup", "--agy", "--uninstall")
+        self.assertEqual(res_un1.returncode, 0, res_un1.stderr + res_un1.stdout)
+        self.assertEqual(settings_path.read_bytes(), original_bytes)
+
+        # 2. Existing user statusLine is left untouched byte-for-byte on both install and uninstall
+        user_owned = (
+            b'{\n'
+            b'  "theme": "dark",\n'
+            b'  "statusLine": {"type": "command", "command": "/usr/local/bin/my-status"}\n'
+            b'}\n'
+        )
+        bak_path.unlink()
+        settings_path.write_bytes(user_owned)
+        res_user = self._run_wb("setup", "--agy", "--no-service")
+        self.assertEqual(res_user.returncode, 0, res_user.stderr + res_user.stdout)
+        self.assertIn("kept existing statusLine", res_user.stdout)
+        self.assertEqual(settings_path.read_bytes(), user_owned)
+        self.assertFalse(bak_path.exists())
+        inst_user = json.loads((self.home / ".local/share/workbench/agy-plugin/installed.json").read_text())
+        self.assertIsNone(inst_user["status_line"])
+
+        res_user_un = self._run_wb("setup", "--agy", "--uninstall")
+        self.assertEqual(res_user_un.returncode, 0, res_user_un.stderr + res_user_un.stdout)
+        self.assertEqual(settings_path.read_bytes(), user_owned)
+
+        # 3. Install sets Workbench's statusLine; user replaces it with their own -> uninstall keeps user's
+        settings_path.unlink()
+        res_fresh = self._run_wb("setup", "--agy", "--no-service")
+        self.assertEqual(res_fresh.returncode, 0, res_fresh.stderr + res_fresh.stdout)
+        custom_after = b'{\n  "statusLine": {"type": "command", "command": "/home/me/custom-sl"}\n}\n'
+        settings_path.write_bytes(custom_after)
+        res_keep = self._run_wb("setup", "--agy", "--uninstall")
+        self.assertEqual(res_keep.returncode, 0, res_keep.stderr + res_keep.stdout)
+        self.assertEqual(settings_path.read_bytes(), custom_after)
+
+        # 4. Malformed settings.json (invalid JSON, non-object JSON, symlink) is refused by name, never overwritten
+        for bad_name, bad_setup in (
+            ("invalid json", lambda: settings_path.write_bytes(b"{not valid json")),
+            ("json array", lambda: settings_path.write_bytes(b"[1, 2, 3]\n")),
+            ("symlink", lambda: settings_path.symlink_to(self.home / "elsewhere.json")),
+        ):
+            if settings_path.exists() or settings_path.is_symlink():
+                settings_path.unlink()
+            bad_setup()
+            before = os.readlink(settings_path) if settings_path.is_symlink() else settings_path.read_bytes()
+            with mock.patch.dict(os.environ, self.env, clear=True):
+                with self.assertRaises(RuntimeError, msg=bad_name) as ctx:
+                    agyplugin.install(self.repo)
+            self.assertIn(str(settings_path), str(ctx.exception))
+            after = os.readlink(settings_path) if settings_path.is_symlink() else settings_path.read_bytes()
+            self.assertEqual(before, after, bad_name)
+
+            # uninstall also refuses malformed settings.json by name without overwriting
+            res_bad_un = self._run_wb("setup", "--agy", "--uninstall")
+            self.assertNotEqual(res_bad_un.returncode, 0, bad_name)
+            self.assertIn(str(settings_path), res_bad_un.stderr + res_bad_un.stdout)
+            after_un = os.readlink(settings_path) if settings_path.is_symlink() else settings_path.read_bytes()
+            self.assertEqual(before, after_un, bad_name)
+
+        if settings_path.exists() or settings_path.is_symlink():
+            settings_path.unlink()
+
+        # 5. Missing/non-executable bin/statusline in installed copy is reported BAD by doctor_lines
+        res_clean = self._run_wb("setup", "--agy", "--no-service")
+        self.assertEqual(res_clean.returncode, 0, res_clean.stderr + res_clean.stdout)
+        sl_in_copy = (self.home / ".gemini/config/plugins/workbench").resolve() / "bin" / "statusline"
+        sl_in_copy.chmod(0o644)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            doc_bad = agyplugin.doctor_lines()
+        self.assertTrue(any(good is False and "statusline" in said for good, said in doc_bad), doc_bad)
+        sl_in_copy.chmod(0o755)
 
 
 if __name__ == "__main__":

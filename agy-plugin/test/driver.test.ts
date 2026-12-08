@@ -282,3 +282,98 @@ test('Stop hook beats modelName when active and skips under WB_TASK', async () =
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('recordDriverBeat forwards title & effort and preserves them across subsequent beats without title/effort', async () => {
+  const home = makeScratch('driver-title-effort')
+  try {
+    let nowMs = 1_700_000_000_000
+    const calls: Array<{ args: string[]; input?: string }> = []
+    const run: DriverDeps['run'] = async (args, opts) => {
+      calls.push({ args: [...args], input: opts.input })
+      return { code: 0, out: '' }
+    }
+    const deps = makeDriverDeps(home, { hostPid: 9191, now: () => nowMs, run })
+
+    // 1. statusLine beat provides effort + multi-whitespace title (normalized & capped to 200)
+    const longTitle = '  Fix   driver\n\n  beat   title  ' + 'x'.repeat(220)
+    expect(await recordDriverBeat({
+      conversationId: 'conv-title',
+      modelName: 'test-model-a',
+      cwd: '/repo',
+      effort: 'high',
+      title: longTitle,
+    }, deps)).toBe(true)
+    expect(calls.length).toBe(1)
+    const sent1 = JSON.parse(calls[0]!.input!) as {
+      sessions: Record<string, { model?: string; effort?: string; title?: string }>
+    }
+    expect(sent1.sessions['conv-title']?.effort).toBe('high')
+    const normalizedTitle = sent1.sessions['conv-title']?.title ?? ''
+    expect(normalizedTitle.startsWith('Fix driver beat title ')).toBe(true)
+    expect(normalizedTitle.length).toBe(200)
+
+    // 2. Subsequent PreInvocation/Stop beat within BEAT_MS without title/effort is throttled (doesn't wipe)
+    nowMs += 5_000
+    expect(await recordDriverBeat({
+      conversationId: 'conv-title',
+      modelName: 'test-model-a',
+      cwd: '/repo',
+    }, deps)).toBe(false)
+    expect(calls.length).toBe(1)
+
+    // 3. After BEAT_MS, PreInvocation/Stop beat without title/effort preserves prior effort & title
+    nowMs += BEAT_MS
+    expect(await recordDriverBeat({
+      conversationId: 'conv-title',
+      modelName: 'test-model-a',
+      cwd: '/repo',
+    }, deps)).toBe(true)
+    expect(calls.length).toBe(2)
+    const sent2 = JSON.parse(calls[1]!.input!) as {
+      sessions: Record<string, { effort?: string; title?: string }>
+    }
+    expect(sent2.sessions['conv-title']?.effort).toBe('high')
+    expect(sent2.sessions['conv-title']?.title).toBe(normalizedTitle)
+
+    // 4. Changing title within BEAT_MS beats immediately
+    nowMs += 1_000
+    expect(await recordDriverBeat({
+      conversationId: 'conv-title',
+      modelName: 'test-model-a',
+      cwd: '/repo',
+      title: 'Renamed conversation',
+    }, deps)).toBe(true)
+    expect(calls.length).toBe(3)
+    const sent3 = JSON.parse(calls[2]!.input!) as {
+      sessions: Record<string, { effort?: string; title?: string }>
+    }
+    expect(sent3.sessions['conv-title']?.effort).toBe('high')
+    expect(sent3.sessions['conv-title']?.title).toBe('Renamed conversation')
+
+    // 5. startDriverBeatLifecycle forwards saved title too
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-title': nowMs },
+      conversations: {},
+    }), 'utf8')
+    const lifeCalls: string[] = []
+    const life = startDriverBeatLifecycle({
+      env: { HOME: home, WB_HOME: home },
+      hostPid: 9191,
+      now: () => nowMs + 10_000,
+      run: async (_args, opts) => {
+        if (opts.input) lifeCalls.push(opts.input)
+        return { code: 0, out: '' }
+      },
+      beatMs: 60_000,
+    })
+    expect(await life.refreshOnce()).toBe(true)
+    life.stop()
+    const lifeSent = JSON.parse(lifeCalls[0]!) as {
+      sessions: Record<string, { effort?: string; title?: string }>
+    }
+    expect(lifeSent.sessions['conv-title']?.title).toBe('Renamed conversation')
+    expect(lifeSent.sessions['conv-title']?.effort).toBe('high')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

@@ -619,8 +619,11 @@ test('verifier-trusted settings.json and transcript files are denied across file
 
     const trustedFiles = [
       join(home, '.gemini', 'antigravity-cli', 'settings.json'),
+      join(home, '.gemini', 'antigravity-cli', 'settings.json.bak'),
       join(ws, '.gemini', 'antigravity-cli', 'settings.json'),
+      join(ws, '.gemini', 'antigravity-cli', 'settings.json.bak'),
       join(ws, '.agents', 'settings.json'),
+      join(ws, '.agents', 'settings.json.bak'),
       join(ws, '.agent', 'settings.json'),
       join(ws, '_agents', 'settings.json'),
       join(ws, '_agent', 'settings.json'),

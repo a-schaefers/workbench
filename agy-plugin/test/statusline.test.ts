@@ -1,0 +1,354 @@
+import { expect, test } from 'bun:test'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { MODELINE } from '../../mod/hooks/modeline.ts'
+import { readDriverState, recordDriverBeat } from '../driver.ts'
+import {
+  CAP_CACHE_MS,
+  LINK_CACHE_MS,
+  STATUSLINE_CACHE_FILE,
+  defaultStatusLineDeps,
+  findGitRoot,
+  renderStatusLine,
+  stripAnsi,
+  visibleWidth,
+  type StatusLineDeps,
+  type StatusLineInput,
+} from '../statusline.ts'
+
+const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
+const STATUSLINE_BIN = join(PLUGIN_ROOT, 'bin', 'statusline')
+
+function makeScratch(tag: string): string {
+  const base = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
+  mkdirSync(base, { recursive: true })
+  return mkdtempSync(join(base, `wb-agy-${tag}-`))
+}
+
+function makeDeps(home: string, opts?: {
+  now?: () => number
+  hostPid?: number
+  env?: Record<string, string | undefined>
+  cwd?: () => string
+  run?: StatusLineDeps['run']
+  driverRun?: StatusLineDeps['driverRun']
+}): StatusLineDeps {
+  const env = { HOME: home, WB_HOME: home, ...(opts?.env ?? {}) }
+  const base = defaultStatusLineDeps(env, { home, hostPid: opts?.hostPid })
+  return {
+    ...base,
+    cwd: opts?.cwd ?? (() => home),
+    now: opts?.now ?? (() => 1_700_000_000_000),
+    run: opts?.run ?? (async (args) => {
+      if (args[0] === 'chat' && args[1] === 'url') {
+        return { ok: true, out: JSON.stringify({ state: 'up', url: 'http://localhost:8090/#token=tok' }) }
+      }
+      if (args[0] === 'route') {
+        return {
+          ok: true,
+          out: JSON.stringify({
+            day_usd: 5,
+            spend_today: { usd: 1.25, prices: 'provider' },
+          }),
+        }
+      }
+      return { ok: false, out: '' }
+    }),
+    driverRun: opts?.driverRun ?? (async () => ({ code: 0, out: '' })),
+  }
+}
+
+function writeTask(
+  home: string,
+  name: string,
+  spec: Record<string, unknown>,
+  status?: Record<string, unknown>,
+): void {
+  const tdir = join(home, 'tasks', name)
+  mkdirSync(tdir, { recursive: true })
+  writeFileSync(join(tdir, 'task.json'), JSON.stringify({ name, created_at: 1_700_000_000, ...spec }), 'utf8')
+  if (status) {
+    writeFileSync(join(tdir, 'status.json'), JSON.stringify({ updated_at: 1_700_000_000, ...status }), 'utf8')
+  }
+}
+
+test('bin/statusline fast sh path exits 0 silently under < 25ms when inactive, WB_TASK, or closed after quit', () => {
+  const home = makeScratch('sl-fast')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const env = {
+      PATH: process.env.PATH ?? '',
+      HOME: home,
+      WB_HOME: home,
+    }
+    const payload = JSON.stringify({
+      conversation_id: 'conv-inactive',
+      cwd: repo,
+      terminal_width: 100,
+    })
+
+    // 1. Inactive (no agy-modes.json, no tasks) -> empty stdout, exit 0, median < 25 ms
+    const times: number[] = []
+    for (let i = 0; i < 20; i++) {
+      const t0 = performance.now()
+      const res = spawnSync(STATUSLINE_BIN, [], { input: payload, encoding: 'utf8', env })
+      times.push(performance.now() - t0)
+      expect(res.status).toBe(0)
+      expect(res.stdout).toBe('')
+    }
+    times.sort((a, b) => a - b)
+    const medianMs = times[Math.floor(times.length / 2)]!
+    expect(medianMs).toBeLessThan(25)
+
+    // 2. Closed tasks only (accepted / discarded) after /workbench-quit -> empty stdout, exit 0
+    writeTask(home, 'done-1', { session: 'conv-inactive', driver: { tool: 'agy' } }, { phase: 'accepted' })
+    writeTask(home, 'done-2', { session: 'conv-inactive', driver: { tool: 'agy' } }, { phase: 'discarded' })
+    const resClosed = spawnSync(STATUSLINE_BIN, [], { input: payload, encoding: 'utf8', env })
+    expect(resClosed.status).toBe(0)
+    expect(resClosed.stdout).toBe('')
+
+    // 3. WB_TASK set -> empty stdout even when active in agy-modes.json
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-active': 1_700_000_000_000 },
+      conversations: {},
+    }), 'utf8')
+    const activePayload = JSON.stringify({
+      conversation_id: 'conv-active',
+      cwd: repo,
+      terminal_width: 100,
+    })
+    const resAgent = spawnSync(STATUSLINE_BIN, [], {
+      input: activePayload,
+      encoding: 'utf8',
+      env: { ...env, WB_TASK: 't1' },
+    })
+    expect(resAgent.status).toBe(0)
+    expect(resAgent.stdout).toBe('')
+
+    // 4. Active in agy-modes.json (with cached link so zero wb calls needed) -> prints modeline
+    writeFileSync(join(home, STATUSLINE_CACHE_FILE), JSON.stringify({
+      link: { at: Date.now(), value: { state: 'off' } },
+    }), 'utf8')
+    const resActive = spawnSync(STATUSLINE_BIN, [], {
+      input: activePayload,
+      encoding: 'utf8',
+      env: { ...env, BUN_BE_BUN: '1' },
+    })
+    expect(resActive.status).toBe(0)
+    expect(stripAnsi(resActive.stdout)).toContain(MODELINE)
+
+    // 5. Not in agy-modes.json (after /workbench-quit) BUT open running/review task -> forwards & prints!
+    writeTask(home, 'open-1', { session: 'conv-open', driver: { tool: 'agy' } }, { phase: 'review', tests: { ok: true } })
+    const resOpen = spawnSync(STATUSLINE_BIN, [], {
+      input: JSON.stringify({ conversation_id: 'conv-open', cwd: repo, terminal_width: 100 }),
+      encoding: 'utf8',
+      env: { ...env, BUN_BE_BUN: '1' },
+    })
+    expect(resOpen.status).toBe(0)
+    const plainOpen = stripAnsi(resOpen.stdout)
+    expect(plainOpen).toContain(MODELINE)
+    expect(plainOpen).toContain('1 review')
+    expect(plainOpen).toContain('open-1')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('renderStatusLine renders 1-line modeline with deepcode/solo/away badges fitted to terminal_width', async () => {
+  const home = makeScratch('sl-line1')
+  try {
+    const nowMs = 1_700_000_000_000
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': nowMs },
+      conversations: { 'conv-1': { away: false } },
+    }), 'utf8')
+
+    // Idle mode -> 1 line across widths
+    expect(await renderStatusLine({ conversation_id: 'conv-1', cwd: home, terminal_width: 100 }, makeDeps(home, {
+      now: () => nowMs,
+      env: { WB_TASK: 't1' },
+    }))).toBe('')
+    expect(await renderStatusLine({ conversation_id: 'conv-inactive', cwd: home, terminal_width: 100 }, makeDeps(home, {
+      now: () => nowMs,
+    }))).toBe('')
+    for (const width of [120, 80, 48, 28]) {
+      const out = await renderStatusLine({ conversation_id: 'conv-1', cwd: home, terminal_width: width }, makeDeps(home, { now: () => nowMs }))
+      const lines = out.split('\n')
+      expect(lines.length).toBe(1)
+      expect(visibleWidth(lines[0]!)).toBeLessThanOrEqual(width)
+      expect(stripAnsi(lines[0]!)).toContain('[•_•]')
+    }
+
+    // deepmode: on -> [deepcode]
+    writeFileSync(join(home, 'workflows.json'), JSON.stringify({ deepmode: 'on' }), 'utf8')
+    const deepOut = await renderStatusLine({ conversation_id: 'conv-1', cwd: home, terminal_width: 120 }, makeDeps(home, { now: () => nowMs }))
+    expect(stripAnsi(deepOut)).toContain('[deepcode]')
+    expect(stripAnsi(deepOut)).not.toContain('[solo]')
+
+    // subagents.json active solo pause -> [solo] overrides [deepcode]
+    writeFileSync(join(home, 'subagents.json'), JSON.stringify({
+      paused: true,
+      until: nowMs / 1000 + 600,
+      said: 'until resumed',
+    }), 'utf8')
+    const soloOut = await renderStatusLine({ conversation_id: 'conv-1', cwd: home, terminal_width: 120 }, makeDeps(home, { now: () => nowMs }))
+    expect(stripAnsi(soloOut)).toContain('[solo]')
+    expect(stripAnsi(soloOut)).not.toContain('[deepcode]')
+
+    // away: true -> [web chat]
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': nowMs },
+      conversations: { 'conv-1': { away: true } },
+    }), 'utf8')
+    const awayOut = await renderStatusLine({ conversation_id: 'conv-1', cwd: home, terminal_width: 120 }, makeDeps(home, { now: () => nowMs }))
+    expect(stripAnsi(awayOut)).toContain('[web chat]')
+    expect(visibleWidth(awayOut)).toBeLessThanOrEqual(120)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('renderStatusLine renders 2-line strip for open tasks + API day cap across terminal widths and respects ownership', async () => {
+  const home = makeScratch('sl-tasks')
+  try {
+    const nowMs = 1_700_000_000_000
+    const repo = join(home, 'repo')
+    const sub = join(repo, 'pkg')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    mkdirSync(sub, { recursive: true })
+
+    expect(findGitRoot(sub)).toEqual({ repo, subdir: 'pkg' })
+
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': nowMs },
+      conversations: {},
+    }), 'utf8')
+
+    // Owned tasks: running (API), review, asking, stuck + another session's task (excluded) + no-session repo task (included)
+    writeTask(home, 'feat-api', { session: 'conv-1', via: 'api', driver: { tool: 'agy' }, created_at: 100 }, { phase: 'running', round: 2 })
+    writeTask(home, 'fix-ui', { session: 'conv-1', via: 'gpu', driver: { tool: 'agy' }, created_at: 200 }, { phase: 'review', tests: { ok: true } })
+    writeTask(home, 'ask-q', { session: 'conv-1', via: 'gpu', driver: { tool: 'agy' }, created_at: 300 }, { phase: 'asking' })
+    writeTask(home, 'bad-s', { session: 'conv-1', via: 'gpu', driver: { tool: 'agy' }, created_at: 400 }, { phase: 'stuck' })
+    writeTask(home, 'near-dir', { session: '', repo, cwd: repo, subdir: '', created_at: 500 }, { phase: 'running', round: 1 })
+    writeTask(home, 'other-conv', { session: 'conv-other', driver: { tool: 'agy' }, created_at: 600 }, { phase: 'running', round: 1 })
+
+    const wide = await renderStatusLine({ conversation_id: 'conv-1', cwd: sub, terminal_width: 140 }, makeDeps(home, { now: () => nowMs }))
+    const wideLines = wide.split('\n')
+    expect(wideLines.length).toBe(2)
+    expect(visibleWidth(wideLines[0]!)).toBeLessThanOrEqual(140)
+    expect(visibleWidth(wideLines[1]!)).toBeLessThanOrEqual(140)
+    const plain2 = stripAnsi(wideLines[1]!)
+    expect(plain2).toContain('2 running')
+    expect(plain2).toContain('1 asking')
+    expect(plain2).toContain('1 review')
+    expect(plain2).toContain('1 stuck')
+    expect(plain2).toContain('feat-api')
+    expect(plain2).not.toContain('other-conv')
+    expect(plain2).toContain('day $1.25/$5')
+
+    for (const w of [80, 48, 28]) {
+      const out = await renderStatusLine({ conversation_id: 'conv-1', cwd: sub, terminal_width: w }, makeDeps(home, { now: () => nowMs }))
+      const lines = out.split('\n')
+      expect(lines.length).toBe(2)
+      for (const ln of lines) {
+        expect(visibleWidth(ln)).toBeLessThanOrEqual(w)
+      }
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('renderStatusLine caches link/cap in agy-statusline.json and forwards effort & conversation_title to driver beat', async () => {
+  const home = makeScratch('sl-cache-beat')
+  try {
+    let nowMs = 1_700_000_000_000
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': nowMs },
+      conversations: {},
+    }), 'utf8')
+    writeTask(home, 'api-run', { session: 'conv-1', via: 'api', driver: { tool: 'agy' } }, { phase: 'running', round: 1 })
+
+    const wbCalls: string[][] = []
+    const driverCalls: Array<{ args: string[]; input?: string }> = []
+    const deps = makeDeps(home, {
+      now: () => nowMs,
+      hostPid: 8080,
+      run: async (args) => {
+        wbCalls.push([...args])
+        if (args[0] === 'chat' && args[1] === 'url') {
+          return { ok: true, out: JSON.stringify({ state: 'up', url: 'http://localhost:8090/#token=tok' }) }
+        }
+        if (args[0] === 'route') {
+          return { ok: true, out: JSON.stringify({ day_usd: 10, spend_today: { usd: 2.5, prices: 'catalog' } }) }
+        }
+        return { ok: false, out: '' }
+      },
+      driverRun: async (args, opts) => {
+        driverCalls.push({ args: [...args], input: opts.input })
+        return { code: 0, out: '' }
+      },
+    })
+
+    const input: StatusLineInput = {
+      conversation_id: 'conv-1',
+      conversation_title: 'Refactor auth flow',
+      cwd: home,
+      model: { id: 'test-model-a', display_name: 'Test Model A', effort: 'high' },
+      terminal_width: 120,
+    }
+
+    // 1. First render populates agy-statusline.json and records beat with effort & title
+    const out1 = await renderStatusLine(input, deps)
+    expect(stripAnsi(out1)).toContain('day ≈$2.50/$10')
+    expect(wbCalls.length).toBe(2) // chat url + route
+    expect(driverCalls.length).toBe(1)
+    const sentBeat = JSON.parse(driverCalls[0]!.input!) as {
+      sessions: Record<string, { model?: string; effort?: string; title?: string }>
+    }
+    expect(sentBeat.sessions['conv-1']?.model).toBe('test-model-a')
+    expect(sentBeat.sessions['conv-1']?.effort).toBe('high')
+    expect(sentBeat.sessions['conv-1']?.title).toBe('Refactor auth flow')
+
+    // 2. Second render 2s later uses disk cache (0 wb link/route spawns, 0 driver beats)
+    nowMs += 2_000
+    await renderStatusLine(input, deps)
+    expect(wbCalls.length).toBe(2)
+    expect(driverCalls.length).toBe(1)
+
+    // 3. After CAP_CACHE_MS (10s, total 12s < LINK_CACHE_MS 15s), route refreshes while link stays cached
+    nowMs += CAP_CACHE_MS
+    await renderStatusLine(input, deps)
+    expect(wbCalls.filter((c) => c[0] === 'route').length).toBe(2)
+    expect(wbCalls.filter((c) => c[0] === 'chat').length).toBe(1)
+
+    // 4. After LINK_CACHE_MS (total 17s >= 15s), chat url refreshes too
+    nowMs += 5_000
+    await renderStatusLine(input, deps)
+    expect(wbCalls.filter((c) => c[0] === 'chat').length).toBe(2)
+
+    // 5. Subsequent PreInvocation/Stop beat without title preserves recorded title in agy-driver.json
+    nowMs += 35_000
+    expect(await recordDriverBeat({
+      conversationId: 'conv-1',
+      modelName: 'test-model-a',
+      cwd: home,
+    }, {
+      env: deps.env,
+      home,
+      hostPid: 8080,
+      now: () => nowMs,
+      read: deps.read,
+      writeAtomic: deps.writeAtomic,
+      run: deps.driverRun!,
+    })).toBe(true)
+    const saved = readDriverState(home, deps.read)
+    expect(saved.entries['8080:conv-1']?.title).toBe('Refactor auth flow')
+    expect(saved.entries['8080:conv-1']?.effort).toBe('high')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

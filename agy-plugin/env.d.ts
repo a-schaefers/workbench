@@ -28,6 +28,7 @@ declare function setTimeout(callback: () => unknown, ms: number): unknown
 declare function clearTimeout(timer: unknown): void
 declare function setInterval(callback: () => unknown, ms: number): unknown
 declare function clearInterval(timer: unknown): void
+declare const performance: { now(): number }
 
 declare interface AbortSignal {
   readonly aborted: boolean
@@ -92,8 +93,14 @@ declare module 'node:fs' {
   export function writeFileSync(path: string, data: string, encoding?: 'utf8'): void
   export function mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): string | undefined
   export function chmodSync(path: string, mode: number): void
+  export interface Dirent {
+    readonly name: string
+    isDirectory(): boolean
+    isFile(): boolean
+  }
   export function renameSync(oldPath: string, newPath: string): void
   export function readdirSync(path: string): string[]
+  export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[]
   export function unlinkSync(path: string): void
   export function openSync(path: string, flags: string): number
   export function fstatSync(fd: number): Stat
@@ -110,6 +117,7 @@ declare module 'node:path' {
   export function resolve(...parts: string[]): string
   export function dirname(path: string): string
   export function basename(path: string, suffix?: string): string
+  export function relative(from: string, to: string): string
 }
 
 declare module 'node:crypto' {
@@ -174,6 +182,16 @@ declare module 'node:child_process' {
     args: readonly string[],
     options: { env: Record<string, string | undefined>; cwd?: string; stdio: readonly string[] },
   ): ChildProcess
+  export function spawnSync(
+    command: string,
+    args: readonly string[],
+    options?: {
+      readonly env?: Record<string, string | undefined>
+      readonly cwd?: string
+      readonly input?: string
+      readonly encoding?: 'utf8'
+    },
+  ): { readonly status: number | null; readonly stdout: string; readonly stderr: string }
 }
 
 declare module 'bun:test' {
@@ -184,6 +202,7 @@ declare module 'bun:test' {
     toContainEqual(expected: unknown): void
     toMatch(expected: RegExp): void
     toBeLessThan(expected: number): void
+    toBeLessThanOrEqual(expected: number): void
     toBeGreaterThan(expected: number): void
     toBeUndefined(): void
     toBeDefined(): void

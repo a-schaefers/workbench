@@ -21,6 +21,7 @@ export interface AgyDriverEntry {
   readonly model: string
   readonly cwd: string
   readonly effort?: string
+  readonly title?: string
 }
 
 export interface AgyDriverState {
@@ -56,6 +57,7 @@ export interface BeatInput {
   readonly modelName?: string
   readonly cwd?: string
   readonly effort?: string
+  readonly title?: string
 }
 
 export interface DriverBeatLifecycleOpts {
@@ -162,6 +164,7 @@ export function readDriverState(home: string, read: (p: string) => string | unde
         model: typeof v.model === 'string' ? v.model : '',
         cwd: typeof v.cwd === 'string' ? v.cwd : '',
         ...(typeof v.effort === 'string' && v.effort ? { effort: v.effort } : {}),
+        ...(typeof v.title === 'string' && v.title ? { title: v.title } : {}),
       }
     }
   }
@@ -187,11 +190,16 @@ export async function recordDriverBeat(input: BeatInput, deps: DriverDeps): Prom
 
   const modelName = String(input.modelName ?? '').trim()
   const cwd = String(input.cwd ?? '').trim()
-  const effort = String(input.effort ?? '').trim()
   const nowMs = deps.now()
   const key = entryKey(deps.hostPid, input.conversationId)
   const state = readDriverState(deps.home, deps.read)
   const prev = state.entries[key]
+  const effort = input.effort !== undefined
+    ? String(input.effort ?? '').trim()
+    : (prev?.effort ?? '')
+  const title = input.title !== undefined
+    ? String(input.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+    : (prev?.title ?? '')
 
   if (
     prev
@@ -199,6 +207,7 @@ export async function recordDriverBeat(input: BeatInput, deps: DriverDeps): Prom
     && prev.model === modelName
     && prev.cwd === cwd
     && (prev.effort ?? '') === effort
+    && (prev.title ?? '') === title
   ) {
     return false
   }
@@ -210,6 +219,7 @@ export async function recordDriverBeat(input: BeatInput, deps: DriverDeps): Prom
     row.used = usedSec
   }
   if (effort) row.effort = effort
+  if (title) row.title = title
   if (cwd) row.dir = cwd
 
   const beat = {
@@ -234,6 +244,7 @@ export async function recordDriverBeat(input: BeatInput, deps: DriverDeps): Prom
       model: modelName,
       cwd,
       ...(effort ? { effort } : {}),
+      ...(title ? { title } : {}),
     },
   }
   writeDriverState(deps.home, { entries: nextEntries }, deps.writeAtomic)
@@ -325,6 +336,7 @@ export function startDriverBeatLifecycle(opts: DriverBeatLifecycleOpts): {
         row.used = entry.usedSec ?? Math.floor(entry.lastBeatMs / 1000)
       }
       if (entry.effort) row.effort = entry.effort
+      if (entry.title) row.title = entry.title
       if (entry.cwd) row.dir = entry.cwd
       sessions[cid] = row
       if (!firstCid) {
