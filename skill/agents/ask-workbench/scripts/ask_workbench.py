@@ -494,12 +494,12 @@ def follow(after: str, until: str, deadline: float, req_id: str | set[str] | Non
                 continue
             if rid:
                 seen.add(rid)
-            # #1950 (2026-12-08): when following a request (`req`), skip replies stamped with a
-            # non-empty `re` for another request; advance `poll_after` only within the same
-            # conversation (never onto another thread's reply, which would trap the cursor there)
+            # #1950 / #1956 (2026-12-08): when following a request (`req`), skip replies stamped with a
+            # non-empty `re` for another request; advance `poll_after` only when `cur_thread` is
+            # already known and matches (never when unthreaded or onto another thread's reply)
             re_list = r.get("re") or []
             if req and re_list and not (req & set(re_list)):
-                if not r.get("thread") or r.get("thread") == cur_thread:
+                if cur_thread and r.get("thread") == cur_thread:
                     poll_after = r["id"]
                 continue
             matched = True

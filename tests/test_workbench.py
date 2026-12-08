@@ -38826,6 +38826,46 @@ class AgentMcp(Base):
         self.chat.turn_ended([m_0], "s1", thread="claude:s1")
         self.assertEqual(rpc.tool("get_reply", id=m_1, wait=0)["structuredContent"]["status"], "still working")
 
+    def test_get_reply_on_an_unthreaded_request_is_not_trapped_by_another_threads_reply(self):
+        # #1957 Part A / #1956 (2026-12-08): when an unthreaded request waits (both before s1
+        # claims it and after s1 claims it via receipt), another conversation's reply and turn end
+        # (including an unstamped `--to` reply to a receipt-claimed message in s2) never enter
+        # wait_state or trap get_reply's cursor in s2; s1's reply returns immediately with done
+        from workbench import models
+        tok = self._agent()
+        p1 = subprocess.Popen(["sleep", "300"])
+        p2 = subprocess.Popen(["sleep", "300"])
+        ev1 = subprocess.Popen(["sleep", "300"])
+        ev2 = subprocess.Popen(["sleep", "300"])
+        for p in (p1, p2, ev1, ev2):
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+        self.chat.thread_register("claude", "s1", p1.pid, events=ev1.pid, cwd=self.tmp.name)
+        self.chat.thread_register("claude", "s2", p2.pid, events=ev2.pid, cwd=self.tmp.name)
+        store.write_json(self.chat.chat_dir() / "listener.json", {
+            "session": "s1", "cwd": self.tmp.name, "pid": ev1.pid, "parent": p1.pid,
+            "start": models._started(ev1.pid), "machine": store.machine()})
+        rpc = self._server(token=tok)
+        rpc("initialize", {"protocolVersion": "2025-06-18"})
+        m_q = rpc.tool("ask_workbench", text="unthreaded q")["structuredContent"]["id"]
+        # s2 answers its own unthreaded request (via receipt) with an unstamped `--to` reply and ends
+        m_b = self.chat.send("unthreaded b", "my-agent", role="agent")["id"]
+        self.chat.ack(m_b, "s2", thread="claude:s2")
+        self.chat.send("B done.", "claude", re=[m_b], to=["my-agent"], turn_by="s2")
+        self.chat.turn_ended([m_b], "s2", thread="claude:s2")
+        began = time.monotonic()
+        r_hold = rpc.tool("get_reply", id=m_q, wait=1.5)["structuredContent"]
+        self.assertGreaterEqual(time.monotonic() - began, 1.2)
+        self.assertEqual((r_hold["status"], r_hold["replies"]), ("still working", []))
+        # Now s1 claims m_q via receipt, replies, and ends its turn: get_reply returns R1 and done
+        self.chat.ack(m_q, "s1", thread="claude:s1")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": str(p1.pid)}):
+            self.chat.reply("Q done.", [m_q])
+        self.chat.turn_ended([m_q], "s1", thread="claude:s1")
+        r_done = rpc.tool("get_reply", id=m_q, wait=5)["structuredContent"]
+        self.assertEqual((r_done["status"], [x["text"] for x in r_done["replies"]]),
+                         ("done", ["Q done."]))
+
     @unittest.skipUnless(shutil.which("opencode"), "needs the real opencode")
     def test_real_opencode_calls_the_mcp_servers_tools_end_to_end(self):
         # #1138's acceptance: a real MCP client's tool calls, from the config line the docs give
