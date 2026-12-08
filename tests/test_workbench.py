@@ -7298,6 +7298,99 @@ class RepoMoved(Base):
         self.assertIn("edits in submodule vendor/lib can't be checked", edits[0])
         self.assertIn("edits in submodule vendor/lib can't be checked", self.fails("accept", "t-1903-u", "-m", "x"))
 
+    def _linked_worktree(self, name: str, branch: str | None = None) -> Path:
+        wt = Path(self.tmp.name) / name
+        self.assertEqual(self.git(self.repo, "worktree", "add", "-q", "-b", branch or name, str(wt)).returncode, 0)
+        return wt
+
+    def test_runner_checkout_succeeds_after_starting_linked_worktree_is_removed_1912(self):
+        # #1912 (2026-12-08): runner.checkout read spec["repo"] instead of gitops.repo_of(spec),
+        # so a queued/delayed task whose starting linked worktree was removed failed at checkout.
+        w1 = self._linked_worktree("w1-1912-co")
+        os.environ["FAKE_SCENARIO"] = "ok"
+        with mock.patch.object(cli, "spawn_runner", lambda t: 0):
+            run_wb("start", "t-1912-co", "--spec", str(self.spec), "--repo", str(w1), "--model", "mimo")
+        self.assertEqual(self.git(self.repo, "worktree", "remove", "--force", str(w1)).returncode, 0)
+        self.assertFalse(w1.exists())
+        task = store.Task("t-1912-co")
+        self.assertTrue(runner.checkout(task))
+        self.assertTrue(task.worktree.is_dir())
+        self.assertTrue(store.Task("t-1912-co").status.get("checked_out"))
+
+    def test_runner_prepare_copies_from_main_checkout_after_starting_linked_worktree_is_removed_1912(self):
+        # #1912 (2026-12-08): runner.prepare read spec["repo"] instead of gitops.repo_of(spec),
+        # so --copy failed once the starting linked worktree was removed.
+        (self.repo / ".gitignore").write_text("local.dat\n")
+        self.git(self.repo, "add", ".gitignore")
+        self.git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "ignore local.dat")
+        (self.repo / "local.dat").write_text("main-data\n")
+        w1 = self._linked_worktree("w1-1912-prep")
+        (w1 / "local.dat").write_text("wt-data\n")
+        os.environ["FAKE_SCENARIO"] = "ok"
+        with mock.patch.object(cli, "spawn_runner", lambda t: 0):
+            run_wb("start", "t-1912-prep", "--spec", str(self.spec), "--repo", str(w1), "--model", "mimo",
+                   "--copy", "local.dat")
+        self.assertEqual(self.git(self.repo, "worktree", "remove", "--force", str(w1)).returncode, 0)
+        self.assertFalse(w1.exists())
+        task = store.Task("t-1912-prep")
+        self.assertTrue(runner.checkout(task))
+        self.assertEqual(runner.prepare(task), (0, ""))
+        self.assertEqual((task.worktree / "local.dat").read_text(), "main-data\n")
+
+    def test_cmd_next_preserves_standing_test_after_starting_linked_worktree_is_removed_1912(self):
+        # #1912 (2026-12-08): cmd_next passed spec["repo"] instead of gitops.repo_of(spec) to
+        # context.repo_conf and context.repo_test_at, dropping commands.json's standing test.
+        (self.repo / "sub").mkdir()
+        (self.repo / "sub" / "CLAUDE.md").write_text("# sub\n")
+        self.git(self.repo, "add", "sub/CLAUDE.md")
+        self.git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "add sub")
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"test": "echo STANDING"}}}))
+        w1 = self._linked_worktree("w1-1912-next")
+        os.environ["FAKE_SCENARIO"] = "ok"
+        run_wb("start", "t-1912-next", "--spec", str(self.spec), "--repo", str(w1 / "sub"), "--model", "mimo",
+               "--test", TEST_CMD)
+        wait_phase("t-1912-next", {"review"})
+        self.assertEqual(self.git(self.repo, "worktree", "remove", "--force", str(w1)).returncode, 0)
+        self.assertFalse(w1.exists())
+        with mock.patch.object(cli, "spawn_runner", lambda t: 0), \
+             mock.patch("sys.stdin", io.StringIO("Step 2.\n")):
+            run_wb("next", "t-1912-next", "--spec", "-", "-m", "feat: step one", "--test", TEST_CMD)
+        self.assertEqual(store.Task("t-1912-next").spec["test_cmd"], f"(cd .. && echo STANDING) && {TEST_CMD}")
+
+    def test_take_claude_md_writes_ignored_proposal_to_main_checkout_after_starting_linked_worktree_is_removed_1912(self):
+        # #1912 (2026-12-08): _settle_proposals wrote gitignored proposals to Path(spec["repo"])
+        # instead of gitops.repo_of(spec), refusing --take-claude-md after the linked worktree went.
+        (self.repo / ".gitignore").write_text("CLAUDE.md\n")
+        self.git(self.repo, "rm", "-q", "--cached", "CLAUDE.md")
+        self.git(self.repo, "add", ".gitignore")
+        self.git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "ignore CLAUDE.md")
+        old = (self.repo / "CLAUDE.md").read_text()
+        w1 = self._linked_worktree("w1-1912-prop")
+        (w1 / "CLAUDE.md").write_text(old)
+        os.environ["FAKE_SCENARIO"] = "ok"
+        run_wb("start", "t-1912-prop", "--spec", str(self.spec), "--repo", str(w1), "--model", "mimo")
+        wait_phase("t-1912-prop", {"review"})
+        self.assertEqual(self.git(self.repo, "worktree", "remove", "--force", str(w1)).returncode, 0)
+        self.assertFalse(w1.exists())
+        (store.Task("t-1912-prop").worktree / "CLAUDE.md.proposed").write_text(old + "Remember 42.\n")
+        out = run_wb("accept", "t-1912-prop", "-m", "feat: answer", "--take-claude-md")
+        self.assertIn(f"took the agent's proposed CLAUDE.md: written over {self.repo / 'CLAUDE.md'}", out)
+        self.assertEqual((self.repo / "CLAUDE.md").read_text(), old + "Remember 42.\n")
+
+    def test_accept_merge_line_keeps_commands_json_squash_after_starting_linked_worktree_is_removed_1912(self):
+        # #1912 (2026-12-08): _merge_line passed spec["repo"] instead of repo / gitops.repo_of(spec)
+        # to context.repo_conf, losing commands.json's merge mode ("squash").
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"merge": "squash"}}}))
+        w1 = self._linked_worktree("w1-1912-sq")
+        os.environ["FAKE_SCENARIO"] = "ok"
+        run_wb("start", "t-1912-sq", "--spec", str(self.spec), "--repo", str(w1), "--model", "mimo")
+        wait_phase("t-1912-sq", {"review"})
+        self.assertEqual(self.git(self.repo, "worktree", "remove", "--force", str(w1)).returncode, 0)
+        self.assertFalse(w1.exists())
+        out = run_wb("accept", "t-1912-sq", "-m", "feat: answer")
+        self.assertIn("merge into", out)
+        self.assertIn("--squash", out)
+
 
 class WorktreeSetup(Base):
     """#201 (the 2026-11-19 audit): a task's worktree holds only committed files, under the state

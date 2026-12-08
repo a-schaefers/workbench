@@ -9430,7 +9430,10 @@ owner: "offer to set that up for the person"; the turn ends "install or change n
   `git_common`). A git dir gone (the repo moved): `_pinned`, accept (`cli._repo`), feedback, next,
   resume (`cli._worktree_problem`) and the runner (`runner._repo_gone`, a notice with `cause` `repo`, #1247) say "the repo moved or was
   deleted … wb relocate <task> --repo <its new path>" before changing anything; the shim and lane
-  (`context.repo_dirs`, #776) and `wb bench add` (`bench._repo`, #909; a case's siblings from
+  (`context.repo_dirs`, #776), `runner.checkout`, `runner.prepare` (`--copy` and `--sibling`),
+  `cli._settle_proposals` (`--take-claude-md` for a gitignored file), `cli.cmd_next`
+  (commands.json's standing `test` and `repo_test_at`), `cli._merge_line` (commands.json's `merge`,
+  via its resolved `repo`) (#1912), and `wb bench add` (`bench._repo`, #909; a case's siblings from
   case.json `checkout`) follow `repo_of` too; commands.json `repos` matches a linked worktree by git
   dir (`context.repo_conf`). `wb
   relocate` (`gitops.relocate`) checks the base is there, finds the worktree's admin dir (relative

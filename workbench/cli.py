@@ -3248,7 +3248,8 @@ def _settle_proposals(task: store.Task, take: bool):
             rel = real.relative_to(task.worktree)
             if not gitops.ignored(task.worktree, str(rel)):
                 continue
-            mine = Path(task.spec["repo"]) / rel
+            # a removed starting linked worktree: write over the live checkout's copy (#1912, 2026-12-08)
+            mine = gitops.repo_of(task.spec) / rel
             if mine.is_symlink() or not mine.parent.is_dir() or not gitops.ignored(
                     mine.parent, mine.name):
                 raise gitops.GitError(
@@ -3364,8 +3365,10 @@ def cmd_next(a):
     _spec_gaps(task, a.spec_gap)  # after the commit: a retry after a failed one counts them once
     dropped = _stale_notes(task)
     if a.test is not None and not spec.get("report"):  # the repo's standing one first (#1295 P2)
-        a.test = context.with_repo_test(context.repo_conf(spec["repo"], spec.get("subdir")).get("test"),
-                                        a.test, context.repo_test_at(spec["repo"], spec.get("subdir")))
+        # a removed starting linked worktree: match commands.json via the main checkout (#1912, 2026-12-08)
+        repo = gitops.repo_of(spec)
+        a.test = context.with_repo_test(context.repo_conf(repo, spec.get("subdir")).get("test"),
+                                        a.test, context.repo_test_at(repo, spec.get("subdir")))
     if a.allow or a.test:
         exact, tools = context.test_allowances(a.test)
         context.grant(task, "allow", [p.strip() for p in a.allow or [] if p.strip()] + exact)
@@ -7914,7 +7917,8 @@ def _merge_line(repo: Path, spec: dict, close: dict, a) -> str:
                 f"the branch {spec['branch']} belongs on, then merge it there")
     return f"merge into {into} with: " + gitops.merge_by_hand(
         repo, spec["branch"], close.get("merge_as") if close.get("merge") else
-        context.repo_conf(spec["repo"], spec.get("subdir")).get("merge") or "merge",
+        # a removed starting linked worktree: ``repo`` is already repo_of(spec) (#1912, 2026-12-08)
+        context.repo_conf(repo, spec.get("subdir")).get("merge") or "merge",
         close.get("sign", True) and _signed(spec, a), into)
 
 
