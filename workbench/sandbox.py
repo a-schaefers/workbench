@@ -239,12 +239,14 @@ def prompt(msgs: list[dict], cut: dict | None = None, stopped: dict | None = Non
 
 
 # ---- the layer, the environment ------------------------------------------------------------------------
-def write_layer(task: store.SandboxTask, p, m: models.Model) -> Path:
+def write_layer(task: store.SandboxTask, p, m: models.Model, tools: list | None = None) -> Path:
     """The turn's config layer: context.profile_layer (the rules, the one server, the user's
     servers stubbed off, no instruction or skill) and runner.profile_config (the model's provider,
     small_model, the hidden agents, compaction) merged, 0600 in the backing task's rules/ (a local
-    server's key, the keyhole's token). ProfileRefused from the former."""
-    doc = models._merge(context.profile_layer(task, p), runner.profile_config(task, m))
+    server's key, the keyhole's token). ProfileRefused from the former. ``tools``: a door card's
+    `server_tools` (door.drive's ``t``), the server's tools alone its agent may call; a
+    conversation's turn has none: all of them."""
+    doc = models._merge(context.profile_layer(task, p, tools), runner.profile_config(task, m))
     path = context.rules_dir(task) / "opencode.json"
     store.write_json(path, doc)
     os.chmod(path, 0o600)
@@ -704,7 +706,7 @@ def _leased(t: dict, task: store.SandboxTask, p, m: models.Model, routed: dict, 
                 except Exception as e:  # noqa: BLE001 keyhole.KeyholeError: its own sentence
                     return {"why": f"the model {m.id} can't be reached through the sandbox's keyhole: "
                                    f"{console.scrub(str(e))[:200]}"}
-            layer = write_layer(task, p, m)
+            layer = write_layer(task, p, m, t.get("server_tools"))
             wrap, drawn = context.profile_wrap(task, p, runner.profile_ports(task))
             out = _serve_and_run(t, task, wrap, drawn, environment(task, drawn, layer), model, text, resumed, compact,
                                  turn=turn)

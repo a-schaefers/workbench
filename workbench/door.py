@@ -25,6 +25,11 @@ round, no `wb feedback`, no takeover, never a terminal.
   before the turn, each with the offending path; and it runs only once its network is closed
   (context.profile_net_closed, Phase 3b), which profiles.ready asks. A browse profile may answer in words: what the orchestrator puts in the
   question is published, since its agent has the web (the skill says so).
+- **Its server's tools, narrowed.** A card's `server_tools` (cards.py) lists which of the server's
+  tools the agent may call; the turn's layer denies the others (context.profile_rules), since a
+  card's words are no guard: a mail-triage run on a local model (2026-12-07) answered right and also
+  called the mail server's draft tool once, writing a draft into the owner's outbox, although its
+  card said to use only the list and read tools. Kept in task.json `server_tools`, fixed at start.
 - **A failure** says the schema's paths and what is wrong at each, never the agent's value
   (said_errors): a result that failed its schema is no result, and its words stay in the sandbox.
 - One repair round in the same session, as a report task's (runner.SCHEMA_FIX), the error lines
@@ -180,6 +185,7 @@ def start(a, card: "cards.Card") -> None:
         # the origin: where it was asked from, for listing and whose it is; its agent never sees it
         "repo": str(origin), "cwd": os.getcwd(), **cli._owner_keys(), **cli._chat_asked(),
         "report": True, "schema": card.schema, "tools": "none", "card": cards.dumps(card), "closed": closed,
+        **({"server_tools": card.server_tools} if card.server_tools is not None else {}),
         "role": role, "model": "", "model_label": sandbox.TITLE.format(profile=p.name),
         "round_timeout": a.round_timeout or TURN_SECS, "auto_fix": 0, "self_review": False, "ask_budget": 0,
         **({"group": g} if (g := getattr(a, "group", None)) else {}),
@@ -226,6 +232,10 @@ def drive(task: store.Task) -> None:
     code, why = refusal(str(card.get("name") or "?"), p, doc)
     if why:
         return _failed(task, why, code)
+    only = spec.get("server_tools", card.get("server_tools"))
+    if only is not None and not (isinstance(only, list) and only
+                                 and all(isinstance(n, str) and cards.TOOL_RE.match(n) for n in only)):
+        return _failed(task, "its task.json's server_tools isn't a list of tool names: start it again", "")
     box = backing(task)
     if not box.exists:
         box.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -249,7 +259,7 @@ def drive(task: store.Task) -> None:
     began = time.monotonic()
     t = {"door": task, "doc": doc, "session": headless._opencode_id(), "card": str(card.get("name") or "?"),
          "secs": int(task.spec.get("round_timeout") or TURN_SECS), "who": {"task": task.name},
-         "backing_said": "door task", "profile": p.name, "gpu": m.kind != "api",
+         "backing_said": "door task", "profile": p.name, "gpu": m.kind != "api", "server_tools": only,
          "counts": {"tools": 0, "failed": 0, "tok_in": 0, "tok_out": 0}}
     try:
         out = sandbox._leased(t, box, p, m, routed, model, question, False, None,

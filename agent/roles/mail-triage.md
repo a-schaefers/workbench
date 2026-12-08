@@ -1,6 +1,7 @@
 ---
 description: Reads your mail in its sandbox and says which mails need an answer, by id, count and date alone
 profile: mail
+server_tools: [mail_list, mail_read]
 schema: mail-triage
 ask: 0
 ---

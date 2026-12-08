@@ -4411,7 +4411,8 @@ sandbox's denials from `log show` (`sender == "Sandbox"`), and those tests. Wher
 hold as written there, the profile is refused or the connect fails, never run wider.
 
 **The layer** (`context.profile_layer`). Its rules (`profile_rules`): deny `*` first, allow
-`<server>_*` and `doom_loop`, then deny `DENIED_TOOLS` and OpenCode's underscored tools
+`<server>_*` (a door card's `server_tools`, `profile_rules`' `tools`: then deny `<server>_*` and allow each listed
+`<server>_<tool>`, *The orchestrator's door*) and `doom_loop`, then deny `DENIED_TOOLS` and OpenCode's underscored tools
 (`OPENCODE_UNDERSCORED`: `apply_patch`, `structured_output`, `external_directory`,
 `experimental_image_generate`) again, so no server name lifts one; a server named `workbench`,
 `opencode` or the first word of one of those (`apply`, `structured`, `external`, `experimental`,
@@ -4950,7 +4951,8 @@ more than the profile's empty lane or pick its model (`door.FLAGS`: `--model`, `
 `--ask-budget`, `--local-only`), and a `--schema` not the card's. Exit 3, with the sentence and nothing made:
 the profile can't run now (`profiles.ready`, its first failing step, *Sandbox profiles*: a "local" one's
 `profile_local_net` until `context.profile_net_closed()`, Phase 3b), or the free-text rule (below). Then
-`tasks/<task>/`: task.json `door: true`, `profile`, `backing`, `card` (with its `profile`), `report: true`,
+`tasks/<task>/`: task.json `door: true`, `profile`, `backing`, `card` (with its `profile` and `server_tools`), `server_tools`
+(the card's, when it has them), `report: true`,
 `schema`, `tools: none`, `closed` (the free-text rule applied), `role` (the profile's, never the card's),
 `model_label` `sandbox: <profile>`, `round_timeout` (`--round-timeout`, else `door.TURN_SECS` 3600), and `repo`,
 the origin (`--repo` or here, its git top when in one) for listing and whose it is, never seen by the agent;
@@ -4964,7 +4966,8 @@ else `door.OPEN_SAID` (what the question says is published: its agent has the we
 profile and the free-text rule asked again (`door.refusal`: a profile file changed since the start); the model
 `sandbox._choose` picks with no setting (the profile's role's, under its rule; the day cap); then
 `sandbox._leased` with `turn=door._turn(…)`, one copy of the lease, the provider slot, the keyhole, the
-meter, the layer (`context.profile_layer`), the lane (`context.profile_wrap`, which refuses a profile that holds the user's data
+meter, the layer (`context.profile_layer`; with task.json `server_tools`, `t["server_tools"]` through
+`sandbox.write_layer`, below), the lane (`context.profile_wrap`, which refuses a profile that holds the user's data
 again while its network isn't closed) and the server (`sandbox._serve_and_run`: in the agent's own network
 namespace where this machine makes one, `netns.py` and its bridges, Phase 3b) for both kinds; the door adds only
 the client side, `_serve_and_run`'s `turn` hook (a copy of the server's code missed 3b's namespace, the review of
@@ -4994,6 +4997,15 @@ or `door_free_text`), and a notice naming wb's own reason, or for a result that 
 schema's paths and what is wrong at each (`door.said_errors`: an enum's mismatch and an unexpected key said
 without the agent's value or key), or for an OpenCode error its outcome and exit, never its text, which may
 quote what the agent read. Kept out of results.jsonl and tuning, as a sandboxed turn is.
+
+**Its server's tools, narrowed** (2026-12-07). A card's words are no guard: a mail-triage run on a local model
+answered right and also called the mail server's `mail_draft` once, writing a draft into the owner's outbox,
+although the card said to use only the list and read tools. So a door card's `server_tools` (*Role cards*) is
+enforced by OpenCode's rules: `context.profile_rules(profile, tools)` puts, after the server's `<server>_*` allow,
+a deny of `<server>_*` and an allow of each listed `<server>_<tool>` (the last match wins: exactly those), still
+before `DENIED_TOOLS`; a sandboxed conversation (no card) gets every tool of its server, as before. `drive` checks
+the stored list again (`cards.TOOL_RE`) and fails the task when it isn't one. The shipped mail-triage card lists
+`[mail_list, mail_read]`.
 
 **What a door card may answer.** A profile that holds the user's data (`cards.holds_data`, which is
 `context.profile_holds_data`: its model anything but `"any"`, mail's `"local"`, or `"private": true`, mail on an API
@@ -16630,7 +16642,11 @@ give the repo is left out, `note: card <name> names MCP server(s) <names> that c
 this repo: left out`, and the start line says `MCP: docs (commands.json "mcp", card <name>)`, `profile` (2026-12-07: a
 sandbox profile's name, which makes it a door card, *The orchestrator's door*: then `tools` is none or absent, no
 `skills`, `mcp`, `steps` or `role` (`cards.DOOR_NOT`), `ask` 0, and on a profile that holds the user's data a schema
-with no free text, `cards.door_refusal`; `wb card check <name>` says which). `permissions` and `model` are dropped and said (`cards.said_dropped`). The text is at most
+with no free text, `cards.door_refusal`; `wb card check <name>` says which), `server_tools` (a door card's alone:
+which of its profile's server's tools the agent may call, bare names, `[mail_list, mail_read]`; a non-empty list of
+`cards.TOOL_RE` names, letters, digits, `_` and `-`, refused at load with the card's path otherwise, and on a card
+with no `profile`; missing, every tool of the server; the layer denies the rest, *The orchestrator's door*).
+`permissions` and `model` are dropped and said (`cards.said_dropped`). The text is at most
 `cards.BODY_MAX` 3,000 bytes. A report card's text stands in HANDBOOK.md's place; a code card's goes after it
 under `## Your role` (`cards.handbook`). `steps` go on the task's own `wb-code` agent entry (`runner.rules_env`),
 so the layer's denies still come last. task.json `card` fixes the card at start, and `wb run start` a code
@@ -18276,8 +18292,8 @@ machine is never gone here, `cli._gone`, nor checked by the mod's `noteClaude`: 
 `group` (`--group`: the tasks one request fanned out to, #1048; missing: no group),
 `chat` (the web chat message ids its conversation had in the turn that started it, or still owed an answer, #1705: `cli._chat_asked`, `chat.asked_in`; owed while the task is open and, once closed, until a reply after its newest notice: *Owed answers, on disk*; missing: none) and `asked_by` (the agent of the newest of them; missing: the user's alone),
 `report` (true: a report task, `--report`, #1278), `schema` (its schema's name or file), `tools` (`read`|`none`), `card` (`--card`'s, fixed at
-start: `{name, tools, body, steps?, profile?}`, `cards.dumps`), `door` (true: a door card's task, 2026-12-07, *The orchestrator's door*, with
-`profile`, `backing` (its sandbox/ name), `closed` (the no-free-text rule applied) and `repo` the origin; no `branch`, `base` or worktree), `run`, `stage`, `item` (a run's item, its driver's `--run`/`--stage`/`--item`),
+start: `{name, tools, body, steps?, profile?, server_tools?}`, `cards.dumps`), `door` (true: a door card's task, 2026-12-07, *The orchestrator's door*, with
+`profile`, `server_tools` (the card's, when it has them: the server's tools alone its agent may call), `backing` (its sandbox/ name), `closed` (the no-free-text rule applied) and `repo` the origin; no `branch`, `base` or worktree), `run`, `stage`, `item` (a run's item, its driver's `--run`/`--stage`/`--item`),
 `not_before` (`--after`: epoch seconds the runner holds the task, queued, until: `runner.hold`, `runner.held_until`, #1204; missing: none),
 `bench` (`{case, run, label}`), `test_cmd`, `no_base_check`, `unload_for_tests`, `sign` (false: `--no-sign`), `subdir` (a monorepo package), `setup`,
 `setup_dir` (a commands.json setup's key directory when it isn't the package, `.` the top: where it runs, #1376), `setup_timeout`, `copy`, `siblings`, `mcp` (the user's MCP servers commands.json names for the repo, fixed at start; missing: none, #1202), `local_only` (`--local-only`, #1021), `order` (an OpenRouter role's backends, which the keyhole routes to: `routes.resolve` copies the role's row, `cli._routed_keys`; none for a `--model` start or a role with none: OpenRouter's choice of backend), `worktree` (when nested), `checkout` (`"runner"`; missing before #529),
@@ -20385,6 +20401,8 @@ doc needs its own `!/` line).
   and `door.drive`). **`door.MARK`** (the prompt's protocol opening) → `tests/fake_opencode.py`'s `door`
   scenario. **`schema.free_text`'s leaf kinds** → `door.CLOSED`'s words, the shipped `mail-triage.json`, SKILL.md's
   door paragraph. **`door.FLAGS`** → `wb start`'s parser: a new flag that gives an agent something is added there.
+  **A card's `server_tools`** (`cards.TOOL_RE`) → `context.profile_rules`' deny and allows, `door.drive`'s recheck of
+  task.json's, the shipped mail-triage card's list (the mail server's read-only tools: a new one is added there).
   **The shipped door cards** → `tests/test_workbench.py`'s check that every other shipped card is a deep workflow's role.
 - **The lane** (`context.writable`, `readable`, `SECRETS`, `lane.py`) → the Lane and RealOpenCode tests on Landlock, Seatbelt's
   on the nightly macOS job; `readable`'s walk → `read_rules` with it (the Lane tests compare the two); what Seatbelt can't hold → `SEATBELT_GAPS`; the

@@ -104,7 +104,9 @@ each its own `wb skill import`, read and `wb skill add`. A Claude Code or Agent 
 Markdown with a frontmatter: `description`, `tools` (read, none, code), `schema`, `steps`,
 `skills`, `ask` (0 for reports), `est` (`{in, out, min}`: one item's tokens and minutes,
 for the estimate; without one, a paid API stage reads `unpriced`), `mcp` (the user's MCP servers the role
-may use, of those their commands.json gives the repo; missing, all of them; `[]`, none). A card's text is at most 3,000 bytes. A user's own go in
+may use, of those their commands.json gives the repo; missing, all of them; `[]`, none). A door card (one naming
+a sandbox `profile`) may set `server_tools`, the profile server's tools its agent may call (`[mail_list, mail_read]`):
+the rest are denied, whatever its text says. A card's text is at most 3,000 bytes. A user's own go in
 `~/.config/workbench/roles/` (`$WB_ROLES`), schemas in its `schemas/`; a card can't set a model or
 permissions (dropped, said). Shipped: find, verify, judge (no tools), review, choose, critic; build, fix.
 Each shipped card is a role of its own: its tasks run on that role's model, which follows significant

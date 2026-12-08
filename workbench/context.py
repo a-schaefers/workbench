@@ -6202,7 +6202,7 @@ def profile_server(profile) -> dict:
             "codemode": False, "timeout": dict(PROFILE_TOOL_MS)}
 
 
-def profile_rules(profile) -> list[dict]:
+def profile_rules(profile, tools: list | None = None) -> list[dict]:
     """A sandboxed conversation's permission rules, whole. OpenCode takes the LAST rule that
     matches, and a call no rule matches is asked, which `--auto` allows: so the first rule
     denies every action, whatever a rule before it in the file says, and only then are the one
@@ -6211,32 +6211,44 @@ def profile_rules(profile) -> list[dict]:
     (denying `execute` alone makes those direct tools), and OpenCode's own tools whose names a
     server's `<server>_*` could match (OPENCODE_UNDERSCORED, refused as names too). No shell,
     no file tool, no web tool, no subagent, no skill, no question, no ask_reviewer: none has a
-    rule after the first."""
+    rule after the first.
+
+    ``tools`` (a door card's `server_tools`, cards.py): the server's tools the agent may call, by
+    their bare names; None, all of them. After the server's allow, its `<server>_*` denied again and
+    each listed `<server>_<tool>` allowed, still before DENIED_TOOLS (a card's words were no guard:
+    a mail-triage door run on a local model called `<server>_mail_draft` once and wrote a draft into
+    the owner's outbox, 2026-12-07)."""
     again = dict.fromkeys([*DENIED_TOOLS, *(t for t in OPENCODE_UNDERSCORED if t != "doom_loop")])
+    only = [] if tools is None else [
+        {"action": f"{profile.server}_*", "resource": "*", "effect": "deny"},
+        *({"action": f"{profile.server}_{t}", "resource": "*", "effect": "allow"} for t in tools)]
     return [{"action": "*", "resource": "*", "effect": "deny"},
             {"action": f"{profile.server}_*", "resource": "*", "effect": "allow"},
+            *only,
             {"action": "doom_loop", "resource": "*", "effect": "allow"},
             *({"action": t, "resource": "*", "effect": "deny"} for t in again)]
 
 
-def profile_layer(task: store.Task, profile) -> dict:
+def profile_layer(task: store.Task, profile, tools: list | None = None) -> dict:
     """The OpenCode config layer of a sandboxed conversation's backing ``task``: profile_rules,
     the one server (profile_server), every server of the user's OpenCode config stubbed off as
     runner.users_servers_off does it (commands.json's `mcp` is not read: a task gets those, a
     profile never), no instruction file (the user's, a project's, the handbook), no skill, wb's
     agent made afresh and the OpenCode plugin removed as in a task's layer. Nothing here names a
     model or a provider: the turn's writer adds those, whole, since this lane reads none of
-    the user's OpenCode config. ProfileRefused when profile_refusal says no (_turn_refused)."""
+    the user's OpenCode config. ProfileRefused when profile_refusal says no (_turn_refused).
+    ``tools``: a door card's `server_tools`, the server's tools alone it may call (profile_rules)."""
     if why := profile_refused(profile):
         raise _turn_refused(task, profile, *why)
     theirs = users_mcp_servers()
     servers = {**{name: {"type": "local", "command": ["false"], "enabled": False}
                   for name in theirs if name != profile.server},
                profile.server: profile_server(profile)}
-    rules = profile_rules(profile)
+    rules = profile_rules(profile, tools)
     if console.verbose():  # counts, never a rule, a server's name or an entry
         console.detail("lane", "a profile's layer built", task=task.name,
                        profile=_profile_said(profile), rules=len(rules), servers=1,
+                       server_tools=len(tools) if tools is not None else None,
                        stubbed=len(servers) - 1, instructions=0, skills=0)
     return {"instructions": [], "skills": [], "permissions": rules,
             "agents": json.loads(json.dumps(AGENT_OFF)), "plugins": [PLUGIN_OFF],
