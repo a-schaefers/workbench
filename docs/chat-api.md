@@ -739,10 +739,13 @@ A long poll for the driver's replies after the message `after` (a message's or a
 - Response: `{"replies": [...], "done": bool, "listener": {...}|null, "waiting_on_user": bool}`.
   - `replies`: the driver's rows after `after` that are for the caller: their `to` names the agent,
     or, for the user's token, `to` names `"user"` or is absent (when `after` belongs to a
-    conversation, only that conversation's rows or rows naming `after` in `re`; never a sandboxed
-    conversation's from outside it).
-  - `done`: a turn has ended since the newest reply returned (one of the session that wrote it:
-    its `turn_by`), or, with none, since `after` (for a message to the driver: the turn that took it).
+    conversation — its own `thread`, its receipt's, or for a reply inferred from `re` — only that
+    conversation's rows, direct or inferred from `re`, or rows naming `after` in `re`; never a
+    sandboxed conversation's from outside it).
+  - `done`: for a message to the driver, a turn has ended that took `after` or of the session that
+    wrote the newest reply naming `after` in `re` (`turn_by`), never an earlier or another
+    conversation's reply; for a reply, a turn has ended since the newest reply returned (`turn_by`),
+    or, with none, since `after`.
     An error row answering `after` (`kind: "error"`: its turn failed on the host) makes it `done` at
     once: stop waiting, and send it again unless its `retry` is `auto`.
     A reply whose `handed` names `after` (`wb attach --stop`'s: that message now waits for a

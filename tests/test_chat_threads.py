@@ -964,6 +964,150 @@ class Addressed(Base):
         wu = chat.wait_state(m_u["id"], "user")
         self.assertEqual(([r["id"] for r in wu["replies"]], wu["done"]), ([rep_u["id"]], True))
 
+    def test_a_mid_turn_request_on_a_live_terminal_thread_never_takes_the_earlier_turns_reply_or_end(self):
+        # #1950 (2026-12-08): a second request sent mid-turn on a live terminal thread previously
+        # read the earlier turn's reply and turn end as its own; wait_state's unified rule and
+        # ask_workbench.py's follow both hold for the request's own answer, and `--to` adoption stays green
+        a = self.host("claude", "sid-A")
+        b = self.host("claude", "sid-B")
+        t_a = chat.thread_record(a.thread)
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": a.key, "pid": t_a["events"], "start": t_a["events_start"],
+            "parent": a.pid, "machine": store.machine(), "cwd": self.tmp.name, "busy": True})
+        agent = chat.agent_add("hermes")
+        self.assertTrue(chat.token_lend("hermes", a.thread))
+        m0 = self.send("first task", a.thread, cid="cid-m0", tok=agent)[1]["message"]
+        self.assertEqual(a.poll(), ["first task"])
+        script = Path(__file__).resolve().parent.parent / "skill/agents/ask-workbench/scripts/ask_workbench.py"
+        env = {"PATH": os.environ.get("PATH", ""), "WORKBENCH_URL": f"http://localhost:{self.port}",
+               "WORKBENCH_TOKEN": agent}
+        proc = subprocess.Popen([sys.executable, "-I", str(script), "--thread", a.thread,
+                                 "second task", "--timeout", "30"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (proc.kill(), proc.wait()) if proc.poll() is None else None)
+        deadline = time.monotonic() + 10
+        m1 = None
+        while time.monotonic() < deadline:
+            m1 = next((m for m in chat.open_work()["messages"].values() if m.get("text") == "second task"), None)
+            if m1 is not None:
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(m1)
+        # Turn 1 finishes m0 while m1 still waits: wait_state(m1) is not done and follow prints nothing
+        r0 = a.say("Done m0.", m0["id"])
+        a.end_turn()
+        w1 = chat.wait_state(m1["id"], "hermes")
+        self.assertEqual(([r["id"] for r in w1["replies"]], w1["done"]), ([r0["id"]], False))
+        began = time.monotonic()
+        code, w_hold = self.call("GET", f"/api/wait?after={m1['id']}&timeout=1.5", tok=agent)
+        # GET /api/wait returns r0 on the initial look if not yet consumed, or holds when polled from r0;
+        # follow skips r0 and holds on m1 without exiting
+        self.assertEqual((code, w_hold["done"]), (200, False))
+        self.assertIsNone(proc.poll())
+        # Turn 2 takes m1, answers it, and ends: follow prints only m1's answer and exits 0
+        self.assertEqual(a.poll(), ["second task"])
+        r1 = a.say("Done m1.", m1["id"])
+        a.end_turn()
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(out.strip(), "Done m1.")
+        self.assertNotIn("Done m0.", out)
+        self.assertEqual([r["id"] for r in chat.wait_state(m1["id"], "hermes")["replies"]], [r0["id"], r1["id"]])
+        self.assertTrue(chat.wait_state(m1["id"], "hermes")["done"])
+        # `--to <after>` adoption by another session still completes the wait
+        m_adopt = self.send("adopt me", a.thread, cid="cid-adopt-1950", tok=agent)[1]["message"]
+        rep = b.say("Adopted by B.", m_adopt["id"])
+        chat.turn_ended([], by=b.key, thread=b.thread)
+        wa = chat.wait_state(m_adopt["id"], "hermes")
+        self.assertEqual(([r["id"] for r in wa["replies"]], wa["done"]), ([rep["id"]], True))
+
+    def test_an_unthreaded_request_and_an_unstamped_reply_never_take_another_conversations_reply_or_turn_end(self):
+        # #1951 (2026-12-08): Path A (unthreaded request with interim reply in t1 while t2 replies and ends)
+        # and Path B (advancing `after` to an unstamped `--to` reply in t1 while t2 replies and ends)
+        a = self.host("claude", "sid-A")
+        b = self.host("claude", "sid-B")
+        t_a = chat.thread_record(a.thread)
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": a.key, "pid": t_a["events"], "start": t_a["events_start"],
+            "parent": a.pid, "machine": store.machine(), "cwd": self.tmp.name, "busy": True})
+        agent = chat.agent_add("hermes")
+        self.assertTrue(chat.token_lend("hermes", a.thread))
+        self.assertTrue(chat.token_lend("hermes", b.thread))
+        # Path A: unthreaded request (ta == "")
+        m_q = self.send("unthreaded q", cid="cid-1951-a", tok=agent)[1]["message"]
+        self.assertIsNone(m_q.get("thread"))
+        chat.ack(m_q["id"], a.key)                                        # no --thread on receipt: ta stays ""
+        r_q1 = a.say("Working on q.", m_q["id"])
+        m_b = self.send("work on B", b.thread, cid="cid-1951-b", tok=agent)[1]["message"]
+        self.assertEqual(b.poll(), ["work on B"])
+        b.say("B finished.", m_b["id"])
+        b.end_turn()
+        self.assertFalse(chat.wait_state(m_q["id"], "hermes")["done"])
+        began = time.monotonic()
+        code, w_hold = self.call("GET", f"/api/wait?after={r_q1['id']}&timeout=1.5", tok=agent)
+        self.assertEqual((code, w_hold["replies"], w_hold["done"]), (200, [], False))
+        self.assertGreaterEqual(time.monotonic() - began, 1.2)
+        # ask_workbench.py --after m_q skips B's reply and prints only q's replies
+        script = Path(__file__).resolve().parent.parent / "skill/agents/ask-workbench/scripts/ask_workbench.py"
+        env = {"PATH": os.environ.get("PATH", ""), "WORKBENCH_URL": f"http://localhost:{self.port}",
+               "WORKBENCH_TOKEN": agent}
+        proc = subprocess.Popen([sys.executable, "-I", str(script), "--after", m_q["id"], "--timeout", "30"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (proc.kill(), proc.wait()) if proc.poll() is None else None)
+        time.sleep(0.4)
+        self.assertIsNone(proc.poll())
+        r_q2 = a.say("Q done.", m_q["id"])
+        chat.turn_ended([m_q["id"]], by=a.key, thread=a.thread)
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(out.split(), ["Working", "on", "q.", "Q", "done."])
+        self.assertNotIn("B finished.", out)
+        self.assertTrue(chat.wait_state(m_q["id"], "hermes")["done"])
+        # Path B: advancing `after` to an unstamped `--to` reply infers `a.thread` from `re`
+        m_t1 = self.send("threaded t1", a.thread, cid="cid-1951-t1", tok=agent)[1]["message"]
+        self.assertEqual(a.poll(), ["threaded t1"])
+        r_t1 = chat.send("Unstamped interim.", "claude", re=[m_t1["id"]], to=["hermes"], turn_by=a.key)
+        self.assertNotIn("thread", r_t1)
+        m_b2 = self.send("more on B", b.thread, cid="cid-1951-b2", tok=agent)[1]["message"]
+        self.assertEqual(b.poll(), ["more on B"])
+        b.say("B2 finished.", m_b2["id"])
+        b.end_turn()
+        w_pb = chat.wait_state(r_t1["id"], "hermes")
+        self.assertEqual((w_pb["replies"], w_pb["done"]), ([], False))
+        began = time.monotonic()
+        code, w_pb_hold = self.call("GET", f"/api/wait?after={r_t1['id']}&timeout=1.5", tok=agent)
+        self.assertEqual((code, w_pb_hold["replies"], w_pb_hold["done"]), (200, [], False))
+        self.assertGreaterEqual(time.monotonic() - began, 1.2)
+        r_t1_fin = a.say("T1 finished.", m_t1["id"])
+        a.end_turn()
+        w_pb2 = chat.wait_state(r_t1["id"], "hermes")
+        self.assertEqual(([r["id"] for r in w_pb2["replies"]], w_pb2["done"]), ([r_t1_fin["id"]], True))
+        # cross-thread unthreaded ask_workbench.py follow with 0 replies in t1 while t2 replies and ends
+        proc2 = subprocess.Popen([sys.executable, "-I", str(script), "unthreaded q2", "--timeout", "30"],
+                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (proc2.kill(), proc2.wait()) if proc2.poll() is None else None)
+        deadline = time.monotonic() + 10
+        m_q2 = None
+        while time.monotonic() < deadline:
+            m_q2 = next((m for m in chat.open_work()["messages"].values() if m.get("text") == "unthreaded q2"), None)
+            if m_q2 is not None:
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(m_q2)
+        m_b3 = self.send("work on B3", b.thread, cid="cid-1951-b3", tok=agent)[1]["message"]
+        self.assertEqual(b.poll(), ["work on B3"])
+        b.say("B3 finished.", m_b3["id"])
+        b.end_turn()
+        time.sleep(0.5)
+        self.assertIsNone(proc2.poll())
+        chat.ack(m_q2["id"], a.key)
+        a.say("Q2 done.", m_q2["id"])
+        chat.turn_ended([m_q2["id"]], by=a.key, thread=a.thread)
+        out2, err2 = proc2.communicate(timeout=20)
+        self.assertEqual(proc2.returncode, 0, err2)
+        self.assertEqual(out2.strip(), "Q2 done.")
+        self.assertNotIn("B3 finished.", out2)
+
 
 class Owed(Base):
     """Owed answers on disk (#1705, the threads plan's durable obligations): what a conversation
