@@ -369,12 +369,12 @@ export async function deliverInboundChat(
   conversationId: string,
   opts: { readonly howDefault: 'now' | 'into'; readonly hasUserInput?: boolean; readonly transcriptPath?: string },
   d: ChatDeps,
-): Promise<{ readonly prompts: readonly string[]; readonly claimedIds: readonly string[] }> {
+): Promise<{ readonly prompts: readonly string[]; readonly claimedIds: readonly string[]; readonly userTexts: readonly string[] }> {
   if (!SESSION_RE.test(conversationId) || !isChatOn(d.home, d.read)) {
-    return { prompts: [], claimedIds: [] }
+    return { prompts: [], claimedIds: [], userTexts: [] }
   }
   const openRaw = json<ChatOpen>(d.read(join(d.home, 'chat', 'open.json')))
-  if (!isObj(openRaw.messages)) return { prompts: [], claimedIds: [] }
+  if (!isObj(openRaw.messages)) return { prompts: [], claimedIds: [], userTexts: [] }
   const lst = json<ListenerClaim>(d.read(join(d.home, 'chat', 'listener.json')))
   const holdsListener = !!d.hostPid && d.hostPid > 0
     && lst.tool === 'agy' && lst.pid === d.hostPid && lst.session === conversationId
@@ -387,6 +387,7 @@ export async function deliverInboundChat(
   const threadId = `agy:${conversationId}`
   const prompts: string[] = []
   const claimedIds: string[] = []
+  const userTexts: string[] = []
 
   for (const m of rows) {
     const to = agyAddressedTo(m)
@@ -409,6 +410,7 @@ export async function deliverInboundChat(
     )
     claimedIds.push(m.id)
     prompts.push(chatPrompt(m, lateNote(m.ts, nowMs)))
+    if (m.role !== 'agent') userTexts.push(String(m.text ?? ''))
   }
 
   if (claimedIds.length > 0) {
@@ -435,7 +437,7 @@ export async function deliverInboundChat(
     )
   }
 
-  return { prompts, claimedIds }
+  return { prompts, claimedIds, userTexts }
 }
 
 export async function finishTurnChat(

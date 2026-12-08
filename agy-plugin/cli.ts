@@ -2,14 +2,16 @@
 //   cli.ts hook SessionStart | PreInvocation | PreToolUse | PostToolUse
 //   cli.ts mcp                                 (stdio MCP server + $PLUGIN_DATA/gate.sock)
 //   cli.ts render-skill <outDir>               (writes rendered SKILL.md + references/*.md)
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+//   cli.ts render-commands <outDir> [--flows <json>] (writes top-level command & flow skills)
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { handleConsentHook, type ConsentPayload, type HookEvent as ConsentEvent } from './consent.ts'
+import { flowCommands } from './flows.ts'
 import { runMcpServer } from './mcp.ts'
 import { handleHook, type HookEvent as ModeEvent, type HookPayload } from './mode.ts'
 import { handleStopHook, type StopPayload } from './notices.ts'
-import { readSkill, render, type Where } from './skill.ts'
+import { COMMAND_SKILLS, readSkill, render, renderCommandSkill, renderFlowSkill, type Where } from './skill.ts'
 import { findWb } from './wb.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
@@ -115,8 +117,32 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return 0
   }
 
+  if (cmd === 'render-commands' && arg) {
+    mkdirSync(arg, { recursive: true })
+    const taken = new Set<string>(['workbench'])
+    for (const skill of COMMAND_SKILLS) {
+      taken.add(skill.name)
+      const dir = join(arg, skill.name)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'SKILL.md'), renderCommandSkill(skill), 'utf8')
+    }
+    const flowsIdx = argv.indexOf('--flows', 2)
+    const flowsPath = flowsIdx >= 0 ? argv[flowsIdx + 1] : undefined
+    if (flowsPath && existsSync(flowsPath)) {
+      const rawFlows = readFileSync(flowsPath, 'utf8')
+      for (const flow of flowCommands(rawFlows)) {
+        if (taken.has(flow.command)) continue
+        taken.add(flow.command)
+        const dir = join(arg, flow.command)
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'SKILL.md'), renderFlowSkill(flow), 'utf8')
+      }
+    }
+    return 0
+  }
+
   process.stderr.write(
-    'usage: cli.ts <hook SessionStart|PreInvocation|PreToolUse|PostToolUse|Stop | mcp | render-skill <outDir>>\n',
+    'usage: cli.ts <hook SessionStart|PreInvocation|PreToolUse|PostToolUse|Stop | mcp | render-skill <outDir> | render-commands <outDir> [--flows <json>]>\n',
   )
   return 2
 }
