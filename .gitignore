@@ -6,6 +6,7 @@ mod/.claude-plugin/types/
 /*.md
 !/README.md
 !/CLAUDE.md
+!/AGENTS.md
 !/ARCHITECTURE.md
 !/CONTRIBUTING.md
 # a purs or spago run by hand in kernel/ (scripts/kernel.py builds in a temp directory)
