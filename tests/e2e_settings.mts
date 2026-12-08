@@ -1413,6 +1413,23 @@ export async function check(page: any, ctx: E2eCtx) {
         await sendConsole('status', { ...STATUS, newer_on_disk: false, behind: 0, version: '9.8.7-7' })
         await until(async () => { const x = await look(); return x.status.includes('version 9.8.7-7') && x.says === 'Workbench 9.8.7-7. Up to date.' })
           .catch(async () => { throw new Error('a new version, the rows not read again: ' + JSON.stringify(await look())) })
+        // the Agents switch's pause (Orchestrator only, 2026-12-07): Subagents: Running, then Paused until its
+        // time, flagged, then Running again once that time passes with no status sent (an expiry writes nothing)
+        const quiet = { ...STATUS, newer_on_disk: false, behind: 0, version: '9.8.7-7' }
+        await sendConsole('status', { ...quiet, subagents: { paused: false } })
+        await until(async () => (await look()).status.includes('Subagents: Running'))
+          .catch(async () => { throw new Error('subagents running: ' + JSON.stringify(await look())) })
+        const ends = Date.now() / 1000 + 4
+        await sendConsole('status', { ...quiet, subagents: { paused: true, until: ends, since: ends - 60, by: 'terminal', said: 'until 09:00' } })
+        await until(async () => /Subagents: Paused until \S/.test((await look()).status)
+          && await page.locator('#settings-rows .con-status .con-sub.con-flag').count() === 1)
+          .catch(async () => { throw new Error('subagents paused: ' + JSON.stringify(await look())) })
+        await until(async () => (await look()).status.includes('Subagents: Running'))
+          .catch(async () => { throw new Error('the pause past its time: ' + JSON.stringify(await look())) })
+        await sendConsole('status', { ...quiet, subagents: { paused: true, until: null, since: ends, by: 'web', said: 'until the user turns them back on' } })
+        await until(async () => (await look()).status.includes('Subagents: Paused until turned back on'))
+          .catch(async () => { throw new Error('subagents held: ' + JSON.stringify(await look())) })
+        await sendConsole('status', quiet)
 
         // `reset`: the pane cleared and filled again; and it keeps 2,000 lines, the oldest dropped
         await sendConsole('lines', { lines: [line(6, 'the oldest line of a new file')], next: 'c2.50', reset: true })

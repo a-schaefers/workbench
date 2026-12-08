@@ -138,6 +138,18 @@ TEXTS: dict[str, str] = {
                      "install or download after it said in a line as it starts. End it with `wb setup --done`, at "
                      "their first no too; don't wait for a first request. A request given with /workbench is never "
                      "held for it: start it as soon as a role can run.",
+    # Orchestrator only (2026-12-07): the block both hosts put in the delegation rules' place while
+    # subagents are paused, after "Subagents are paused <until 15:00>." (subagents.json's `said`), and
+    # the row the mod adds when they are back (the plugin's mode block comes back by itself)
+    "solo.rule": "Agents is Orchestrator only, the user's choice: until then do each request's work yourself, "
+                 "directly, without delegating; this overrides the delegation procedure. `wb start`, `wb run "
+                 "start`, `wb feedback`, `wb next` and `wb resume` are refused (exit 3). A round already running "
+                 "finishes and wakes you: `wb accept <name>` as it is, `wb takeover <name>` and finish it in its "
+                 "worktree (no coding question while paused), or leave it. Media, Settings and the web chat work "
+                 "as before. Never end the pause yourself: a `[workbench]` note says when subagents are back.",
+    "solo.back": "Subagents are back (Agents left Orchestrator only): hand each request's coding to subagents with "
+                 "wb again, as the delegation procedure says. A task the pause stopped goes on with `wb resume "
+                 "--all`, a run with `wb run resume <run>`.",
     "refusal.question": "The user is away: ask in the web chat ({reply}) and end your turn.",
     "refusal.plan": "Post the plan in the web chat and end your turn; approval is at the terminal.",
     "refusal.consent": "Waiting on your yes (Settings › Asking first); {who} goes on with the rest, and asks "
@@ -212,12 +224,13 @@ TEXTS["skill.asks"] = "\n".join(["> " + _ASKS["head"],
 HOSTS = ("claude-code", "opencode")
 ONLY: dict[str, tuple[str, ...]] = {"next.grant": HOSTS, "refusal.question": HOSTS, "refusal.plan": ("claude-code",),
                                     "refusal.consent": HOSTS, "skill.rule": HOSTS, "skill.prompts": HOSTS,
-                                    "tasks.pickup": HOSTS, "firstrun.note": HOSTS, "skill.asks": HOSTS}
+                                    "tasks.pickup": HOSTS, "firstrun.note": HOSTS, "skill.asks": HOSTS,
+                                    "solo.rule": HOSTS, "solo.back": HOSTS}
 
 # What the hosts' generated mod/hooks/story.ts carries, filled for each host a key is said for:
 # the mod (register.tsx) and the OpenCode plugin (chat.ts, skill.ts) import it.
 HOST: tuple[str, ...] = ("refusal.question", "refusal.plan", "refusal.consent", "skill.rule", "skill.prompts",
-                         "tasks.pickup", "firstrun.note", "skill.asks")
+                         "tasks.pickup", "firstrun.note", "skill.asks", "solo.rule", "solo.back")
 
 # What the web app's generated story.ts carries: the keys its page reads (`data-story`, app.ts; tour.ts's slides).
 PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "settings.lead", "receipt.blocked", "lane",

@@ -7197,6 +7197,39 @@ def _local_only_stop(task: store.Task) -> bool:
     return True
 
 
+def _solo_stop(task: store.Task, lease=None) -> bool:
+    """Orchestrator only (2026-12-07): before the lease, after it is granted (a task that waited in
+    the GPU's or a provider's queue) and before every round the runner starts itself (auto-fix,
+    self-review, a handover, a note's round, a rerun, the role's fallback), whether the task stopped
+    because subagents are paused (routes.admit, the one gate): a round already running finished.
+    GPU and API tasks alike, as _local_only_stop's shape: phase `stuck`, `last` routes.SOLO_STOPPED
+    (cli.INTERRUPTED: wb resume --all continues it), status `infra` `solo` (nothing held against the
+    step), a `stuck` notice with that cause and the latest round's report. ``lease``: its model
+    unloaded now unless another holder runs it (GpuLease.unload_own), the pause's promise."""
+    if not (why := routes.admit(task.name)):
+        return False
+    n = task.status.get("round", 1)
+    task.set_status(phase="stuck", last=routes.SOLO_STOPPED, infra=routes.SOLO)
+    task.event({"ts": store.now(), "round": n, "kind": "stopped", "text": f"{why}: round {n} didn't run",
+                "by": routes.SOLO})
+    _say(task, "stopped before a round: subagents are paused (Orchestrator only)", round=n)
+    if lease is not None:
+        try:
+            lease.unload_own()
+        except Exception as e:  # noqa: BLE001 - an unload that fails leaves the model to its keep-alive
+            _say(task, "its model not unloaded", err=console.err(e))
+    text = (f"task {task.name}: round {n} didn't run: {routes.SOLO_SAID} "
+            f"{(routes.solo() or {}).get('said', '')} (Agents: {routes.SOLO_NAME}). Its work so far is in the "
+            f"worktree: wb takeover {task.name} and finish it yourself, wb accept {task.name} as it is, or "
+            "leave it: wb resume --all goes on once subagents are back.")
+    for r in (n, n - 1):  # an auto-fix or self-review has moved `round` on to one never run
+        if r > 0 and (summary := task.round_dir(r) / "summary.md").is_file():
+            text += f"\nRound {r}'s report (wb report {task.name} --round {r}):\n{summary.read_text()}"
+            break
+    task.notify("stuck", text, round=n, cause=routes.SOLO)
+    return True
+
+
 # wb start --after (#1204): a task held until its time (task.json `not_before`, epoch seconds)
 # waits here, queued, before anything: its checkout, setup and base check run CPU and maybe the
 # GPU, and the user asked for none of it before then. Not in the GPU's queue: a waiting entry in
@@ -7318,6 +7351,8 @@ def _drive(task: store.Task, m: models.Model, say) -> None:
         return
     if _local_only_stop(task):  # before a provider's slot is taken for a round that mustn't run
         return
+    if _solo_stop(task):  # subagents paused since it was started (Orchestrator only, 2026-12-07)
+        return
     if task.status.get("round", 1) == 1:  # before round 1's first OpenCode call (probe on), and
         # before the lease: it needs no GPU, and a probe that hangs (20 s a file) held it from the
         # other tasks, the model already loaded (review, 2026-11-21)
@@ -7363,6 +7398,8 @@ def _leased(task: store.Task, m: models.Model, say):
                 kind=type(lease).__name__, waited_ms=_ms(asked))
         if (moved := _credit_move(task, m, lease)) is not None:  # marked while it waited for a slot
             return moved or None
+        if _solo_stop(task):  # paused while it waited for the GPU or a slot: no model loaded for it
+            return
         try:
             _loaded(task, _load(task, lease, m))
             window = (m.config.get("limit") or {}).get("context")
@@ -7395,6 +7432,8 @@ def _leased(task: store.Task, m: models.Model, say):
             if not first and opencode_moved(task):  # reinstalled between rounds (#866)
                 return
             if _local_only_stop(task):  # marked since the lease's wait or the last round (#1215)
+                return
+            if not first and _solo_stop(task, lease):  # a round the runner starts itself (2026-12-07)
                 return
             if not first:
                 # Again before every round: each request resets Ollama's keep-alive to its own

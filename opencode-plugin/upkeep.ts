@@ -35,6 +35,7 @@ import { join } from 'node:path'
 import type * as Core from '../mod/hooks/core.ts'
 import type { StatusFile, TaskFile } from '../mod/types/wire.d.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
+import { soloNote, soloOf, type Solo } from '../mod/hooks/modeline.ts'
 import { AGENT } from './agent.ts'
 import { REPLY_ID, chatHosts, compactAsks, hostedHooks, typedByUser } from './chat.ts'
 import { sessionRunner, whereOf, type SessionRun } from './commands.ts'
@@ -204,13 +205,18 @@ export function routesSaid(text: string | undefined): boolean {
 // The blocks a session should have, by key, in the kernel's order: `want` as the mod's `wanted`
 // reads it, the roles as `wb route` says them, the open tasks as `wb status` does
 // and `away` while the user is away (the entry removed when they are back: "… no longer applies")
-export function blocksOf(k: Kernel, want: Said, delegating: boolean, routes: string, tasks: string, away = false): [string, string][] {
+// ``solo``: subagents paused (Orchestrator only, 2026-12-07): the mode block says the solo rule in
+// MODE_NOTE's place (OpenCode announces the entry changed, and again when it is back), and to a
+// session with a task open that isn't delegating too; `want` comes masked (refreshNow)
+export function blocksOf(k: Kernel, want: Said, delegating: boolean, routes: string, tasks: string, away = false,
+  solo: Solo | null = null): [string, string][] {
   const plan = k.tellPlan({ first: true, want, was: want, known: false, any: true, delegating, away })
   const out: [string, string][] = []
+  if (solo && !delegating && tasks) out.push([KEYS.mode!, soloNote(solo, SAY['solo.rule'])])
   for (const say of plan.say) {
     const key = KEYS[say]
     if (!key) continue
-    if (say === 'mode') out.push([key, MODE_NOTE])
+    if (say === 'mode') out.push([key, solo ? soloNote(solo, SAY['solo.rule']) : MODE_NOTE])
     else if (say === 'coding' && CODING_RULES[want.coding]) out.push([key, CODING_RULES[want.coding]!])
     else if (say === 'notes') out.push([key, NOTES_NOTE(want.notes)])
     else if (say === 'workflows') out.push([key, WORKFLOWS_RULE])
@@ -391,15 +397,18 @@ export class Upkeep {
       { dir: s.dir, home: this.io.env.HOME ?? '', fold: process.platform === 'darwin' })
     const any = delegating || tasks.length > 0
     const read = (f: string) => this.io.read(join(this.home, f))
-    const coding = any ? String(json(read('coding.json')).mode ?? '') : ''
-    const routes = any ? await this.routes() : ''
+    // Orchestrator only (2026-12-07): read at each refresh, its end judged by the clock (the mod's rule,
+    // modeline.ts soloOf); while it stands the coding rule, the roles and Dynamic workflows are moot
+    const solo = any ? soloOf(read('subagents.json'), this.io.now() / 1000) : null
+    const coding = any && !solo ? String(json(read('coding.json')).mode ?? '') : ''
+    const routes = any && !solo ? await this.routes() : ''
     const want: Said = {
       notes: delegating ? (read('notes.md') ?? '').trim() : '',
       wakeOff: any && this.host.options?.wake === 'off', // notices.ts's `wake` option (the mod's)
       coding: coding in CODING_RULES ? coding : 'decide',
       routes,
       // deepmode's own key, never 2.1's `mode`, which meant less (#1507)
-      workflows: any && json(read('workflows.json')).deepmode === 'on' ? 'on' : 'off',
+      workflows: any && !solo && json(read('workflows.json')).deepmode === 'on' ? 'on' : 'off',
     }
     // the open tasks and runs as wb lists them, for this session in its directory; read again when
     // they change (a run's too: one at review with no task open was never said, #1491)
@@ -414,7 +423,7 @@ export class Upkeep {
       }
     }
     const away = any && !back && await this.away(sessionID)
-    s.blocks = blocksOf(this.k, want, delegating, routes, s.tasksText, away)
+    s.blocks = blocksOf(this.k, want, delegating, routes, s.tasksText, away, solo)
     await this.sync(sessionID, s)
   }
 

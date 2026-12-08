@@ -8025,9 +8025,11 @@ def console_status(port: int | None = None) -> dict:
     `kept_by` kept_by(); `boot` starts_at_boot(); `behind` the commits `wb update --check` last
     counted ($WB_HOME/update.json), None before any check; `tasks` the tasks running now (queued,
     running, testing or asking, never a parked one), what an update waits for; `level` the log's;
-    `log` its file (the home as ~) and size. ``port``: the server's own, when it was not started
-    through serve (a test's)."""
-    from . import __version__
+    `log` its file (the home as ~) and size; `subagents` the Agents switch's pause (Orchestrator
+    only, 2026-12-07), `{paused: false}` or `{paused: true, until, since, by, said}` (`until` epoch
+    seconds, None until turned back): the page's "Subagents: Running / Paused until …". ``port``: the
+    server's own, when it was not started through serve (a test's)."""
+    from . import __version__, routes
     try:
         newer = _BORN.get("stamp") is not None and code_stamp() != _BORN["stamp"]
     except OSError:  # a file mid-replace: it has changed
@@ -8050,7 +8052,8 @@ def console_status(port: int | None = None) -> dict:
             "pid": os.getpid(), "port": port if port is not None else _BORN.get("port"),
             "since": _BORN.get("since"), "kept_by": kept_by(), "boot": starts_at_boot(),
             "behind": behind if isinstance(behind, int) and not isinstance(behind, bool) and behind >= 0 else None,
-            "tasks": tasks, "level": console.level(), "log": {"path": console.where(log), "bytes": size}}
+            "tasks": tasks, "level": console.level(), "log": {"path": console.where(log), "bytes": size},
+            "subagents": {"paused": True, **paused} if (paused := routes.solo()) is not None else {"paused": False}}
 
 
 class ConsoleFeed:

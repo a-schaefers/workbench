@@ -76,14 +76,14 @@ import { cells, COLUMNS, FACE, MOUTH, ROWS } from './apprentice'
 import type { Pose } from './apprentice'
 import { frameCells, frameCount, packed, plan, SPLASH_MS } from './splash'
 import type { Plan, Target } from './splash'
-import { modeline } from './modeline'
+import { modeline, soloNote, soloOf } from './modeline'
 import { keywords, onlyToggles } from './keywords'
 import { FLOW_NOTE, flowCommands, flowDescription, flowHint, type FlowCommand } from './flows'
 import { sameWait, waitingFact } from './waiting'
 import { addressedTo, lateNote, stoppedNote } from './deliver'
 import { CLAUDE_CODE as SAY } from './story'
 import type { Waiting } from './waiting'
-import type { Link } from './modeline'
+import type { Link, Solo } from './modeline'
 import { ago, apiWorking, capRow, clip, compactWanted, focusOf as focusOfTasks, frameOf, isEst, speechOf, taskLines, viewFacts } from './tasks'
 // moved to tasks.ts, shared with the OpenCode plugin's panel (#1312); still exported from here
 export { isEst, viewFacts }
@@ -1985,9 +1985,27 @@ async function setSaid($: any, said: Said) {
   await update($, saidState, () => said).catch(() => {}) // mem has it for this load either way
 }
 
+// Orchestrator only (2026-12-07): the pause rides the `routes` fact, so tellPlan says its start, a new
+// end time and its end as the roles' change, with no new Said field (no kernel build, no shape tag)
+const SOLO_MARK = '[solo] '
+async function readSolo($: any): Promise<Solo | null> {
+  const text: string | undefined = await $.fs.read(`${mem.root}/subagents.json`).catch(() => undefined)
+  // a poll still in flight as the session ends finds the clock gone: the last reading stands
+  const now: number | undefined = await $.clock.now().catch(() => undefined)
+  if (now === undefined) return mem.solo
+  const was = !!mem.solo
+  mem.solo = soloOf(text, now / 1000)
+  if (was !== !!mem.solo) $.ui.invalidate('ui.render')
+  return mem.solo
+}
+
 async function wanted($: any, delegating: boolean, notesToo = true): Promise<Said> {
   const notes = delegating && notesToo ? (await $.fs.read(`${mem.root}/notes.md`).catch(() => '')).trim() : ''
   const any = delegating || mem.open.size > 0
+  // while subagents are paused the coding rule, Dynamic workflows and the roles are moot: the solo
+  // block says the whole of it (coding never asked: a takeover's allowance lets the edits through)
+  const solo = await readSolo($)
+  if (solo) return { notes, wakeOff: !mem.wake && any, coding: 'decide', routes: any ? SOLO_MARK + solo.said : '', workflows: 'off' }
   return { notes, wakeOff: !mem.wake && any, coding: any ? await codingMode($) : 'decide',
     routes: any ? (await readRoutes($)).said : '', workflows: any ? await workflowsMode($) : 'off' }
 }
@@ -2001,13 +2019,20 @@ async function unsaid($: any, delegating: boolean): Promise<string[]> {
   const any = delegating || mem.open.size > 0 // out of the mode with nothing open: nothing changes
   const plan = tellPlan({ first: false, want, was, known: true, any, delegating, away: false })
   const out: string[] = []
+  const solo = want.routes.startsWith(SOLO_MARK) // paused: the coding rule and workflows masked, and moot
   for (const say of plan.say) {
+    if (solo && (say === 'coding' || say === 'workflows')) continue
     if (say === 'notes') out.push(NOTES_NOTE(want.notes))
     else if (say === 'wakeOff') out.push(WAKE_OFF_NOTE)
     else if (say === 'coding') out.push(want.coding === 'decide' ? CODING_DECIDE : CODING_RULES[want.coding])
     else if (say === 'workflows') out.push(want.workflows === 'on' ? WORKFLOWS_RULE : WORKFLOWS_OFF) // #1041
+    else if (solo) out.push(soloNote(mem.solo ?? { until: null, said: want.routes.slice(SOLO_MARK.length) }, SAY['solo.rule']))
     else { // the roles (#1014): any change, however made (the dialog, the web app, a terminal, a hand edit); the web app's says so (#1283)
       const now = await readRoutes($)
+      if (was.routes.startsWith(SOLO_MARK)) { // the pause ended (the user, or its time): delegation is back
+        out.push(SAY['solo.back'] + (want.routes ? ` ${ROUTES_NOTE(now)}` : ''))
+        continue
+      }
       // the web app's only when this change stamped a role there: newer than the stamp last told, or
       // (none told this load) made since this poll's window began (review of #1283, 2026-11-25: a day
       // cap set in the terminal after a role last set on the web app read "(the user, on the web app)")
@@ -2140,6 +2165,7 @@ const mem = {
   chatAgain: false, // asked for again meanwhile: once more after it
   switchKey: '', // chat/switch.json as last read: changed (`wb server on|off`), the link is looked up now
   deepmode: false, // workflows.json's deepmode on, as last read (readDeep): the modeline's badge (#1628)
+  solo: null as Solo | null, // subagents.json's pause while it stands, as last read (readSolo): [solo], the rules' swap
   settingsKey: '', // settings-changes.jsonl's size@mtime when last read (settingsTurns)
   settingsSeen: new Set<string>(), // its rows this load delivered (ts:key)
   routesStamp: undefined as number | undefined, // the newest role stamp when the roles were last told (unsaid)
@@ -3279,6 +3305,7 @@ async function alive($: any, pid: number, start?: string): Promise<boolean | nul
 // `[deepcode]` badge and the strip's word, however it was turned on or off (#1628)
 async function readDeep($: any) {
   mem.deepmode = (await workflowsMode($)) === 'on'
+  await readSolo($) // [solo] beside it: set or ended in a terminal, on the web, or by its time (2026-12-07)
 }
 
 // /workbench-deepmode and its alias /deepmode: `wb deepmode [on|off]`, the badge read again at once
@@ -5614,7 +5641,7 @@ export const register: Register = (on, options) => {
     const plan = tellPlan({ first: true, want, was: had ?? want, known: !!had, any: true, delegating: !!st.delegating, away: isAway })
     await setSaid($, plan.said)
     for (const say of plan.say) {
-      if (say === 'mode') blocks.push({ name: 'workbench-mode', text: MODE_NOTE(mem.skill) })
+      if (say === 'mode') blocks.push({ name: 'workbench-mode', text: mem.solo ? soloNote(mem.solo, SAY['solo.rule']) : MODE_NOTE(mem.skill) })
       else if (say === 'coding') blocks.push({ name: 'claude-coding', text: CODING_RULES[want.coding] })
       else if (say === 'notes') blocks.push({ name: 'user-notes', text: NOTES_NOTE(want.notes) })
       else if (say === 'workflows') blocks.push({ name: 'dynamic-workflows', text: WORKFLOWS_RULE })
@@ -5622,7 +5649,9 @@ export const register: Register = (on, options) => {
         blocks.push({ name: 'web-chat', text: AWAY_NOTE })
         mem.awayNoted = true
       } else if (say === 'wakeOff') blocks.push({ name: 'workbench-wake', text: WAKE_OFF_NOTE })
-      else if (say === 'routes') { // read while delegating or with a task open, as `wanted` does
+      else if (say === 'routes' && want.routes.startsWith(SOLO_MARK)) { // paused: the mode block says it
+        if (!st.delegating && mem.solo) blocks.push({ name: 'workbench-mode', text: soloNote(mem.solo, SAY['solo.rule']) })
+      } else if (say === 'routes') { // read while delegating or with a task open, as `wanted` does
         const routes = await readRoutes($) // once any role has an API model (#1014), or one to pick by its Used for (#1652)
         if (routes.api || routes.picks) blocks.push({ name: 'workbench-routes', text: ROUTES_NOTE(routes) })
       }
@@ -5889,7 +5918,7 @@ export const register: Register = (on, options) => {
         <Box flexShrink={0}>
           <Button key="restore" label="▸ Workbench" plain onPress={() => { void restorePane($) }} />
         </Box>
-        <Text dimColor wrap="truncate-end">{[...(mem.deepmode ? ['deepcode'] : []), ...parts, STRIP_HINT].join(' · ')}</Text>
+        <Text dimColor wrap="truncate-end">{[...(mem.solo ? ['solo'] : mem.deepmode ? ['deepcode'] : []), ...parts, STRIP_HINT].join(' · ')}</Text>
       </Box>
     )
   })
@@ -5938,7 +5967,7 @@ export const register: Register = (on, options) => {
     // theme's own colours so it reads on a dark or a light terminal (the user, 2026-11-21); in a
     // narrow pane the link alone, or the link on rows of its own under the name (modeline.ts)
     const bodyCols = Number(((e.props ?? {}) as Row).bodyColumns ?? 0) || Number(e.viewport?.columns ?? 0) || 60
-    const ml = modeline(link, bodyCols, undefined, mem.deepmode)
+    const ml = modeline(link, bodyCols, undefined, mem.deepmode, !!mem.solo)
     const header = (
       <Box key="modeline" flexDirection="column">
         <Box backgroundColor="claude" paddingX={1}>

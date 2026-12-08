@@ -421,6 +421,14 @@ def _agents_gpu_now(task: store.Task) -> str:
             f"runs now. {routes.AGENTS_BACK}, then this again; or wb takeover {n} or wb discard {n}")
 
 
+def _solo_gate(task: store.Task | None = None) -> None:
+    """Orchestrator only (2026-12-07): exit 3 with routes.admit's line while subagents are paused,
+    before a start or a round writes anything (a task, a prompt, wb next's commit)."""
+    if why := routes.admit(task.name if task is not None else ""):
+        console.say("wb", "refused: subagents are paused", task=task.name if task is not None else None)
+        die(why, 3)
+
+
 def _opencode_again(task: store.Task) -> None:
     """wb start's check of OpenCode, again before feedback, next or resume writes anything:
     reinstalled from npm or GitHub's Latest (1.x) mid-task, the round failed as "opencode exited
@@ -2354,6 +2362,7 @@ def cmd_start(a):
     # a card naming a sandbox profile (the orchestrator's door, 2026-12-07): its own lean start,
     # before a repo, a model or a grant is looked at, none of which its task has
     if getattr(a, "card", None) and (door_card := door.card_of(a.card)) is not None:
+        _solo_gate()  # its turn is a subagent's (Orchestrator only, 2026-12-07)
         return door.start(a, door_card)
     if getattr(a, "after", None):  # held until then: the GPU's or a slot's room now says nothing
         a.queue = True
@@ -2361,6 +2370,11 @@ def cmd_start(a):
     if (a.role is None or a.role in routes.all_roles()) and \
             (gen := routes.generator_of(routes.role_and_size(a.role, a.size)[0])):
         return _start_generator(a, routes.role_and_size(a.role, a.size)[0], gen)
+    # Orchestrator only (2026-12-07): every new agent task, before anything is written, a bench
+    # or optimize run preempted (_preempt_bench) or a dialog's yes taken; a generator's engine
+    # above is no subagent and runs on. wb try, bench replays, a run's items and a fire's driver
+    # all come here
+    _solo_gate()
     if getattr(a, "candidates", None) is not None:
         die("--candidates is a generator role's (wb route <role> --generator): this role runs an agent", 2)
     repo, spec_text, have, card, report = _start_refusals(a)
@@ -2946,6 +2960,7 @@ def cmd_feedback(a):
     if runner_alive(task):
         die(f"{a.name}'s runner is still running")
     _need_worktree(task)
+    _solo_gate(task)  # Orchestrator only (2026-12-07): no round of it while subagents are paused
     _opencode_again(task)
     text = a.text if a.text is not None else \
         read_text(a.message, "the feedback")
@@ -3294,6 +3309,7 @@ def cmd_next(a):
     if runner_alive(task):
         die(f"{a.name}'s runner is still running")
     _need_worktree(task)
+    _solo_gate(task)  # Orchestrator only (2026-12-07): no round of it while subagents are paused
     _opencode_again(task)
     step = st.get("steps", 1)
     try:  # read before anything is committed: a bad path must leave the step as it was
@@ -4467,7 +4483,8 @@ BAIL_OUT = "bail out: stopped"
 UPDATE, BAILED = "update", "stopped"
 # What `wb resume --all` continues: tasks interrupted from outside, not those stopped for a
 # reason of their own (a guard, a crash, a failed load), which want Claude's look first (#544)
-INTERRUPTED = (RESTARTED, RUNNER_DIED, *runner.SIGNAL_STOPS, *UPDATE_STOPS)
+# and the runner's stop before a round while subagents were paused (Orchestrator only, 2026-12-07)
+INTERRUPTED = (RESTARTED, RUNNER_DIED, *runner.SIGNAL_STOPS, *UPDATE_STOPS, routes.SOLO_STOPPED)
 
 
 def _interrupted(last) -> bool:
@@ -4535,6 +4552,7 @@ def cmd_resume(a):
         print("nothing to resume: no task in scope was interrupted (a restart, a kill, a signal or an "
               "update)")
         return
+    _solo_gate()  # once for the batch, not a line a task (Orchestrator only, 2026-12-07)
     for t in tasks:  # all_tasks' order: the order they were started, which the GPU queue follows
         if not _rechecks_out(t) and (why := _worktree_problem(t)):
             print(why)  # as _resume would say it, without ending the batch
@@ -4575,6 +4593,7 @@ def _resume(task: store.Task) -> None:
     if runner_alive(task):
         die(f"{name}'s runner is still running")
     if door.is_door(task):  # 2026-12-07: its question asked again in its sandbox, a new session
+        _solo_gate(task)
         return door.resume(task)
     if generator_task(task.spec):  # #1652: its engine makes the candidates from the brief
         handled = store.now()
@@ -4589,6 +4608,7 @@ def _resume(task: store.Task) -> None:
         return
     if not _rechecks_out(task):
         _need_worktree(task)
+    _solo_gate(task)  # Orchestrator only (2026-12-07): no round of it while subagents are paused
     _opencode_again(task)
     n = st.get("round", 1)
     # a fresh session (#1173): round 1's own prompt, else the handoff of the round written below,
@@ -5092,7 +5112,8 @@ def _coding_gate(task: store.Task, user: bool) -> None:
     it needs the user: their yes recorded for this task (wb coding allow), or their own command
     (the hand-back, which passes --user)."""
     mode = coding_mode()
-    if mode == "decide" or user or coding_allowed(task):
+    # Orchestrator only (2026-12-07): the user's switch is their say, so a takeover needs no other
+    if mode == "decide" or user or coding_allowed(task) or routes.solo():
         return
     if mode == "ask":
         die(f"{CODING_LABEL} is {CODING['ask'][0]}: ask the user; on their yes, wb coding allow "
@@ -5613,6 +5634,7 @@ def _route_start(a) -> None:
         die(f"{m.id} {API_NOT_YET}", 3)
     # Agents on GPU: wb start's refusal (routes.resolve), here before the dialog, so the user is
     # never asked to approve a start that then exits 3 (#1213's review, 2026-11-24)
+    _solo_gate()  # Orchestrator only (2026-12-07): wb start's refusal, before the dialog too
     if routes.agents_gpu():
         die(f"{routes.AGENTS_GPU}: {m.id} is an API model. {routes.AGENTS_BACK}, or a GPU model", 3)
     # wb start's first refusals (a taken or malformed name, the spec, the repo, OpenCode): its
@@ -5669,7 +5691,9 @@ def _route_show(as_json: bool) -> None:
     # cached one's, as every lookup of theirs (#1023)
     doc = routes.with_thinks(doc, cached=as_json)
     if as_json:
-        out = {**doc, "summary": routes.summary(doc), "roles": {}, "workflow": _workflow_rows(doc), **_route_pane()}
+        out = {**doc, "summary": routes.summary(doc), "roles": {}, "workflow": _workflow_rows(doc), **_route_pane(),
+               # Orchestrator only (2026-12-07): the pause beside `use`, the stop it returns to
+               "subagents": _subagents()}
         for r in routes.roles_of(doc):
             row = doc["roles"][r]
             # the cached catalog: the pane draws from this, and never waits on OpenCode (#1023)
@@ -5683,7 +5707,10 @@ def _route_show(as_json: bool) -> None:
                                "gpu_found": None if row["gpu"] == routes.AUTO else row["gpu"] in models.discover()}
         print(json.dumps(out, indent=2))
         return
-    if line := _agents_line(doc):
+    if (p := routes.solo()) is not None:  # first: it holds over every role below (2026-12-07)
+        print(f"Agents: {routes.SOLO_NAME} {p['said']}: subagents are paused, so no task starts; the orchestrator "
+              f"does the work itself. Then {routes.USE_NAMES[doc['use']]} again (wb route all {doc['use']} sooner)")
+    elif line := _agents_line(doc):
         print(line)
     _say("When the GPU is busy: a role with an API model starts on it (wb route busy wait: queue "
          "instead)" if doc["busy"] == "api" else "")
@@ -5862,6 +5889,86 @@ def _spend_today() -> dict:
     return {"usd": t["usd"], "prices": t["basis"], "by_provider": {p: round(v, 6) for p, v in by.items()}}
 
 
+SOLO_ONLY = "wb route all solo takes only its length: solo (an hour), solo:<N>m, solo:<N>h or solo:hold"
+
+
+def _solo_who(a, what: str) -> None:
+    """Who may pause the subagents or end the pause (Orchestrator only, 2026-12-07): never an
+    agent's shell, nor a caller nobody answers for (a schedule, a headless conversation)."""
+    if store.caller_kind() == "agent":
+        die(f"in an agent's shell {what} is the user's, never the agent's: nothing changed", 3)
+    if refused := user_decides(what, f"wb route all {a.target}"):
+        die(refused, 3)
+
+
+def _solo_by() -> str:
+    by = store.caller_kind()
+    return "web" if by == "terminal" and store.web_child() else by
+
+
+def _route_solo(a, target: str) -> None:
+    """`wb route all solo[:<N>m|:<N>h|:hold]`: Orchestrator only, the Agents switch's fourth stop
+    (2026-12-07). Pauses the subagents (routes.solo_set), an hour unless said; `use` stays as it is,
+    the stop it returns to. Ungated, as Agents on GPU is: it sends nothing and spends nothing; it
+    stamps no role (a role's `learned` undo stays). The change line says what the runner keeps."""
+    if a.thinking is not None or a.thinking_review is not None or a.day_usd is not None or a.more:
+        die(SOLO_ONLY)
+    try:
+        secs = routes.solo_secs(target)
+    except ValueError as e:
+        die(str(e))
+    try:
+        use = routes.read()["use"]
+    except routes.RoutesError:
+        use = "both"
+    back = routes.USE_NAMES[use]
+    was = routes.SOLO_NAME if routes.solo() is not None else back
+    now = store.now()
+    said = routes.until_said(None if secs is None else now + secs)
+    line = (f"Agents: {was} → {routes.SOLO_NAME} {said} (subagents paused: rounds running now finish and a GPU "
+            "model unloads as its round ends; no task, round or run item starts; the orchestrator does the work "
+            "itself; then back to " + (f"{back})" if secs is not None else f"{back} with wb route all {use})"))
+    if a.dry_run:
+        print(json.dumps({"change": line, "gate": False}) if a.json else line)
+        return
+    _solo_who(a, "pausing the subagents")
+    routes.solo_set(secs, _solo_by())
+    console.say("wb", "subagents paused", by=_solo_by(), secs=None if secs is None else int(secs))
+    print(f"changed: {line}")
+
+
+def _solo_ends(a, target: str) -> bool:
+    """`wb route all gpu|api|both` while the subagents are paused: the pause ends. Whether that was
+    all (``target`` is `use` already: the change it would make is none, which said `unchanged`);
+    else the pause ends here and the switch's own change follows (gated as it is today)."""
+    try:
+        use = routes.read()["use"]
+    except routes.RoutesError:
+        return False  # its own refusal says why
+    if target != use:  # ended once the switch's change is written (_route_apply's after), never before
+        if not a.dry_run:
+            _solo_who(a, "ending the subagents' pause")
+            a.solo_ends = True
+        return False
+    line = (f"Agents: {routes.SOLO_NAME} → {routes.USE_NAMES[use]} (subagents start again; a task stopped by "
+            "the pause goes on with wb resume --all, a run with wb run resume)")
+    if a.dry_run:
+        print(json.dumps({"change": line, "gate": False}) if a.json else line)
+        return True
+    _solo_who(a, "ending the subagents' pause")
+    routes.solo_end()
+    console.say("wb", "subagents' pause ended", by=_solo_by())
+    print(f"changed: {line}")
+    return True
+
+
+def _subagents() -> dict:
+    """The pause as `wb route --json` and the Console say it: `{paused, until, since, by, said}`,
+    `paused` false (and nothing else) while subagents run."""
+    p = routes.solo()
+    return {"paused": False} if p is None else {"paused": True, **p}
+
+
 def _agents_line(doc: dict) -> str:
     """wb route's first line while the Agents switch holds every role on one side (#1016); ''
     for Both, where each role runs as its row says."""
@@ -5948,10 +6055,14 @@ def cmd_route(a):
         role = "all"
         if a.gpu or a.api:
             die("--gpu and --api name one role's model: wb route <role> --gpu|--api <id>")
+        if target is not None and target.partition(":")[0] == routes.SOLO:
+            return _route_solo(a, target)
+        if target in routes.USES and routes.solo() is not None and _solo_ends(a, target):
+            return
         if target not in (None, *routes.USES) or (target is None and a.thinking is None
                                                    and a.thinking_review is None):
-            die("wb route all gpu|api|both: the Agents switch, every role on the GPU, every role on its API "
-                "model, or each role as set")
+            die("wb route all gpu|api|both|solo: the Agents switch, every role on the GPU, every role on its API "
+                "model, each role as set, or Orchestrator only (subagents paused)")
         use = target  # the Agents switch: no role's own via changes (#1016)
     elif what in roles:
         role = what
@@ -6005,8 +6116,15 @@ def cmd_route(a):
 
     if what == "busy":
         return _route_apply(a, argv, changed, after=_busy_after(a, busy))
-    _route_apply(a, argv, _learned_change(a, role, changed),
-                 after=_said_after(a, [role] if role not in (None, "all") else []))
+    after = _said_after(a, [role] if role not in (None, "all") else [])
+    if getattr(a, "solo_ends", False):  # Orchestrator only ends with the switch's change (2026-12-07)
+        def after(ch, said=after):
+            routes.solo_end()
+            console.say("wb", "subagents' pause ended", by=_solo_by())
+            print(f"changed: subagents start again ({routes.SOLO_NAME} ended)")
+            if said is not None:
+                said(ch)
+    _route_apply(a, argv, _learned_change(a, role, changed), after=after)
 
 
 def _seeded(doc: dict, roles: list) -> dict:
@@ -7093,6 +7211,9 @@ def _take_over(name: str, user: bool, hand_back: bool = False) -> tuple[store.Ta
     if user and coding_mode() != "decide":  # the user's hand-back: the driver finishes it (the mod's
         _allow(task, f"the whole task: the user handed it to {_actor()}",  # gate reads this)
                HAND_BACK.get(store.caller_kind(), "the user's hand-back"))
+    elif routes.solo() and not coding_allowed(task):  # recorded in any mode: the hosts' edit gates pass
+        # on it, and a mode changed mid-takeover doesn't start asking (Orchestrator only, 2026-12-07)
+        _allow(task, "the whole task: subagents are paused", routes.SOLO_ALLOW)
     aside = _stop_aside(task, "the user's hand-back" if user else "wb takeover")  # #1582
     took = f"{_actor()} took over"
     task.event({"ts": store.now(), "round": task.status.get("round"), "kind": "takeover", "text": took})
@@ -8768,6 +8889,7 @@ def cmd_bench(a):
     elif a.bench_cmd == "run":
         if a.repeat < 1:
             die("--repeat is at least 1")
+        _solo_gate()  # its replays are subagents' (Orchestrator only, 2026-12-07): never a row refused per pair
         _, lines = bench.start(a.model or [], a.case or [], _skill_names(a.skill), a.label or "",
                                a.repeat)
         print("\n".join(lines))
@@ -15577,11 +15699,13 @@ def parser() -> argparse.ArgumentParser:
                    "driver, #1316); add <name> or remove <name>: a role of the user's own (#1625); seen "
                    "<kind>: a job no role fitted, tallied (a role proposed at the third in a week); learn: "
                    "each role's model from its own record; undo <role>: a learned change reverted (#1733)")
-    s.add_argument("target", nargs="?", metavar="gpu|api|both|wait|fallback|own|follow|<provider/model>|<usd>",
+    s.add_argument("target", nargs="?", metavar="gpu|api|both|solo|wait|fallback|own|follow|<provider/model>|<usd>",
                    help="a role: gpu or api flips its selector, an API model's exact id sets it and goes to "
                    "API, own|follow (a deep workflow's role: a model of its own, or the role it follows, #1652), "
                    "fallback <provider/model>|gpu|none sets where its tasks go when its API model's "
-                   "provider is down or out of credit (#1196); all: gpu, api or both (each role as set); cap: "
+                   "provider is down or out of credit (#1196); all: gpu, api or both (each role as set), or solo "
+                   "(Orchestrator only: subagents paused an hour; solo:<N>m, solo:<N>h, solo:hold until turned "
+                   "back; gpu, api or both ends it); cap: "
                    "the day cap in dollars; busy: wait (the default) or api (a role with an API model starts "
                    "on it while the GPU is busy); driver: an OpenCode model id (#variant allowed) the "
                    "plugin's /workbench switches its session to, or session (no pin, the default)")

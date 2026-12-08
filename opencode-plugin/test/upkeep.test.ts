@@ -4,7 +4,7 @@ import { ChatLane, compactAsks, lane } from '../chat.ts'
 import { autoCeiling, AWAY_NOTE, blocksOf, EVENTS, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, REPORT_BACKOFF_MS,
   REPORT_RETRY_MS, REPORT_TRIES, ROUTES_NOTE, routesSaid, Upkeep,
   TASKS_NOTE, upkeep, WAKE_OFF_NOTE, WORKFLOWS_RULE, type Io, type UpkeepHost } from '../upkeep.ts'
-import { CLAUDE_CODE } from '../../mod/hooks/story.ts'
+import { CLAUDE_CODE, OPENCODE } from '../../mod/hooks/story.ts'
 
 // The driver's conversation kept (#1315), against an in-memory WB_HOME, a fake wb and a fake
 // session API: `BUN_BE_BUN=1 opencode test opencode-plugin/test/upkeep.test.ts`.
@@ -128,6 +128,31 @@ test('the blocks follow the kernel: no roles block without an API role, the defa
   expect(blocksOf(core, want, true, '', '').map(b => b[0])).toEqual(['workbench-mode'])
   expect(blocksOf(core, want, false, '', '')).toEqual([])
   expect(blocksOf(core, { ...want, coding: 'ask' }, false, '', 't1').map(b => b[0])).toEqual(['claude-coding', 'workbench'])
+})
+
+test('Orchestrator only: while subagents are paused the solo rule replaces the delegation rules, and they come back with its end', async () => {
+  // the Agents switch's fourth stop (2026-12-07): subagents.json, its end judged by the clock (modeline.ts soloOf)
+  const w = world({}, { route: 'significant  API p/m', status: 't1  running' })
+  rules(w.files)
+  task(w.files, 't1', RUNNING)
+  w.files[`${HOME}/subagents.json`] = JSON.stringify({ paused: true, until: 1000 + 3600, said: 'until 09:00' })
+  const { host } = entriesHost()
+  const u = new Upkeep(core, host, w.io, HOME)
+  u.setAgent(u.sess('s1'), 'workbench')
+  await u.refresh('s1')
+  const said = new Map(u.sess('s1').put)
+  expect([...said.keys()]).toEqual(['workbench-mode', 'user-notes', 'workbench'])   // no coding rule, workflows or roles
+  expect(said.get('workbench-mode')).toBe(`Subagents are paused until 09:00. ${OPENCODE['solo.rule']}`)
+  // a session not delegating, with a task open, is told it too
+  const v = new Upkeep(core, entriesHost().host, w.io, HOME)
+  await v.refresh('s1')
+  expect(new Map(v.sess('s1').put).get('workbench-mode')).toBe(`Subagents are paused until 09:00. ${OPENCODE['solo.rule']}`)
+  // its time read past: the rules as before, nothing written
+  w.files[`${HOME}/subagents.json`] = JSON.stringify({ paused: true, until: 1000, said: 'until 09:00' })
+  await u.refresh('s1')
+  const back = new Map(u.sess('s1').put)
+  expect(back.get('workbench-mode')).toBe(MODE_NOTE)
+  expect([...back.keys()].sort()).toEqual(['claude-coding', 'dynamic-workflows', 'user-notes', 'workbench', 'workbench-mode', 'workbench-routes'])
 })
 
 test('#1515: the open-tasks note follows a task with wb wait, never a bare wb watch, in the mod\'s words', () => {

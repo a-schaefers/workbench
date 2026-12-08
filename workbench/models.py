@@ -4468,6 +4468,18 @@ class GpuLease:
                 w.wait(QUEUE_POLL)
         self._said("the tests have the GPU alone", waited=f"{_tick() - t0:.0f}s")
 
+    def unload_own(self) -> None:
+        """This lease's model unloaded now, under the lock every admission takes, unless another
+        holder runs it or the user keeps it loaded (_unload_unshared's rule): a task stopped because
+        subagents are paused (runner._solo_stop, Orchestrator only, 2026-12-07) leaves no model of
+        its own on the GPU. Never free_gpu: that unloads the user's own and a local driver's."""
+        if not self.fh:
+            return
+        with _lease_lock(self.home / f"{self.pool}.admit"):
+            held = self._holders()
+            held.pop(self.me, None)
+            self._unload_unshared(held)
+
     def _unload_unshared(self, held: dict) -> None:
         held_ids = keep_loaded()  # the user's own (#215), and only Ollama unloads on request
         if self.m and self.m.engine == "ollama" and (not self.m.remote or same_gpu(self.m)) and not _fake() \
@@ -4681,6 +4693,9 @@ class NoLease:
     _tests_gpu takes this machine's pool for --unload-for-tests, where the tests run), `loaded`
     True. Past the limit it waits as queued, looking again after API_WAIT's backoff (a slot let
     go touches its file, which wakes it sooner)."""
+
+    def unload_own(self) -> None:
+        """GpuLease's: an API model holds nothing of the GPU to unload."""
 
     def __init__(self, m: Model, task: str, say=print):
         self.m, self.task, self.say = m, task, say

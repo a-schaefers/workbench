@@ -1494,6 +1494,7 @@ process on this machine writes (`wb logs` reads the same file). `{"status": {...
   | `boot` | whether it starts with the machine (`wb server boot on`): `true`, `false`, or `null` where no service manager is. Looked up at most every 10 seconds |
   | `behind` | how many commits the last `wb update --check` found waiting, `0` for none, `null` before any check |
   | `tasks` | the tasks running now, which an update waits for |
+  | `subagents` | `{"paused": false}` while subagents may start; while they are paused (Agents: Orchestrator only, `wb route all solo`) `{"paused": true, "until": <epoch seconds, or null until turned back on>, "since", "by", "said": "until 15:00"}` |
   | `level` | the log's level, as above |
   | `log` | `{"path": <the log file, the home as ~>, "bytes": <its size>}` |
 

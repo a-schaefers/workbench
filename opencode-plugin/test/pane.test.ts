@@ -473,6 +473,21 @@ test('the panel reads deepmode from workflows.json for its [deepcode] badge, off
   expect((await data.tasks()).deep).toBe(false)
 })
 
+test('the panel reads the pause from subagents.json for its [solo] badge, gone once its time is past (Orchestrator only)', async () => {
+  const run: Run = async () => ({ code: 0, stdout: '', stderr: '' })
+  const base = files({})
+  let doc: string | undefined
+  const data = new PaneData(HOME, run, () => NOW, { ...base, read: p => p === `${HOME}/subagents.json` ? doc : base.read(p) })
+  expect((await data.tasks()).solo).toBe(false)
+  doc = JSON.stringify({ paused: true, until: NOW / 1000 + 60, said: 'until 09:00' })
+  expect((await data.tasks()).solo).toBe(true)
+  doc = JSON.stringify({ paused: true, until: null })                   // until turned back on
+  expect((await data.tasks()).solo).toBe(true)
+  doc = JSON.stringify({ paused: true, until: NOW / 1000 })            // its time reached
+  expect((await data.tasks()).solo).toBe(false)
+  expect(modelineOf({ state: 'up', url: 'http://h/' }, 60, true, true).bar).toBe('[•_•] Workbench [solo] - http://h/')
+})
+
 test('no pane module hands OpenCode a task\'s worktree: no location, move or vcs call (the host-shape decision\'s critic 1)', async () => {
   for (const f of ['pane.ts', 'pane-view.ts', 'pane.tsx']) {
     const src = await Bun.file(new URL(`../${f}`, import.meta.url)).text()
