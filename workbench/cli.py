@@ -12761,7 +12761,7 @@ def install_service(force: bool = False) -> str | None:
     session open: on Linux, where `systemctl --user` answers, systemd/wb-chat.service linked into
     the user manager's unit directory with setup's environment in a drop-in (service_env,
     SERVICE_DROPIN), then daemon-reload, enable, and start (restart when the drop-in changed); on
-    macOS the launchd agent written into ~/Library/LaunchAgents with that environment and
+    macOS the launchd agent written into ~/Library/LaunchAgents with that environment, enabled, and
     bootstrapped. First the server `wb server on` started is stopped (chat.stop_started), so the unit
     gets the port; a service whose chat doesn't answer then is stopped again and wb's own server
     started (_came_up). Its one line, or None where neither manager serves this HOME (WSL without
@@ -12834,16 +12834,23 @@ def _install_launchd() -> str | None:
             base = plistlib.load(f).get("EnvironmentVariables", {}).get("PATH", "")
         changed = _write_if_changed(at, _launchd_plist(service_env(base)))
         made = " (written)" if changed else ""
-    target = f"gui/{os.getuid()}/{chat.LAUNCHD_LABEL}"
+    domain = f"gui/{os.getuid()}"
+    target = f"{domain}/{chat.LAUNCHD_LABEL}"
     stopped = chat.stop_started()
     loaded = chat._unit_keeps_it()
     console.detail("server", "service install", plist="the user's own" if theirs else "written" if changed else "as it was",
                    own_server="stopped" if stopped else None, loaded=loaded)
+    # Clear any persistent `launchctl disable` override (`wb server boot off`, #1949) before
+    # bootstrap (which fails on a disabled label) and when an unchanged agent is already loaded.
+    argv = ["launchctl", "enable", target]
+    ok, said = _service_run(argv)
+    if not ok:
+        return _failed(argv, said, stopped)
     if loaded and changed:  # launchd reads a plist when it is bootstrapped
         _service_run(["launchctl", "bootout", target])
         loaded = False
     if not loaded:
-        argv = ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(at)]
+        argv = ["launchctl", "bootstrap", domain, str(at)]
         good, said = _service_run(argv)
         if not good:
             return _failed(argv, said, stopped)
