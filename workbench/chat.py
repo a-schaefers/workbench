@@ -1671,6 +1671,13 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
         # settled that message, as a reply of its own conversation's would
         if not extra.get("own") and (boxes := sandbox_ids()) and any(row_thread(rows[i]) in boxes for i in ids):
             raise ValueError(SANDBOX_OWN)
+        # a non-listening conversation answering its addressed message with --to (#1914,
+        # 2026-12-08): stamp `turn_by` from its own open receipt (`now` or `into`) so another
+        # session's turn end does not finish a wait on its interim reply while this turn still runs
+        if not head and tid and store.thread_rows():
+            mine = [by for i, by in taken_in(tid, ("now", "into")) if i in ids and by]
+            if mine:
+                extra.setdefault("turn_by", mine[-1])
     elif head:
         ids = [i for i in taken(head["session"]) if i in rows]
     else:
