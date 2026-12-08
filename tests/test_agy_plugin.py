@@ -390,6 +390,26 @@ class AgyPluginSetupTests(unittest.TestCase):
         self.assertFalse((self.wb_home / "agy-modes.json").exists())
         self.assertFalse((self.wb_home / "agy-jobs.json").exists())
 
+    def test_uninstall_ignores_non_slug_skill_names_in_installed_json(self):
+        res_setup = self._run_wb("setup", "--agy", "--no-service")
+        self.assertEqual(res_setup.returncode, 0, res_setup.stderr + res_setup.stdout)
+
+        outside = self.home / ".gemini/config/outside-marked"
+        outside.mkdir(parents=True, exist_ok=True)
+        (outside / ".workbench-skill.json").write_text(json.dumps({"managed_by": "workbench"}))
+        (outside / "SKILL.md").write_text("---\nname: outside\ndescription: x\n---\n")
+
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            inst = agyplugin.read_installed()
+            self.assertIsNotNone(inst)
+            inst["skills"] = [*inst.get("skills", []), "../outside-marked", "bad/name", ""]
+            store.write_json(agyplugin.installed_path(), inst)
+
+        res_un = self._run_wb("setup", "--agy", "--uninstall")
+        self.assertEqual(res_un.returncode, 0, res_un.stderr + res_un.stdout)
+        self.assertTrue(outside.is_dir(), "traversal entry in installed.json must never be touched")
+        self.assertTrue((outside / "SKILL.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

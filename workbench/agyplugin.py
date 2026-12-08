@@ -81,6 +81,7 @@ _SLASH_SKILLS: dict[str, tuple[str, str]] = {
     ),
 }
 
+_SKILL_NAME_RE = re.compile(r"[\w-]+\Z")
 _TS_EXTS = (".ts", ".tsx", ".d.ts")
 _REL_IMPORT_RE = re.compile(
     r"""(?:^|[^\w$.])(?:from\s+|import\s*\(\s*|import\s+)["'](\.\.?/[^"']+)["']""",
@@ -673,7 +674,10 @@ def uninstall() -> list[str]:
         else:
             lines.append(f"--  left {link} untouched (not a Workbench install)")
 
-    candidates = list(dict.fromkeys([*MANAGED_SKILLS, *(s for s in extra if isinstance(s, str))]))
+    candidates = list(dict.fromkeys([
+        *MANAGED_SKILLS,
+        *(s for s in extra if isinstance(s, str) and _SKILL_NAME_RE.fullmatch(s)),
+    ]))
     for name in candidates:
         sdir = skills_dir() / name
         if not (sdir.exists() or sdir.is_symlink()):

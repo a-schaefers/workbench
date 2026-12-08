@@ -109,7 +109,7 @@ claude plugin install workbench@workbench
 Open Claude Code in your project, choose the strongest Claude model for the orchestrator agent with
 `/model`, and type `/workbench`.
 
-### Antigravity CLI Workbench (`agy`)
+### Antigravity CLI Workbench (`agy`, preview, in progress: #1971)
 
 ```sh
 git clone https://github.com/a-schaefers/workbench
@@ -117,7 +117,9 @@ workbench/bin/wb setup --agy
 ```
 
 Open `agy` in your project and type `/workbench` (`wb setup --agy --uninstall` removes the plugin
-link and Workbench-managed skills while keeping your own skills untouched).
+link and Workbench-managed skills while keeping your own skills untouched). Preview while #1971 is
+under way: driver heartbeats, the other slash commands, the status line and headless runs are still
+coming.
 
 ## Architecture
 
