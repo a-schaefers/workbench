@@ -807,6 +807,76 @@ test('#1814: a run a conversation wb runs for an agent started never wakes the u
   expect(kills).not.toContain('4242')                                           // its turn's pid is never read as gone
 })
 
+test('#1936: in a monorepo a run with subdir never wakes a sibling package\'s session, and wakes its own package\'s', async ($, on) => {
+  // #1936: RunFile had no subdir and deliverRuns omitted it from keys, so owns fell back to cwd:
+  // a run started from /mono with --repo /mono/pkgA woke an unrelated session in /mono/pkgB
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  run(files, 'pkg-a', 'review', { repo: '/mono', cwd: '/mono', subdir: 'pkgA' })
+  run(files, 'pkg-b', 'review', { repo: '/mono', cwd: '/mono', subdir: 'pkgB' })
+  notice(files, { ts: ts0, run: 'pkg-a', kind: 'run_done', phase: 'review', text: 'RUN-PKGA' })
+  notice(files, { ts: ts0, run: 'pkg-b', kind: 'run_done', phase: 'review', text: 'RUN-PKGB' })
+  fakeTasks(on, files, [])
+  const acks: string[][] = []
+  on('process.run', wbAckRun(files, acks))
+  on('ui.toast', () => ({ value: undefined }))
+  const woken: string[] = []
+  on('prompt.submit', (_: any, e: any) => { woken.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/mono/pkgB', surface: 'terminal', isInteractive: true })
+  await clock.advance(3000)
+  expect(woken.filter(t => t.includes('RUN-PKGB'))).toHaveLength(1)
+  expect(woken.join('\n')).not.toContain('RUN-PKGA')
+  expect(files['/wb/runs/pkg-a/acked']).toBe(undefined)
+})
+
+test('#1936: in a monorepo a run started from the root or another subdirectory wakes a session in its package', async ($, on) => {
+  // #1936: without subdir in deliverRuns keys, a run started from /mono/pkgA/src with subdir pkgA
+  // fell back to cwd /mono/pkgA/src and failed to wake a session in /mono/pkgA/test
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  run(files, 'root-a', 'review', { repo: '/mono', cwd: '/mono', subdir: 'pkgA' })
+  run(files, 'gone-a', 'review', { repo: '/mono', cwd: '/mono', subdir: 'pkgA', session: 'sess-old', claude_pid: 4242 })
+  run(files, 'src-a', 'review', { repo: '/mono', cwd: '/mono/pkgA/src', subdir: 'pkgA' })
+  run(files, 'src-b', 'review', { repo: '/mono', cwd: '/mono/pkgB/src', subdir: 'pkgB' })
+  notice(files, { ts: ts0, run: 'root-a', kind: 'run_done', phase: 'review', text: 'RUN-ROOT-A' })
+  notice(files, { ts: ts0, run: 'gone-a', kind: 'run_done', phase: 'review', text: 'RUN-GONE-A' })
+  notice(files, { ts: ts0, run: 'src-a', kind: 'run_done', phase: 'review', text: 'RUN-SRC-A' })
+  notice(files, { ts: ts0, run: 'src-b', kind: 'run_done', phase: 'review', text: 'RUN-SRC-B' })
+  fakeTasks(on, files, [])
+  on('session.id', () => ({ value: 'sess-new' }))
+  const acks: string[][] = []
+  const ack = wbAckRun(files, acks)
+  on('process.run', (_: any, e: any) =>
+    e.argv[0] === 'kill' ? { value: { exitCode: 1, stdout: '', stderr: '' } } : ack(_, e))
+  on('ui.toast', () => ({ value: undefined }))
+  const woken: string[] = []
+  on('prompt.submit', (_: any, e: any) => { woken.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/mono/pkgA/test', surface: 'terminal', isInteractive: true })
+  await clock.advance(3000)
+  await clock.advance(31_000)
+  expect(woken.filter(t => t.includes('RUN-ROOT-A'))).toHaveLength(1)
+  expect(woken.filter(t => t.includes('RUN-GONE-A'))).toHaveLength(1)
+  expect(woken.filter(t => t.includes('RUN-SRC-A'))).toHaveLength(1)
+  expect(woken.join('\n')).not.toContain('RUN-SRC-B')
+  expect(files['/wb/runs/src-b/acked']).toBe(undefined)
+})
+
+test('#1936: in a monorepo a run started from the root with subdir wakes a session at the package root', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  run(files, 'pkg-a', 'review', { repo: '/mono', cwd: '/mono', subdir: 'pkgA' })
+  notice(files, { ts: ts0, run: 'pkg-a', kind: 'run_done', phase: 'review', text: 'RUN-PKGA' })
+  fakeTasks(on, files, [])
+  const acks: string[][] = []
+  on('process.run', wbAckRun(files, acks))
+  on('ui.toast', () => ({ value: undefined }))
+  const woken: string[] = []
+  on('prompt.submit', (_: any, e: any) => { woken.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/mono/pkgA', surface: 'terminal', isInteractive: true })
+  await clock.advance(3000)
+  expect(woken.filter(t => t.includes('RUN-PKGA'))).toHaveLength(1)
+})
+
 test('#1815: a conversation wb runs for an agent, live in tmux, never adopts nor is woken for the user\'s tasks and runs near its project, only its own thread\'s', async ($, on) => {
   // #1815 (2026-12-04): the tmux host (WB_HEADLESS, a person's session to the mod) claimed a gone
   // session's task near it with wb adopt, and was woken for it and for one started by hand: an
