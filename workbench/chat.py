@@ -4724,8 +4724,9 @@ def new_chat(body, via: str | None = None) -> tuple[int, dict]:
         if driver != SANDBOX_DRIVER:
             return 400, {"error": f"a sandboxed conversation runs on {SANDBOX_DRIVER}", "code": "bad_request"}
         p = profiles.load(name)
-        # a "local" profile runs where the agent's own network namespace holds (Phase 3b,
-        # 2026-12-07): ready() refuses it elsewhere with `profile_local_net` (context.profile_refused)
+        # a profile that holds the user's data ("local", or "private": true) runs where the agent's
+        # own network namespace holds (Phase 3b, 2026-12-07): ready() refuses it elsewhere with
+        # `profile_local_net` (context.profile_refused)
         ok, why = profiles.ready(p)
         if not ok:
             return 409, {"error": f"{name}: cannot run: {why}", "code": p.code or profiles.STEP_CODES["file"]}

@@ -26,9 +26,15 @@ a sandbox profile's name. Such a card's task runs as a sandboxed conversation's 
 profile's empty lane with its one MCP server and the profile's role's model, never a task's lane,
 and only its checked object leaves. So it is a report card with no tools of its own (`tools`
 none), no `skills`, `mcp` or `steps` (none reach the empty lane) and no questions (`ask` 0); and
-on a profile that holds the user's data (its model not "any": mail) its schema may carry no free
-text (schema.free_text, `door_refusal`), refused here by the offending path and again at the
+on a profile that holds the user's data (its model not "any", or "private": true: mail) its schema
+may carry no free text (schema.free_text, `door_refusal`), refused here by the offending path and again at the
 task's start and its turn. A card with a profile is no role (it runs on the profile's role).
+
+`server_tools` (a door card's alone, 2026-12-07): which of its profile's server's tools the agent may
+call, by their bare names (`[mail_list, mail_read]`); missing: all of them. The layer denies the
+server's others (context.profile_rules), since a card's words are no guard: a mail-triage run on a
+local model answered right and also called `<server>_mail_draft` once, writing a draft into the
+owner's outbox, although the card said to use only the list and read tools.
 """
 import json
 import os
@@ -43,8 +49,12 @@ SHIPPED = PKG_ROOT / "agent" / "roles"
 SCHEMAS = PKG_ROOT / "agent" / "schemas"
 BODY_MAX = 3000  # bytes of a card's body: it is in every prompt of its role (prefill time)
 TOOLS = ("read", "none", "code")
-KEYS = ("description", "tools", "schema", "steps", "skills", "ask", "role", "est", "from", "mcp", "profile")
+KEYS = ("description", "tools", "schema", "steps", "skills", "ask", "role", "est", "from", "mcp", "profile",
+        "server_tools")
 DOOR_NOT = ("skills", "mcp", "steps", "role")  # a card with a `profile` can't have these: none reach its empty lane
+# a door card's `server_tools` entry: an MCP tool's bare name, as its server lists it (no `*`, no
+# space: each becomes an OpenCode rule's action, `<server>_<tool>`, which a `*` would widen)
+TOOL_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\Z")
 DROPPED = ("permissions", "permission", "model")  # a card's own: never the task's
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
 # The operator's log (console.py, 2026-12-06). Imported inside the functions that say something,
@@ -95,6 +105,7 @@ class Card:
     est: dict = field(default_factory=dict)
     mcp: list | None = None  # None: every server commands.json gives the repo (#1463 P8)
     profile: str | None = None  # a sandbox profile's name: the orchestrator's door (door.py)
+    server_tools: list | None = None  # a door card's: its server's tools the agent may call; None: all
     body: str = ""
     dropped: list = field(default_factory=list)  # the keys a card may not set, said at load
 
@@ -244,15 +255,20 @@ def load(name: str) -> Card:
     if sch is not None and schema_path(str(sch)) is None:
         raise RuntimeError(f"{path}: no schema {sch!r} ({schemas_dirs_said()})")
     profile = front.get("profile")
+    server_tools = None
+    if profile is None and "server_tools" in front:
+        raise RuntimeError(f"{path}: server_tools names a sandbox profile's server's tools: only a card with a "
+                           "profile (a door card) takes it")
     if profile is not None:
         tools = _door_keys(path, front, profile)
+        server_tools = _server_tools(path, front)
         if why := door_refusal(stem, profile, load_schema(str(sch))):
             raise RuntimeError(f"{path}: {why}")
     _say_used("card", stem, path)
     return Card(name=stem, path=path, description=str(front.get("description") or ""), tools=tools,
                 schema=str(sch) if sch else None, steps=steps, skills=list(skills),
                 ask=ask, role=role, est=dict(est), mcp=list(mcp) if mcp is not None else None,
-                profile=profile, body=body.strip() + "\n",
+                profile=profile, server_tools=server_tools, body=body.strip() + "\n",
                 dropped=[k for k in front if k in DROPPED])
 
 
@@ -273,11 +289,28 @@ def _door_keys(path: Path, front: dict, profile) -> str:
     return "none"
 
 
+def _server_tools(path: Path, front: dict) -> list | None:
+    """A door card's `server_tools`, checked: None when it has none (every tool of its server),
+    else a non-empty list of tool names (TOOL_RE), without repeats. RuntimeError naming the card."""
+    if "server_tools" not in front:
+        return None
+    v = front["server_tools"]
+    if isinstance(v, str):
+        v = [s.strip() for s in v.split(",") if s.strip()]
+    if not (isinstance(v, list) and v and all(isinstance(n, str) and TOOL_RE.match(n) for n in v)):
+        raise RuntimeError(f"{path}: server_tools is a non-empty list of its profile's server's tool names, bare "
+                           "(letters, digits, _ and -; no server prefix, no *), e.g. [mail_list, mail_read]")
+    return list(dict.fromkeys(v))
+
+
 def holds_data(p) -> bool:
-    """Whether profile ``p`` holds the user's data, by its model rule: anything but "any" (mail's
-    "local"), as context.profile_refused reads it (the plan's 4.4: mail through the door only
-    with no free text). A profile that can't be read counts as one that does."""
-    return getattr(p, "model", None) != "any"
+    """Whether profile ``p`` holds the user's data: its model anything but "any" (mail's
+    "local"), or "private": true (mail on an API model, owner 2026-12-07), as
+    context.profile_refused reads it (context.profile_holds_data, the one rule; the plan's 4.4:
+    mail through the door only with no free text). A profile that can't be read counts as one
+    that does."""
+    from . import context  # only here: context imports half of wb
+    return context.profile_holds_data(p)
 
 
 def door_refusal(card: str, profile: str, doc: dict) -> str:
@@ -291,7 +324,8 @@ def door_refusal(card: str, profile: str, doc: dict) -> str:
         return ""
     if not (free := schema.free_text(doc)):
         return ""
-    whose = (f"profile {profile} holds your data (its model is {p.model})" if p.ok else
+    whose = (f"profile {profile} holds your data (its model is {p.model}"
+             + (', and it is "private"' if getattr(p, "private", False) is True else "") + ")" if p.ok else
              f"profile {profile} can't be read, so it counts as one that holds your data")
     more = f" (and {len(free) - 1} more)" if len(free) > 1 else ""
     return (f"card {card}: {whose}, so its result may carry no free text, only ids, counts, dates, yes/no "
@@ -507,6 +541,7 @@ def check_said(name: str) -> str:
         rule = ("no free text: ids, counts, dates, yes/no and fixed choices" if holds_data(p) else
                 "free text allowed: what you put in a question for it is published (it has the web)")
         return (f"{c.name}: ok, a door card on profile {c.profile} ({rule}); result {c.schema}"
+                + (f"; its server's tools {', '.join(c.server_tools)} alone" if c.server_tools is not None else "")
                 + ("" if p.ok else f"; profile {c.profile}: {p.why}"))
     return f"{c.name}: ok, a {'report' if c.report else 'code'} card" + (f"; result {c.schema}" if c.schema else "")
 
@@ -577,5 +612,6 @@ def dumps(card: Card) -> dict:
     """task.json's `card`: fixed at wb start, so an edited card never changes a running task."""
     return {"name": card.name, "tools": card.tools, "body": card.body,
             **({"steps": card.steps} if card.steps is not None else {}),
-            **({"profile": card.profile} if card.profile else {})}
+            **({"profile": card.profile} if card.profile else {}),
+            **({"server_tools": card.server_tools} if card.server_tools is not None else {})}
 

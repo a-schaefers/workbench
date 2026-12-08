@@ -4128,7 +4128,8 @@ conversation's backing task is named by its thread's hash, never the profile's n
 task.json). Keys: `version` (1), `server` (letters, digits and hyphens; never a name
 workbench keeps or denies, nor the first word of an OpenCode tool's, since the layer allows
 `<server>_*`: `context.profile_server_refusal`), `model` (`local`: a model server on this machine;
-`any`: the role's model as it is set), and optional `role` (default `significant`), `socket`
+`any`: the role's model as it is set), and optional `private` (`true` or `false`, anything else a
+file wb cannot follow: on `any` it holds the user's data all the same, below), `role` (default `significant`), `socket`
 (absolute, at most 100 bytes) and `description` (one plain sentence of at most 200 characters, shown
 where the user picks: no control or format character, nor U+2028 or U+2029). Nothing else: the
 Emacs's network, frame and data are the launcher's settings. Left out, `socket` is C1's layout,
@@ -4139,6 +4140,15 @@ own temp directory (`DARWIN_USER_TEMP_DIR`, `/private/var/folders/…/T`, from `
 and `context.profiles_runtime`, which `profiles.runtime_dir` reads, is the one place to follow it);
 with no runtime directory the profile says so. A default past 100 bytes is refused with its
 sentence (macOS's own limit is 104, Linux's 108).
+
+**Holding the user's data** (`context.profile_holds_data`, the one rule: `model` not `any`, or
+`"private": true`). Such a profile's answer at the door is closed (`cards.holds_data`, *The
+orchestrator's door*) and its network is closed whole (`local-net`, below); `model` alone still
+says where the model is served (`local`: this machine's; `any`: any the lane reaches, an API model
+through the keyhole). So `"model": "any", "private": true` is mail on an API model (owner
+2026-12-07: a GPU run of an email took 25 minutes), its one way out the keyhole's port
+(`runner.profile_ports`, bridged into its namespace); `local` stays for whoever wants the mail to
+never leave the machine. `wb profiles` says `[private]` after the verdict of a file that sets it.
 `load(name)` and `listed()` never raise: a file wb cannot follow (no JSON object, no plain file,
 over 64 KB, another version, an unknown key, a wrong type, or a server name another file has in
 either casing: both refused) is that profile's `ok: False` with its sentence, never another
@@ -4186,8 +4196,8 @@ and no more (the plan's section 5): such a process could write the record too.
 says `wb profiles`' lines under `sandbox profiles (wb profiles):`: `ok` for one that can run, `BAD`
 for a file wb cannot follow, `--` for one that cannot run now (its server not started is the
 everyday state), and first the agents' network (`profiles.net_line`): `ok` where the namespace holds
-each agent, else `--` with `context.profile_net_why`'s sentence (an `"any"` profile still runs on the
-lane's port rule). Console: `profiles profile added|replaced name= model= role= file= by=` at normal,
+each agent, else `--` with `context.profile_net_why`'s sentence (an `"any"` profile that is not
+private still runs on the lane's port rule). Console: `profiles profile added|replaced name= model= private= role= file= by=` at normal,
 `profiles can run|cannot run name= step= model=` at verbose; never a description or a server's name.
 
 **What this machine must hold** (`context.profile_refused(profile)`: `(rule, sentence)` or None;
@@ -4195,14 +4205,15 @@ lane's port rule). Console: `profiles profile added|replaced name= model= role= 
 `macos` (a Mac without `/usr/bin/sandbox-exec`: nothing would hold the agent), `no-lane`, `lane-off` (`"paths": ["*"]`),
 `no-tcp-rule` (Landlock below ABI 4), `old-landlock` (below `PROFILE_ABI` 9, where a UNIX socket
 made outside the lane is not held), `server-name`, `socket` (`profile_socket_refusal`, below),
-`local-net`: a profile whose model is not `any` is refused where `profile_net_closed()` is false, the
+`local-net`: a profile that holds the user's data (`profile_holds_data`: its model not `any`, or
+`"private": true`) is refused where `profile_net_closed()` is false, the
 agent's own network namespace with the model bridged in (*Its own network namespace*, below), with
 `profile_net_why`'s sentence: what refuses it (`kernel.unprivileged_userns_clone` 0,
 `kernel.apparmor_restrict_unprivileged_userns` 1 on Ubuntu 24.04 and later, a zero
 `user.max_user_namespaces` or `max_net_namespaces`, else the kernel's own word: `netns.refusal`) and
 its fix. On a Mac with sandbox-exec (`lane.kind() == "seatbelt"`, Phase 3m) the three Landlock rules
 don't apply and `profile_net_closed()` is True with no namespace: the lane there is `lane.sealed`
-(*On macOS*, below), whose network rule names the address with the port, so `local` profiles run
+(*On macOS*, below), whose network rule names the address with the port, so `local` and private profiles run
 (doctor's line: `the agents' network: Seatbelt's sealed profile, …`). Neither function logs (`wb profiles`, doctor and `ready` ask often). `profile_lane` and
 `profile_layer` raise `ProfileRefused` (`.rule` one of those or `port`; `profiles.rule_code` makes
 either the API's code, `port` `profile_model_unreachable`) for a turn refused, with the
@@ -4210,9 +4221,10 @@ normal line `lane a profile's lane refused task= profile= rule=` once a process 
 rule, never the sentence. A turn's lane reads `profile_net_why` ONCE and passes its answer to
 `profile_refused(profile, net_why=…)`, and the lane's `net` comes from the same read (the review of
 2026-12-07: two reads, with the probe's cache dropped between them by another turn's refusal, gave
-a `"local"` profile the lane's port rule alone); a profile whose model is not `any` with no `net`
-is refused `local-net` as the lane is drawn, and the lane says `model` so the turn refuses it again
-right before its server starts (`sandbox._serve_and_run`).
+a `"local"` profile the lane's port rule alone); a profile that holds the user's data with no `net`
+is refused `local-net` as the lane is drawn, and the lane says `model` and `holds_data` so the turn
+refuses it again right before its server starts (`sandbox._serve_and_run`; a lane without
+`holds_data` counts as one that holds it).
 
 **The lane** (`context.profile_lane`, run through `profile_wrap`). Empty, not a task's: it reads the
 system (`PROFILE_SYSTEM`: `READABLE` less macOS's roots, `/proc` whole; under Seatbelt also
@@ -4367,7 +4379,7 @@ at its start, prints `REFUSED (macOS's sandbox-exec refused the sealed profile: 
 with a fixed sentence (`sandbox.LANE_SAID`: "macOS's sandbox-exec refused the sealed profile",
 code `profile_lane_unknown`): serve.log is the server's to write too, so what sandbox-exec said stays
 in that file, the backing task's, never in the row or the console (3b's rule).
-**A "local" profile on a Mac** runs without a namespace: Seatbelt's sealed profile is its network
+**A "local" (or private) profile on a Mac** runs without a namespace: Seatbelt's sealed profile is its network
 closed (`profile_net_closed` True there), so `profile_lane` passes `net_why=""` and draws no `net`,
 and both of 3b's guards ("never a local one without its network closed": `profile_lane`'s and
 `sandbox._serve_and_run`'s) count Seatbelt; a Mac without sandbox-exec is refused as `macos`. The
@@ -4399,7 +4411,8 @@ sandbox's denials from `log show` (`sender == "Sandbox"`), and those tests. Wher
 hold as written there, the profile is refused or the connect fails, never run wider.
 
 **The layer** (`context.profile_layer`). Its rules (`profile_rules`): deny `*` first, allow
-`<server>_*` and `doom_loop`, then deny `DENIED_TOOLS` and OpenCode's underscored tools
+`<server>_*` (a door card's `server_tools`, `profile_rules`' `tools`: then deny `<server>_*` and allow each listed
+`<server>_<tool>`, *The orchestrator's door*) and `doom_loop`, then deny `DENIED_TOOLS` and OpenCode's underscored tools
 (`OPENCODE_UNDERSCORED`: `apply_patch`, `structured_output`, `external_directory`,
 `experimental_image_generate`) again, so no server name lifts one; a server named `workbench`,
 `opencode` or the first word of one of those (`apply`, `structured`, `external`, `experimental`,
@@ -4545,7 +4558,7 @@ through the keyhole (`runner.needs_keyhole`: no Ollama cloud model, no keyless o
 model must be served on loopback and not `remote`; before it such a profile read ok and failed every turn. `rule_code(rule)`
 is the one mapping, the lane's `port` refusal (`ProfileRefused`) to `profile_model_unreachable`.
 `profiles.model_rule(p, m)` is the rule's one copy (`"local"`: served on this machine's loopback;
-`"any"`: `reach_why`), `known_model(id)` the model behind an id (`models.lookup`, cached, a
+`"any"`, private or not: `reach_why`, so a private one may run on an API model), `known_model(id)` the model behind an id (`models.lookup`, cached, a
 `#variant` left off) and `model_refusal(p, id)` the two together (a model Workbench doesn't know is
 refused: nothing says where it is served): POST /api/driver's 409 `profile_model` and the turn's
 check of the model it is about to run. `chat.ERRORS_SAID` names the fourteen codes as literals
@@ -4636,8 +4649,8 @@ servers or `OPENCODE_CONFIG_CONTENT`; 0600 in the backing task's `rules/`), then
 (`context.profile_wrap`). Two processes share one password (`OPENCODE_PASSWORD`, made for the turn,
 in memory only): `opencode serve --stdio --port 0 --hostname 127.0.0.1` INSIDE the lane, a session
 of its own, its stdin a pipe the driver holds, its stderr `serve.log` (this turn's alone: truncated
-each turn). A profile whose model is not `any` with no `net` is refused `profile_local_net` before
-any process starts (the lane's own check, and again here). Where the lane has a namespace
+each turn). A profile that holds the user's data (`context.profile_holds_data`: `local`, or
+`"private": true`) with no `net` is refused `profile_local_net` before any process starts (the lane's own check, and again here). Where the lane has a namespace
 (`profile_lane`'s `net`) the server runs in it (`netns.wrap` around the lane's argv, `--port`
 `netns.serve_port`, `--report` a pipe's write end only netns.py holds), its bridges' ends on this side
 up first (`sandbox._bridged`: `net/` made anew, `netns.Bridges`), and once the server said its port
@@ -4779,7 +4792,7 @@ answers, the server's stdin closed ends its runs mid-stream (the client prints 2
 `error` line and exits 1), `FAKE_SERVE_LOG` records each POST and the stdin's
 end (with the server's network namespace, `netns`, and a run's client's, `client_netns`), `FAKE_LEAVE` has
 the server leave a `setsid`'d grandchild deaf to SIGTERM (its host pid in that file), `serve --port N` listens on N (0: the kernel's pick), `FAKE_SERVE_SPAM` (bytes) has the server print more after its url line; the `door` scenario (a
-tool's output and prose with canaries, then `FAKE_RESULT` as it is, a repair round's `FAKE_RESULT_FIX`) is
+refused tool call with canaries in its input and error, a tool's output and prose with canaries, then `FAKE_RESULT` as it is, a repair round's `FAKE_RESULT_FIX`) is
 `test_door.py`'s; the `canary` and
 `canaryhang` scenarios put canaries in a tool's input and output and the reply (`Canary`: no canary
 outside the thread's rows and the backing task, in no process's argv, no `wb` output).
@@ -4811,8 +4824,8 @@ Connect page*), each block from `chat.connect_blocks` and run by `tests/test_san
    directory itself (`context.profile_socket_refusal`: the lane grants the directory). The agent
    sees the tools as `<server>_<tool>` and nothing else of the machine. A whole one, standard
    library only, one tool (`hello`): `chat.PROFILE_SERVER_PY`, the Connect page's "A server" block.
-2. **A profile.** `wb profiles add <name> --server <server> --model any|local [--socket PATH]
-   [--role ROLE] [--description "<one sentence>"]` writes `~/.config/workbench/profiles/<name>.json`:
+2. **A profile.** `wb profiles add <name> --server <server> --model any|local [--private] [--socket PATH]
+   [--role ROLE] [--description "<one sentence>"]` (`--private`: an `any` profile that holds your data) writes `~/.config/workbench/profiles/<name>.json`:
    the user's own act, in their terminal (refused in an agent's shell, a headless conversation or a
    scheduled run). `wb profiles` (`--json`) says whether each can run, by `profiles.ready`'s steps:
    the file, the machine (the fail-closed list, `context.PROFILE_RULES`: macOS, no lane, the lane off,
@@ -4938,7 +4951,8 @@ more than the profile's empty lane or pick its model (`door.FLAGS`: `--model`, `
 `--ask-budget`, `--local-only`), and a `--schema` not the card's. Exit 3, with the sentence and nothing made:
 the profile can't run now (`profiles.ready`, its first failing step, *Sandbox profiles*: a "local" one's
 `profile_local_net` until `context.profile_net_closed()`, Phase 3b), or the free-text rule (below). Then
-`tasks/<task>/`: task.json `door: true`, `profile`, `backing`, `card` (with its `profile`), `report: true`,
+`tasks/<task>/`: task.json `door: true`, `profile`, `backing`, `card` (with its `profile` and `server_tools`), `server_tools`
+(the card's, when it has them), `report: true`,
 `schema`, `tools: none`, `closed` (the free-text rule applied), `role` (the profile's, never the card's),
 `model_label` `sandbox: <profile>`, `round_timeout` (`--round-timeout`, else `door.TURN_SECS` 3600), and `repo`,
 the origin (`--repo` or here, its git top when in one) for listing and whose it is, never seen by the agent;
@@ -4952,7 +4966,8 @@ else `door.OPEN_SAID` (what the question says is published: its agent has the we
 profile and the free-text rule asked again (`door.refusal`: a profile file changed since the start); the model
 `sandbox._choose` picks with no setting (the profile's role's, under its rule; the day cap); then
 `sandbox._leased` with `turn=door._turn(…)`, one copy of the lease, the provider slot, the keyhole, the
-meter, the layer (`context.profile_layer`), the lane (`context.profile_wrap`, which refuses a "local" profile
+meter, the layer (`context.profile_layer`; with task.json `server_tools`, `t["server_tools"]` through
+`sandbox.write_layer`, below), the lane (`context.profile_wrap`, which refuses a profile that holds the user's data
 again while its network isn't closed) and the server (`sandbox._serve_and_run`: in the agent's own network
 namespace where this machine makes one, `netns.py` and its bridges, Phase 3b) for both kinds; the door adds only
 the client side, `_serve_and_run`'s `turn` hook (a copy of the server's code missed 3b's namespace, the review of
@@ -4965,7 +4980,15 @@ client as a conversation's turn runs its own, through `drawn["client"]` (`sandbo
 lane with the server's port alone and, with `net`, a namespace of its own; the 3b review, 2026-12-07)
 (`opencode run --server <url> --session <ses> --agent wb-code -m
 <model> --auto --format json`, the prompt on stdin, `--title "door: <card>"` on the first run), the session wb's
-own and new for each drive, the client in `runner.CURRENT["proc"]` so a stop reaches it. The object: the last one
+own and new for each drive, the client in `runner.CURRENT["proc"]` so a stop reaches it. **Its progress**: the
+status `last` is `asking sandbox <profile> (waiting for the GPU first)` (an API model: `asking sandbox <profile>`)
+until the lease is held and the model loaded, then `asking sandbox <profile>: the model loaded, its agent at work`
+(API: `…: its agent at work`), then wb's own counts as the run goes (`door._Progress` reads the run's events file
+every `door.PROGRESS_SECS` 2 s and once more at its end; `door._progress` says them): `asking sandbox mail: 148 tool
+calls, 96 refused or failed`, with `tools`, `tok_in` and `tok_out`, counted across both runs, the repair round's
+head `asking sandbox <profile> again (its answer didn't hold its schema)`. Never a tool's name, input, output or
+error, nor the agent's text: any of them can quote mail (the first real mail door run, 2026-12-07: `last` said
+"waiting for the GPU first" for the whole 25-minute turn and its 148 calls). The object: the last one
 in the text after the last tool call (`schema.last_object`), checked (`schema.check`); one that doesn't hold gets
 one repair round in the same session (`runner.SCHEMA_FIX`), then the task fails. Valid: `tasks/<task>/result.json`,
 round 1's `summary.md` (the head `task · card · sandbox · model · minutes`, the object as data, accept and
@@ -4975,8 +4998,18 @@ schema's paths and what is wrong at each (`door.said_errors`: an enum's mismatch
 without the agent's value or key), or for an OpenCode error its outcome and exit, never its text, which may
 quote what the agent read. Kept out of results.jsonl and tuning, as a sandboxed turn is.
 
-**What a door card may answer.** A profile that holds the user's data (`cards.holds_data`: its model anything but
-`"any"`, mail's `"local"`; a profile that can't be read counts as one) takes a card whose schema has **no free
+**Its server's tools, narrowed** (2026-12-07). A card's words are no guard: a mail-triage run on a local model
+answered right and also called the mail server's `mail_draft` once, writing a draft into the owner's outbox,
+although the card said to use only the list and read tools. So a door card's `server_tools` (*Role cards*) is
+enforced by OpenCode's rules: `context.profile_rules(profile, tools)` puts, after the server's `<server>_*` allow,
+a deny of `<server>_*` and an allow of each listed `<server>_<tool>` (the last match wins: exactly those), still
+before `DENIED_TOOLS`; a sandboxed conversation (no card) gets every tool of its server, as before. `drive` checks
+the stored list again (`cards.TOOL_RE`) and fails the task when it isn't one. The shipped mail-triage card lists
+`[mail_list, mail_read]`.
+
+**What a door card may answer.** A profile that holds the user's data (`cards.holds_data`, which is
+`context.profile_holds_data`: its model anything but `"any"`, mail's `"local"`, or `"private": true`, mail on an API
+model; a profile that can't be read counts as one) takes a card whose schema has **no free
 text** (`schema.free_text`): every leaf an integer, a number, a boolean, a null, a string of a `format`
 (`schema.FORMATS`: date, date-time, time, RFC 3339's, checked by shape and calendar), a string of a strict id
 `pattern` (`schema.strict_pattern`: anchored `^…$`, only classes and characters of `schema.ID_CHARS` and `\d`,
@@ -4987,7 +5020,7 @@ anything with an `enum`; arrays of those with `maxItems`; objects of those with 
 local), so its result may carry no free text, …: $.summary: a string with no enum, …`), at `cards.load` (so `wb
 card check`, `wb start` and a flow refuse it), at the start and before the turn. The object is checked against
 its enum, pattern and format outside the lane like any result (`schema.check`: `pattern` searched as JSON Schema's,
-ASCII, a last `$` the end of the string as ECMAScript's). A browse profile (`"any"`) may answer in words.
+ASCII, a last `$` the end of the string as ECMAScript's). A browse profile (`"any"`, not private) may answer in words.
 
 **Its commands.** `wb wait`, `wb report`, `wb log`, `wb status` as any report task's. `wb accept` keeps
 result.json, commits nothing, writes no results row and removes the backing task (`door.accept`); `wb discard`
@@ -5001,7 +5034,16 @@ orchestrator starts one itself.
 `{needs_answer: [id], count: integer, oldest: date|null}`, closed; an id is what a mail MCP server's tools give:
 an IMAP UID, a provider's opaque id, or a Message-ID header with or without its angle brackets,
 `^<?[A-Za-z0-9][A-Za-z0-9._%+=/:@-]{0,253}>?$`, at most 256) and `agent/roles/browse-report.md` (profile
-`browse`; `browse-report.json`: `{answer: string ≤ 4000, sources: [http(s) URL] ≤ 20}`). A profile named
+`browse`; `browse-report.json`: `{answer: string ≤ 4000, sources: [http(s) URL] ≤ 20}`). mail-triage's card tells
+its agent to read mail only through its server's mail tools (one that lists messages, `mail_list`, and one that
+reads one by id, `mail_read`, prefixed with the server's name: whichever the server has), never a tool that
+evaluates code or reads files to reach the mail store, a shell or a program, never to retry a call the sandbox
+refused, and when the tools can't read the mail to answer with what they did read, an honest count (the first real
+mail door run, 2026-12-07: a local model read the maildir with an eval tool and looped on shell calls the sandbox
+refused, 96 of its 148 calls); and to work small, deciding from a message's list line where it can, reading
+only a message's start (about 1,500 characters, where the tool takes a size limit) and writing no notes or
+summaries of its own (the MiMo runs, 2026-12-07: a 32K window filled with 17 whole reads and 8K-token
+messages of its own until OpenCode's compaction failed). A profile named
 otherwise: `wb card copy mail-triage`, then its `profile` key. Neither is a role (*Roles*): they run on the
 profile's role.
 
@@ -14123,7 +14165,8 @@ after their last update and aren't read again that load; open ones get their las
 size@mtime, #739); the status line; opens the pane once per load for a queued/running/testing task
 of the session's or the mode on (unasked only on a wide terminal; one the user closed stays
 closed); refreshes the transcript only while the pane shows (#838; `wb watch <task> --json
---last 2000` every `LIVE_EVERY_MS` 5 s while active, #691; `focusOf` sticks to the followed task);
+--last 2000` every `LIVE_EVERY_MS` 5 s while active, #691; a refusal, a door task's, counts as a
+read and its sentence is the pane's one line, 2026-12-07; `focusOf` sticks to the followed task);
 submits one queued turn when idle (a dropped one waits a minute); `sayRules`; the boundary
 compaction; the weekly check, the update check and `measureIfDue` beside it; then `deliver`,
 `rewake`, `listen`, `readSwitch`, `readDeep`, `settingsTurns` (*Seeing what the agent does*) and
@@ -16660,7 +16703,11 @@ give the repo is left out, `note: card <name> names MCP server(s) <names> that c
 this repo: left out`, and the start line says `MCP: docs (commands.json "mcp", card <name>)`, `profile` (2026-12-07: a
 sandbox profile's name, which makes it a door card, *The orchestrator's door*: then `tools` is none or absent, no
 `skills`, `mcp`, `steps` or `role` (`cards.DOOR_NOT`), `ask` 0, and on a profile that holds the user's data a schema
-with no free text, `cards.door_refusal`; `wb card check <name>` says which). `permissions` and `model` are dropped and said (`cards.said_dropped`). The text is at most
+with no free text, `cards.door_refusal`; `wb card check <name>` says which), `server_tools` (a door card's alone:
+which of its profile's server's tools the agent may call, bare names, `[mail_list, mail_read]`; a non-empty list of
+`cards.TOOL_RE` names, letters, digits, `_` and `-`, refused at load with the card's path otherwise, and on a card
+with no `profile`; missing, every tool of the server; the layer denies the rest, *The orchestrator's door*).
+`permissions` and `model` are dropped and said (`cards.said_dropped`). The text is at most
 `cards.BODY_MAX` 3,000 bytes. A report card's text stands in HANDBOOK.md's place; a code card's goes after it
 under `## Your role` (`cards.handbook`). `steps` go on the task's own `wb-code` agent entry (`runner.rules_env`),
 so the layer's denies still come last. task.json `card` fixes the card at start, and `wb run start` a code
@@ -17633,8 +17680,8 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb progress [on\|off]` | `--after MIN` (default the task's typical length on its model; refused with `off` or while off, #602, and unless finite and positive, #1401; `0` clears) | The opt-in to *Progress checks*. |
 | `wb decide [off\|record\|suggest\|via WHERE\|hosted on\|off\|ask]` | `--url URL` (a server root gets `/v1/systemone`), or `--command CMD` (a program that speaks it, e.g. `"tureen decide"`: this machine's; an agent's exit 3), `--model NAME`, `--images ollama\|media\|assets`, `--provider ID` (the OpenCode provider whose stored key goes to a hosted url: exit 3 under a model), with a mode; `ask --state TEXT\|@FILE --question JSON [--image PATH]…` | *The decision model*: bare, one line (`decide: off (the default)`, or the mode, url as `shown_url`, model, `reachable` or why not, `hosted on`) and per point its decisions, graded and agreed (`flow`: by pick, verified, confirmed and refuted); a mode sets decide.json (`--url` off this machine exit 3 unless hosted is on, and always under a model); `hosted on` exit 3 under a model or for an agent (the user's: it sends text off the machine), `off` anyone; `ask` one raw request, the answers as JSON, recorded nowhere. Bare, a mode or `via` end with `decide.missing`'s line while an on model can't ask (`on, no endpoint: Settings › Decision model runs on …`). `via gpu\|jev\|tureen\|url` (no flags) sets where it runs (decide.json `via`): `gpu` exit 3 unless `decide.gpu_room`, `tureen` exit 3 off PATH or for an agent and sets the command `tureen decide` itself, `jev` sets `images: assets` and `hosted` only off a model (*Setting it up*). Settings' Decision model row's command (`wb decide <mode>`), and Decision model runs on's (`wb decide via <where>`). |
 | `wb hide [<path>]` | `--remove PATH` | *The user's hidden list* (2026-12-06): commands.json `hidden`, the places every agent's lane hides for reading and writing beyond the credentials, mail and browser files it hides by name. Bare, the list (`hidden from every agent's lane (commands.json "hidden"):`, an entry `(not there yet: kept)`, `NOT HIDDEN: <why>`, `context.hidden_unmet`, or `BREAKS TASKS: <why>`, `context.hidden_breaking`; `nothing on the hidden list: …` when empty; where the list hides nothing, the heading says so, `on the hidden list (commands.json "hidden"), which hides NOTHING here: <no lane on this machine \| "paths": ["*"]>:`, `cli._hide_gap`, and a last line names each open task whose own lane is off, `not hidden from <tasks>: its lane is off (--path '*')`). `<path>` adds one, read as a shell reads it (`~` expands, a relative path from the current directory) and kept with `~` for the home: `hidden: <path>, from every agent's lane (each task's next round)` (`; not there yet: kept for when it is`; `; <tasks> keeps its own repository inside it until it closes`), `already on the hidden list: <path>`; `, on the list, which hides NOTHING here: <why>` in place of the lane's words where there is no lane, and `; not from <tasks>, whose lane is off (--path '*')`; refused with why, `; nothing changed`, for what no lane could honour (`hidden_place`, `hidden_unmet_why`: no such user, the whole of `/` or the home or a place holding it, a temp directory, an open task's worktree or git directory, what git tracks in a repository; an untracked path in a repository is taken) and for what every lane must read (`hidden_breaks`: workbench's own package or state, the Python that runs it, OpenCode's configuration, OpenCode, git, the shell, a system directory, a directory on PATH, or a place holding one). The user's or a driver's: hiding more is never the dangerous direction. `--remove PATH` takes one away by the place it names, however it was written (`no longer on the hidden list: <path>, from each task's next round`, and `; every lane still hides it as one of its own …` for a credential or Emacs's directory; `<path> isn't on the hidden list`): the user's alone, exit 3 in a model's shell (`store.under_model`, `HIDE_REMOVE_REFUSED`) and for an unattended turn (`user_decides`). An agent's shell (`store.caller_kind`) is refused all three, exit 3. Written by `context.set_hidden` under the file's lock, its other keys kept (`store.edit_config`, as `wb allow --always`); the key goes with its last entry. |
-| `wb profiles` | `--json` (`[{profile, ok, why, code, description}]`, `why`, `code` (a row that can't run: `profiles.CODES`, *Sandboxed conversations*) and `description` left out when empty: `profiles.report`, the list GET /api/v1/thread/new answers as `profiles`; a file whose name is no profile name has no row) | *Sandbox profiles* (2026-12-07), the verify command: a line per profile file, `mail: ok` or `mail: cannot run: <what is missing> (<the fix>)` (the profile named once: no reason, `context.profile_refusal`'s included, names it again), a file not as `wb profiles add` wrote it marked `(its file changed since you confirmed it: wb profiles add mail … again confirms it)` or `(its file was written by hand and you never confirmed it: …)`, then its description indented; a file whose name is no profile name said by that name, `file "<name>.json": cannot run: …`, unmarked; no file: `no profile file in <dir>: wb profiles add <profile> --server <name> --model local\|any writes one (…)`. Exit 0 when every line says ok (or there is none), 1 otherwise, `--json` the same: its answer, never a refusal, nothing on stderr. A read (`cli.READS`). |
-| `wb profiles add <profile>` | `--server NAME` (required), `--model local\|any` (required), `--role ROLE` (default `significant`), `--socket PATH` (default C1's, from the name), `--description "<one sentence>"` (`mail` and `browse` default to emacs-os-mcp's own sentences, its README's *Two templates*: `profiles.DEFAULT_DESCRIPTIONS`), `--force` | Writes `~/.config/workbench/profiles/<profile>.json` (`store.edit_config`) and records its sha256 in `$WB_HOME/profiles.json`; prints `wrote <file>: profile mail, server emacs-mail, model local, role significant (the default), socket <path> (the default, from its name); description: "…"; wb profiles says whether it can run` (`replaced` with `--force`). Refused, nothing written: a name (`profiles.NAME_RE`), server, socket, role or description the file couldn't be followed with (exit 2); a server name another profile has, or a file there without `--force` (exit 1); an agent's shell or, `cli.user_decides`, a headless conversation or a scheduled run (exit 3). A driver runs it on the user's word, having shown them the file. Its record shows `--server` and `--description` as `<N chars>`, `--socket` as a path (`cli.RECORD_SHOWN`). |
+| `wb profiles` | `--json` (`[{profile, ok, why, code, description}]`, `why`, `code` (a row that can't run: `profiles.CODES`, *Sandboxed conversations*) and `description` left out when empty: `profiles.report`, the list GET /api/v1/thread/new answers as `profiles`; a file whose name is no profile name has no row) | *Sandbox profiles* (2026-12-07), the verify command: a line per profile file, `mail: ok` or `mail: cannot run: <what is missing> (<the fix>)` (the profile named once: no reason, `context.profile_refusal`'s included, names it again), ` [private]` after the verdict of a file that says `"private": true`, a file not as `wb profiles add` wrote it marked `(its file changed since you confirmed it: wb profiles add mail … again confirms it)` or `(its file was written by hand and you never confirmed it: …)`, then its description indented; a file whose name is no profile name said by that name, `file "<name>.json": cannot run: …`, unmarked; no file: `no profile file in <dir>: wb profiles add <profile> --server <name> --model local\|any writes one (…)`. Exit 0 when every line says ok (or there is none), 1 otherwise, `--json` the same: its answer, never a refusal, nothing on stderr. A read (`cli.READS`). |
+| `wb profiles add <profile>` | `--server NAME` (required), `--model local\|any` (required), `--private` (writes `"private": true`: an `any` profile that holds your data, its answer and network closed, *Sandbox profiles*), `--role ROLE` (default `significant`), `--socket PATH` (default C1's, from the name), `--description "<one sentence>"` (`mail` and `browse` default to emacs-os-mcp's own sentences, its README's *Two templates*: `profiles.DEFAULT_DESCRIPTIONS`), `--force` | Writes `~/.config/workbench/profiles/<profile>.json` (`store.edit_config`) and records its sha256 in `$WB_HOME/profiles.json`; prints `wrote <file>: profile mail, server emacs-mail, model local` (`model any, private` with `--private`) `, role significant (the default), socket <path> (the default, from its name); description: "…"; wb profiles says whether it can run` (`replaced` with `--force`). Refused, nothing written: a name (`profiles.NAME_RE`), server, socket, role or description the file couldn't be followed with (exit 2); a server name another profile has, or a file there without `--force` (exit 1); an agent's shell or, `cli.user_decides`, a headless conversation or a scheduled run (exit 3). A driver runs it on the user's word, having shown them the file. Its record shows `--server` and `--description` as `<N chars>`, `--socket` as a path (`cli.RECORD_SHOWN`). |
 | `wb sandbox-run -- PROGRAM [ARGS...]` | `--token NAME` (one of `wb server token`'s, an agent's or a delegate's, read from `~/.workbench-tokens/NAME` and checked against its sha256; given as `WORKBENCH_TOKEN`), `--token-file FILE` (read `--token`'s secret there instead), `--dir DIR` (one directory it reads and writes, its working directory), `--read PATH` (a place it may read too, such as its interpreter's library; repeatable) | *Building on Workbench's sandbox* (2026-12-07): PROGRAM in an empty lane (`sandbox_run.py`) that reads the system and its own files, writes only an empty home of its own (and `--dir`), and connects only to the web app's port, from a network namespace of its own with `lo` alone where the kernel makes one (else one stderr line, and the lane's port rule alone); its environment PATH, LANG, HOME, TMPDIR, `WORKBENCH_URL` and with `--token` `WORKBENCH_TOKEN`, none of the user's. Exits with the program's status (128+N for a signal). Refused, exit 3, nothing run: where the lane can't hold (macOS, no Landlock, the lane off or commands.json unparsed, Landlock below ABI 9: `sandbox_run.refusal`), from a model's or an agent's shell or unattended (`cli.SANDBOX_RUN_REFUSED`), a token with no such name or a file not holding it (never printed), a `--dir` or `--read` refused (`context.lane_refusal`), no such program; exit 2 with no program, or `--token-file` without `--token`. Its record shows its arguments as one `<N chars>` (`cli.RECORD_TEXT`), `--dir` as a path. |
 | `wb steer <task> --text "…" \| --message <file>` | `--now`, `--step` (opens with `runner.STEP_NOTE`: a `smaller` intervention after a progress check, else a `hint`; delivered, status `step_note`: no auto-fix or self-review until Claude's next wb feedback or wb next, #1300) | Queued/running/testing/asking with a live runner only. steer.jsonl, delivered when the run ends, before the tests; `--now` at once. |
 | `wb note <task> --text "…"` | | A `captain` event. |
@@ -18206,7 +18253,7 @@ $WB_HOME (~/.local/state/workbench)
                                  Written by wb upstream mode: the user's, or the driver's on their words (#1720), never an
                                  agent's (upstream.set_mode); and by wb studio ask github; both hosts deny an edit
   profiles/<profile>.json        beside routes.json: a sandbox profile (*Sandbox profiles*): {"version": 1, "server", "model": "local"|"any",
-                                 "role"?, "socket"?, "description"?}, no other key; the file's name the profile's (emacs-os-mcp's launcher's
+                                 "private"? (true|false), "role"?, "socket"?, "description"?}, no other key; the file's name the profile's (emacs-os-mcp's launcher's
                                  rule); written by wb profiles add (store.edit_config: a new one 0600 in a new 0700 directory, an existing
                                  one keeps its mode), never by an agent's lane
 ~/.config/systemd/user/wb-chat.service (wb setup's link to systemd/wb-chat.service) and wb-chat.service.d/10-wb-setup.conf
@@ -18307,8 +18354,8 @@ machine is never gone here, `cli._gone`, nor checked by the mod's `noteClaude`: 
 `group` (`--group`: the tasks one request fanned out to, #1048; missing: no group),
 `chat` (the web chat message ids its conversation had in the turn that started it, or still owed an answer, #1705: `cli._chat_asked`, `chat.asked_in`; owed while the task is open and, once closed, until a reply after its newest notice: *Owed answers, on disk*; missing: none) and `asked_by` (the agent of the newest of them; missing: the user's alone),
 `report` (true: a report task, `--report`, #1278), `schema` (its schema's name or file), `tools` (`read`|`none`), `card` (`--card`'s, fixed at
-start: `{name, tools, body, steps?, profile?}`, `cards.dumps`), `door` (true: a door card's task, 2026-12-07, *The orchestrator's door*, with
-`profile`, `backing` (its sandbox/ name), `closed` (the no-free-text rule applied) and `repo` the origin; no `branch`, `base` or worktree), `run`, `stage`, `item` (a run's item, its driver's `--run`/`--stage`/`--item`),
+start: `{name, tools, body, steps?, profile?, server_tools?}`, `cards.dumps`), `door` (true: a door card's task, 2026-12-07, *The orchestrator's door*, with
+`profile`, `server_tools` (the card's, when it has them: the server's tools alone its agent may call), `backing` (its sandbox/ name), `closed` (the no-free-text rule applied) and `repo` the origin; no `branch`, `base` or worktree), `run`, `stage`, `item` (a run's item, its driver's `--run`/`--stage`/`--item`),
 `not_before` (`--after`: epoch seconds the runner holds the task, queued, until: `runner.hold`, `runner.held_until`, #1204; missing: none),
 `bench` (`{case, run, label}`), `test_cmd`, `no_base_check`, `unload_for_tests`, `sign` (false: `--no-sign`), `subdir` (a monorepo package), `setup`,
 `setup_dir` (a commands.json setup's key directory when it isn't the package, `.` the top: where it runs, #1376), `setup_timeout`, `copy`, `siblings`, `mcp` (the user's MCP servers commands.json names for the repo, fixed at start; missing: none, #1202), `local_only` (`--local-only`, #1021), `order` (an OpenRouter role's backends, which the keyhole routes to: `routes.resolve` copies the role's row, `cli._routed_keys`; none for a `--model` start or a role with none: OpenRouter's choice of backend), `worktree` (when nested), `checkout` (`"runner"`; missing before #529),
@@ -20416,6 +20463,8 @@ doc needs its own `!/` line).
   and `door.drive`). **`door.MARK`** (the prompt's protocol opening) → `tests/fake_opencode.py`'s `door`
   scenario. **`schema.free_text`'s leaf kinds** → `door.CLOSED`'s words, the shipped `mail-triage.json`, SKILL.md's
   door paragraph. **`door.FLAGS`** → `wb start`'s parser: a new flag that gives an agent something is added there.
+  **A card's `server_tools`** (`cards.TOOL_RE`) → `context.profile_rules`' deny and allows, `door.drive`'s recheck of
+  task.json's, the shipped mail-triage card's list (the mail server's read-only tools: a new one is added there).
   **The shipped door cards** → `tests/test_workbench.py`'s check that every other shipped card is a deep workflow's role.
 - **The lane** (`context.writable`, `readable`, `SECRETS`, `lane.py`) → the Lane and RealOpenCode tests on Landlock, Seatbelt's
   on the nightly macOS job; `readable`'s walk → `read_rules` with it (the Lane tests compare the two); what Seatbelt can't hold → `SEATBELT_GAPS`; the

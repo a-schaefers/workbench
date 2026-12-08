@@ -72,9 +72,10 @@
   devserver  writes "42", starts `npm run dev` in the background, ends its turn (reason stop),
          then `background_wait` on that job for an hour (a server never ends: #658)
   toolhang  one tool call, then silent (a command that prints nothing for long)
-  door   the orchestrator's door (2026-12-07): a tool call whose output carries a canary, then
-         prose with a canary and FAKE_RESULT as it is (else "no object"); a repair round (its
-         prompt opens "rejected:") ends with FAKE_RESULT_FIX instead, when set
+  door   the orchestrator's door (2026-12-07): a refused tool call whose input and error carry
+         canaries, a tool call whose output carries one, then prose with a canary and FAKE_RESULT
+         as it is (else "no object"); a repair round (its prompt opens "rejected:") ends with
+         FAKE_RESULT_FIX instead, when set
   canary  a tool call whose output, then a reply that quotes the prompt, carry canaries (the reach
          review, 2026-12-07); canaryhang: a tool call and a partial reply with canaries, then silent
   fgcmd  runs `$SHELL -c 'sleep FAKE_FG'` (12) in the foreground, silent until it ends, as
@@ -1530,7 +1531,8 @@ elif scenario == "canary":  # the reach review (2026-12-07): the agent's tool ou
     emit("step_finish", reason="tool-calls", tokens={"input": 100, "output": 10})
     emit("text", text="canary-REPLY-9q and you said: " + (args[-1] if args else "")[-300:])
     finish()
-elif scenario == "door":  # the orchestrator's door (2026-12-07): a mail read, prose, then one object
+elif scenario == "door":  # the orchestrator's door (2026-12-07): a refused call, a mail read, prose, then one object
+    tool("shell", {"command": "cat canary-TOOLIN-9q"}, status="error", error="refused: canary-TOOL-err-9q")
     tool("emacs-mail_read", {"id": "4"}, output="MAIL BODY canary-TOOL-out-9q")
     emit("step_finish", reason="tool-calls", tokens={"input": 100, "output": 10})
     fix = (args[-1] if args else "").startswith("rejected:") and os.environ.get("FAKE_RESULT_FIX")

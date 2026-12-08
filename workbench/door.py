@@ -19,12 +19,17 @@ round, no `wb feedback`, no takeover, never a terminal.
   and session) are under its backing task, a store.SandboxTask in sandbox/ named for `door:<name>`
   (backing_name), as a sandboxed conversation's are; accept and discard remove it, `wb gc` by its age
   (sandbox.drop_closed: one no roster row names).
-- **A profile that holds the user's data** (its model not "any": mail) answers only with a closed
-  schema (schema.free_text: ids, counts, dates, yes/no, fixed choices), refused at `wb card check`,
-  at the start and again before the turn, each with the offending path; and like every "local"
-  profile it runs only once its network is closed (context.profile_net_closed, Phase 3b), which
-  profiles.ready asks. A browse profile may answer in words: what the orchestrator puts in the
+- **A profile that holds the user's data** (its model not "any", or "private": true: mail, also on
+  an API model, context.profile_holds_data) answers only with a closed schema (schema.free_text:
+  ids, counts, dates, yes/no, fixed choices), refused at `wb card check`, at the start and again
+  before the turn, each with the offending path; and it runs only once its network is closed
+  (context.profile_net_closed, Phase 3b), which profiles.ready asks. A browse profile may answer in words: what the orchestrator puts in the
   question is published, since its agent has the web (the skill says so).
+- **Its server's tools, narrowed.** A card's `server_tools` (cards.py) lists which of the server's
+  tools the agent may call; the turn's layer denies the others (context.profile_rules), since a
+  card's words are no guard: a mail-triage run on a local model (2026-12-07) answered right and also
+  called the mail server's draft tool once, writing a draft into the owner's outbox, although its
+  card said to use only the list and read tools. Kept in task.json `server_tools`, fixed at start.
 - **A failure** says the schema's paths and what is wrong at each, never the agent's value
   (said_errors): a result that failed its schema is no result, and its words stay in the sandbox.
 - One repair round in the same session, as a report task's (runner.SCHEMA_FIX), the error lines
@@ -40,10 +45,11 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
-from . import cards, console, context, routes, runner, schema, store
+from . import cards, console, context, events, routes, runner, schema, store
 
 # headless, profiles and sandbox are imported where they are used: cli imports this module at the
 # top, and those three only where a sandbox runs (every wb command would load them otherwise)
@@ -58,6 +64,7 @@ CLOSED = ("It may carry no words of what you read: only the ids your server's to
 TURN_SECS = 3600   # one turn's client is stopped past this, unless --round-timeout says
 FREE_TEXT = "door_free_text"   # a refusal's code: a card's schema has free text and its profile holds data
 NO_RESULT = "no JSON object ends its last message"
+PROGRESS_SECS = 2  # how often a run's events are read for the task's status line (_Progress)
 # wb start's flags a door task refuses by name, never ignores (attr, its default): each would give its
 # agent something the profile's empty lane doesn't have, or pick a model the profile's rule decides
 FLAGS = (("--model", "model", None), ("--size", "size", None), ("--role", "role", None), ("--test", "test", None),
@@ -97,8 +104,8 @@ def card_of(name) -> "cards.Card | None":
 def refusal(card: str, p, doc) -> tuple[str, str]:
     """(code, why) for why card ``card``'s task can't run on profile ``p`` with result schema
     ``doc`` now, or ("", ""): the profile can run (profiles.ready: its file, this machine, its
-    launcher, its socket, its model rule, and for a "local" one the closed network), then the
-    free-text rule (cards.door_refusal). Asked at the start and again before the turn."""
+    launcher, its socket, its model rule, and for one that holds the user's data the closed
+    network), then the free-text rule (cards.door_refusal). Asked at the start and again before the turn."""
     from . import profiles
     ok, why = profiles.ready(p)
     if not ok:
@@ -178,6 +185,7 @@ def start(a, card: "cards.Card") -> None:
         # the origin: where it was asked from, for listing and whose it is; its agent never sees it
         "repo": str(origin), "cwd": os.getcwd(), **cli._owner_keys(), **cli._chat_asked(),
         "report": True, "schema": card.schema, "tools": "none", "card": cards.dumps(card), "closed": closed,
+        **({"server_tools": card.server_tools} if card.server_tools is not None else {}),
         "role": role, "model": "", "model_label": sandbox.TITLE.format(profile=p.name),
         "round_timeout": a.round_timeout or TURN_SECS, "auto_fix": 0, "self_review": False, "ask_budget": 0,
         **({"group": g} if (g := getattr(a, "group", None)) else {}),
@@ -224,6 +232,10 @@ def drive(task: store.Task) -> None:
     code, why = refusal(str(card.get("name") or "?"), p, doc)
     if why:
         return _failed(task, why, code)
+    only = spec.get("server_tools", card.get("server_tools"))
+    if only is not None and not (isinstance(only, list) and only
+                                 and all(isinstance(n, str) and cards.TOOL_RE.match(n) for n in only)):
+        return _failed(task, "its task.json's server_tools isn't a list of tool names: start it again", "")
     box = backing(task)
     if not box.exists:
         box.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -240,14 +252,15 @@ def drive(task: store.Task) -> None:
         question = task.round_dir(1).joinpath("prompt.md").read_text(encoding="utf-8")
     except OSError as e:
         return _failed(task, f"the question can't be read: {e.strerror or e}", "")
-    task.set_status(phase="running", round_started_at=store.now(), model=m.id,
+    task.set_status(phase="running", round_started_at=store.now(), model=m.id, tools=0, tok_in=0, tok_out=0,
                     last=f"asking sandbox {p.name}" + ("" if m.kind == "api" else " (waiting for the GPU first)"))
     console.say(SRC, "door turn", task=task.name, profile=context._profile_said(p), model=headless._name(m.id),
                 side=m.kind)
     began = time.monotonic()
     t = {"door": task, "doc": doc, "session": headless._opencode_id(), "card": str(card.get("name") or "?"),
          "secs": int(task.spec.get("round_timeout") or TURN_SECS), "who": {"task": task.name},
-         "backing_said": "door task"}
+         "backing_said": "door task", "profile": p.name, "gpu": m.kind != "api", "server_tools": only,
+         "counts": {"tools": 0, "failed": 0, "tok_in": 0, "tok_out": 0}}
     try:
         out = sandbox._leased(t, box, p, m, routed, model, question, False, None,
                               turn=_turn(t, box, model, question))
@@ -308,15 +321,20 @@ def _failed(task: store.Task, why: str, code: str, secs: int | None = None, resu
     task.notify("failed", text, round=1, cause="agent" if result else "model")
 
 
-def _client(argv: list[str], env: dict, cwd: str, events: Path, text: str, secs: int) -> subprocess.CompletedProcess:
+def _client(argv: list[str], env: dict, cwd: str, events: Path, text: str, secs: int,
+            t: dict | None = None) -> subprocess.CompletedProcess:
     """`opencode run --server` in its own lane (``argv`` as drawn["client"] made it), the prompt on
     its stdin (never its argv: any process reads /proc/<pid>/cmdline), its stdout to ``events`` under the backing task, its group
-    its own and killed after, or when the runner is stopped (runner.CURRENT `proc`: _on_term)."""
+    its own and killed after, or when the runner is stopped (runner.CURRENT `proc`: _on_term).
+    With ``t``, its events counted into the door task's status as they come (_Progress)."""
     from . import headless
     with open(events, "w") as out:
         p = subprocess.Popen(argv, start_new_session=True, cwd=cwd, env=env, stdout=out, stderr=subprocess.PIPE,
                              stdin=subprocess.PIPE, text=True)
         runner.CURRENT["proc"] = p
+        watch = _Progress(t, events) if t is not None else None
+        if watch:
+            watch.start()
         try:
             _, err = p.communicate(input=text, timeout=secs)
         except BaseException:  # a stop (runner.Stopped), the timeout: the client and its group go
@@ -325,8 +343,74 @@ def _client(argv: list[str], env: dict, cwd: str, events: Path, text: str, secs:
             raise
         finally:
             runner.CURRENT.pop("proc", None)
+            if watch:
+                watch.close()  # its last lines read: the counts the run ended on
         headless._killpg(p.pid, signal.SIGKILL)
     return subprocess.CompletedProcess(argv, p.returncode, events.read_text(errors="replace"), err)
+
+
+def _progress(t: dict) -> None:
+    """The door task's status line for its turn so far, from wb's own counts alone: "asking
+    sandbox mail: 148 tool calls, 96 refused or failed", with `tools`, `tok_in` and `tok_out`.
+    Never a tool's name, input or output, nor the agent's text: any of them can quote what it
+    read (the first real mail door run, 2026-12-07: `last` said "waiting for the GPU first" for
+    the whole 25-minute turn while its agent made 148 calls)."""
+    c = t["counts"]
+    head = f"asking sandbox {t['profile']}" + (" again (its answer didn't hold its schema)" if t.get("again") else "")
+    if c["tools"]:
+        said = f"{c['tools']} tool call{'' if c['tools'] == 1 else 's'}" + (
+            f", {c['failed']} refused or failed" if c["failed"] else "")
+    else:
+        said = ("the model loaded, " if t.get("gpu") else "") + "its agent at work"
+    t["door"].set_status(last=f"{head}: {said}", tools=c["tools"], tok_in=c["tok_in"], tok_out=c["tok_out"])
+
+
+class _Progress(threading.Thread):
+    """Reads a run's events file (the client's stdout, wb's own) every PROGRESS_SECS while the run
+    goes on, counting its tool calls, the failed ones and its tokens into ``t["counts"]``, and
+    says them (_progress) when they moved. Complete lines alone: the one being written waits."""
+
+    def __init__(self, t: dict, path: Path):
+        super().__init__(daemon=True)
+        self.t, self.path, self.pos, self.done = t, path, 0, threading.Event()
+
+    def run(self) -> None:
+        while not self.done.wait(PROGRESS_SECS):
+            self.read()
+
+    def close(self) -> None:
+        self.done.set()
+        self.join()
+        self.read()
+
+    def read(self) -> None:
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(self.pos)
+                chunk = fh.read()
+        except OSError:
+            return
+        end = chunk.rfind(b"\n") + 1
+        if not end:
+            return
+        self.pos += end
+        c = self.t["counts"]
+        was = dict(c)
+        for line in chunk[:end].splitlines():
+            try:
+                row = events.normalize(json.loads(line), 1)
+            except ValueError:
+                continue
+            if row is None:
+                continue
+            if row["kind"] == "tool":
+                c["tools"] += 1
+                c["failed"] += 0 if row["ok"] else 1
+            elif row["kind"] == "step":
+                c["tok_in"] += int(row.get("in") or 0)
+                c["tok_out"] += int(row.get("out") or 0)
+        if c != was:
+            _progress(self.t)
 
 
 def _turn(t: dict, box: store.SandboxTask, model: str, text: str):
@@ -339,6 +423,7 @@ def _turn(t: dict, box: store.SandboxTask, model: str, text: str):
 
     def run(url: str, env: dict, drawn: dict) -> dict:
         out, prompt_now = {}, text
+        _progress(t)  # the lease held and the model loaded: the agent's turn begins
         for n in (1, 2):
             argv = [*runner.opencode_bin(), "run", "--server", url, "--session", t["session"], "--agent",
                     context.AGENT, "-m", model, "--auto", "--format", "json",
@@ -347,7 +432,7 @@ def _turn(t: dict, box: store.SandboxTask, model: str, text: str):
             # turn has one, a namespace of its own whose one address is the server's (the 3b
             # review, 2026-12-07: a client outside both followed a poisoned server's redirects)
             res = _client(drawn["client"](argv), env, drawn["cwd"], box.dir / f"turn{n}.{sandbox.EVENTS}",
-                          prompt_now, t["secs"])
+                          prompt_now, t["secs"], t)
             got = {"exit": res.returncode, **headless._opencode_outcome(res.returncode, res.stdout or "", res.stderr or "")}
             if n == 2:
                 got["repaired"] = True
@@ -365,6 +450,9 @@ def _turn(t: dict, box: store.SandboxTask, model: str, text: str):
             console.say(SRC, "a door result didn't hold its schema", task=t["door"].name, errors=len(errs),
                         again=n == 1 or None)
             prompt_now = runner.SCHEMA_FIX.format(errors="; ".join(errs[:8]))
+            if n == 1:
+                t["again"] = True
+                _progress(t)
         return out
     return run
 

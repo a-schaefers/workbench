@@ -480,7 +480,8 @@ class ProfileRefusals(ProfileCase):
         self.assertIn("needs the agent's network closed whole", why)
         self.assertIn("but kernel.unprivileged_userns_clone is 0, which refuses an unprivileged user", why)
         self.assertTrue(why.endswith('(sudo sysctl -w kernel.unprivileged_userns_clone=1; until then only a '
-                                     'profile whose model is "any", one that holds nothing of yours, can run)'), why)
+                                     'profile whose model is "any", not private, one that holds nothing of yours, '
+                                     'can run)'), why)
         # anything but "any" is held to the same rule: a file that says neither is no way round
         self.assertEqual(self.refused(profile(self.sock, model="remote"))[0], "local-net")
         self.assertIsNone(self.refused(profile(self.sock, name="browse", model="any")))
@@ -539,6 +540,32 @@ class ProfileRefusals(ProfileCase):
                 self.assertRaises(context.ProfileRefused) as e:
             context.profile_lane(self.task, profile(self.sock, name="mail", model="local"), (4567,))
         self.assertEqual(e.exception.rule, "local-net")
+
+    def test_a_private_any_profile_is_refused_until_its_network_is_closed_exactly_as_a_local_one_is(self):
+        # owner 2026-12-07: mail on an API model (a GPU run of an email took 25 minutes) is "model":
+        # "any" with "private": true. What it reads is the user's all the same, so its network is
+        # closed whole or it doesn't run, its one way out the keyhole's port
+        self.held()
+        mail = profile(self.sock, name="mail", model="any", private=True)
+        rule, why = self.refused(mail)
+        self.assertEqual(rule, "local-net")
+        self.assertTrue(why.startswith('"private": true needs the agent\'s network closed whole'), why)
+        self.assertEqual(self.refused(profile(self.sock, name="mail", model="local"))[0], "local-net")
+        self.assertIsNone(self.refused(profile(self.sock, model="any", private=False)))
+        with self.assertRaises(context.ProfileRefused) as e:
+            context.profile_lane(self.task, mail, (4567,))
+        self.assertEqual(e.exception.rule, "local-net")
+        # the lane's second line too, were the refusal to pass it
+        with mock.patch.object(context, "profile_net_why", lambda: "the probe failed (wb doctor)"), \
+                mock.patch.object(context, "profile_refused", lambda *a, **k: None), \
+                self.assertRaises(context.ProfileRefused) as e:
+            context.profile_lane(self.task, mail, (4567,))
+        self.assertEqual(e.exception.rule, "local-net")
+        with mock.patch.object(context, "profile_net_why", lambda: ""):  # where the namespace holds
+            self.assertIsNone(context.profile_refusal(mail))
+            drawn = context.profile_lane(self.task, mail, (4567,))
+        self.assertTrue(drawn["net"])
+        self.assertEqual((drawn["model"], drawn["holds_data"], drawn["ports"]), ("any", True, [4567]))
 
     def test_a_local_profile_on_seatbelt_is_drawn_with_its_network_closed_by_the_sealed_profile_not_a_namespace(self):
         # the 3b and 3m merge (2026-12-07): "never a local one without its network closed" counts

@@ -5675,11 +5675,32 @@ def profile_net_why() -> str:
     return why
 
 
+def profile_holds_data(profile) -> bool:
+    """Whether ``profile`` holds the user's data: its model is anything but "any" (mail's
+    "local"), or its file says "private": true. The one rule for both of its protections: its
+    answer at the door closed (cards.holds_data: no free text) and its network closed whole
+    (profile_refused's `local-net`, profile_lane, sandbox.py). `model` alone keeps its other
+    meaning, where the model is served (profiles.model_rule): a private "any" profile may run on
+    an API model, through the keyhole, its one way out (owner 2026-12-07: mail on an API model,
+    since a GPU run of an email took 25 minutes). A profile that can't be read counts as one that
+    does; only a real `true` is private (a "yes" file is refused by profiles._followed)."""
+    return getattr(profile, "model", None) != "any" or getattr(profile, "private", False) is True
+
+
+def _held_said(profile) -> str:
+    """What makes ``profile`` hold the user's data, as a refusal says it: its `private` key on an
+    "any" profile, else its model (mail's "local")."""
+    if getattr(profile, "model", None) == "any":
+        return '"private": true'
+    return 'model "local"'
+
+
 def profile_net_closed() -> bool:
     """Whether the agent's network can be closed whole here (profile_net_why says ""): then
     every profile's turn runs its server in a namespace of its own (profile_lane's `net`), and a
-    profile whose model is "local" may run at all (profile_refused's `local-net`). Without it an
-    "any" profile runs on the lane's allow-only TCP rule alone, as Phase 4 built it: that rule is
+    profile that holds the user's data ("local", or "private": true: profile_holds_data) may run
+    at all (profile_refused's `local-net`). Without it an "any" profile that is not private runs
+    on the lane's allow-only TCP rule alone, as Phase 4 built it: that rule is
     blind to addresses and leaves UDP to seccomp, which an agent holding the user's mail may not
     have. On macOS it holds by Seatbelt's own rules, with no namespace: lane.sealed names the
     address with the port (`remote tcp "localhost:PORT"`) and gives UDP and every other address
@@ -5842,7 +5863,8 @@ def profile_refused(profile, net_why: str | None = None) -> tuple[str, str] | No
     Never a weaker lane instead: with no lane, or the lane turned off for everything; on a Mac
     without sandbox-exec (with it, the lane is lane.sealed: Phase 3m); below Landlock ABI 4 (no TCP rule) or 9 (a
     UNIX socket made outside the lane is not held); a server name or socket the layer and the
-    lane can't take as they are; and a "local" profile until its network is closed whole
+    lane can't take as they are; and a profile that holds the user's data ("local", or
+    "private": true: profile_holds_data) until its network is closed whole
     (profile_net_closed: its own namespace). Each sentence is "<what is missing> (<the fix>)" and names no profile:
     the caller does (wb profiles, the API's list). Asked by `wb profiles`, `wb doctor`, the
     API's list and profiles.ready, so it logs nothing: profile_lane and profile_layer say the
@@ -5877,13 +5899,14 @@ def profile_refused(profile, net_why: str | None = None) -> tuple[str, str] | No
     if why := profile_socket_refusal(getattr(profile, "socket", None),
                                      name=getattr(profile, "name", None)):
         return "socket", why
-    if net_why is None and getattr(profile, "model", None) != "any":
+    held = profile_holds_data(profile)
+    if net_why is None and held:
         net_why = "" if profile_net_closed() else profile_net_why()
-    if getattr(profile, "model", None) != "any" and net_why != "":
+    if held and net_why != "":
         what, _, fix = (net_why or "its probe failed (wb doctor)").rpartition(" (")
-        return "local-net", ('model "local" needs the agent\'s network closed whole, in a network '
+        return "local-net", (f"{_held_said(profile)} needs the agent's network closed whole, in a network "
                              f"namespace of its own, but {what} ({fix.rstrip(')')}; until then only a "
-                             'profile whose model is "any", one that holds nothing of yours, can run)')
+                             'profile whose model is "any", not private, one that holds nothing of yours, can run)')
     return None
 
 
@@ -6034,8 +6057,8 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     (profile_home_env), `cwd`, its empty working directory (profile_workdir), and `net`, the
     directory of its network namespace's sockets where this machine makes one
     (profile_net_closed; sandbox.py then runs the server through netns.py), else None, and
-    `model`, the profile's rule (sandbox.py refuses a "local" one with no `net` again, right
-    before its server starts). ProfileRefused
+    `model`, the profile's rule, and `holds_data` (profile_holds_data: sandbox.py refuses such a
+    one with no `net` again, right before its server starts). ProfileRefused
     when profile_refusal says no, the socket's directory is not there or not the socket's own
     (profile_socket_dir_refusal, looked at as the lane is drawn), or a port is one the lane
     refuses every agent (daemon_ports): the normal console line then (_turn_refused). The
@@ -6053,9 +6076,10 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     if why := profile_refused(profile, net_why=net_why):
         raise _turn_refused(task, profile, *why)
     net = str(task.dir / PROFILE_NET) if not net_why and not seatbelt else None
-    if getattr(profile, "model", None) != "any" and net is None and not seatbelt:
-        # never a "local" one without its network closed: its namespace, or Seatbelt's profile
-        raise _turn_refused(task, profile, "local-net", 'model "local" needs the agent\'s own network '
+    if profile_holds_data(profile) and net is None and not seatbelt:
+        # never one that holds the user's data ("local", or "private": true) without its network
+        # closed: its namespace, or Seatbelt's profile
+        raise _turn_refused(task, profile, "local-net", f"{_held_said(profile)} needs the agent's own network "
                             "namespace, which this machine didn't make (wb profiles)")
     if why := profile_socket_refusal(profile.socket, must_exist=True, name=profile.name):
         raise _turn_refused(task, profile, "socket", why)
@@ -6136,7 +6160,8 @@ def profile_lane(task: store.Task, profile, ports=()) -> dict:
     out = {"writes": [p for p in writes if os.path.exists(p)],
            "reads": list(dict.fromkeys(reads)), "unix": unix, "ports": allowed,
            "need_abi": PROFILE_ABI, "env": profile_home_env(task),
-           "cwd": str(profile_workdir(task)), "net": net, "model": getattr(profile, "model", None)}
+           "cwd": str(profile_workdir(task)), "net": net, "model": getattr(profile, "model", None),
+           "holds_data": profile_holds_data(profile)}
     if console.verbose() and _once("profile-lane", task.name, tuple(allowed), len(out["reads"])):
         console.detail("lane", "a profile's lane drawn", task=task.name, profile=_profile_said(profile),
                        kind=lane.kind() or "none", abi=lane.abi(), readable=len(out["reads"]),
@@ -6177,7 +6202,7 @@ def profile_server(profile) -> dict:
             "codemode": False, "timeout": dict(PROFILE_TOOL_MS)}
 
 
-def profile_rules(profile) -> list[dict]:
+def profile_rules(profile, tools: list | None = None) -> list[dict]:
     """A sandboxed conversation's permission rules, whole. OpenCode takes the LAST rule that
     matches, and a call no rule matches is asked, which `--auto` allows: so the first rule
     denies every action, whatever a rule before it in the file says, and only then are the one
@@ -6186,32 +6211,44 @@ def profile_rules(profile) -> list[dict]:
     (denying `execute` alone makes those direct tools), and OpenCode's own tools whose names a
     server's `<server>_*` could match (OPENCODE_UNDERSCORED, refused as names too). No shell,
     no file tool, no web tool, no subagent, no skill, no question, no ask_reviewer: none has a
-    rule after the first."""
+    rule after the first.
+
+    ``tools`` (a door card's `server_tools`, cards.py): the server's tools the agent may call, by
+    their bare names; None, all of them. After the server's allow, its `<server>_*` denied again and
+    each listed `<server>_<tool>` allowed, still before DENIED_TOOLS (a card's words were no guard:
+    a mail-triage door run on a local model called `<server>_mail_draft` once and wrote a draft into
+    the owner's outbox, 2026-12-07)."""
     again = dict.fromkeys([*DENIED_TOOLS, *(t for t in OPENCODE_UNDERSCORED if t != "doom_loop")])
+    only = [] if tools is None else [
+        {"action": f"{profile.server}_*", "resource": "*", "effect": "deny"},
+        *({"action": f"{profile.server}_{t}", "resource": "*", "effect": "allow"} for t in tools)]
     return [{"action": "*", "resource": "*", "effect": "deny"},
             {"action": f"{profile.server}_*", "resource": "*", "effect": "allow"},
+            *only,
             {"action": "doom_loop", "resource": "*", "effect": "allow"},
             *({"action": t, "resource": "*", "effect": "deny"} for t in again)]
 
 
-def profile_layer(task: store.Task, profile) -> dict:
+def profile_layer(task: store.Task, profile, tools: list | None = None) -> dict:
     """The OpenCode config layer of a sandboxed conversation's backing ``task``: profile_rules,
     the one server (profile_server), every server of the user's OpenCode config stubbed off as
     runner.users_servers_off does it (commands.json's `mcp` is not read: a task gets those, a
     profile never), no instruction file (the user's, a project's, the handbook), no skill, wb's
     agent made afresh and the OpenCode plugin removed as in a task's layer. Nothing here names a
     model or a provider: the turn's writer adds those, whole, since this lane reads none of
-    the user's OpenCode config. ProfileRefused when profile_refusal says no (_turn_refused)."""
+    the user's OpenCode config. ProfileRefused when profile_refusal says no (_turn_refused).
+    ``tools``: a door card's `server_tools`, the server's tools alone it may call (profile_rules)."""
     if why := profile_refused(profile):
         raise _turn_refused(task, profile, *why)
     theirs = users_mcp_servers()
     servers = {**{name: {"type": "local", "command": ["false"], "enabled": False}
                   for name in theirs if name != profile.server},
                profile.server: profile_server(profile)}
-    rules = profile_rules(profile)
+    rules = profile_rules(profile, tools)
     if console.verbose():  # counts, never a rule, a server's name or an entry
         console.detail("lane", "a profile's layer built", task=task.name,
                        profile=_profile_said(profile), rules=len(rules), servers=1,
+                       server_tools=len(tools) if tools is not None else None,
                        stubbed=len(servers) - 1, instructions=0, skills=0)
     return {"instructions": [], "skills": [], "permissions": rules,
             "agents": json.loads(json.dumps(AGENT_OFF)), "plugins": [PLUGIN_OFF],

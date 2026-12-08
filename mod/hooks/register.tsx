@@ -2722,10 +2722,20 @@ async function refreshLive($: any, list: WbTask[], now: number) {
     }
     const r = await $.process.run([mem.wb, 'watch', focus.name, '--json', '--last', String(KEEP_LINES)],
       { timeoutMs: 30_000 })
-    if (r.exitCode !== 0) return
+    // A refusal counts as a read too: returning before the key was kept ran `wb watch` again at
+    // every poll, several a second, for as long as a door task (whose agent wb watch can't reach,
+    // by design) had the focus (the commander's session, 2026-12-07). Its sentence is wb's own.
     mem.liveKey = key
     mem.liveAt = now
     const prev = await read($, live)
+    if (r.exitCode !== 0) {
+      const said = String(r.stderr ?? '').trim().split('\n')[0].replace(/^wb: /, '')
+      const why = { s: 'bad', t: clip(said || `wb watch ${focus.name} ended ${r.exitCode}`, LINE_CHARS) }
+      if (prev.task !== focus.name || prev.lines.at(-1)?.t !== why.t) {
+        await update($, live, () => ({ task: focus.name, lines: [why] }))
+      }
+      return
+    }
     // Cut at the engine's 4 MiB, the newest lines are the ones lost: keep what was shown and say so
     if (r.isStdoutTruncated) {
       const why = { s: 'bad', t: `transcript too long for the pane: wb watch ${focus.name}` }

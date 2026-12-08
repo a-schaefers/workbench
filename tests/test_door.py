@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import threading
 import unittest
@@ -175,6 +176,31 @@ class TheDoor(DoorCase):
         self.assertNotIn("canary", task.status["last"])
         self.assertNotIn("canary", task.report(1))
 
+    def test_the_status_line_counts_the_turns_tool_calls_as_they_come_and_never_says_what_they_read(self):
+        # the first real mail door run (2026-12-07): `last` said "waiting for the GPU first" for the
+        # whole 25-minute turn while its agent made 148 calls, 96 of them refused
+        self.result({"answer": "nine", "sources": ["not a url"]}, fix=BROWSE_OK)
+        self.assertEqual(self.start()[0], 0)
+        real, said = store.Task.set_status, []
+
+        def recorded(task, **fields):  # every status write of the turn, the progress thread's too
+            if task.name == "ask-1":
+                said.append(fields)
+            return real(task, **fields)
+        with mock.patch.object(store.Task, "set_status", recorded):
+            task = self.drive()
+        self.assertEqual(task.status["phase"], "review", task.status)
+        lasts = [f["last"] for f in said if "last" in f]
+        for line in ("asking sandbox browse: the model loaded, its agent at work",
+                     "asking sandbox browse: 2 tool calls, 1 refused or failed",
+                     "asking sandbox browse again (its answer didn't hold its schema): 2 tool calls, 1 refused or failed",
+                     "asking sandbox browse again (its answer didn't hold its schema): 4 tool calls, 2 refused or failed"):
+            self.assertIn(line, lasts)
+        self.assertEqual(task.status["tools"], 4)          # both runs', as `wb status` and the pane read it
+        for f in said:  # wb's counts alone: no tool's name, input, output or error, no word of the agent's
+            for word in ("canary", "emacs-mail", "shell", "refused:", "I read"):
+                self.assertNotIn(word, json.dumps(f))
+
     def test_a_turn_with_no_object_fails_and_says_so_without_its_words(self):
         self.result("no object here, canary-PROSE-9q")
         self.assertEqual(self.start()[0], 0)
@@ -261,13 +287,40 @@ class TheMailDoor(DoorCase):
         self.assertEqual(wb("card", "check", "mail-triage")[0], 0)   # the shipped closed one, on any profile
 
 
+    def test_a_private_profile_on_any_model_is_refused_a_free_text_schema_as_mail_is(self):
+        # owner 2026-12-07: mail on an API model (a GPU run of an email took 25 minutes) is
+        # "model": "any" with "private": true; its answer stays closed, as a "local" one's
+        self.mail()
+        self.p = pl.profile(self.sock, name="mail", server="emacs-mail", model="any", private=True)
+        sch = {"type": "object", "additionalProperties": False, "required": ["ids"],
+               "properties": {"ids": {"type": "array", "maxItems": 5, "items": {"type": "integer"}},
+                              "summary": {"type": "string", "maxLength": 200}}}
+        self.user_card("mail-chat", "mail", sch)
+        code, out = wb("card", "check", "mail-chat")
+        self.assertEqual(code, 1, out)
+        self.assertIn('profile mail holds your data (its model is any, and it is "private")', out)
+        self.assertIn("$.summary: a string with no `enum`", out)
+        code, out = self.start(card="mail-chat")
+        self.assertEqual(code, 1, out)
+        self.assertFalse(store.Task("ask-1").dir.exists())
+        # the shipped closed card starts on it, told its answer is closed
+        self.result(MAIL_OK)
+        code, out = self.start(card="mail-triage")
+        self.assertEqual(code, 0, out)
+        self.assertIn("its profile holds your data", out)
+        self.assertTrue(json.loads((store.Task("ask-1").dir / "task.json").read_text())["closed"])
+        # the same profile, not private: words allowed
+        self.p = pl.profile(self.sock, name="mail", server="emacs-mail", model="any")
+        self.assertEqual(wb("card", "check", "mail-chat")[0], 0)
+
+
 class Canary(DoorCase):
     """The reach review's canary rule (test_sandbox_turn.Canary), for the door: the agent's tool
     output and prose are only in the backing task, never under tasks/, in results.jsonl, the
     console log, any other state file or a wb command's output; and at accept or discard the
     backing task goes."""
 
-    CANARIES = (b"canary-TOOL-out-9q", b"canary-REPLY-9q")
+    CANARIES = (b"canary-TOOL-out-9q", b"canary-REPLY-9q", b"canary-TOOLIN-9q", b"canary-TOOL-err-9q")
 
     def outside(self, box: Path) -> dict:
         found = {}
@@ -382,6 +435,88 @@ class TheCommands(DoorCase):
         self.assertTrue(any("door card" in e for e in runs.validate(flow)), runs.validate(flow))
 
 
+
+
+def effect(rules: list[dict], action: str) -> str:
+    """What OpenCode's rules decide for tool ``action``: the LAST rule whose action matches it,
+    anchored, `*` matching anything; none matches: ask."""
+    hit = [r["effect"] for r in rules
+           if re.fullmatch(".*".join(map(re.escape, r["action"].split("*"))), action, re.S)]
+    return hit[-1] if hit else "ask"
+
+
+class ServerTools(DoorCase):
+    """A door card's `server_tools`: which of its profile's server's tools the agent may call,
+    enforced by the turn's layer. A card's words were no guard (2026-12-07): a mail-triage run on
+    a local model answered right and also called the mail server's `mail_draft` once, writing a
+    draft into the owner's outbox, though its card said to use only the list and read tools."""
+
+    def card(self, name: str, tools: str | None) -> None:
+        self.user_card(name, "browse", {"type": "object", "additionalProperties": False, "required": ["answer"],
+                                        "properties": {"answer": {"type": "string"}}})
+        if tools is not None:
+            f = self.roles / f"{name}.md"
+            f.write_text(f.read_text().replace("profile: browse\n", f"profile: browse\nserver_tools: {tools}\n"))
+
+    def layer(self, task: store.Task) -> list[dict]:
+        return json.loads((context.rules_dir(door.backing(task)) / "opencode.json").read_text())["permissions"]
+
+    def test_a_door_turn_whose_card_lists_tools_may_call_those_alone_so_no_mail_draft_after_the_outbox_incident(self):
+        self.card("read-only", "[mail_list, mail_read]")
+        self.result({"answer": "nine"})
+        code, out = self.start(card="read-only")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads((store.Task("ask-1").dir / "task.json").read_text())["server_tools"],
+                         ["mail_list", "mail_read"])
+        task = self.drive()
+        self.assertEqual(task.status["phase"], "review", task.status)
+        rules = self.layer(task)
+        server = self.p.server
+        for action, want in ((f"{server}_mail_draft", "deny"), (f"{server}_mail_send", "deny"),
+                             (f"{server}_mail_read", "allow"), (f"{server}_mail_list", "allow"),
+                             ("doom_loop", "allow"), ("execute", "deny"), ("opencode_run", "deny"),
+                             ("bash", "deny"), ("other-server_mail_read", "deny")):
+            with self.subTest(action):
+                self.assertEqual(effect(rules, action), want)
+
+    def test_a_door_card_without_the_key_leaves_every_tool_of_its_server_as_before(self):
+        self.result(BROWSE_OK)
+        self.assertEqual(self.start()[0], 0)       # browse-report: no server_tools
+        self.assertNotIn("server_tools", json.loads((store.Task("ask-1").dir / "task.json").read_text()))
+        task = self.drive()
+        rules = self.layer(task)
+        self.assertEqual(effect(rules, f"{self.p.server}_mail_draft"), "allow")
+        self.assertEqual(effect(rules, f"{self.p.server}_anything"), "allow")
+        self.assertEqual(effect(rules, "execute"), "deny")
+        self.assertEqual(rules, context.profile_rules(self.p))  # a sandboxed conversation's, unchanged
+
+    def test_a_task_json_whose_server_tools_were_changed_to_a_pattern_fails_before_any_turn(self):
+        self.card("read-only", "[mail_list, mail_read]")
+        self.assertEqual(self.start(card="read-only")[0], 0)
+        f = store.Task("ask-1").dir / "task.json"
+        f.write_text(json.dumps({**json.loads(f.read_text()), "server_tools": ["*"]}))
+        task = self.drive()
+        self.assertEqual(task.status["phase"], "failed", task.status)
+        self.assertEqual(self.served("run"), [])
+
+    def test_the_shipped_mail_triage_card_lists_only_the_mail_list_and_read_tools(self):
+        self.assertEqual(cards.load("mail-triage").server_tools, ["mail_list", "mail_read"])
+        self.assertEqual(cards.dumps(cards.load("mail-triage"))["server_tools"], ["mail_list", "mail_read"])
+        self.assertIn("its server's tools mail_list, mail_read alone", cards.check_said("mail-triage"))
+
+    def test_a_bad_server_tools_value_is_refused_at_card_load_naming_the_card(self):
+        for bad in ("[]", "[mail_*]", '["mail list"]', "3", "", "[emacs.mail_read]", '[""]'):
+            with self.subTest(bad):
+                self.card("bad", bad)
+                with self.assertRaisesRegex(RuntimeError, r"bad\.md: server_tools is a non-empty list"):
+                    cards.load("bad")
+        self.card("ok", "mail_list, mail_read, mail_read")
+        self.assertEqual(cards.load("ok").server_tools, ["mail_list", "mail_read"])
+
+    def test_a_card_with_no_profile_may_not_set_server_tools(self):
+        (self.roles / "plain.md").write_text("---\ntools: read\nschema: verdict\nserver_tools: [mail_read]\n---\nhi\n")
+        with self.assertRaisesRegex(RuntimeError, r"plain\.md: server_tools .* only a card with a profile"):
+            cards.load("plain")
 
 
 class FreeText(unittest.TestCase):
