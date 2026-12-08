@@ -363,6 +363,115 @@ class SandboxTurn(SandboxCase):
             self.assertNotIn(v2k, own)
         self.assertEqual(layer["compaction"]["buffer"], runner.compaction_buffer(own))
 
+    def test_a_local_provider_without_npm_defaults_to_openai_compatible_in_the_turns_layer(self):
+        # #1959 (2026-12-08): an ollama (or V2) local provider without `npm`/`package` reached
+        # the sandboxed OpenCode with no package, which behind start_local's keyhole fails with
+        # provider.no-route because the keyhole blocks OpenCode's /api/tags probe.
+        cfg_path = Path(os.environ["WB_OPENCODE_CONFIG"])
+        for shape in ("v1", "v2"):
+            with self.subTest(shape=shape):
+                if shape == "v1":
+                    cfg_path.write_text(json.dumps({
+                        "provider": {
+                            "ollama": {
+                                "options": {"baseURL": "http://127.0.0.1:11434/v1"},
+                                "models": {"qwen3.8-27b": {"limit": {"context": 32768, "output": 4096}}},
+                            }
+                        }
+                    }))
+                else:
+                    cfg_path.write_text(json.dumps({
+                        "providers": {
+                            "ollama": {
+                                "settings": {"baseURL": "http://127.0.0.1:11434/v1"},
+                                "models": {"qwen3.8-27b": {"limit": {"context": 32768, "output": 4096}}},
+                            }
+                        }
+                    }))
+                with mock.patch.object(models, "ollama_answers", return_value=True):
+                    m = models.discover()["ollama/qwen3.8-27b"]
+                cfg = runner.profile_config(self.task, m)
+                self.assertEqual(cfg["provider"]["ollama"]["npm"], "@ai-sdk/openai-compatible")
+        # Full turn with V1 ollama without npm writes the default into the turn's layer
+        cfg_path.write_text(json.dumps({
+            "provider": {
+                "ollama": {
+                    "options": {"baseURL": "http://127.0.0.1:11434/v1"},
+                    "models": {"qwen3.8-27b": {"limit": {"context": 32768, "output": 4096}}},
+                }
+            }
+        }))
+        with mock.patch.object(models, "ollama_answers", return_value=True):
+            m = models.discover()["ollama/qwen3.8-27b"]
+        self.routed(m)
+        row = self.turn()
+        self.assertEqual(row["outcome"], "ran", row)
+        layer = json.loads((context.rules_dir(self.task) / "opencode.json").read_text())
+        self.assertEqual(layer["provider"]["ollama"]["npm"], "@ai-sdk/openai-compatible")
+
+    def test_a_local_provider_or_model_with_its_own_npm_keeps_it_in_the_turns_layer(self):
+        # #1959 (2026-12-08): when the provider or the model entry already names an `npm` /
+        # `package`, profile_config preserves it instead of overwriting or adding a default.
+        cfg_path = Path(os.environ["WB_OPENCODE_CONFIG"])
+        cases = (
+            ("v1_provider", {
+                "provider": {
+                    "ollama": {
+                        "npm": "ollama-ai-provider",
+                        "options": {"baseURL": "http://127.0.0.1:11434"},
+                        "models": {"native": {"limit": {"context": 16384, "output": 2048}}},
+                    }
+                }
+            }, "ollama-ai-provider", None),
+            ("v2_provider", {
+                "providers": {
+                    "ollama": {
+                        "package": "ollama-ai-provider",
+                        "settings": {"baseURL": "http://127.0.0.1:11434"},
+                        "models": {"native": {"limit": {"context": 16384, "output": 2048}}},
+                    }
+                }
+            }, "ollama-ai-provider", None),
+            ("v1_model_provider_npm", {
+                "provider": {
+                    "ollama": {
+                        "options": {"baseURL": "http://127.0.0.1:11434"},
+                        "models": {
+                            "native": {
+                                "provider": {"npm": "custom-model-npm"},
+                                "limit": {"context": 16384, "output": 2048},
+                            }
+                        },
+                    }
+                }
+            }, None, "custom-model-npm"),
+            ("v2_model_package", {
+                "providers": {
+                    "ollama": {
+                        "settings": {"baseURL": "http://127.0.0.1:11434"},
+                        "models": {
+                            "native": {
+                                "package": "custom-v2-model-pkg",
+                                "limit": {"context": 16384, "output": 2048},
+                            }
+                        },
+                    }
+                }
+            }, None, "custom-v2-model-pkg"),
+        )
+        for label, doc, prov_npm, model_npm in cases:
+            with self.subTest(label=label):
+                cfg_path.write_text(json.dumps(doc))
+                with mock.patch.object(models, "ollama_answers", return_value=True):
+                    m = models.discover()["ollama/native"]
+                cfg = runner.profile_config(self.task, m)
+                prov = cfg["provider"]["ollama"]
+                if prov_npm is not None:
+                    self.assertEqual(prov.get("npm"), prov_npm)
+                else:
+                    self.assertNotIn("npm", prov)
+                    self.assertEqual(prov["models"]["native"]["provider"]["npm"], model_npm)
+
     def test_an_api_alias_and_custom_provider_carry_npm_and_model_id_without_user_secrets(self):
         # #1933 (2026-12-08): profile_config started the API branch from `base = {}`, so in a
         # sandboxed turn's isolated HOME an alias lost its `id` (403 from keyhole.other_model) and

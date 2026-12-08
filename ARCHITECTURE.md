@@ -4692,7 +4692,8 @@ the layer (`sandbox.write_layer`: `context.profile_layer` merged with `runner.pr
 a local model's provider is read from both `provider` and V2 `providers` (`models._providers_of`), converted
 from V2 (`_v1_provider`, `_v1_model`: `package` as `npm`, `settings` as `options`, `capabilities` as
 `modalities` and `tool_call`/`reasoning`/`attachment`, list `variants` as an object, model `package`
-as `provider.npm`, #1905) and narrowed to it with `runner.local_overlay` (its key stays in the keyhole),
+as `provider.npm`, #1905), defaults `npm` to `@ai-sdk/openai-compatible` when neither provider nor
+model names one (#1959), and is narrowed to it with `runner.local_overlay` (its key stays in the keyhole),
 while an API model's provider is built strictly from `m`'s non-secret fields (`npm` from `m.package`
 and `models.<key>.id` from `m.name` when it differs from `<key>`, never reading the user's config so
 keys, `headers`, `env`, `baseURL` and sibling models never enter the layer, #1933) with `api_pins`,
