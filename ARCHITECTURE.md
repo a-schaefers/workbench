@@ -1336,7 +1336,11 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   (`schedule._NEWEST`, schedule.json `wb_cache` [key, path]) that runs the newest generation's at fire
   time (#1497: the adding generation's ran old code, then exited 2 unseen once collected), with the PATH and the `store.PATH_VARS` set where `add` ran (Claude
   Code's: where claude, opencode and git are; a user manager's own PATH has none of
-  `~/.local/bin`), never a key. Without linger a user manager stops at logout, its timers too
+  `~/.local/bin`), never a key. Added from a linked worktree, `add` records the repository's
+  `git_common` (`gitops.common_dir`) and the main checkout as `workdir` (the unit's
+  `WorkingDirectory`, so systemd/launchd still start once that worktree is removed), and
+  `schedule._repo_of` resolves the live checkout via `gitops.repo_of` for `run_now`, `_fire_env`,
+  `_fire_flow`, `_fire`, `resume_line`, `fire_thread`, `listing` and `privacy_note` (#1946). Without linger a user manager stops at logout, its timers too
   (`schedule.linger_note`). WSL stops the distro about 15 s after its last terminal closes
   (`.wslconfig`'s `instanceIdleTimeout`), timers and the web app's service with it: add, wb setup's
   service line and wb doctor (with a schedule or the web app on) say so with the fix,
@@ -18204,7 +18208,7 @@ $WB_HOME (~/.local/state/workbench)
   logs/ensure.json               chat.ensure's last outcome, {state, port, why}, written when it changes: a blocked port is one line of the log, not one a minute (chat.ENSURE_LAST)
   merge-offered.json             wb accept's offer to merge every accept, said once ever (#1720): {at}
   update-told.json               the update line the hosts last toasted (UPDATE_TOLD, #1720)
-  schedules/<name>/              wb schedule (#1204): schedule.json {name, file | flow, params [K=V…], budget_usd (a flow's, #1295), repo, at {said, calendar (OnCalendar), launchd
+  schedules/<name>/              wb schedule (#1204): schedule.json {name, file | flow, params [K=V…], budget_usd (a flow's, #1295), repo, git_common? (real path: `schedule._repo_of` finds the live checkout via `gitops.repo_of` once a starting linked worktree is gone, #1946), workdir? (the main checkout when added from a linked worktree, used as the unit's `WorkingDirectory`), at {said, calendar (OnCalendar), launchd
                                  (StartCalendarInterval dicts, or null for an OnCalendar-only --at)}, unattended? (refuse|fail, #1710), max_turns and driver (a backlog's: claude|opencode,
                                  schedule.pick_driver, absent read as claude, 2026-12-02), env (the unit's PATH and the
                                  store.PATH_VARS set at add: paths, never a key), wb (the unit's bin/wb), wb_cache? ([key, path]: OpenCode's install, its newest
@@ -18480,9 +18484,9 @@ $WB_HOME (~/.local/state/workbench)
                                  with EnvironmentVariables from service_env and a comment with cli.SERVICE_MARK; one without the mark,
                                  nor a shipped copy, cli.SHIPPED_PLISTS, is the user's)
 $XDG_CONFIG_HOME/systemd/user/wb-schedule-<unit>.{timer,service}   (~/.config without XDG_CONFIG_HOME) wb schedule's on Linux (<unit>: schedule.json `unit`, #1797): OnCalendar,
-                                 Persistent=true; Type=oneshot, its env, ExecStart this Python and bin/wb `schedule fire <name>`,
+                                 Persistent=true; Type=oneshot, `WorkingDirectory` (`workdir`, else `repo`, #1946), its env, ExecStart this Python and bin/wb `schedule fire <name>`,
                                  TimeoutStartSec=infinity, KillMode=process (schedule.systemd_units)
-~/Library/LaunchAgents/workbench.schedule.<unit>.plist   wb schedule's on macOS (schedule.launchd_plist)
+~/Library/LaunchAgents/workbench.schedule.<unit>.plist   wb schedule's on macOS (schedule.launchd_plist: `WorkingDirectory` `workdir`, else `repo`, #1946)
 ${BASH_COMPLETION_USER_DIR (its first) or $XDG_DATA_HOME/bash-completion or ~/.local/share/bash-completion}/completions/wb,
 ~/.local/share/zsh/site-functions/_wb, ${XDG_CONFIG_HOME or ~/.config}/fish/completions/wb.fish,
 ~/.local/share/man/man1/wb.1     wb's completion and man page (completion.targets, the same on macOS; an XDG variable only when absolute):

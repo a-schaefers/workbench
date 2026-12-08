@@ -32,7 +32,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import console, meter, models, routes, store
+from . import console, gitops, meter, models, routes, store
 from .runner import PKG_ROOT
 
 # a schedule's name, short enough that its batch, `<name>-YYYY-MM-DD` or a second fire's that day
@@ -376,12 +376,18 @@ def _sd_quote(word: str, exec_line: bool = False) -> str:
     return '"' + (word.replace("$", "$$") if exec_line else word) + '"'
 
 
+def _repo_of(s: dict) -> Path:
+    """The schedule's live checkout via gitops.repo_of once a starting linked worktree is gone (#1946)."""
+    return gitops.repo_of(s)
+
+
 def systemd_units(name: str, s: dict) -> dict[str, str]:
     env = "".join(f"Environment={_sd_quote(f'{k}={v}')}\n" for k, v in s["env"].items())
     what = f"a run of flow {s['flow']}" if s.get("flow") else f"{DRIVER_NAMES[driver_of(s)]} runs the backlog {s['file']}"
+    workdir = s.get("workdir") or s["repo"]
     service = (f"[Unit]\nDescription=workbench schedule {name}: {what.replace('%', '%%')}\n\n"
                "[Service]\nType=oneshot\n"
-               f"WorkingDirectory={s['repo'].replace('%', '%%')}\n{env}"  # a path, never quoted
+               f"WorkingDirectory={workdir.replace('%', '%%')}\n{env}"  # a path, never quoted
                f"ExecStart={' '.join(_sd_quote(w, exec_line=True) for w in fire_argv(name, s))}\n"
                # a night's run: no start timeout (FIRE_HOURS bounds it); the runners it starts
                # live on in scopes of their own (cli.detach), and KillMode=process keeps them where
@@ -399,7 +405,7 @@ def launchd_plist(name: str, s: dict) -> bytes:
     when = s["at"]["launchd"]
     log = str(sched_dir(name) / "fire.log")
     return plistlib.dumps({"Label": f"{LABEL}{unit_name(name, s)}", "ProgramArguments": fire_argv(name, s),
-                           "EnvironmentVariables": s["env"], "WorkingDirectory": s["repo"],
+                           "EnvironmentVariables": s["env"], "WorkingDirectory": s.get("workdir") or s["repo"],
                            "StartCalendarInterval": when[0] if len(when) == 1 else when,
                            "StandardOutPath": log, "StandardErrorPath": log})
 
@@ -553,7 +559,8 @@ def protected(path) -> str | None:
 def privacy_note(s: dict) -> str | None:
     """wb schedule add's and wb doctor's: what of a schedule (its repo, backlog, wb) is in a
     protected folder, and the fix; None when nothing is, or off macOS."""
-    hits = [(p, f) for p in (s.get("repo"), s.get("file"), s.get("wb")) if (f := protected(p))]
+    repo = str(_repo_of(s)) if s.get("repo") else None
+    hits = [(p, f) for p in dict.fromkeys((repo, s.get("workdir"), s.get("file"), s.get("wb"))) if (f := protected(p))]
     if not hits:
         return None
     where = ", ".join(f"{p} is in {f}" for p, f in hits)
@@ -567,7 +574,7 @@ def privacy_note(s: dict) -> str | None:
 def _flow_check(name: str, flow_name: str, params: list[str], budget: float | None, top: Path) -> tuple[dict, list[str]]:
     """A flow schedule's checks at add (#1295): the flow by name (the user's or a shipped one; a
     repo's never), its params against the repo's HEAD, a budget. (its budget, the notes to print)."""
-    from . import gitops, runs
+    from . import runs
     if len(name) > FLOW_NAME_MAX:
         raise ScheduleError(f"a flow schedule's name is at most {FLOW_NAME_MAX} characters: its runs, "
                             "<name>-YYMMDD[-N], are run names (at most 24)")
@@ -610,7 +617,6 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
         unattended: str | None = None) -> list[str]:
     """`wb schedule add`: schedule.json and the unit. Returns the lines to print. ``unattended``
     (#1710): what an ask nobody answers on the page does in its fires, refuse (default) or fail."""
-    from . import gitops
     refuse_unattended("added", f"wb schedule add {name} …")
     if not NAME_RE.match(name):
         raise ScheduleError("a schedule name is lowercase letters, digits and hyphens, at most 34 "
@@ -641,8 +647,15 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
     if turns is not None and (turns < 1 or flow):
         raise ScheduleError("--max-turns goes with --file (the driver's turns), and is at least 1")
     fl, notes = _flow_check(name, flow, params or [], budget_usd, top) if flow else ({}, [])
+    common = gitops.common_dir(top)
+    main = gitops.repo_of({"repo": "/nonexistent", "git_common": str(common)}) if common else top
     env = unit_env()
-    s = {"name": name, **({"file": str(path)} if path else fl), "repo": str(top), "at": parse_at(at),
+    s = {"name": name, **({"file": str(path)} if path else fl), "repo": str(top),
+         # the repository's own git dir: where its checkout lives once `repo` is removed (#1946),
+         # and the main checkout as the unit's WorkingDirectory so systemd/launchd still start
+         **({"git_common": str(common)} if common else {}),
+         **({"workdir": str(main)} if os.path.realpath(main) != os.path.realpath(top) else {}),
+         "at": parse_at(at),
          **({} if flow else {"max_turns": turns or TURNS, "driver": pick_driver(driver, env["PATH"])}),
          **({"unattended": unattended} if unattended else {}),
          "env": env, **unit_wb(), "unit": f"{name}-{profile_tag()}", "created_at": store.now()}
@@ -766,8 +779,9 @@ def listing() -> list[str]:
     out = []
     for name in names():
         s = read(name) or {}
+        repo = str(_repo_of(s)) if s.get("repo") else s.get("repo")
         what = f"flow {s['flow']}" if s.get("flow") else f"{s.get('file')} · {DRIVER_NAMES[driver_of(s)]}"
-        out.append(f"{name}: {(s.get('at') or {}).get('said')} · {s.get('repo')} · {what}")
+        out.append(f"{name}: {(s.get('at') or {}).get('said')} · {repo} · {what}")
         if (r := running(name)) is not None:
             since = r.get("started")
             out.append("  running" + (f" since {time.strftime('%H:%M', time.localtime(since))}" if since else "")
@@ -783,13 +797,13 @@ def listing() -> list[str]:
 def run_now(name: str) -> str:
     """`wb schedule run`: a fire now, detached (it lasts the night; a driver's shell call stops at 2 min)."""
     from .cli import detach
-    if read(name) is None:
+    if (s := read(name)) is None:
         raise ScheduleError(f"no schedule {name!r} (wb schedule list)")
     if running(name) is not None:
         raise ScheduleError(f"{name}'s fire is running already (wb schedule list)")
     log = sched_dir(name) / "fire.log"
     with open(log, "a") as fh:
-        detach(fire_argv(name), cwd=read(name)["repo"], stdout=fh, stderr=fh, env=_fire_env(name))
+        detach(fire_argv(name, s), cwd=str(_repo_of(s)), stdout=fh, stderr=fh, env=_fire_env(name))
     return f"fired {name} (wb schedule list shows it; its log: {log})"
 
 
@@ -803,7 +817,7 @@ def _fire_env(name: str) -> dict:
     # run` from a shell in another directory handed the fire that PWD, and its `opencode run` opened
     # its session, shell and AGENTS.md in the wrong project (the review, 2026-12-02)
     if (s := read(name)) and s.get("repo"):
-        env["PWD"] = str(s["repo"])
+        env["PWD"] = str(_repo_of(s))
     for k, v in BASH_TIMEOUT_MS.items():
         env.setdefault(k, v)
     return env
@@ -975,15 +989,16 @@ def _fire_flow(name: str, s: dict, started: float) -> int:
              said=str(e).split(": ", 1)[-1])
         print(f"{e}: skipped")
         return 0
+    repo = str(_repo_of(s))
     argv = [sys.executable, "-X", "utf8", str(PKG_ROOT / "bin" / "wb"), "run", "start", run, "--flow", s["flow"],
-            "--repo", s["repo"], "--overnight", "--budget-usd", f"{float(s.get('budget_usd') or 0):g}"]
+            "--repo", repo, "--overnight", "--budget-usd", f"{float(s.get('budget_usd') or 0):g}"]
     for kv in s.get("params") or ():
         argv += ["--param", kv]
     if s.get("unattended") in ("refuse", "fail"):  # the run's own (#1710): a repo's flow only tightens it
         argv += ["--unattended", s["unattended"]]
     began = _CLOCK()
     try:
-        p = subprocess.run(argv, cwd=s["repo"], env=_fire_env(name), capture_output=True, text=True, timeout=115)
+        p = subprocess.run(argv, cwd=repo, env=_fire_env(name), capture_output=True, text=True, timeout=115)
         ok, said, code = p.returncode == 0, (p.stdout if p.returncode == 0 else p.stderr or p.stdout).strip(), p.returncode
     except subprocess.TimeoutExpired:
         # never str() of it (2026-12-06): that is the whole argv, each --param's value with it,
@@ -1182,7 +1197,7 @@ def resume_line(s: dict, row: dict) -> str | None:
     if not (sid := session_of(row.get("session"))):
         return None
     cmd = f"opencode -s {sid}" if row.get("driver") == "opencode" else f"claude --resume {sid}"
-    return f"cd {shlex.quote(str(s['repo']))} && {cmd}" if s.get("repo") else cmd
+    return f"cd {shlex.quote(str(_repo_of(s)))} && {cmd}" if s.get("repo") else cmd
 
 
 # A fire's conversation as a thread (#1711, 2026-12-03): its session id was only in runs.jsonl
@@ -1203,7 +1218,7 @@ def fire_thread(name: str, s: dict, driver: str, sid) -> str:
     try:
         if store.thread_of(sid):
             return ""
-        tid, pid, repo = f"{driver}:{sid}", os.getpid(), str(s.get("repo") or "")
+        tid, pid, repo = f"{driver}:{sid}", os.getpid(), str(_repo_of(s)) if s.get("repo") else ""
         chat._thread_row("open", tid, {"driver": driver, "session": sid, "pid": pid, "start": chat._started(pid),
                                        "machine": store.machine(), "cwd": repo, "repo": chat._repo(repo) or repo,
                                        "title": FIRE_TITLE.format(name=name), "headless": True, "by": "schedule"})
@@ -1252,18 +1267,19 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
     old = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     cli.keep_awake(os.getpid(), f"schedule {name}")  # the driver between tasks too, not only runners
     turns = int(s.get("max_turns") or TURNS)
+    repo = str(_repo_of(s))
     env = _fire_env(name)
     if driver == "opencode":
         prompt = PROMPT_OPENCODE.format(name=name, first=_opencode_first(), wb=_fire_wb(env), batch=batch,
-                                        repo=s["repo"], file=s["file"], text=text.strip())
+                                        repo=repo, file=s["file"], text=text.strip())
         argv = [*exe, "run", "--standalone", "--agent", FIRE_AGENT, "--auto", "--format", "json",
                 "--title", f"wb schedule {name}: {batch}", "--", prompt]
-        env.update(opencode_fire_env(s["repo"], turns, _fire_wb(env)))
+        env.update(opencode_fire_env(repo, turns, _fire_wb(env)))
         last = "last.jsonl"
     else:
         from . import headless, permit
         prompt = PROMPT.format(name=name, skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md", batch=batch,
-                               repo=s["repo"], file=s["file"], text=text.strip())
+                               repo=repo, file=s["file"], text=text.strip())
         # with the web's answers on, an ask waits for the user on the page up to permit.ASK_WAIT (#1710)
         (sched_dir(name) / permit.FAILED).unlink(missing_ok=True)
         argv = [*exe, "-p", "--output-format", "json", "--max-turns", str(turns),
@@ -1274,7 +1290,7 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
     try:
         if console.verbose():  # a child that lasts the night: its start too
             console.detail("schedule", f"{console.argv(argv)}: started", name=name, turns=turns, hours=FIRE_HOURS)
-        p = media.run_group(argv, FIRE_HOURS * 3600, src=None, cwd=s["repo"], env=env,  # _say_child says it
+        p = media.run_group(argv, FIRE_HOURS * 3600, src=None, cwd=repo, env=env,  # _say_child says it
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         (sched_dir(name) / last).write_text(p.stdout or "", encoding="utf-8")
         row["exit"] = p.returncode

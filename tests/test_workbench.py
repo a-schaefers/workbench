@@ -26736,6 +26736,94 @@ class ScheduledRuns(Base):
         self.assertIn("its wb is gone", said)
         self.assertNotEqual(subprocess.run(argv, capture_output=True).returncode, 0)
 
+    def test_removing_a_linked_worktree_still_lets_schedule_run_and_fire_start_1946(self):
+        # #1946 (2026-12-08): schedule.add recorded no `git_common`, systemd/launchd wrote the
+        # linked worktree as WorkingDirectory, and run_now / _fire_env / _fire_flow / _fire /
+        # resume_line / fire_thread / privacy_note read s["repo"] directly.
+        import plistlib
+        from workbench import chat, runs, schedule
+        tmp = Path(self.tmp.name)
+        common = str(gitops.common_dir(self.repo))
+        main = str(self.repo.resolve())
+
+        # Adding from the main checkout records git_common without `workdir` (preserves pre-#1797 tests).
+        self.add("main-only", "Sun 02:00")
+        s_main = schedule.read("main-only")
+        self.assertEqual(s_main["git_common"], common)
+        self.assertNotIn("workdir", s_main)
+        run_wb("schedule", "rm", "main-only")
+
+        w1 = tmp / "w1-1946"
+        w2 = tmp / "w2-1946"
+        w3 = tmp / "w3-1946"
+        for wt, br in ((w1, "wt-file-1946"), (w2, "wt-oc-1946"), (w3, "wt-flow-1946")):
+            subprocess.run(["git", "-C", main, "worktree", "add", "-q", "-b", br, str(wt)], check=True)
+
+        run_wb("schedule", "add", "night-wt", "--file", str(self.backlog), "--repo", str(w1), "--at", "Sun 02:00")
+        run_wb("schedule", "add", "oc-wt", "--file", str(self.backlog), "--repo", str(w2),
+               "--at", "Sun 03:00", "--driver", "opencode")
+        run_wb("schedule", "add", "flow-wt", "--flow", "audit", "--param", "areas=.", "--param", "focus=bugs",
+               "--budget-usd", "0", "--repo", str(w3), "--at", "Sun 04:00")
+
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        for name, wt in (("night-wt", w1), ("oc-wt", w2), ("flow-wt", w3)):
+            s = schedule.read(name)
+            self.assertEqual(s["repo"], str(wt.resolve()))
+            self.assertEqual(s["git_common"], common)
+            self.assertEqual(s["workdir"], main)
+            svc = (units / f"wb-schedule-{name}-{schedule.profile_tag()}.service").read_text()
+            self.assertIn(f"WorkingDirectory={main}\n", svc)
+            self.assertEqual(plistlib.loads(schedule.launchd_plist(name, s))["WorkingDirectory"], main)
+
+        for wt in (w1, w2, w3):
+            subprocess.run(["git", "-C", main, "worktree", "remove", "--force", str(wt)], check=True)
+            self.assertFalse(wt.exists())
+
+        self.assertEqual(schedule._fire_env("night-wt")["PWD"], main)
+        listed = run_wb("schedule", "list")
+        self.assertIn(f"night-wt: Sun 02:00 · {main} · ", listed)
+        with mock.patch.object(schedule, "protected", side_effect=lambda p: "~/Documents" if p == main else None):
+            self.assertIn(main, schedule.privacy_note(schedule.read("night-wt")))
+
+        # Backlog schedule (`claude` driver) via `wb schedule run` (detached run_now)
+        self.assertIn("fired night-wt", run_wb("schedule", "run", "night-wt"))
+        deadline = time.time() + 60
+        while not schedule.runs("night-wt") and time.time() < deadline:
+            time.sleep(POLL)
+        row = schedule.runs("night-wt")[-1]
+        self.assertEqual(row["outcome"], "ran")
+        call = json.loads(Path(os.environ["FAKE_CLAUDE_LOG"]).read_text())
+        self.assertEqual(call["cwd"], main)
+        self.assertIn(f"The repository: {main}.", call["argv"][-1])
+        self.assertEqual(schedule.resume_line(schedule.read("night-wt"), row),
+                         f"cd {shlex.quote(main)} && claude --resume {row['session']}")
+        th = next(x for x in chat.threads() if x["thread"] == f"claude:{row['session']}")
+        self.assertEqual((th["cwd"], th["repo"]), (main, main))
+
+        # Backlog schedule (`opencode` driver) via `schedule.fire`
+        os.environ.pop("OPENCODE_CONFIG_CONTENT", None)
+        (self.repo / "AGENTS.md").write_text("Run make check.\n")
+        oc_runs = tmp / "oc-wt-runs.jsonl"
+        os.environ.update(FAKE_SCENARIO="say", FAKE_RUNS=str(oc_runs))
+        self.assertEqual(self.fire("oc-wt"), 0)
+        oc_call = json.loads(oc_runs.read_text().splitlines()[-1])
+        self.assertEqual((oc_call["cwd"], oc_call["pwd"]), (main, main))
+        self.assertIn(f"The repository: {main}.", oc_call["prompt"])
+        self.assertEqual(json.loads(oc_call["content"])["instructions"], [str(self.repo / "AGENTS.md")])
+
+        # Flow schedule via `schedule.fire` (`_fire_flow`)
+        os.environ["FAKE_SCENARIO"] = "ok"
+        self.assertEqual(self.fire("flow-wt"), 0)
+        frow = schedule.runs("flow-wt")[-1]
+        self.assertEqual(frow["outcome"], "started", frow)
+        rname = frow["run"]
+        self.assertEqual(runs.Run(rname).spec["repo"], main)
+        run_wb("run", "stop", rname)
+        deadline = time.time() + 30
+        while runs.driver_alive(runs.Run(rname)) and time.time() < deadline:
+            time.sleep(POLL)
+        self.assertFalse(runs.driver_alive(runs.Run(rname)))
+
 
 class Notes(Base):
     def test_notes_about_the_user_are_kept_short_and_numbered(self):
