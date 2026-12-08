@@ -10,6 +10,7 @@ import { modeline, type Link } from '../mod/hooks/modeline.ts'
 import { ROWS } from '../mod/hooks/apprentice.ts'
 import { clip, compactWanted, taskLines, type Part } from '../mod/hooks/tasks.ts'
 import { AGENT, LINK_MS, type PaneTask } from './pane.ts'
+import { defaultPaths, type PathResolver } from './paths.ts'
 
 /** The panel's name: `ui.panel.open(PANEL)` (splash.tsx's PANEL, the same word). */
 export const NAME = 'Workbench'
@@ -150,6 +151,12 @@ export const lineRun = (l: { s: string; t: string }): Run => ({ text: l.t || ' '
 
 /** The session the TUI shows: its id, its directory, the user's home, whether paths fold case. */
 export interface Here { readonly sessionID: string; readonly dir: string; readonly home: string; readonly fold: boolean }
+
+/** Resolve a session's directory and home, and probe case-folding (cached by `paths`). */
+export const hereOf = (sessionID: string, dir: string, home = '', paths: PathResolver = defaultPaths): Here => {
+  const s = paths.scope(dir, home)
+  return { sessionID, dir: s.dir, home: s.home, fold: s.fold }
+}
 
 /** This session's tasks (the kernel's `owns`, as `wb status` judges them: its own id, else by
  * directory; another session's never, its session unknown or live, as `unknown` is never gone). */

@@ -39,6 +39,7 @@ import { soloNote, soloOf, type Solo } from '../mod/hooks/modeline.ts'
 import { AGENT } from './agent.ts'
 import { REPLY_ID, chatHosts, compactAsks, hostedHooks, typedByUser } from './chat.ts'
 import { sessionRunner, whereOf, type SessionRun } from './commands.ts'
+import { createPathResolver, foldsCase, nodeFs, resolveReal, type PathFs, type PathResolver, type PathStat, type ScopePaths } from './paths.ts'
 import { wbEnv, wbHome, type Options } from './wb.ts'
 
 export type Kernel = Pick<typeof Core, 'ACTIVE' | 'NEEDS' | 'phaseOf' | 'tellPlan' | 'compactPlan' | 'owns'>
@@ -113,6 +114,8 @@ export interface Io {
   readonly run: SessionRun
   readonly env: Record<string, string | undefined>
   readonly now: () => number
+  readonly real?: (path: string) => string
+  readonly stat?: (path: string) => PathStat | undefined
 }
 
 export interface Task { readonly name: string; readonly phase: string; readonly parked: boolean }
@@ -130,20 +133,34 @@ const json = <T extends object = Record<string, unknown>>(text: string | undefin
 // The session's open tasks (active or waiting on the driver): those `wb start` recorded for it
 // and, given `near` (the session's directory, the user's home, whether paths fold case), those that
 // record no session (a scheduled flow's, a `wb start` typed in a terminal) the kernel's owns finds
-// near it by directory, which notices.ts wakes it for too (#1493)
+// near it by directory, which notices.ts wakes it for too (#1493, #1928)
 export function openTasks(k: Kernel, io: Io, home: string, sessionID: string,
-                          near?: { readonly dir: string; readonly home: string; readonly fold: boolean }): Task[] {
+                          near?: { readonly dir: string; readonly home: string; readonly fold?: boolean },
+                          paths?: PathResolver): Task[] {
   const dir = join(home, 'tasks')
   const out: Task[] = []
+  let resolvedNear: ScopePaths | undefined
+  if (near?.dir) {
+    if (paths) {
+      const s = paths.scope(near.dir, near.home)
+      resolvedNear = { dir: s.dir, home: s.home, fold: near.fold ?? s.fold }
+    } else if (io.real || io.stat) {
+      const fs: PathFs = { real: io.real ?? (p => p), stat: io.stat ?? (() => undefined) }
+      const d = resolveReal(near.dir, fs)
+      resolvedNear = { dir: d, home: resolveReal(near.home, fs), fold: near.fold ?? foldsCase(d, fs) }
+    } else {
+      resolvedNear = { dir: near.dir, home: near.home, fold: !!near.fold }
+    }
+  }
   for (const name of io.list(dir)) {
     const st = json<StatusFile>(io.read(join(dir, name, 'status.json')))
     // a task without a status yet is no one's open task until its first one (the next look sees it)
     const phase = String(st.phase ?? '')
     if (!k.ACTIVE.has(phase) && !k.NEEDS.has(phase)) continue
     const sp = json<TaskFile>(io.read(join(dir, name, 'task.json')))
-    const nearby = !sp.session && !!near?.dir && !!(sp.cwd || sp.repo) && k.owns({ session: '', ids: [], driver: '',
+    const nearby = !sp.session && !!resolvedNear && !!(sp.cwd || sp.repo) && k.owns({ session: '', ids: [], driver: '',
       host: 'opencode', gone: false, cwd: String(sp.cwd ?? ''), repo: String(sp.repo ?? ''), subdir: String(sp.subdir ?? ''),
-      here: near.dir, home: near.home, fold: near.fold,
+      here: resolvedNear.dir, home: resolvedNear.home, fold: resolvedNear.fold,
       taskThread: typeof sp.headless_thread === 'string' ? sp.headless_thread : '',
       sessionThread: '', headless: false }).mine
     if (!sp.name || sp.bench || (sp.session !== sessionID && !nearby)) continue
@@ -312,6 +329,7 @@ export class Upkeep {
   // older wb refused the flags (RAN_UNKNOWN)
   private reportChains = new Map<string, Promise<void>>()
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly paths: PathResolver
   reportsOff = false
   // a report's retry, after ``ms`` (tests replace it)
   later: (fn: () => void, ms: number) => ReturnType<typeof setTimeout> = (fn, ms) => {
@@ -320,7 +338,12 @@ export class Upkeep {
     return t
   }
 
-  constructor(readonly k: Kernel, readonly host: UpkeepHost, readonly io: Io, readonly home: string) {}
+  constructor(readonly k: Kernel, readonly host: UpkeepHost, readonly io: Io, readonly home: string) {
+    this.paths = createPathResolver({
+      real: io.real ?? (p => p),
+      stat: io.stat ?? (() => undefined),
+    })
+  }
 
   get entries() { return this.host.session.instructions?.entry }
 
@@ -396,7 +419,7 @@ export class Upkeep {
   private async refreshNow(sessionID: string, s: Sess, back: boolean): Promise<void> {
     const delegating = s.agent === AGENT
     const tasks = openTasks(this.k, this.io, this.home, sessionID,
-      { dir: s.dir, home: this.io.env.HOME ?? '', fold: process.platform === 'darwin' })
+      { dir: s.dir, home: this.io.env.HOME ?? '' }, this.paths)
     const any = delegating || tasks.length > 0
     const read = (f: string) => this.io.read(join(this.home, f))
     // Orchestrator only (2026-12-07): read at each refresh, its end judged by the clock (the mod's rule,
@@ -724,6 +747,8 @@ export async function upkeep(host: UpkeepHost, k?: Kernel, io?: Io): Promise<(()
     run: sessionRunner(host.options),
     env,
     now: () => Date.now(),
+    real: nodeFs.real,
+    stat: nodeFs.stat,
   }, wbHome(env))
   const regs = [
     // a prompt: the session's blocks before its turn

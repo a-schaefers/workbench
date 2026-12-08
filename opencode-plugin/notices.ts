@@ -17,9 +17,10 @@
 // TUI part over the `workbench-notices` RPC's `toast` event (notices-tui.ts), which shows them
 // and a desktop notification.
 import { spawn } from 'node:child_process'
-import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { Registration, RpcDefinition, RpcHandlers, ServerContext } from './host.d.ts'
+import { createPathResolver, nodeFs, type PathResolver, type PathStat } from './paths.ts'
 import { findWb, wbEnv, wbHome, type Options } from './wb.ts'
 import { ACTIVE, NEEDS, NO_ANSWER, WAKE_OPENING, noticePlan, noticesDue, owns, rewakePlan, runNoticePlan, runNoticesDue } from '../mod/hooks/core.ts'
 import type { NoticeRow, StatusFile, TaskFile } from '../mod/types/wire.d.ts'
@@ -189,8 +190,9 @@ export interface LaneDeps {
   readonly wake: boolean      // the config entry's options `wake` isn't "off" (the mod's)
   readonly alive: (pid: number) => boolean
   // a session's directory as wb records a task's (realpath), the user's home, and whether paths
-  // fold case: a task with no session is judged by them (#1493)
+  // fold case: a task with no session is judged by them (#1493, #1928)
   readonly real?: (path: string) => string
+  readonly stat?: (path: string) => PathStat | undefined
   readonly userHome?: string
   readonly fold?: boolean
 }
@@ -236,6 +238,7 @@ export class NoticeLane {
   readonly roots = new Map<string, string>()
   readonly delegated = new Set<string>()        // tasks this server owned in this load
   readonly jobs: Jobs
+  private readonly paths: PathResolver
   lastSize = -1
   earsOk = false
   sawTurn = false     // a turn ended here in this load
@@ -248,6 +251,10 @@ export class NoticeLane {
   constructor(readonly deps: LaneDeps) {
     this.startedAt = deps.now()
     this.jobs = new Jobs(this)
+    this.paths = createPathResolver({
+      real: deps.real ?? (p => p),
+      stat: deps.stat ?? (() => undefined),
+    })
   }
 
   path(...parts: string[]) { return join(this.deps.home, ...parts) }
@@ -358,10 +365,9 @@ export class NoticeLane {
       agents ??= this.headlessIndex()
       const dir = (await this.sessions.get({ sessionID: root }).catch(() => undefined))?.location?.directory
       if (!dir) continue
-      let here = dir
-      try { here = this.deps.real ? this.deps.real(dir) : dir } catch { /* gone: as given */ }
-      if (owns({ session: '', ids: [], driver: '', host: 'opencode', gone: false, cwd, repo, subdir, here,
-        home: this.deps.userHome ?? '', fold: !!this.deps.fold,
+      const scope = this.paths.scope(dir, this.deps.userHome ?? '')
+      if (owns({ session: '', ids: [], driver: '', host: 'opencode', gone: false, cwd, repo, subdir,
+        here: scope.dir, home: scope.home, fold: this.deps.fold ?? scope.fold,
         taskThread, sessionThread: '', headless: this.isHeadless(root, '', agents) }).mine) return root
     }
     return ''
@@ -815,7 +821,7 @@ export async function notices(ctx: ServerContext): Promise<(() => Promise<void>)
     },
     wake: options?.wake !== 'off',
     alive: pid => { try { return (process as unknown as { kill(p: number, s: number): boolean }).kill(pid, 0) } catch { return false } },
-    real: realpathSync, userHome: process.env.HOME ?? '', fold: process.platform === 'darwin',
+    real: nodeFs.real, stat: nodeFs.stat, userHome: process.env.HOME ?? '',
   }))
   const l = s.lane
   const sessions = c.session
