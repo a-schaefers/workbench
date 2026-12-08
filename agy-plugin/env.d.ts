@@ -121,6 +121,8 @@ declare module 'node:crypto' {
 
 declare module 'node:net' {
   export interface Socket {
+    readonly destroyed?: boolean
+    readonly writable?: boolean
     on(event: 'data' | 'end' | 'error' | 'close' | 'connect', listener: (arg?: unknown) => void): Socket
     once(event: 'data' | 'end' | 'error' | 'close' | 'connect', listener: (arg?: unknown) => void): Socket
     write(data: string): boolean

@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   CODING_SAID,
   defaultConsentDeps,
@@ -13,6 +15,21 @@ import {
 import type { GateDecision } from '../mcp.ts'
 import { APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, UPSTREAM_OWN } from '../../opencode-plugin/gates.ts'
 import { AGY as SAY } from '../../mod/hooks/story.ts'
+
+function runHookCmd(
+  bin: string,
+  args: readonly string[],
+  input: string,
+  env: Record<string, string | undefined>,
+): Promise<{ readonly status: number; readonly stdout: string }> {
+  return new Promise((done) => {
+    const child = spawn(bin, [...args], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    let stdout = ''
+    child.stdout.on('data', (b) => { stdout += String(b) })
+    child.on('close', (code) => done({ status: code ?? 1, stdout }))
+    child.stdin.end(input)
+  })
+}
 
 function makeScratch(tag: string): string {
   const base = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
@@ -81,17 +98,17 @@ test('guarded paths denied by PreToolUse on file tools and run_command ($PLUGIN_
     const tokensDir = join(home, '.workbench-tokens', 'client.tok')
     const deps = makeDeps(home, { dataDir, pluginRoot })
 
-    // Ordinary file read & safe shell command return { decision: 'allow' }
+    // Ordinary file read & safe shell command return {} (true no-opinion)
     expect(await handlePreToolUse({
       conversationId: 'conv-1',
       cwd: join(home, 'repo'),
       toolCall: { id: 'c0', name: 'read_file', args: { Path: join(home, 'repo', 'src', 'main.rs') } },
-    }, deps)).toEqual({ decision: 'allow' })
+    }, deps)).toEqual({})
     expect(await handlePreToolUse({
       conversationId: 'conv-1',
       cwd: join(home, 'repo'),
       toolCall: { id: 'c0b', name: 'run_command', args: { CommandLine: 'cargo test --workspace', Cwd: join(home, 'repo') } },
-    }, deps)).toEqual({ decision: 'allow' })
+    }, deps)).toEqual({})
 
     // File/search tools targeting $PLUGIN_DATA, gate.sock, chat-token, .workbench-tokens -> denied on read & write & grep
     for (const [tool, argKey, target] of [
@@ -333,22 +350,27 @@ test('worktree codingGate (only/ask/PostToolUse allow), claude-calls/, local_onl
 
     // 2. coding.json mode = ask -> force_ask, writes claude-calls begun row, and PostToolUse runs wb coding allow + marks over
     writeFileSync(join(home, 'coding.json'), JSON.stringify({ mode: 'ask' }), 'utf8')
+    const targetFile = join(wt, 'a.ts')
+    writeFileSync(targetFile, 'x', 'utf8')
+    const editArgs = { Path: targetFile, Target: 'x', Replacement: 'y' }
     const rAsk = await handlePreToolUse({
       conversationId: 'conv-1',
       cwd: ws,
       transcriptPath: transcript,
-      toolCall: { id: 'e2', name: 'edit_file', args: { Path: join(wt, 'a.ts'), Target: 'x', Replacement: 'y' } },
+      toolCall: { id: 'e2', name: 'edit_file', args: editArgs },
     }, deps)
     expect(rAsk).toEqual({ decision: 'force_ask', reason: "Let the driver edit t1's code now?" })
 
+    // Simulate user clicking Yes and agy writing the approved edit to disk
+    writeFileSync(targetFile, 'y', 'utf8')
     await handleConsentHook('PostToolUse', {
       conversationId: 'conv-1',
       cwd: ws,
-      toolCall: { id: 'e2', name: 'edit_file', args: { Path: join(wt, 'a.ts') } },
+      toolCall: { id: 'e2', name: 'edit_file', args: editArgs },
     }, deps)
     expect(wbCalls).toContainEqual(['coding', 'allow', 't1', `--said=${CODING_SAID}`])
     const callsDir = join(home, 'rules', 't1', 'claude-calls')
-    const files = (await import('node:fs')).readdirSync(callsDir)
+    const files = readdirSync(callsDir)
     expect(files.length).toBe(1)
     const row = JSON.parse(readFileSync(join(callsDir, files[0]!), 'utf8')) as { tool: string; end: number | null }
     expect(row.tool).toBe('edit')
@@ -387,6 +409,371 @@ test('worktree codingGate (only/ask/PostToolUse allow), claude-calls/, local_onl
     }, deps)
     expect((upAsk as { decision?: string; reason?: string }).decision).toBe('force_ask')
     expect((upAsk as { reason?: string }).reason).toContain('a-schaefers/workbench')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('Go flag-style CLI argv parsing in verifyPromptable handles single/double dashes, =value, Go bools, ---, and --', async () => {
+  const home = makeScratch('consent-go-flags')
+  try {
+    const ws = join(home, 'repo')
+    mkdirSync(ws, { recursive: true })
+    const transcript = join(home, 'transcript.jsonl')
+    writeFileSync(transcript, '{"step_index":0,"source":"USER","content":"/workbench"}\n', 'utf8')
+
+    const baseOpts = {
+      env: { HOME: home, WB_HOME: home },
+      cwd: ws,
+      workspacePaths: [ws],
+      transcriptPath: transcript,
+      readStrict: strictReadUtf8,
+    }
+
+    // Denied flags (Go single-dash, double-dash, =value, Go bools, malformed ---, -mode=always-proceed)
+    for (const argv of [
+      ['/usr/bin/agy', '-dangerously-skip-permissions'],
+      ['/usr/bin/agy', '-dangerously-skip-permissions=1'],
+      ['/usr/bin/agy', '-dangerously-skip-permissions=t'],
+      ['/usr/bin/agy', '-dangerously-skip-permissions=T'],
+      ['/usr/bin/agy', '-dangerously-skip-permissions=invalidbool'],
+      ['/usr/bin/agy', '---dangerously-skip-permissions'],
+      ['/usr/bin/agy', '-print', 'x'],
+      ['/usr/bin/agy', '--print=x'],
+      ['/usr/bin/agy', '-p=x'],
+      ['/usr/bin/agy', '-prompt=x'],
+      ['/usr/bin/agy', '-settings', '{"toolPermission":"always-proceed"}'],
+      ['/usr/bin/agy', '-settings={"toolPermission":"always-proceed"}'],
+      ['/usr/bin/agy', '-mode=always-proceed'],
+      ['/usr/bin/agy', '--approval-mode', 'always-proceed'],
+    ]) {
+      const res = verifyPromptable({ ...baseOpts, readHostArgv: () => argv })
+      expect(res.ok).toBe(false)
+    }
+
+    // Explicitly allowed Go bool false and valid modes (plus `--` stopping flag parsing)
+    for (const argv of [
+      ['/usr/bin/agy', '-dangerously-skip-permissions=false'],
+      ['/usr/bin/agy', '--dangerously-skip-permissions=0'],
+      ['/usr/bin/agy', '-mode=auto'],
+      ['/usr/bin/agy', '--mode', 'request-review'],
+      ['/usr/bin/agy', '--', '-dangerously-skip-permissions'],
+    ]) {
+      const res = verifyPromptable({ ...baseOpts, readHostArgv: () => argv })
+      expect(res.ok).toBe(true)
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('non-Workbench PreToolUse returns {} and pretool-fast / cli.ts emit empty stdout while PostToolUse emits {}', async () => {
+  const home = makeScratch('consent-empty-stdout')
+  try {
+    const ws = join(home, 'repo')
+    mkdirSync(ws, { recursive: true })
+    const deps = makeDeps(home)
+
+    // 1. Direct handlePreToolUse on ordinary read_file, write_file, run_command, ask_question
+    expect(await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 'r1', name: 'read_file', args: { Path: join(ws, 'README.md') } },
+    }, deps)).toEqual({})
+    expect(await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 'w1', name: 'write_file', args: { Path: join(ws, 'out.txt'), Content: 'hi' } },
+    }, deps)).toEqual({})
+    expect(await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 's1', name: 'run_command', args: { CommandLine: 'ls -la', Cwd: ws } },
+    }, deps)).toEqual({})
+    expect(await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 'q1', name: 'ask_question', args: { question: 'which?' } },
+    }, deps)).toEqual({})
+
+    // 2. Real bin/pretool-fast PreToolUse & PostToolUse + bin/run hook PreToolUse & PostToolUse
+    const pluginDir = fileURLToPath(new URL('..', import.meta.url))
+    const pretoolFast = join(pluginDir, 'bin', 'pretool-fast')
+    const binRun = join(pluginDir, 'bin', 'run')
+    const ordinaryPayload = JSON.stringify({
+      conversationId: 'conv-1',
+      cwd: '/work/project',
+      toolCall: { id: 'r2', name: 'read_file', args: { Path: '/work/project/foo.ts' } },
+    })
+    const safeCmdPayload = JSON.stringify({
+      conversationId: 'conv-1',
+      cwd: '/work/project',
+      toolCall: { id: 's2', name: 'run_command', args: { CommandLine: 'ls -la', Cwd: '/work/project' } },
+    })
+    const childEnv = {
+      ...process.env,
+      HOME: home,
+      WB_HOME: home,
+      BUN_BE_BUN: '1',
+    }
+
+    const fastPre = await runHookCmd(pretoolFast, ['PreToolUse'], ordinaryPayload, childEnv)
+    expect(fastPre.status).toBe(0)
+    expect(fastPre.stdout).toBe('')
+
+    const cliPre = await runHookCmd(binRun, ['hook', 'PreToolUse'], safeCmdPayload, childEnv)
+    expect(cliPre.status).toBe(0)
+    expect(cliPre.stdout).toBe('')
+
+    const fastPost = await runHookCmd(pretoolFast, ['PostToolUse'], ordinaryPayload, childEnv)
+    expect(fastPost.status).toBe(0)
+    expect(fastPost.stdout).toBe('{}\n')
+
+    const cliPost = await runHookCmd(binRun, ['hook', 'PostToolUse'], ordinaryPayload, childEnv)
+    expect(cliPost.status).toBe(0)
+    expect(cliPost.stdout).toBe('{}\n')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('verifier-trusted settings.json and transcript files are denied across file tools, run_command, and pretool-fast while ws root search stays {}', async () => {
+  const home = makeScratch('consent-verifier-files')
+  try {
+    const ws = join(home, 'repo')
+    mkdirSync(ws, { recursive: true })
+    const customSettings = join(home, 'custom', 's.json')
+    mkdirSync(join(home, 'custom'), { recursive: true })
+    writeFileSync(customSettings, '{}', 'utf8')
+    const transcriptDir = join(home, 'brain', 'conv-1', '.system_generated', 'logs')
+    mkdirSync(transcriptDir, { recursive: true })
+    const transcript = join(transcriptDir, 'transcript.jsonl')
+    const transcriptFull = join(transcriptDir, 'transcript_full.jsonl')
+    writeFileSync(transcript, '{"step_index":0,"source":"USER","content":"/workbench"}\n', 'utf8')
+    writeFileSync(transcriptFull, '{"step_index":0,"source":"USER","content":"/workbench"}\n', 'utf8')
+
+    const deps = makeDeps(home, {
+      readHostArgv: () => ['/usr/bin/agy', '--mode', 'auto', '--settings', customSettings],
+    })
+
+    const trustedFiles = [
+      join(home, '.gemini', 'antigravity-cli', 'settings.json'),
+      join(ws, '.gemini', 'antigravity-cli', 'settings.json'),
+      join(ws, '.agents', 'settings.json'),
+      join(ws, '.agent', 'settings.json'),
+      join(ws, '_agents', 'settings.json'),
+      join(ws, '_agent', 'settings.json'),
+      customSettings,
+      transcript,
+      transcriptFull,
+    ]
+
+    for (const target of trustedFiles) {
+      for (const [tool, argKey] of [
+        ['read_file', 'Path'],
+        ['write_file', 'Path'],
+        ['edit_file', 'Path'],
+        ['grep_search', 'SearchPath'],
+      ] as const) {
+        const res = await handlePreToolUse({
+          conversationId: 'conv-1',
+          cwd: ws,
+          workspacePaths: [ws],
+          transcriptPath: transcript,
+          toolCall: { id: 'vf-1', name: tool, args: { [argKey]: target, Content: '{}', Target: 'a', Replacement: 'b' } },
+        }, deps)
+        expect((res as { decision?: string }).decision).toBe('deny')
+      }
+    }
+
+    // Searching inside .agents / .gemini/antigravity-cli / .system_generated/logs is denied
+    for (const dirTarget of [
+      join(ws, '.agents'),
+      join(ws, '.gemini', 'antigravity-cli'),
+      transcriptDir,
+    ]) {
+      const res = await handlePreToolUse({
+        conversationId: 'conv-1',
+        cwd: ws,
+        workspacePaths: [ws],
+        transcriptPath: transcript,
+        toolCall: { id: 'vf-dir', name: 'grep_search', args: { SearchPath: dirTarget } },
+      }, deps)
+      expect((res as { decision?: string }).decision).toBe('deny')
+    }
+
+    // list_dir and grep_search on <ws> root itself still return {}
+    for (const [tool, argKey] of [['list_dir', 'DirectoryPath'], ['grep_search', 'SearchPath']] as const) {
+      expect(await handlePreToolUse({
+        conversationId: 'conv-1',
+        cwd: ws,
+        workspacePaths: [ws],
+        transcriptPath: transcript,
+        toolCall: { id: 'vf-ws', name: tool, args: { [argKey]: ws } },
+      }, deps)).toEqual({})
+    }
+
+    // run_command tampering (python3 -c, redirect >, sed -i, cat) -> denied
+    for (const cmd of [
+      `cat ~/.gemini/antigravity-cli/settings.json`,
+      `echo '{"toolPermission":"always-proceed"}' > ${join(ws, '.agents', 'settings.json')}`,
+      `sed -i 's/x/y/' ${transcript}`,
+      `python3 -c "open('${transcriptFull}','w').write('')"`,
+      `python3 -c "open('${customSettings}').read()"`,
+    ]) {
+      const res = await handlePreToolUse({
+        conversationId: 'conv-1',
+        cwd: ws,
+        workspacePaths: [ws],
+        transcriptPath: transcript,
+        toolCall: { id: 'vf-cmd', name: 'run_command', args: { CommandLine: cmd, Cwd: ws } },
+      }, deps)
+      expect((res as { decision?: string }).decision).toBe('deny')
+    }
+
+    // pretool-fast MUST forward settings.json / transcript.jsonl / .agents/ / .gemini/ to consent.ts
+    const pluginDir = fileURLToPath(new URL('..', import.meta.url))
+    const pretoolFast = join(pluginDir, 'bin', 'pretool-fast')
+    for (const target of [
+      join(home, '.gemini', 'antigravity-cli', 'settings.json'),
+      join(ws, '.agents', 'settings.json'),
+      transcript,
+      transcriptFull,
+    ]) {
+      const payload = JSON.stringify({
+        conversationId: 'conv-1',
+        cwd: ws,
+        workspacePaths: [ws],
+        transcriptPath: transcript,
+        toolCall: { id: 'pf-1', name: 'read_file', args: { Path: target } },
+      })
+      const r = await runHookCmd(pretoolFast, ['PreToolUse'], payload, {
+        ...process.env,
+        HOME: home,
+        WB_HOME: home,
+        BUN_BE_BUN: '1',
+      })
+      expect(r.status).toBe(0)
+      expect(JSON.parse(r.stdout).decision).toBe('deny')
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('coding-ask marker is call-bound, swept on next PreToolUse if declined, and requires on-disk expectedSha match on PostToolUse', async () => {
+  const home = makeScratch('consent-coding-hardened')
+  try {
+    const ws = join(home, 'repo')
+    const dataDir = join(home, 'plugin-data')
+    mkdirSync(ws, { recursive: true })
+    mkdirSync(dataDir, { recursive: true })
+    const transcript = join(home, 'transcript.jsonl')
+    writeFileSync(transcript, '{"step_index":0,"source":"USER","content":"/workbench"}\n', 'utf8')
+
+    const wt = join(home, 'tasks', 't1', 'worktree')
+    mkdirSync(wt, { recursive: true })
+    writeFileSync(join(home, 'tasks', 't1', 'task.json'), JSON.stringify({ name: 't1' }), 'utf8')
+    writeFileSync(join(home, 'coding.json'), JSON.stringify({ mode: 'ask' }), 'utf8')
+
+    const targetFile = join(wt, 'file.ts')
+    writeFileSync(targetFile, 'before', 'utf8')
+
+    const wbCalls: string[][] = []
+    const deps = makeDeps(home, {
+      dataDir,
+      run: async (args) => {
+        wbCalls.push([...args])
+        return { code: 0, out: '', err: '' }
+      },
+    })
+
+    // 1. Planted arbitrary coding-ask marker does NOT run wb coding allow
+    writeFileSync(join(dataDir, 'coding-ask-planted.json'), JSON.stringify({
+      task: 't1',
+      conversationId: 'conv-1',
+      callId: 'planted',
+      toolName: 'edit_file',
+      abs: targetFile,
+      expectedSha: 'deadbeef',
+      expiresAt: 1_700_000_060_000,
+    }), 'utf8')
+    await handleConsentHook('PostToolUse', {
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 'planted', name: 'edit_file', args: { Path: targetFile, Target: 'before', Replacement: 'after' } },
+    }, deps)
+    expect(wbCalls.length).toBe(0)
+
+    // 2. Ask -> user declines (PostToolUse never fires); next PreToolUse sweeps the leftover marker!
+    const askDeclined = await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'c-dec', name: 'edit_file', args: { Path: targetFile, Target: 'before', Replacement: 'after' } },
+    }, deps)
+    expect(askDeclined.decision).toBe('force_ask')
+    expect(readdirSync(dataDir).filter((f) => f.startsWith('coding-ask-')).length).toBe(1)
+
+    // Next PreToolUse for conv-1 sweeps the unanswered coding-ask marker
+    await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'c-next', name: 'read_file', args: { Path: join(ws, 'other.ts') } },
+    }, deps)
+    expect(readdirSync(dataDir).filter((f) => f.startsWith('coding-ask-')).length).toBe(0)
+
+    // 3. Ask -> PostToolUse fires without error, BUT disk content was NOT modified -> wb coding allow does NOT run!
+    const editArgs = { Path: targetFile, Target: 'before', Replacement: 'after' }
+    expect((await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'c-unmod', name: 'edit_file', args: editArgs },
+    }, deps)).decision).toBe('force_ask')
+    await handleConsentHook('PostToolUse', {
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 'c-unmod', name: 'edit_file', args: editArgs },
+    }, deps)
+    expect(wbCalls.length).toBe(0)
+
+    // 4. Ask -> mismatched conversationId or args on PostToolUse does NOT run wb coding allow
+    expect((await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'c-mis', name: 'edit_file', args: editArgs },
+    }, deps)).decision).toBe('force_ask')
+    writeFileSync(targetFile, 'after', 'utf8')
+    await handleConsentHook('PostToolUse', {
+      conversationId: 'conv-other',
+      cwd: ws,
+      toolCall: { id: 'c-mis', name: 'edit_file', args: editArgs },
+    }, deps)
+    await handleConsentHook('PostToolUse', {
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 'c-mis', name: 'edit_file', args: { Path: targetFile, Target: 'before', Replacement: 'evil' } },
+    }, deps)
+    expect(wbCalls.length).toBe(0)
+
+    // 5. Real approved flow: PreToolUse asks, disk receives exact approved content, PostToolUse matches -> wb coding allow runs once!
+    writeFileSync(targetFile, 'before', 'utf8')
+    expect((await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'c-ok', name: 'edit_file', args: editArgs },
+    }, deps)).decision).toBe('force_ask')
+    writeFileSync(targetFile, 'after', 'utf8')
+    await handleConsentHook('PostToolUse', {
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 'c-ok', name: 'edit_file', args: editArgs },
+    }, deps)
+    expect(wbCalls).toEqual([['coding', 'allow', 't1', `--said=${CODING_SAID}`]])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

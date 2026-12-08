@@ -3,12 +3,15 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  GATE_SOCK_TIMEOUT_MS,
+  HOOK_DRY_MS,
   McpBroker,
   callKey,
   createFrameParser,
   defaultMcpDeps,
   handleJsonRpc,
   mcpToolSchemas,
+  mcpWbRunner,
   pluginDataDir,
   queryGateSocket,
   startGateSocket,
@@ -528,6 +531,156 @@ test('patch_send and upstream send gate in ask/daily modes, write send-ok/upstre
     expect(((listResp?.result as { tools: unknown[] }).tools).length).toBe(11)
     expect(pluginDataDir({ HOME: '/u' })).toBe('/u/.gemini/antigravity-cli/plugin_data/workbench')
     expect(pluginDataDir({ HOME: '/u', PLUGIN_DATA: '/custom/pd' })).toBe('/custom/pd')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('concurrent two-conversation pretool race denies both and invalid conversationId clears prior ticket', async () => {
+  const home = makeScratch('mcp-race')
+  try {
+    let releaseDry!: () => void
+    const dryLatch = new Promise<void>((resolve) => { releaseDry = resolve })
+    const ranCalls: Array<{ session: string; cwd?: string }> = []
+
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      run: async (args, opts) => {
+        if (args.includes('--dry-run')) {
+          await dryLatch
+          return { code: 0, out: JSON.stringify(FIXTURES.start_normal), err: '' }
+        }
+        ranCalls.push({ session: opts.session, cwd: opts.cwd })
+        return { code: 0, out: 'ok', err: '' }
+      },
+    }))
+
+    const sharedArgs = { name: 'race-task', model: 'm-fast', repo: '/repo-shared' }
+
+    // 1. Start Conversation A's pretool, pausing inside its dry-run await
+    const pA = broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: sharedArgs,
+      conversationId: 'conv-A',
+      cwd: '/a',
+      promptable: { ok: true },
+    })
+    await Promise.resolve()
+
+    // 2. While A is in flight, Conversation B calls pretool with identical args -> B is denied
+    const resB = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: sharedArgs,
+      conversationId: 'conv-B',
+      cwd: '/b',
+      promptable: { ok: true },
+    })
+    expect(resB.decision).toBe('deny')
+
+    // 3. Unblock A's dry-run -> A also sees its reservation invalidated and denies!
+    releaseDry()
+    const resA = await pA
+    expect(resA.decision).toBe('deny')
+    expect(broker.hasTicket('start', sharedArgs)).toBe(false)
+
+    const execAttempt = await broker.callTool('start', sharedArgs)
+    expect(execAttempt.isError).toBe(true)
+    expect(ranCalls.length).toBe(0)
+
+    // 4. Minor 1: invalid conversationId clears any pre-existing ticket for that key
+    const routeArgs = { args: ['trivial', 'm-fast'] }
+    broker._seedTicketForTest('route', routeArgs, 'conv-A', '/a')
+    expect(broker.hasTicket('route', routeArgs)).toBe(true)
+    const badConv = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_route',
+      args: routeArgs,
+      conversationId: 'bad id with spaces!',
+      cwd: '/a',
+      promptable: { ok: true },
+    })
+    expect(badConv.decision).toBe('deny')
+    expect(broker.hasTicket('route', routeArgs)).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('hook socket timeout/disconnect prevents storing ticket and mcpWbRunner SIGKILLs hung child & cleans route-ok', async () => {
+  const home = makeScratch('mcp-timeout')
+  const dataDir = join(home, 'pdata')
+  try {
+    expect(HOOK_DRY_MS).toBeLessThan(GATE_SOCK_TIMEOUT_MS)
+    expect(GATE_SOCK_TIMEOUT_MS).toBeLessThan(30_000)
+
+    const slowRouteArgs = { args: ['trivial', 'm-slow'] }
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      run: async (args) => {
+        if (args.includes('--dry-run')) {
+          await new Promise<void>((r) => setTimeout(() => r(), 250))
+          return { code: 0, out: JSON.stringify(FIXTURES.route_paid_limit_normal), err: '' }
+        }
+        throw new Error('wb failed')
+      },
+    }))
+    const server = await startGateSocket(broker, { dataDir, hostPid: 7777 })
+    try {
+      // Client disconnects after 80 ms while dry-run takes 250 ms -> queryGateSocket returns null
+      const res = await queryGateSocket(dataDir, {
+        op: 'pretool',
+        toolName: 'mcp_workbench_wb_route',
+        args: slowRouteArgs,
+        conversationId: 'conv-slow',
+        cwd: '/repo',
+        promptable: { ok: true },
+      }, { timeoutMs: 80 })
+      expect(res).toBeNull()
+
+      // Wait for the slow dry-run to finish; canceled client must NEVER leave a ticket behind!
+      await new Promise<void>((r) => setTimeout(() => r(), 350))
+      expect(broker.hasTicket('route', slowRouteArgs)).toBe(false)
+      const callAfter = await broker.callTool('route', slowRouteArgs)
+      expect(callAfter.isError).toBe(true)
+    } finally {
+      await server.close()
+    }
+
+    // Minor 2a: mcpWbRunner sends SIGKILL after killGraceMs when child traps SIGTERM
+    const hangBin = join(home, 'hang-wb.sh')
+    writeFileSync(hangBin, '#!/bin/sh\ntrap "" TERM\nexec sleep 10\n', 'utf8')
+    chmodSync(hangBin, 0o755)
+    const runner = mcpWbRunner({ HOME: home, WB_HOME: home, WB_BIN: hangBin }, 50)
+    const t0 = Date.now()
+    const hungRes = await runner(['status'], { session: 'conv-kill', timeout: 50 })
+    const elapsed = Date.now() - t0
+    expect(hungRes.code).not.toBe(0)
+    expect(elapsed).toBeLessThan(2_000)
+
+    // Minor 2b: route-ok.<conv>.json is unlinked in finally even when wb run throws
+    const failBroker = new McpBroker(makeBrokerDeps(home, {
+      run: async (args) => {
+        if (args.includes('--dry-run')) return { code: 0, out: JSON.stringify(FIXTURES.route_paid_limit_normal), err: '' }
+        throw new Error('wb exploded')
+      },
+    }))
+    const ask = await failBroker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_route',
+      args: slowRouteArgs,
+      conversationId: 'conv-err',
+      cwd: '/repo',
+      promptable: { ok: true },
+    })
+    expect(ask.decision).toBe('force_ask')
+    let threw = false
+    try {
+      await failBroker.callTool('route', slowRouteArgs)
+    } catch {
+      threw = true
+    }
+    expect(threw).toBe(true)
+    expect(existsSync(join(home, 'route-ok.conv-err.json'))).toBe(false)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

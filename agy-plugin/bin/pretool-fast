@@ -35,6 +35,7 @@ case "$INPUT" in
   *routes.json*|*-ok*|*upstream*|*commands.json*|*local_only*|*chat-token*|*WB_CHAT_TOKEN*|\
   *workbench-tokens*|*WORKBENCH_TOKEN*|*CLAUDE_WB_TOKEN*|*chat-agents*|*wbu-*|*WORKBENCH_URL*|\
   */tasks/*|*worktree*|*gate.sock*|*gate-*|*agy-gate*|*WB_AGY_GATE_DIR*|*plugin_data*|*plugin-data*|*agy-plugin*|*.gemini/config/plugins*|\
+  *settings.json*|*transcript.jsonl*|*transcript_full.jsonl*|*.agents/*|*.agent/*|*_agents/*|*_agent/*|*.gemini/*|\
   *bin/run*|*pretool-fast*|*cli.ts*)
     forward
     ;;
@@ -72,5 +73,4 @@ case "$INPUT" in
     ;;
 esac
 
-printf '{"decision":"allow"}\n'
 exit 0

@@ -22,7 +22,7 @@ import {
   said as toolSaid, startCall, type Row,
 } from '../opencode-plugin/tools.ts'
 import {
-  BODY_LINES, CANT_SHOW, CONSENT_WAITING, DRY_MS, RUN_MS, SEND_MS, SESSION_RE, WAITING_YES,
+  BODY_LINES, CANT_SHOW, CONSENT_WAITING, RUN_MS, SEND_MS, SESSION_RE, WAITING_YES,
   askedFor, gatedChange, parseVerdicts, topicsOf, upstreamOf, writeApproval,
   type Gated, type Verdicts,
 } from '../opencode-plugin/consent.ts'
@@ -33,7 +33,9 @@ import { NOW_AWAY, NOW_NAME_POSTS, nowBeside, nowQuestion } from '../mod/hooks/s
 import { findWb, wbEnv, wbHome } from './wb.ts'
 
 export const TICKET_TTL_MS = 60_000
-export const GATE_SOCK_TIMEOUT_MS = 5_000
+export const HOOK_DRY_MS = 4_000
+export const GATE_SOCK_TIMEOUT_MS = 10_000
+export const KILL_GRACE_MS = 2_000
 export const DEFAULT_PROTOCOL_VERSION = '2024-11-05'
 
 export type GateDecision =
@@ -344,7 +346,10 @@ export function mcpToolSchemas(): Array<{ name: string; description: string; inp
   return order.map((n) => byName.get(n)!)
 }
 
-export function mcpWbRunner(base: Record<string, string | undefined> = process.env): RunWb {
+export function mcpWbRunner(
+  base: Record<string, string | undefined> = process.env,
+  killGraceMs: number = KILL_GRACE_MS,
+): RunWb {
   return (args, opts) => new Promise((done) => {
     const env: Record<string, string> = {}
     for (const [k, v] of Object.entries(wbEnv({}, base))) {
@@ -368,14 +373,19 @@ export function mcpWbRunner(base: Record<string, string | undefined> = process.e
     let out = ''
     let err = ''
     let settled = false
+    let killTimer: ReturnType<typeof setTimeout> | undefined
     const finish = (r: Ran) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (killTimer) clearTimeout(killTimer)
       done(r)
     }
     const timer = setTimeout(() => {
       try { child.kill('SIGTERM') } catch { /* ignore */ }
+      killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL') } catch { /* ignore */ }
+      }, killGraceMs)
     }, opts.timeout ?? RUN_MS)
     child.stdout.on('data', (b) => { out += String(b) })
     child.stderr.on('data', (b) => { err += String(b) })
@@ -422,7 +432,7 @@ export function defaultMcpDeps(env: Record<string, string | undefined> = process
         return st ? `${st.size}@${st.mtimeMs}` : '-'
       }).join('|')
       if (verdicts?.key === key) return verdicts.got
-      const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: DRY_MS })).out)
+      const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS })).out)
       if (got) verdicts = { key, got }
       return got
     },
@@ -430,11 +440,11 @@ export function defaultMcpDeps(env: Record<string, string | undefined> = process
       let at = 0
       try { at = Number(JSON.parse(read(join(home(), 'chat', 'away.json')) ?? '{}')?.at) || 0 } catch { /* none */ }
       if (!(at > 0)) return false
-      const r = await run(['chat', 'away'], { session, timeout: DRY_MS })
+      const r = await run(['chat', 'away'], { session, timeout: HOOK_DRY_MS })
       return r.code === 0 && r.out.trim() === 'away'
     },
     chat: async (session: string, text: string) => {
-      await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: DRY_MS })
+      await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: HOOK_DRY_MS })
     },
     mode: () => upstreamMode(read(upstreamFile(place()))),
   }
@@ -450,6 +460,7 @@ async function personalPatch(git: McpDeps['git'], wt: string): Promise<boolean> 
 
 export class McpBroker {
   private readonly tickets = new Map<string, Ticket>()
+  private readonly inflight = new Map<string, { readonly token: symbol; readonly conversationId: string }>()
   private readonly specByName = new Map(SPECS.map((s) => [s.name, s]))
 
   constructor(private readonly d: McpDeps, private readonly ttlMs: number = TICKET_TTL_MS) {}
@@ -514,7 +525,9 @@ export class McpBroker {
   }
 
   clear(toolName: string, args: unknown): void {
-    this.tickets.delete(callKey(toolName, args))
+    const k = callKey(toolName, args)
+    this.tickets.delete(k)
+    this.inflight.delete(k)
   }
 
   // Only used by tests/inspection; never trusts or skips PreToolUse registration.
@@ -536,28 +549,31 @@ export class McpBroker {
     })
   }
 
-  async pretool(req: PreToolReq): Promise<GateDecision> {
+  async pretool(req: PreToolReq, opts?: { readonly isCanceled?: () => boolean }): Promise<GateDecision> {
     const now = this.d.now()
     this.prune(now)
     const short = shortToolName(req.toolName)
     const args = stripToolSummary(req.args)
     const key = callKey(short, args)
 
+    const existing = this.tickets.get(key)
+    const running = this.inflight.get(key)
+
+    // Clear any stale/forged ticket immediately before validating conversationId or collision.
+    this.tickets.delete(key)
+
     if (!SESSION_RE.test(req.conversationId)) {
+      this.inflight.delete(key)
       return { decision: 'deny', reason: 'workbench: missing or invalid conversationId; refusing tool call.' }
     }
 
-    const existing = this.tickets.get(key)
-    if (existing && existing.conversationId !== req.conversationId) {
-      this.tickets.delete(key)
+    if (running !== undefined || (existing && existing.conversationId !== req.conversationId)) {
+      this.inflight.delete(key)
       return {
         decision: 'deny',
-        reason: 'workbench: conflicting pending tool call with identical arguments in another conversation; retry.',
+        reason: 'workbench: conflicting concurrent or cross-conversation tool call with identical arguments; retry.',
       }
     }
-
-    // Clear any stale/forged ticket before re-evaluating; if we deny below, key stays empty.
-    this.tickets.delete(key)
 
     const known = this.specByName.has(short) || ['start', 'route', 'settings_set', 'patch_send', 'upstream'].includes(short)
     if (!known) {
@@ -567,17 +583,28 @@ export class McpBroker {
     const cwd = req.cwd || process.cwd()
     const promptable = req.promptable ?? { ok: false, reason: 'workbench: skip-permissions check did not run' }
 
-    const storeUngated = (): GateDecision => {
-      this.tickets.set(key, {
-        key,
-        tool: short,
-        conversationId: req.conversationId,
-        cwd,
-        gated: false,
-        expiresAt: this.d.now() + this.ttlMs,
-      })
-      return { decision: 'allow' }
+    const resToken = Symbol()
+    this.inflight.set(key, { token: resToken, conversationId: req.conversationId })
+
+    const commitTicket = (ticket: Ticket, decision: GateDecision): GateDecision => {
+      if (this.inflight.get(key)?.token !== resToken) {
+        return { decision: 'deny', reason: 'workbench: registration superseded or cleared during evaluation.' }
+      }
+      if (opts?.isCanceled?.()) {
+        return { decision: 'deny', reason: 'workbench: hook disconnected before registration completed.' }
+      }
+      this.tickets.set(key, ticket)
+      return decision
     }
+
+    const storeUngated = (): GateDecision => commitTicket({
+      key,
+      tool: short,
+      conversationId: req.conversationId,
+      cwd,
+      gated: false,
+      expiresAt: this.d.now() + this.ttlMs,
+    }, { decision: 'allow' })
 
     const gateWithDry = async (dry: string[], q: Gated | null): Promise<GateDecision> => {
       if (!q) return storeUngated()
@@ -591,7 +618,8 @@ export class McpBroker {
       if (!promptable.ok) {
         return { decision: 'deny', reason: promptable.reason || 'workbench: promptability check failed' }
       }
-      this.tickets.set(key, {
+      const reason = q.why ? `${q.change}\n(${q.why})` : q.change
+      return commitTicket({
         key,
         tool: short,
         conversationId: req.conversationId,
@@ -600,140 +628,142 @@ export class McpBroker {
         approvalName: 'route-ok.json',
         approval: q.approval,
         expiresAt: this.d.now() + this.ttlMs,
-      })
-      const reason = q.why ? `${q.change}\n(${q.why})` : q.change
-      return { decision: 'force_ask', reason }
+      }, { decision: 'force_ask', reason })
     }
 
-    if (short === 'route') {
-      const a = argsOf(args)
-      const live = !a.includes('--dry-run') && a.some((x) => x !== '--json')
-      if (!live) return storeUngated()
-      const dry = ['route', '--dry-run', '--json', ...a]
-      const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: DRY_MS }))
-      return gateWithDry(dry, q)
-    }
+    try {
+      if (short === 'route') {
+        const a = argsOf(args)
+        const live = !a.includes('--dry-run') && a.some((x) => x !== '--json')
+        if (!live) return storeUngated()
+        const dry = ['route', '--dry-run', '--json', ...a]
+        const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: HOOK_DRY_MS }))
+        return await gateWithDry(dry, q)
+      }
 
-    if (short === 'start') {
-      const c = startCall(args)
-      const hasModel = c.args.some((a) => a.startsWith('--m'))
-      if (!hasModel) return storeUngated()
-      const dry = ['route', '--dry-run', '--json', '--start', ...c.args]
-      const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: DRY_MS }))
-      return gateWithDry(dry, q)
-    }
+      if (short === 'start') {
+        const c = startCall(args)
+        const hasModel = c.args.some((a) => a.startsWith('--m'))
+        if (!hasModel) return storeUngated()
+        const dry = ['route', '--dry-run', '--json', '--start', ...c.args]
+        const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: HOOK_DRY_MS }))
+        return await gateWithDry(dry, q)
+      }
 
-    if (short === 'settings_set') {
-      const keyArg = String(args.key ?? '')
-      const valArg = String(args.value ?? '')
-      const said = args.said
-      const words = typeof said === 'string' && said.trim() ? ['--said', said] : []
-      const dry = ['settings', 'set', keyArg, valArg, ...words, '--dry-run', '--json']
-      const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: DRY_MS }))
-      return gateWithDry(dry, q)
-    }
+      if (short === 'settings_set') {
+        const keyArg = String(args.key ?? '')
+        const valArg = String(args.value ?? '')
+        const said = args.said
+        const words = typeof said === 'string' && said.trim() ? ['--said', said] : []
+        const dry = ['settings', 'set', keyArg, valArg, ...words, '--dry-run', '--json']
+        const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: HOOK_DRY_MS }))
+        return await gateWithDry(dry, q)
+      }
 
-    if (short === 'patch_send') {
-      const slug = String(args.slug ?? '')
-      const title = String(args.title ?? '')
-      const raw = String(args.body_file ?? '')
-      const draft = !!args.draft
-      const anyway = !!args.anyway
-      if (!slug || !title || !raw) {
-        return {
-          decision: 'deny',
-          reason: CANT_SHOW(!slug ? 'no slug' : !title ? 'no title' : 'no body file'),
+      if (short === 'patch_send') {
+        const slug = String(args.slug ?? '')
+        const title = String(args.title ?? '')
+        const raw = String(args.body_file ?? '')
+        const draft = !!args.draft
+        const anyway = !!args.anyway
+        if (!slug || !title || !raw) {
+          return {
+            decision: 'deny',
+            reason: CANT_SHOW(!slug ? 'no slug' : !title ? 'no title' : 'no body file'),
+          }
         }
+        const file = isAbsolute(raw) ? raw : resolve(cwd, raw)
+        const body = this.d.read(file)
+        if (body === undefined) {
+          return { decision: 'deny', reason: CANT_SHOW(`can't read ${file}`) }
+        }
+        if ((await this.effectiveSendMode(req.conversationId)) !== 'ask') {
+          return storeUngated()
+        }
+        if (await this.isAway(req.conversationId)) {
+          return { decision: 'deny', reason: UPSTREAM_AWAY }
+        }
+        if (!promptable.ok) {
+          return { decision: 'deny', reason: promptable.reason || 'workbench: promptability check failed' }
+        }
+        const home = this.d.home()
+        const upstream = upstreamOf(this.d.read(join(home, 'patches.json')))
+        const mine = /^[a-z0-9][a-z0-9-]*$/.test(slug)
+          && (await personalPatch(this.d.git, join(home, 'upstream', slug)))
+        const real = [
+          'patch', 'send', slug, '--title', title, '--body-file', file,
+          ...(draft ? ['--draft'] : []),
+          ...(anyway ? ['--anyway'] : []),
+        ]
+        const lines = body.split('\n')
+        const shown = lines.slice(0, BODY_LINES).join('\n') + (lines.length > BODY_LINES ? '\n…' : '')
+        const scopeLine = mine ? "Scope: me (a personal patch: a commit's Scope trailer is me).\n\n" : ''
+        const question = `The driver wants to send this to GitHub (${upstream}), publicly: wb ${line(real)}\n\n`
+          + `${scopeLine}Title: ${title}\n\nBody:\n${shown}\n\nSend it?`
+        return commitTicket({
+          key,
+          tool: 'patch_send',
+          conversationId: req.conversationId,
+          cwd,
+          gated: true,
+          approvalName: 'send-ok.json',
+          approval: { slug, title, body_file: file, body, draft, anyway },
+          expiresAt: this.d.now() + this.ttlMs,
+        }, { decision: 'force_ask', reason: question })
       }
-      const file = isAbsolute(raw) ? raw : resolve(cwd, raw)
-      const body = this.d.read(file)
-      if (body === undefined) {
-        return { decision: 'deny', reason: CANT_SHOW(`can't read ${file}`) }
-      }
-      if ((await this.effectiveSendMode(req.conversationId)) !== 'ask') {
+
+      if (short === 'upstream') {
+        const a = argsOf(args)
+        if (a[0] === 'send') {
+          const mode = await this.effectiveSendMode(req.conversationId)
+          if (mode === 'daily' || mode === 'ask') {
+            const ids = a.slice(1).filter((x) => !x.startsWith('-'))
+            if (!ids.length && nowBeside(`wb upstream ${line(a)}`)) {
+              return { decision: 'deny', reason: NOW_NAME_POSTS }
+            }
+            const box = join(this.d.home(), 'outbox')
+            const names = ids.length
+              ? ids
+              : this.d.list(box).filter((n) => /^[0-9a-f]{8}\.json$/.test(n)).map((n) => n.slice(0, -5)).sort()
+            const posts: { row: Row; body: string }[] = []
+            let valid = names.length > 0
+            for (const id of names) {
+              if (!/^[0-9a-f]{8}$/.test(id)) { valid = false; break }
+              let row: unknown
+              try { row = JSON.parse(this.d.read(join(box, `${id}.json`)) ?? '') } catch { valid = false; break }
+              if (!isObj(row) || String(row.id ?? '') !== id) { valid = false; break }
+              posts.push({ row, body: this.d.read(join(box, `${id}.md`)) ?? '' })
+            }
+            if (valid && posts.length) {
+              if (await this.isAway(req.conversationId)) {
+                return { decision: 'deny', reason: NOW_AWAY }
+              }
+              if (!promptable.ok) {
+                return { decision: 'deny', reason: promptable.reason || 'workbench: promptability check failed' }
+              }
+              const question = nowQuestion('The driver', posts)
+              return commitTicket({
+                key,
+                tool: 'upstream',
+                conversationId: req.conversationId,
+                cwd,
+                gated: true,
+                approvalName: 'upstream-ok.json',
+                approval: { ids: posts.map((p) => String(p.row.id)) },
+                expiresAt: this.d.now() + this.ttlMs,
+              }, { decision: 'force_ask', reason: question })
+            }
+          }
+        }
         return storeUngated()
       }
-      if (await this.isAway(req.conversationId)) {
-        return { decision: 'deny', reason: UPSTREAM_AWAY }
-      }
-      if (!promptable.ok) {
-        return { decision: 'deny', reason: promptable.reason || 'workbench: promptability check failed' }
-      }
-      const home = this.d.home()
-      const upstream = upstreamOf(this.d.read(join(home, 'patches.json')))
-      const mine = /^[a-z0-9][a-z0-9-]*$/.test(slug)
-        && (await personalPatch(this.d.git, join(home, 'upstream', slug)))
-      const real = [
-        'patch', 'send', slug, '--title', title, '--body-file', file,
-        ...(draft ? ['--draft'] : []),
-        ...(anyway ? ['--anyway'] : []),
-      ]
-      const lines = body.split('\n')
-      const shown = lines.slice(0, BODY_LINES).join('\n') + (lines.length > BODY_LINES ? '\n…' : '')
-      const scopeLine = mine ? "Scope: me (a personal patch: a commit's Scope trailer is me).\n\n" : ''
-      const question = `The driver wants to send this to GitHub (${upstream}), publicly: wb ${line(real)}\n\n`
-        + `${scopeLine}Title: ${title}\n\nBody:\n${shown}\n\nSend it?`
-      this.tickets.set(key, {
-        key,
-        tool: 'patch_send',
-        conversationId: req.conversationId,
-        cwd,
-        gated: true,
-        approvalName: 'send-ok.json',
-        approval: { slug, title, body_file: file, body, draft, anyway },
-        expiresAt: this.d.now() + this.ttlMs,
-      })
-      return { decision: 'force_ask', reason: question }
-    }
 
-    if (short === 'upstream') {
-      const a = argsOf(args)
-      if (a[0] === 'send') {
-        const mode = await this.effectiveSendMode(req.conversationId)
-        if (mode === 'daily' || mode === 'ask') {
-          const ids = a.slice(1).filter((x) => !x.startsWith('-'))
-          if (!ids.length && nowBeside(`wb upstream ${line(a)}`)) {
-            return { decision: 'deny', reason: NOW_NAME_POSTS }
-          }
-          const box = join(this.d.home(), 'outbox')
-          const names = ids.length
-            ? ids
-            : this.d.list(box).filter((n) => /^[0-9a-f]{8}\.json$/.test(n)).map((n) => n.slice(0, -5)).sort()
-          const posts: { row: Row; body: string }[] = []
-          let valid = names.length > 0
-          for (const id of names) {
-            if (!/^[0-9a-f]{8}$/.test(id)) { valid = false; break }
-            let row: unknown
-            try { row = JSON.parse(this.d.read(join(box, `${id}.json`)) ?? '') } catch { valid = false; break }
-            if (!isObj(row) || String(row.id ?? '') !== id) { valid = false; break }
-            posts.push({ row, body: this.d.read(join(box, `${id}.md`)) ?? '' })
-          }
-          if (valid && posts.length) {
-            if (await this.isAway(req.conversationId)) {
-              return { decision: 'deny', reason: NOW_AWAY }
-            }
-            if (!promptable.ok) {
-              return { decision: 'deny', reason: promptable.reason || 'workbench: promptability check failed' }
-            }
-            const question = nowQuestion('The driver', posts)
-            this.tickets.set(key, {
-              key,
-              tool: 'upstream',
-              conversationId: req.conversationId,
-              cwd,
-              gated: true,
-              approvalName: 'upstream-ok.json',
-              approval: { ids: posts.map((p) => String(p.row.id)) },
-              expiresAt: this.d.now() + this.ttlMs,
-            })
-            return { decision: 'force_ask', reason: question }
-          }
-        }
-      }
       return storeUngated()
+    } finally {
+      if (this.inflight.get(key)?.token === resToken) {
+        this.inflight.delete(key)
+      }
     }
-
-    return storeUngated()
   }
 
   async callTool(name: string, rawArgs: unknown): Promise<{ readonly isError: boolean; readonly text: string }> {
@@ -842,6 +872,11 @@ export async function startGateSocket(
   const server: Server = createServer((conn: Socket) => {
     let buf = ''
     let processing = false
+    let closedConn = false
+    conn.on('close', () => { closedConn = true })
+    conn.on('end', () => { closedConn = true })
+    conn.on('error', () => { closedConn = true })
+    const isCanceled = () => closedConn || conn.destroyed || !conn.writable
     const queue: string[] = []
     const flush = async () => {
       if (processing) return
@@ -859,14 +894,19 @@ export async function startGateSocket(
               broker.clear(String(req.toolName ?? ''), req.args)
               resp = { ok: true }
             } else if (req.op === 'pretool') {
-              resp = await broker.pretool(req)
+              resp = await broker.pretool(req, { isCanceled })
+              if (isCanceled()) {
+                broker.clear(String(req.toolName ?? ''), req.args)
+              }
             } else {
               resp = { decision: 'deny', reason: 'workbench: unknown gate operation' }
             }
           } catch (e) {
             resp = { decision: 'deny', reason: `workbench: gate error: ${e instanceof Error ? e.message : String(e)}` }
           }
-          try { conn.write(JSON.stringify(resp) + '\n') } catch { /* closed */ }
+          if (!isCanceled()) {
+            try { conn.write(JSON.stringify(resp) + '\n') } catch { /* closed */ }
+          }
         }
       } finally {
         processing = false
@@ -883,7 +923,6 @@ export async function startGateSocket(
       }
       void flush()
     })
-    conn.on('error', () => {})
   })
 
   await withShortUnixPath(sockPath, (listenPath) => new Promise<void>((resolveListen, rejectListen) => {

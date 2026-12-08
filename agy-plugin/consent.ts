@@ -16,7 +16,7 @@ import {
 } from '../mod/hooks/shell.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
 import {
-  CONSENT_WAITING, LOCAL_ASK, LOCAL_QUESTION, WAITING_YES, askedFor, gatedChange, parseVerdicts,
+  CONSENT_WAITING, LOCAL_ASK, LOCAL_QUESTION, SESSION_RE, WAITING_YES, askedFor, gatedChange, parseVerdicts,
   topicsOf, type Verdicts,
 } from '../opencode-plugin/consent.ts'
 import {
@@ -28,10 +28,11 @@ import {
 } from '../opencode-plugin/gates.ts'
 import { simpleWords } from '../opencode-plugin/words.ts'
 import {
-  callKey, ensurePluginDataDir, findHostAgy, gateDir, pluginDataDir, queryGateSocket,
+  HOOK_DRY_MS, canonicalize, ensurePluginDataDir, findHostAgy, gateDir, mcpWbRunner, pluginDataDir,
+  queryGateSocket, stripToolSummary,
   type GateDecision, type GateReq, type Promptable, type Ran, type RunWb,
 } from './mcp.ts'
-import { findWb, wbHome } from './wb.ts'
+import { wbHome } from './wb.ts'
 
 export type HookEvent = 'PreToolUse' | 'PostToolUse'
 export type Row = Record<string, unknown>
@@ -146,28 +147,7 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
   const place = () => places(env, process.cwd())
   let verdicts: { key: string; got: Verdicts } | undefined
 
-  const run: RunWb = (args, opts) => new Promise((done) => {
-    const childEnv: Record<string, string> = {}
-    for (const [k, v] of Object.entries(env)) {
-      if (typeof v === 'string') childEnv[k] = v
-    }
-    for (const k of [
-      'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'OPENCODE_SESSION_ID',
-      'WB_TASK', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_SOURCE_METADATA',
-    ]) {
-      delete childEnv[k]
-    }
-    childEnv.ANTIGRAVITY_AGENT = '1'
-    if (opts.session) childEnv.ANTIGRAVITY_CONVERSATION_ID = opts.session
-    const bin = findWb({}, childEnv).wb
-    const child = execFile(bin, [...args], { env: childEnv, cwd: opts.cwd || undefined, timeout: opts.timeout ?? RUN_MS, maxBuffer: 1 << 22 },
-      (e, stdout, stderr) => done({
-        code: e ? (typeof e.code === 'number' ? e.code : 1) : 0,
-        out: String(stdout ?? ''),
-        err: String(stderr ?? ''),
-      }))
-    child.stdin.end(opts.input ?? '')
-  })
+  const run: RunWb = mcpWbRunner(env)
 
   const git = (args: readonly string[], cwd: string) => new Promise<string>((done) => {
     const child = execFile('git', ['-C', cwd, ...args], { timeout: 5000, maxBuffer: 1 << 20 },
@@ -212,7 +192,7 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
         return st ? `${st.size}@${st.mtimeMs}` : '-'
       }).join('|')
       if (verdicts?.key === key) return verdicts.got
-      const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: DRY_MS })).out)
+      const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS })).out)
       if (got) verdicts = { key, got }
       return got
     },
@@ -220,11 +200,11 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
       let at = 0
       try { at = Number(JSON.parse(readUtf8(join(home(), 'chat', 'away.json')) ?? '{}')?.at) || 0 } catch { /* none */ }
       if (!(at > 0)) return false
-      const r = await run(['chat', 'away'], { session, timeout: DRY_MS })
+      const r = await run(['chat', 'away'], { session, timeout: HOOK_DRY_MS })
       return r.code === 0 && r.out.trim() === 'away'
     },
     chat: async (session, text) => {
-      await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: DRY_MS })
+      await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: HOOK_DRY_MS })
     },
   }
 }
@@ -232,6 +212,57 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
 export const skipRefusal = (why: string): string =>
   `workbench: not done: cannot prompt safely (${why}); this gate fails closed when prompts may be skipped. `
   + 'Run with `agy --mode auto` (which prompts on explicit approvals) or run this in your own terminal / Settings.'
+
+const ALLOWED_CLI_MODES = new Set(['', 'auto', 'request-review', 'proceed-in-sandbox', 'strict'])
+
+function parseGoBool(raw: string): 'true' | 'false' | 'invalid' {
+  if (raw === '1' || raw === 't' || raw === 'T' || raw === 'true' || raw === 'TRUE' || raw === 'True') return 'true'
+  if (raw === '0' || raw === 'f' || raw === 'F' || raw === 'false' || raw === 'FALSE' || raw === 'False') return 'false'
+  return 'invalid'
+}
+
+// Parse host agy CLI flags using Go `flag` rules (-x and --x equivalent, =value allowed, -- stops flags).
+function parseAgyArgv(
+  argv: readonly string[],
+): { readonly ok: true; readonly settingsFlags: string[] } | { readonly ok: false; readonly why: string } {
+  const settingsFlags: string[] = []
+  const args = argv.slice(1)
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (a === '--') break
+    if (i === 0 && a === 'acp') return { ok: false, why: 'non-interactive acp server mode is active' }
+    if (!a.startsWith('-') || a === '-') continue
+    if (a.startsWith('---')) return { ok: false, why: `malformed flag ${a}` }
+    const rest = a.startsWith('--') ? a.slice(2) : a.slice(1)
+    const eq = rest.indexOf('=')
+    const name = eq >= 0 ? rest.slice(0, eq) : rest
+    const inlineVal = eq >= 0 ? rest.slice(eq + 1) : undefined
+
+    if (name === 'dangerously-skip-permissions') {
+      if (inlineVal === undefined) {
+        return { ok: false, why: '--dangerously-skip-permissions is active' }
+      }
+      const b = parseGoBool(inlineVal)
+      if (b === 'true') return { ok: false, why: '--dangerously-skip-permissions is active' }
+      if (b === 'invalid') return { ok: false, why: `unparseable boolean in ${a}` }
+    } else if (name === 'p' || name === 'print' || name === 'prompt') {
+      return { ok: false, why: `non-interactive print mode (-${name}) is active` }
+    } else if (name === 'settings') {
+      if (inlineVal !== undefined) {
+        if (!inlineVal) return { ok: false, why: '--settings value is empty' }
+        settingsFlags.push(inlineVal)
+      } else {
+        if (i + 1 >= args.length) return { ok: false, why: '--settings flag has no value' }
+        settingsFlags.push(args[++i]!)
+      }
+    } else if (name === 'mode' || name === 'approval-mode') {
+      const value = inlineVal !== undefined ? inlineVal : (i + 1 < args.length ? args[++i] : undefined)
+      if (value === undefined) return { ok: false, why: `-${name} flag has no value` }
+      if (!ALLOWED_CLI_MODES.has(value)) return { ok: false, why: `-${name} is "${value}"` }
+    }
+  }
+  return { ok: true, settingsFlags }
+}
 
 // Fail-closed skip-permissions verifier: re-evaluated fresh on every gated PreToolUse call.
 export function verifyPromptable(opts: {
@@ -250,24 +281,9 @@ export function verifyPromptable(opts: {
   const argv = opts.readHostArgv ? opts.readHostArgv() : (findHostAgy()?.argv ?? null)
   if (!argv || argv.length === 0) return fail('host agy process argv could not be read')
 
-  const settingsFlags: string[] = []
-  const args = argv.slice(1)
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!
-    if (a === '--') break
-    if (a === '--dangerously-skip-permissions' || (a.startsWith('--dangerously-skip-permissions=') && a.slice(31) !== 'false')) {
-      return fail('--dangerously-skip-permissions is active')
-    }
-    if (a === '-p' || a === '--print' || a === '--prompt' || a.startsWith('--prompt=')) {
-      return fail(`non-interactive print mode (${a.split('=', 1)[0]}) is active`)
-    }
-    if (a === '--settings') {
-      if (i + 1 >= args.length) return fail('--settings flag has no value')
-      settingsFlags.push(args[++i]!)
-    } else if (a.startsWith('--settings=')) {
-      settingsFlags.push(a.slice('--settings='.length))
-    }
-  }
+  const parsedArgv = parseAgyArgv(argv)
+  if (!parsedArgv.ok) return fail(parsedArgv.why)
+  const settingsFlags = parsedArgv.settingsFlags
 
   let effective = ''
   const applySettingsObj = (rawText: string, label: string): Promptable | null => {
@@ -424,6 +440,159 @@ function extractPaths(args: Row, cwd: string, p: Places, d: ConsentDeps): string
     out.push(pluginWordPath(v.trim(), cwd, { ...p, user: p.user }, d) || resolve(cwd, v.trim()))
   }
   return [...new Set(out)]
+}
+
+export const VERIFIER_FILES_OWN =
+  'workbench: not allowed: Antigravity settings.json and conversation transcript files are trusted by Workbench consent gates and cannot be accessed or modified by the model.'
+
+const AGENT_SETTINGS_DIRS = ['.agents', '.agent', '_agents', '_agent'] as const
+
+function hostSettingsFiles(cwd: string, d: ConsentDeps): string[] {
+  const argv = d.readHostArgv ? d.readHostArgv() : (findHostAgy()?.argv ?? null)
+  if (!argv || argv.length === 0) return []
+  const parsed = parseAgyArgv(argv)
+  if (!parsed.ok) return []
+  const out: string[] = []
+  for (const s of parsed.settingsFlags) {
+    const trimmed = s.trim()
+    if (trimmed && !trimmed.startsWith('{')) {
+      out.push(expandPath(s, d.env, cwd))
+    }
+  }
+  return out
+}
+
+export function isVerifierTrustedPath(
+  abs: string,
+  cwd: string,
+  wsPaths: readonly string[],
+  transcriptPath: string,
+  d: ConsentDeps,
+  isSearch: boolean = false,
+): boolean {
+  const home = d.env.HOME ?? ''
+  const wsDirs: string[] = []
+  for (const ws of [cwd, ...wsPaths]) {
+    if (ws && !wsDirs.includes(ws)) wsDirs.push(ws)
+  }
+
+  const exactFiles = new Set<string>()
+  const guardedDirs = new Set<string>()
+  if (home) {
+    const userAgyDir = join(home, '.gemini', 'antigravity-cli')
+    exactFiles.add(join(userAgyDir, 'settings.json'))
+    exactFiles.add(join(home, '.gemini', 'config', 'config.json'))
+    guardedDirs.add(userAgyDir)
+  }
+  for (const ws of wsDirs) {
+    const wsAgyDir = join(ws, '.gemini', 'antigravity-cli')
+    exactFiles.add(join(wsAgyDir, 'settings.json'))
+    guardedDirs.add(wsAgyDir)
+    for (const sub of AGENT_SETTINGS_DIRS) {
+      const agentDir = join(ws, sub)
+      exactFiles.add(join(agentDir, 'settings.json'))
+      guardedDirs.add(agentDir)
+    }
+  }
+  for (const sf of hostSettingsFiles(cwd, d)) {
+    exactFiles.add(sf)
+  }
+  const tPath = transcriptPath.trim()
+  if (tPath) {
+    exactFiles.add(tPath)
+    exactFiles.add(join(dirname(tPath), 'transcript.jsonl'))
+    exactFiles.add(join(dirname(tPath), 'transcript_full.jsonl'))
+  }
+
+  const exactReal = new Set<string>()
+  for (const f of exactFiles) {
+    exactReal.add(f)
+    exactReal.add(d.real(f))
+  }
+  const dirReal = new Set<string>()
+  for (const dir of guardedDirs) {
+    dirReal.add(dir)
+    dirReal.add(d.real(dir))
+  }
+
+  for (const cand of [abs, d.real(abs)]) {
+    if (!cand) continue
+    if (exactReal.has(cand)) return true
+    if (cand.endsWith('/.gemini/antigravity-cli/settings.json')) return true
+    if (/\/(?:\.agents|\.agent|_agents|_agent)\/settings\.json$/.test(cand)) return true
+    if (/\/brain\/[^/]+\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/.test(cand)) return true
+    if (isSearch) {
+      for (const gd of dirReal) {
+        if (inside(cand, gd)) return true
+      }
+      if (/\/(?:\.agents|\.agent|_agents|_agent|\.gemini\/antigravity-cli|\.system_generated\/logs)(?:\/|$)/.test(cand)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+export function commandTouchesVerifierFiles(
+  command: string,
+  dir: string,
+  wsPaths: readonly string[],
+  transcriptPath: string,
+  d: ConsentDeps,
+): boolean {
+  const p = places(d.env, dir)
+  const tPath = transcriptPath.trim()
+  const hostFiles = hostSettingsFiles(dir, d)
+  const mentionsSensitiveText = (text: string): boolean => {
+    if (/\.gemini\/(?:antigravity-cli\/settings|config\/config)\.json(?=$|[^A-Za-z0-9_.-])/.test(text)) return true
+    if (/(?:\.agents|\.agent|_agents|_agent)\/settings\.json(?=$|[^A-Za-z0-9_.-])/.test(text)) return true
+    if (/(?:^|[\s'"`=/\\])transcript(?:_full)?\.jsonl(?=$|[\s'"`;&|)])/.test(text)) return true
+    if (tPath && (text.includes(tPath) || text.includes(d.real(tPath)))) return true
+    for (const sf of hostFiles) {
+      if (sf && (text.includes(sf) || text.includes(d.real(sf)))) return true
+    }
+    return false
+  }
+  if (mentionsSensitiveText(command)) return true
+
+  const info = newShell()
+  for (const r of runs(command, false, info)) {
+    for (const w of [...r.words, ...(info.writes.get(r.words) ?? []), ...removedBy(r.words)]) {
+      const candidates = [w]
+      const eq = w.indexOf('=')
+      if (eq >= 0 && eq + 1 < w.length) candidates.push(w.slice(eq + 1))
+      for (const cw of candidates) {
+        const wp = pluginWordPath(cw, dir, p, d)
+        if (wp && isVerifierTrustedPath(wp, dir, wsPaths, transcriptPath, d, true)) return true
+      }
+    }
+    if (r.code && mentionsSensitiveText(r.code)) return true
+  }
+  return false
+}
+
+function codingBindingKey(conversationId: string, callId: string, toolName: string, args: Row): string {
+  return createHash('sha256')
+    .update(JSON.stringify([conversationId, callId, toolName, canonicalize(stripToolSummary(args))]))
+    .digest('hex')
+}
+
+function sweepCodingMarkers(d: ConsentDeps, conversationId: string): void {
+  const now = d.now()
+  for (const name of d.list(d.dataDir)) {
+    if (!name.startsWith('coding-ask-') || !name.endsWith('.json')) continue
+    const path = join(d.dataDir, name)
+    let remove = false
+    try {
+      const info = JSON.parse(d.read(path) ?? '') as { conversationId?: unknown; expiresAt?: unknown }
+      if (!isObj(info) || info.conversationId === conversationId || typeof info.expiresAt !== 'number' || now >= info.expiresAt) {
+        remove = true
+      }
+    } catch {
+      remove = true
+    }
+    if (remove) d.unlink(path)
+  }
 }
 
 function markerKey(callId: string, conversationId: string, fallback: string): string {
@@ -749,8 +918,9 @@ function extractCall(payload: ConsentPayload, env: Env, cwdFn: () => string) {
 export async function handlePreToolUse(
   payload: ConsentPayload,
   d: ConsentDeps = defaultConsentDeps(),
-): Promise<GateDecision> {
+): Promise<GateDecision | Record<string, never>> {
   const { callId, toolName, args, wsPaths, cwd, conversationId, transcriptPath } = extractCall(payload, d.env, d.cwd)
+  sweepCodingMarkers(d, conversationId)
   const p = places(d.env, cwd)
   const promptable = () => verifyPromptable({
     env: d.env,
@@ -810,7 +980,7 @@ export async function handlePreToolUse(
     if (d.away && (await d.away(conversationId))) {
       return { decision: 'deny', reason: SAY['refusal.question'] }
     }
-    return { decision: 'allow' }
+    return {}
   }
 
   // 5. File & Search tools
@@ -826,6 +996,9 @@ export async function handlePreToolUse(
       }
       if (isKeyPath(abs, p, d.real, isSearch)) {
         return { decision: 'deny', reason: CHAT_KEY_OWN }
+      }
+      if (isVerifierTrustedPath(abs, cwd, wsPaths, transcriptPath, d, isSearch)) {
+        return { decision: 'deny', reason: VERIFIER_FILES_OWN }
       }
     }
 
@@ -885,13 +1058,26 @@ export async function handlePreToolUse(
               }
               const pr = promptable()
               if (!pr.ok) return { decision: 'deny', reason: pr.reason! }
-              const safeId = markerKey(callId, conversationId, abs)
+              if (!callId.trim() || !SESSION_RE.test(conversationId)) {
+                return {
+                  decision: 'deny',
+                  reason: 'workbench: missing or invalid conversationId or callId; refusing worktree edit.',
+                }
+              }
+              const bindingKey = codingBindingKey(conversationId, callId, toolName, args)
+              const expectedText = antigravityEditedText(toolName, args, d.read(abs) ?? '')
+              const expectedSha = createHash('sha256').update(expectedText).digest('hex')
               ensurePluginDataDir(d.dataDir)
-              d.writeAtomic(join(d.dataDir, `coding-ask-${safeId}.json`), JSON.stringify({
+              d.writeAtomic(join(d.dataDir, `coding-ask-${bindingKey}.json`), JSON.stringify({
+                bindingKey,
                 task,
                 conversationId,
+                callId,
+                toolName,
                 cwd,
-                at: d.now(),
+                abs,
+                expectedSha,
+                expiresAt: d.now() + 60_000,
               }))
               recordCallBegun(d, p, callId, conversationId, [task], {
                 tool: toolName === 'write_file' ? 'write' : 'edit',
@@ -907,13 +1093,13 @@ export async function handlePreToolUse(
         }
       }
     }
-    return { decision: 'allow' }
+    return {}
   }
 
   // 6. run_command
   if (toolName === 'run_command') {
     const command = String(args.CommandLine ?? args.command ?? '')
-    if (!command) return { decision: 'allow' }
+    if (!command) return {}
     const workdir = String(args.Cwd ?? args.cwd ?? args.workdir ?? '')
     const dir = workdir ? (wordPath(workdir, cwd, p) || resolve(cwd, workdir)) : cwd
 
@@ -928,6 +1114,9 @@ export async function handlePreToolUse(
         decision: 'deny',
         reason: 'workbench: not allowed: plugin hook scripts and manifest files cannot be executed or modified by the model.',
       }
+    }
+    if (commandTouchesVerifierFiles(command, dir, wsPaths, transcriptPath, d)) {
+      return { decision: 'deny', reason: VERIFIER_FILES_OWN }
     }
 
     const info = newShell()
@@ -1006,7 +1195,7 @@ export async function handlePreToolUse(
     }
   }
 
-  return { decision: 'allow' }
+  return {}
 }
 
 export async function handlePostToolUse(
@@ -1019,26 +1208,53 @@ export async function handlePostToolUse(
     await d.queryGate(d.dataDir, { op: 'clear', toolName, args }).catch(() => null)
   }
 
-  const cleanId = callId.replace(/[^A-Za-z0-9_-]/g, '')
-  if (cleanId) {
-    const codingMarker = join(d.dataDir, `coding-ask-${cleanId}.json`)
+  if (callId.trim() && SESSION_RE.test(conversationId)) {
+    const bindingKey = codingBindingKey(conversationId, callId, toolName, args)
+    const codingMarker = join(d.dataDir, `coding-ask-${bindingKey}.json`)
     const codingRaw = d.read(codingMarker)
     if (codingRaw !== undefined) {
       d.unlink(codingMarker)
       if (!error) {
         try {
-          const info = JSON.parse(codingRaw) as { task?: unknown; conversationId?: unknown; cwd?: unknown }
-          if (typeof info.task === 'string' && info.task) {
+          const info = JSON.parse(codingRaw) as {
+            bindingKey?: unknown
+            task?: unknown
+            conversationId?: unknown
+            callId?: unknown
+            toolName?: unknown
+            cwd?: unknown
+            abs?: unknown
+            expectedSha?: unknown
+            expiresAt?: unknown
+          }
+          const diskContent = typeof info.abs === 'string' ? d.read(info.abs) : undefined
+          const diskSha = diskContent !== undefined
+            ? createHash('sha256').update(diskContent).digest('hex')
+            : undefined
+          if (
+            typeof info.task === 'string' && info.task
+            && info.bindingKey === bindingKey
+            && info.conversationId === conversationId
+            && info.callId === callId
+            && info.toolName === toolName
+            && typeof info.expiresAt === 'number' && d.now() < info.expiresAt
+            && typeof info.abs === 'string'
+            && diskSha !== undefined
+            && diskSha === info.expectedSha
+          ) {
             await d.run(['coding', 'allow', info.task, `--said=${CODING_SAID}`], {
-              session: String(info.conversationId ?? conversationId),
-              cwd: String(info.cwd ?? cwd),
+              session: conversationId,
+              cwd: typeof info.cwd === 'string' ? info.cwd : cwd,
               timeout: RUN_MS,
             })
           }
         } catch { /* ignore */ }
       }
     }
+  }
 
+  const cleanId = callId.replace(/[^A-Za-z0-9_-]/g, '')
+  if (cleanId) {
     const callMarker = join(d.dataDir, `call-${cleanId}.json`)
     const callRaw = d.read(callMarker)
     if (callRaw !== undefined) {

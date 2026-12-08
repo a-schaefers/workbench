@@ -16693,14 +16693,18 @@ with zero npm dependencies and strict ES2023 types checked via
 - **Two-layer fail-closed consent gates, fast pre-filter & typed `wb` MCP tools** (`mcp_config.json`,
   `bin/pretool-fast`, `mcp.ts`, `consent.ts`, `cli.ts`, #1976):
   - **Fast pre-filter** (`bin/pretool-fast`, `hooks.json` `PreToolUse` / `PostToolUse`): pure POSIX
-    `sh` reads stdin JSON and returns `{"decision":"allow"}` (`{}` on `PostToolUse`) in single-digit ms on ordinary reads/edits and safe
-    shell commands, forwarding only when `PreToolUse` names `mcp_workbench_wb_*`, `call_mcp_tool`,
-    `github`, `ask_question`, guarded paths/env vars (`$PLUGIN_DATA`, `$PLUGIN_ROOT`, `$WB_HOME`,
-    `$WB_ROUTES`, `$WB_COMMANDS`, `$WB_CHAT_TOKEN`, `routes.json`, `*-ok*`, `upstream*`,
-    `commands.json`, `local_only`, `chat-token`, `.workbench-tokens`, `chat-agents`, `/tasks/`,
-    `worktree`, `gate.sock`, `plugin-data`, `agy-plugin`, `bin/run`, `pretool-fast`, `cli.ts`), or
-    `run_command` with shell/interpreter/network/file-mutating tokens or redirections; `PostToolUse`
-    forwards only on `mcp_workbench_wb_*`, `call_mcp_tool`, `/tasks/`, `worktree`, or `coding`.
+    `sh` reads stdin JSON and on `PreToolUse` emits empty stdout (`exit 0`, true no-opinion in `agy 1.5.21`,
+    never `{"decision":"allow"}` or `{}`, so `agy`'s own `request-review` and `strict` prompts are never
+    weakened; `cli.ts` likewise emits empty stdout when `handlePreToolUse` returns `{}`; `PostToolUse`
+    emits `{}`) in single-digit ms on ordinary reads/edits and safe shell commands, forwarding only when
+    `PreToolUse` names `mcp_workbench_wb_*`, `call_mcp_tool`, `github`, `ask_question`, guarded
+    paths/env vars (`$PLUGIN_DATA`, `$PLUGIN_ROOT`, `$WB_HOME`, `$WB_ROUTES`, `$WB_COMMANDS`,
+    `$WB_CHAT_TOKEN`, `routes.json`, `*-ok*`, `upstream*`, `commands.json`, `local_only`, `chat-token`,
+    `.workbench-tokens`, `chat-agents`, `/tasks/`, `worktree`, `gate.sock`, `plugin-data`, `agy-plugin`,
+    `settings.json`, `transcript.jsonl`, `transcript_full.jsonl`, `.agents/`, `.agent/`, `_agents/`,
+    `_agent/`, `.gemini/`, `bin/run`, `pretool-fast`, `cli.ts`), or `run_command` with
+    shell/interpreter/network/file-mutating tokens or redirections; `PostToolUse` forwards only on
+    `mcp_workbench_wb_*`, `call_mcp_tool`, `/tasks/`, `worktree`, or `coding`.
   - **Typed `wb` MCP server & per-call ticket broker** (`mcp.ts`, `mcp_config.json`, `./bin/run mcp`):
     exposes 11 eager stdio tools (`start`, `status`, `diff`, `feedback`, `accept`, `discard`, `wait`,
     `route`, `settings_set`, `patch_send`, `upstream`) over newline-delimited JSON-RPC 2.0 and
@@ -16712,10 +16716,8 @@ with zero npm dependencies and strict ES2023 types checked via
     `~/.config/workbench/agy-gate` (`gateDir`, beside `routes.json`, masked by `agy 1.5.21`'s Linux
     `--sandbox` unlike `$HOME/.gemini/antigravity-cli/plugin_data`, while both `gateDir` and
     `$PLUGIN_DATA` are guarded in `PreToolUse`) and binds `gate.sock` (`0600`, or
-    `gate-<hostPid>.sock` if another live `agy` server already answers `ping` on `gate.sock`). Every `mcp_workbench_wb_*` `PreToolUse` registers
-    `{key, conversationId, cwd, gated, approval}` in process memory ONLY (`TTL = 60_000` ms),
-    enforcing `SESSION_RE`, rejecting cross-conversation key collisions, and clearing any stale or
-    forged ticket before deciding (with `PostToolUse` errors also sending `{op: 'clear'}`). Gated
+    `gate-<hostPid>.sock` if another live `agy` server already answers `ping` on `gate.sock`). Every `mcp_workbench_wb_*` `PreToolUse` clears any stale/forged ticket immediately before validating `SESSION_RE`, synchronously reserves the key in `inflight` before any `await` so concurrent or cross-conversation identical-arg calls deny both sides, cancels without storing a ticket if the hook socket client disconnects or times out (`HOOK_DRY_MS = 4_000` < `GATE_SOCK_TIMEOUT_MS = 10_000` < `agy`'s 30 s hook timeout; hung `wb` children receive `SIGTERM` then `SIGKILL` after `KILL_GRACE_MS = 2_000`), and registers
+    `{key, conversationId, cwd, gated, approval}` in process memory ONLY (`TICKET_TTL_MS = 60_000` ms: the total window from when `PreToolUse` registers a `force_ask` prompt until the user clicks `Yes`; after 60 s the ticket expires and `tools/call` refuses, requiring a fresh prompt), with `PostToolUse` errors also sending `{op: 'clear'}`. Gated
     calls (`route`, `start --model`, `settings_set` when `gatedChange` asks, `patch_send` in `ask`,
     `upstream send` in `daily`/`ask`) check `wb chat away` and fresh skip-permissions
     verification, returning `{"decision": "force_ask", "reason": ...}` with `wb`'s exact change
@@ -16728,17 +16730,24 @@ with zero npm dependencies and strict ES2023 types checked via
     (`{"decision": "deny"}`).
   - **Fresh fail-closed skip-permissions verifier & raw gates** (`consent.ts`, `verifyPromptable`):
     re-checked on every gated `PreToolUse` call across `WB_HEADLESS`/`WB_SCHEDULE`, host `agy`
-    ancestor argv (`/proc/<pid>/{stat,cmdline}` on Linux, `ps` on macOS: denies missing/unreadable
-    argv, `--dangerously-skip-permissions`, `-p`/`--print`/`--prompt`, or unreadable/invalid
-    `--settings`), disk settings (`~/.gemini/antigravity-cli/settings.json`, workspace
+    ancestor argv (`/proc/<pid>/{stat,cmdline}` on Linux, `ps` on macOS: Go `flag`-style parsing
+    where `-x` and `--x` and `=value` are equivalent, `--` stops flags, `---*` fails closed, and
+    denies missing/unreadable argv, `-dangerously-skip-permissions` unless explicitly a Go false
+    boolean, `-p`/`-print`/`-prompt`, `-mode`/`-approval-mode` outside `""`/`auto`/`request-review`/`proceed-in-sandbox`/`strict`, or unreadable/invalid
+    `-settings`), disk settings (`~/.gemini/antigravity-cli/settings.json`, workspace
     `.gemini/antigravity-cli/settings.json`, `.agents/settings.json`: `ENOENT` absent ok,
     `EACCES`/invalid JSON denied; allows only `toolPermission` in `""`, `"request-review"`,
     `"proceed-in-sandbox"`, `"strict"`), and `transcriptPath` (denies missing/unreadable or
     `<USER_SETTINGS_CHANGE>` switching to `always-proceed`). Refuses `$PLUGIN_DATA` / `gate.sock`
     reads and writes, `$PLUGIN_ROOT` writes/hook execution, `chatKeyUse`/`chat-token`/
-    `chat-agents.json`/`.workbench-tokens`, `routes.json`/`*-ok*.json`/`upstream*.json`, `local_only`
-    lifts (unless user approves `force_ask`), `codingGate` worktree edits (`ask` uses `force_ask` +
-    `PostToolUse` `wb coding allow`), `ask_question` while away, `call_mcp_tool` targeting `wb`,
+    `chat-agents.json`/`.workbench-tokens`, verifier-trusted `settings.json` / `config.json` /
+    `--settings` files / `transcript*.jsonl` reads/writes/shell touches (`isVerifierTrustedPath`,
+    `commandTouchesVerifierFiles`), `routes.json`/`*-ok*.json`/`upstream*.json`, `local_only`
+    lifts (unless user approves `force_ask`), `codingGate` worktree edits (`ask` writes a
+    call-bound `coding-ask-<sha256(conversationId,callId,toolName,canonicalArgs)>.json` marker with
+    `expectedSha` and `60_000` ms expiry, swept on every `PreToolUse`, and `PostToolUse` runs
+    `wb coding allow` only when `!error`, binding/expiry match, and the file's on-disk SHA-256
+    matches `expectedSha`), `ask_question` while away, `call_mcp_tool` targeting `wb`,
     and raw outward `gh`/`git push`/`wb upstream send --now`/GitHub MCP writes (`shell.ts`,
     `gates.ts`); records `rules/<task>/claude-calls/` rows on `PreToolUse`/`PostToolUse`.
   - **Trust boundary**: a model with an unsandboxed shell that both forges a hook request to

@@ -51,7 +51,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       raw = await readStdin()
       const payload = parseJsonObject(raw) as ConsentPayload
       const out = await handleConsentHook(arg as ConsentEvent, payload)
-      process.stdout.write(JSON.stringify(out) + '\n')
+      if (arg === 'PreToolUse') {
+        if (out && Object.keys(out).length > 0) {
+          process.stdout.write(JSON.stringify(out) + '\n')
+        }
+      } else {
+        process.stdout.write(JSON.stringify(out) + '\n')
+      }
     } catch {
       if (arg === 'PreToolUse') {
         if (raw.includes('mcp_workbench_wb_')) {
@@ -59,8 +65,6 @@ export async function runCli(argv: readonly string[]): Promise<number> {
             decision: 'deny',
             reason: 'workbench: internal gate error',
           }) + '\n')
-        } else {
-          process.stdout.write('{"decision":"allow"}\n')
         }
       } else {
         process.stdout.write('{}\n')
