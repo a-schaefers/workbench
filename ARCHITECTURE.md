@@ -5099,7 +5099,8 @@ allows. It runs only a profile's turns: a coding task on it is refused at `wb st
 orchestrator, the web app, `wb sandbox-run`'s caller): nothing checks `CLAUDECODE` or the driver, only that
 `claude` is on PATH and the token is stored, and OpenCode needn't be installed: `wb start --card` and a sandboxed conversation ask for it only when the profile's role runs on it (`sandbox.needs_opencode`, `headless._profile_on_opencode`) (`claude_code.missing`, which `models.status`, `profiles.reach_why`,
 `wb profiles` and `profiles.ready` say, naming what is missing and both ways out: install Claude Code and run
-`wb setup --claude-code`, or put the role on an API or GPU model).
+`wb setup --claude-code`, or put the role on an API or GPU model). Settings offers it on the API model picker
+of a role of the user's own that a profile runs on, in its own group (*The admin table (settings.py)*).
 
 **The credential.** `wb setup --claude-code` (*Every `wb` command*) runs `claude setup-token` in the user's
 terminal and stores the token it prints, 0600, at `~/.config/workbench/claude-code.token`, never shown; the
@@ -13211,7 +13212,10 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `api-<role>` (`on` api, both; `aside` when the GPU is busy in Both; `No API model yet.` with none) (`_api_stops`:
   every model of `wb models --json`'s `api`, each choice with its `group`: the role's model, the others', those used
   first, `IN_USE` "In use", then one group per provider, its `provider_name`, by name, its models by name; a cap of 12
-  had shown the owner's 111 as DeepSeek and 11 Claude models, no xAI, #1617) → `wb route <role> --api <id>`; its Used
+  had shown the owner's 111 as DeepSeek and 11 Claude models, no xAI, #1617; on a role of the user's own that a
+  sandbox profile runs on, `_sandbox_roles`, and with `claude` installed, a group `SUBSCRIPTION` after In use: each
+  Anthropic model of the catalog as `claude-code/<its id>`, never on wb's own roles, which coding tasks run on;
+  a claude-code value reads as the subscription anywhere, with why it can't run yet, #1895) → `wb route <role> --api <id>`; its Used
   for; under More its skills and upload, `think-<role>` (the pane's `thinkStops`) → `wb route <role> --thinking on|off`
   and `review-<role>` (`REVIEW`, #1059) → `wb route <role> --thinking-review on|off` (`on` api, both), and
   `fallback-<role>`, caption Fallback (`_fallback_row`, `on` api: None (default), GPU or an API model on another

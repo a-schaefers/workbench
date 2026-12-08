@@ -558,6 +558,21 @@ def _role_stops(label: str, api: str | None, name: str | None, no_gpu: bool = Fa
                              f"instead, and your code goes to {where}." if api else "Pick its API model.")]
 
 
+SUBSCRIPTION = "your Claude subscription (Claude Code)"  # the group and label of claude-code/<id> (#1895)
+
+
+def _sandbox_roles() -> set[str]:
+    """The user's own roles a sandbox profile runs on (profiles.listed), whose API picker offers the
+    Claude Code subscription (#1895: it runs a profile's turns alone and refuses a coding task, so
+    never wb's own roles, which every coding task runs on; the browse profile runs on significant).
+    None readable: empty, and the pickers are as before."""
+    from . import profiles
+    try:
+        return {p.role for p in profiles.listed() if p.role and p.role not in routes.ROLES}
+    except Exception:  # noqa: BLE001 a profile's read: the roles' cards are drawn all the same
+        return set()
+
+
 def _gpu_stops(label: str, gpu: list, pinned: str) -> list:
     out = [("auto", "Auto (default)", "The router picks the GPU model for each task.")]
     for g in gpu:
@@ -572,19 +587,33 @@ def _gpu_stops(label: str, gpu: list, pinned: str) -> list:
     return out
 
 
-def _api_stops(label: str, m: dict | None, current: str, others: list[str]) -> list:
+def _api_stops(label: str, m: dict | None, current: str, others: list[str], subscription: bool = False) -> list:
     """Every API model of `wb models --json`'s `api`, each (value, label, says, group): the role's own
     model, the other roles' and those used before first (IN_USE), then one group per provider, by
     its name, its models by name; any other id goes (`other`). A cap of 12 cut the rest (#1617,
     2026-11-27): with 111 models Anthropic's 18 filled the list, and DeepInfra's others and every
-    xAI model never showed."""
+    xAI model never showed. ``subscription``: a role a sandbox profile runs on (#1895) also offers
+    each Anthropic model of the catalog as `claude-code/<its id>`, the user's Claude subscription
+    through Claude Code, while `claude` is installed; a claude-code id reads as one wherever it is."""
+    from . import claude_code
     listed = {x["id"]: x for x in (m or {}).get("api") or [] if isinstance(x, dict) and x.get("id")}
+    subs = {}
+    for x in listed.values():
+        name = x["id"].split("/", 1)[1] if "/" in x["id"] else ""
+        if x.get("provider") == "anthropic" and claude_code.is_id(claude_code.PREFIX + name):
+            subs[claude_code.PREFIX + name] = x.get("name") or name
 
     def who(x: dict) -> str:
         return str(x.get("provider_name") or x.get("provider") or x["id"].split("/", 1)[0])
 
     def line(mid: str, group: str) -> tuple:
         x = listed.get(mid)
+        if claude_code.is_id(mid):
+            why = claude_code.missing()
+            return (mid, f"{subs.get(mid) or mid[len(claude_code.PREFIX):]} · {SUBSCRIPTION}",
+                    "Sandboxed agents only: on your Claude subscription, through Claude Code. "
+                    + (f"It can't run yet: {why}." if why else "Nothing goes on the API day cap."),
+                    group)
         if not x:
             return mid, mid, "On API, this role runs on this model.", group
         p = x.get("price") or {}
@@ -599,7 +628,10 @@ def _api_stops(label: str, m: dict | None, current: str, others: list[str]) -> l
             ids.append(mid)
     rest = sorted((x for x in listed.values() if x["id"] not in ids),
                   key=lambda x: (who(x).casefold(), str(x.get("name") or x["id"]).casefold(), x["id"]))
-    return [line(mid, IN_USE) for mid in ids] + [line(x["id"], who(x)) for x in rest]
+    offered = [mid for mid in sorted(subs, key=lambda k: subs[k].casefold())
+               if mid not in ids] if subscription and claude_code.program() else []
+    return [line(mid, IN_USE) for mid in ids] + [line(mid, SUBSCRIPTION) for mid in offered] + \
+        [line(x["id"], who(x)) for x in rest]
 
 
 def _think_stops(row: dict) -> list:
@@ -1343,7 +1375,7 @@ def _role_rows(name: str, label: str, row: dict, ctx: dict) -> list[dict]:
                            on=gpu_on, **({"aside": both["gpu"]} if both else {}), **off))
     if ctx["api_rows"]:
         others = [x.get("api") for n, _, x in ctx["roles"] if n != name and x.get("api")]
-        a = _choice(f"api-{name}", name, label_of(f"api-{name}"), _api_stops(label, m, api or "", others), api or None,
+        a = _choice(f"api-{name}", name, label_of(f"api-{name}"), _api_stops(label, m, api or "", others, name in ctx.get("sandbox_roles", ())), api or None,
                     other=True, on=api_on, **({"aside": both["api"]} if both else {}), **off)
         # the model's name is the picker's and its provider Runs on's sentence: said once (the unslop pass)
         a["says"] = "" if api else "No API model yet."
@@ -1493,7 +1525,7 @@ def _build() -> dict:
         # stays for wb settings set busy, the default for a role without its own
         out.append({**_choice("busy", "shared", LABELS["busy"], BUSY, r.get("busy") or "wait"), "hidden": True})
         ctx = {"r": r, "m": m, "who": who, "no_gpu": no_gpu, "gpu_only": gpu_only, "api_rows": stored or any_api,
-               "api_name": api_name, "api_prov": api_prov, "roles": roles}
+               "api_name": api_name, "api_prov": api_prov, "roles": roles, "sandbox_roles": _sandbox_roles()}
         for name, label, row in roles:
             out.extend(_role_rows(name, label, row, ctx))
         out.append(_add_role_row(m, gpu_only, [n for n, _, _ in roles]))
