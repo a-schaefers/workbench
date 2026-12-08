@@ -173,6 +173,19 @@ def role_model(p) -> tuple[models.Model, dict]:
     return m, {**routed, "role": role}
 
 
+def needs_opencode(p) -> bool:
+    """Whether profile ``p``'s turns run on OpenCode: every role but one on the Claude Code
+    subscription (#1895), whose turns are `claude -p` alone, so a machine with Claude Code and no
+    OpenCode runs them too (the owner, 2026-12-07: both products at parity). A role that can't
+    resolve says so later, in its own refusal: True here."""
+    from . import claude_code
+    try:
+        m, _ = role_model(p)
+    except Refused:
+        return True
+    return not claude_code.is_model(m)
+
+
 def _choose(p, tid: str, setting: dict, row: dict) -> tuple[models.Model, str, dict, tuple]:
     """The turn's model, its `-m` (with the effort's variant), the routed keys, and the profile's
     role's own model with its keys (the turn's way back when OpenCode refuses the set one): the

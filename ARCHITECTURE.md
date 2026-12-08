@@ -5097,7 +5097,7 @@ with `claude_code.model`: kind `api`, `name` the id, key `subscription`); an ali
 allows. It runs only a profile's turns: a coding task on it is refused at `wb start`, exit 3
 (`cli.CLAUDE_CODE_ONLY`). It runs whichever orchestrator started the turn (Claude Code, an OpenCode
 orchestrator, the web app, `wb sandbox-run`'s caller): nothing checks `CLAUDECODE` or the driver, only that
-`claude` is on PATH and the token is stored (`claude_code.missing`, which `models.status`, `profiles.reach_why`,
+`claude` is on PATH and the token is stored, and OpenCode needn't be installed: `wb start --card` and a sandboxed conversation ask for it only when the profile's role runs on it (`sandbox.needs_opencode`, `headless._profile_on_opencode`) (`claude_code.missing`, which `models.status`, `profiles.reach_why`,
 `wb profiles` and `profiles.ready` say, naming what is missing and both ways out: install Claude Code and run
 `wb setup --claude-code`, or put the role on an API or GPU model).
 

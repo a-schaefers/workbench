@@ -309,6 +309,18 @@ class TheDoorOnClaude(ClaudeLane, td.DoorCase):
         self.assertNotIn("canary", task.report(1))
         self.assertNotIn("canary", json.dumps(task.status))
 
+    def test_a_machine_with_claude_code_and_no_opencode_starts_the_door_and_opens_the_conversation(self):
+        # the owner, 2026-12-07: both products at parity; a claude-code role's turns are `claude -p`
+        # alone, so OpenCode missing refuses neither the door nor a sandboxed conversation
+        from workbench import cards, profiles, sandbox
+        with mock.patch.dict(os.environ, {"WB_OPENCODE_BIN": "/nonexistent/opencode"}), \
+                mock.patch.object(headless.schedule, "_opencode_bin", return_value=None):
+            code, out = self.start()
+            self.assertEqual(code, 0, out)
+            name = cards.load("browse-report").profile
+            self.assertFalse(sandbox.needs_opencode(profiles.load(name)))
+            self.assertFalse(headless._profile_on_opencode(name))
+
     def test_a_result_that_fails_its_schema_gets_one_repair_round_resuming_the_same_session(self):
         self.result({"answer": "nine", "sources": ["not a url"]}, fix=td.BROWSE_OK)
         self.assertEqual(self.start()[0], 0)

@@ -162,13 +162,15 @@ def start(a, card: "cards.Card") -> None:
     question = cli.read_text(a.spec, "the spec")
     if not question.strip():
         die("the spec is empty: it is the question for the sandboxed agent")
-    if not shutil.which(runner.opencode_bin()[0]):
-        die(f"{runner.opencode_bin()[0]} isn't on PATH: install OpenCode 2.x ({runner.OPENCODE_GET}); wb doctor checks the setup")
     try:
         doc = cards.load_schema(card.schema)
     except RuntimeError as e:
         die(str(e))
     p = profiles.load(card.profile)
+    # OpenCode only where the turn runs on it: a role on the Claude Code subscription runs `claude -p`
+    # alone (#1895), so a machine with Claude Code and no OpenCode asks the door too
+    if sandbox.needs_opencode(p) and not shutil.which(runner.opencode_bin()[0]):
+        die(f"{runner.opencode_bin()[0]} isn't on PATH: install OpenCode 2.x ({runner.OPENCODE_GET}); wb doctor checks the setup")
     code, why = refusal(card.name, p, doc)
     if why:
         console.say(SRC, "door task refused", task=a.name, card=card.name, profile=context._profile_said(p), code=code)

@@ -285,6 +285,17 @@ def _opencode_id() -> str:
         + "".join(secrets.choice(B62) for _ in range(14))
 
 
+def _profile_on_opencode(name: str) -> bool:
+    """Whether sandbox profile ``name``'s turns run on OpenCode (sandbox.needs_opencode): not on
+    the Claude Code subscription (#1895), whose turns need only `claude`. A profile that can't be
+    read: True, and the turn's own refusal names why."""
+    from . import profiles, sandbox
+    try:
+        return sandbox.needs_opencode(profiles.load(name))
+    except Exception:  # noqa: BLE001 profiles.load's errors: the turn's refusal names them
+        return True
+
+
 def open_thread(repo: str, name: str, rec: dict, title: str | None = None, created: bool = False) -> dict | None:
     """A new headless conversation in ``repo`` for token ``name`` (its chat-agents.json entry
     ``rec``: `dispatch`, `driver`), or for the user (``name`` "user", reserved: no token's; the web
@@ -299,7 +310,7 @@ def open_thread(repo: str, name: str, rec: dict, title: str | None = None, creat
     runs on (its turns run on its profile's role: sandbox.turn), so only the binary is asked."""
     profile = rec.get("profile") if isinstance(rec.get("profile"), str) and rec.get("profile") else ""
     driver = "opencode" if profile else rec.get("driver") if rec.get("driver") in DRIVERS else "claude"
-    if profile and not schedule._opencode_bin():
+    if profile and not schedule._opencode_bin() and _profile_on_opencode(profile):
         console.say(SRC, "conversation not opened: its driver can't run here", driver=driver, by=_name(name),
                     why="opencode isn't on this PATH", profile=_name(profile))
         return None
