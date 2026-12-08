@@ -1,0 +1,495 @@
+// Workbench mode persistence, first-run detection, rule tracking, and real /compact
+// recovery for Antigravity CLI (agy 1.5.21, #1975).
+//
+// State lives in `$WB_HOME/agy-modes.json`, written atomically. On `/workbench`, if
+// `freshInstall` holds, injects `AGY['firstrun.note']` word for word. On subsequent turns,
+// detects `/compact` via `CHECKPOINT` rows in `transcriptPath` (and step index regressions)
+// and re-injects `[workbench-mode]` naming `SKILL.md` and any open tasks (`TASKS_NOTE`).
+// Ordinary turns with no compaction and no rule/task changes return `{}`.
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { ACTIVE, NEEDS, freshInstall, modesPlan, owns, tellPlan, type Said } from '../mod/hooks/core.ts'
+import { soloNote, soloOf, type Solo } from '../mod/hooks/modeline.ts'
+import { AGY as SAY } from '../mod/hooks/story.ts'
+import type { StatusFile, TaskFile } from '../mod/types/wire.d.ts'
+import { DEFAULT_SKILL_DIR } from './skill.ts'
+import { sessionRunner, wbHome, type SessionRun } from './wb.ts'
+
+export type HookEvent = 'SessionStart' | 'PreInvocation'
+
+export interface HookPayload {
+  readonly conversationId?: string
+  readonly conversation_id?: string
+  readonly lastUserInput?: string
+  readonly last_user_input?: string
+  readonly transcriptPath?: string
+  readonly transcript_path?: string
+  readonly stepIdx?: number
+  readonly step_idx?: number
+  readonly cwd?: string
+  readonly workspacePath?: string
+}
+
+export interface InjectStep {
+  readonly systemMessage: { readonly systemMessage: string }
+}
+
+export interface HookOutput {
+  readonly injectSteps?: readonly InjectStep[]
+}
+
+export interface ModeDeps {
+  readonly env: Record<string, string | undefined>
+  readonly cwd: () => string
+  readonly home?: string
+  readonly skillDir?: string
+  readonly now: () => number
+  readonly read: (path: string) => string | undefined
+  readonly writeAtomic: (path: string, content: string) => void
+  readonly exists: (path: string) => boolean
+  readonly list: (dir: string) => readonly string[]
+  readonly size: (path: string) => number
+  readonly run: SessionRun
+}
+
+export const WORKBENCH_CMD = /^\/(?:workbench:)?workbench(?:\s|$)/
+export const QUIT_CMD = /^\/(?:workbench:)?workbench-quit(?:-and-hand-back)?(?:\s|$)/
+
+const SOLO_MARK = '[solo] '
+
+export const MODE_NOTE = (skillDir: string): string =>
+  `[workbench-mode] Workbench mode is on in this conversation: delegate coding to OpenCode subagents `
+  + `with wb (\`mcp_workbench_wb_*\`), then review and accept. Read \`${skillDir}/SKILL.md\` (and its `
+  + `\`${skillDir}/references/*.md\` parts on demand with \`read_file\`) if the procedure is no longer in `
+  + `your context.`
+
+export const CODING_RULES: Readonly<Record<string, string>> = {
+  ask: 'Your coding is "Ask me first" (the user\'s choice; `wb coding` shows it): your edits in a '
+    + 'task\'s worktree ask the user first.',
+  only: 'Your coding is "Only when I say" (the user\'s choice; `wb coding` shows it). Never write '
+    + 'a task\'s code yourself, not a one-line fix in review nor `wb takeover`: guide the agent, '
+    + 'and when it stays stuck, report the blocker to the user and keep the work with the agent. '
+    + 'They say when you write code; then record their words with `wb coding allow <task> --edit '
+    + '"…" --said "<their words>"`.',
+}
+
+export const CODING_DECIDE =
+  'Your coding is back to "Let Antigravity decide" (the default; `wb coding` shows it): follow the '
+  + '/workbench skill as written.'
+
+export const NOTES_NOTE = (notes: string): string =>
+  `The user's delegation notes (\`wb notes\`):\n${notes}`
+
+export const WORKFLOWS_RULE =
+  'Dynamic workflows are on (the user\'s choice; `wb deepmode` shows it): run a substantive '
+  + 'request as a deep workflow on their agents, as your /workbench skill\'s *Deep workflows* says: '
+  + 'pick a flow (`wb run flows`), say it in at most three lines, start it once with `wb run start`, '
+  + 'then wait (`wb wait <run>` via `run_command` with `WaitMsBeforeAsync: 500`). Never fan out by '
+  + 'starting several tasks at once yourself.'
+
+export const WORKFLOWS_OFF =
+  'Dynamic workflows are now off (the user\'s choice; `wb deepmode` shows it): run one task at a time '
+  + 'again, as the /workbench skill says.'
+
+export const ROUTES_NOTE = (routes: string): string =>
+  `Roles (the user's, \`wb route\`):\n${routes}\n`
+  + 'Pick each task\'s role (`--role`) by its "used for"; a role with "skills: only …" or "skills: none" '
+  + 'gets the user\'s own skills, so pass it no `--skill`. Change a role, or start a task on an API model, '
+  + 'when the user asks (their words are the yes); say wb\'s change line in one line; `wb studio asks` lists '
+  + 'the topics they want asked first.'
+
+export const AWAY_NOTE =
+  'The user is away from the terminal: they last used the web chat. Tell them there '
+  + '(`mcp_workbench_wb_chat_reply`) when something they asked for is done or needs them; '
+  + '`wb chat log` shows the thread. Typing in the terminal, or answering a prompt there, ends this.'
+
+export const WAKE_OFF_NOTE =
+  'Wakes are off: wait for tasks with `wb wait <name>` via `run_command` (`WaitMsBeforeAsync: 500`) or '
+  + '`mcp_workbench_wb_wait`.'
+
+export const TASKS_NOTE = (status: string): string =>
+  `Tasks delegated to agents with wb (your Workbench instructions) are open:\n${status}\n${SAY['tasks.pickup']}`
+
+interface ConvState {
+  lastCheckpointStep: number
+  lastStepIdx: number
+  resumed?: boolean
+  said: Said
+  tasksSig: string
+  away: boolean
+}
+
+interface ModesFile {
+  modes: Record<string, number>
+  conversations: Record<string, ConvState>
+}
+
+const emptySaid = (): Said => ({ notes: '', wakeOff: false, coding: 'decide', routes: '', workflows: 'off' })
+
+const json = <T extends object = Record<string, unknown>>(text: string | undefined): Partial<T> => {
+  try {
+    const v = JSON.parse(text ?? '')
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Partial<T> : {}
+  } catch {
+    return {}
+  }
+}
+
+export function defaultDeps(env: Record<string, string | undefined> = process.env): ModeDeps {
+  return {
+    env,
+    cwd: () => process.cwd(),
+    now: () => Date.now(),
+    read: (p) => {
+      try { return readFileSync(p, 'utf8') } catch { return undefined }
+    },
+    writeAtomic: (p, content) => {
+      mkdirSync(dirname(p), { recursive: true })
+      const tmp = `${p}.tmp.${process.pid}.${Date.now()}`
+      writeFileSync(tmp, content, 'utf8')
+      renameSync(tmp, p)
+    },
+    exists: (p) => existsSync(p),
+    list: (d) => {
+      try { return readdirSync(d) } catch { return [] }
+    },
+    size: (p) => statSync(p, { throwIfNoEntry: false })?.size ?? 0,
+    run: sessionRunner({}, env),
+  }
+}
+
+// Returns the highest `step_index` among `type === "CHECKPOINT"` rows in `transcript.jsonl`,
+// or -1 when no checkpoint exists.
+export function latestCheckpointStep(transcriptContent: string | undefined): number {
+  if (!transcriptContent) return -1
+  let max = -1
+  for (const line of transcriptContent.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      const row = JSON.parse(trimmed) as { type?: unknown; step_index?: unknown }
+      if (row && typeof row === 'object' && row.type === 'CHECKPOINT' && typeof row.step_index === 'number') {
+        if (row.step_index > max) max = row.step_index
+      }
+    } catch { /* ignore torn line */ }
+  }
+  return max
+}
+
+function readModesFile(deps: ModeDeps, path: string): ModesFile {
+  const raw = json<{ modes?: unknown; conversations?: unknown }>(deps.read(path))
+  const modes: Record<string, number> = {}
+  if (raw.modes && typeof raw.modes === 'object' && !Array.isArray(raw.modes)) {
+    for (const [k, v] of Object.entries(raw.modes as Record<string, unknown>)) {
+      if (typeof v === 'number') modes[k] = v
+    }
+  }
+  const conversations: Record<string, ConvState> = {}
+  if (raw.conversations && typeof raw.conversations === 'object' && !Array.isArray(raw.conversations)) {
+    for (const [k, v] of Object.entries(raw.conversations as Record<string, unknown>)) {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) continue
+      const c = v as Record<string, unknown>
+      const s = (c.said && typeof c.said === 'object' && !Array.isArray(c.said)) ? c.said as Record<string, unknown> : {}
+      conversations[k] = {
+        lastCheckpointStep: typeof c.lastCheckpointStep === 'number' ? c.lastCheckpointStep : -1,
+        lastStepIdx: typeof c.lastStepIdx === 'number' ? c.lastStepIdx : -1,
+        resumed: c.resumed === true,
+        said: {
+          notes: typeof s.notes === 'string' ? s.notes : '',
+          wakeOff: s.wakeOff === true,
+          coding: typeof s.coding === 'string' ? s.coding : 'decide',
+          routes: typeof s.routes === 'string' ? s.routes : '',
+          workflows: typeof s.workflows === 'string' ? s.workflows : 'off',
+        },
+        tasksSig: typeof c.tasksSig === 'string' ? c.tasksSig : '',
+        away: c.away === true,
+      }
+    }
+  }
+  return { modes, conversations }
+}
+
+function writeModesFile(deps: ModeDeps, path: string, modes: Record<string, number>, convs: Record<string, ConvState>): void {
+  const prunedConvs: Record<string, ConvState> = {}
+  for (const id of Object.keys(modes)) {
+    if (convs[id]) prunedConvs[id] = convs[id]!
+  }
+  deps.writeAtomic(path, JSON.stringify({ modes, conversations: prunedConvs }, null, 2) + '\n')
+}
+
+function routesPath(env: Record<string, string | undefined>): string {
+  const home = env.HOME ?? '~'
+  const given = env.WB_ROUTES
+  if (!given) return join(home, '.config', 'workbench', 'routes.json')
+  return given === '~' ? home : given.startsWith('~/') ? join(home, given.slice(2)) : given
+}
+
+function routesSaid(text: string | undefined): boolean {
+  if (text === undefined) return false
+  let doc: unknown
+  try { doc = JSON.parse(text) } catch { return true }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return true
+  const d = doc as Record<string, any>
+  if (d.roles !== undefined && (!d.roles || typeof d.roles !== 'object' || Array.isArray(d.roles))) return true
+  const rows = Object.values((d.roles ?? {}) as Record<string, any>)
+  const plain = d.day_usd == null && (d.use ?? 'both') === 'both' && (d.busy ?? 'wait') === 'wait'
+    && rows.every((r) => !!r && typeof r === 'object'
+      && (r.via ?? 'gpu') === 'gpu' && (r.gpu ?? 'auto') === 'auto' && !r.api
+      && (r.thinking ?? 'off') === 'off' && (r.thinking_review ?? 'off') === 'off'
+      && !r.fallback && r.custom !== true && !r.about && r.skills_mode !== 'mine' && !r.generator)
+  return !plain
+}
+
+const openListed = (status: string): string =>
+  status.startsWith('no open tasks') ? (status.match(/^(?:run |owed: )[\s\S]*/m)?.[0] ?? '') : status
+
+function openTasks(
+  deps: ModeDeps,
+  home: string,
+  conversationId: string,
+  dir: string,
+): { name: string; phase: string; parked: boolean }[] {
+  const tasksDir = join(home, 'tasks')
+  const out: { name: string; phase: string; parked: boolean }[] = []
+  for (const name of deps.list(tasksDir)) {
+    const st = json<StatusFile>(deps.read(join(tasksDir, name, 'status.json')))
+    const phase = String(st.phase ?? '')
+    if (!ACTIVE.has(phase) && !NEEDS.has(phase)) continue
+    const sp = json<TaskFile>(deps.read(join(tasksDir, name, 'task.json')))
+    if (!sp.name || sp.bench) continue
+    const nearby = !sp.session && !!(sp.cwd || sp.repo) && owns({
+      session: '',
+      ids: [],
+      driver: '',
+      host: 'agy',
+      gone: false,
+      cwd: String(sp.cwd ?? ''),
+      repo: String(sp.repo ?? ''),
+      subdir: String(sp.subdir ?? ''),
+      here: dir,
+      home: deps.env.HOME ?? '',
+      fold: false,
+      taskThread: typeof sp.headless_thread === 'string' ? sp.headless_thread : '',
+      sessionThread: '',
+      headless: false,
+    }).mine
+    if (sp.session !== conversationId && !nearby) continue
+    out.push({ name, phase, parked: !!st.parked })
+  }
+  return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+}
+
+function openRuns(deps: ModeDeps, home: string): string[] {
+  const runsDir = join(home, 'runs')
+  const out: string[] = []
+  for (const name of deps.list(runsDir)) {
+    const phase = String(json<StatusFile>(deps.read(join(runsDir, name, 'status.json'))).phase ?? '')
+    if (phase && phase !== 'closed') out.push(`${name}:${phase}`)
+  }
+  return out.sort()
+}
+
+async function readRoutesText(deps: ModeDeps): Promise<string> {
+  const text = deps.read(routesPath(deps.env))
+  if (!routesSaid(text)) return ''
+  const r = await deps.run(['route'], {})
+  return r.ok && r.out ? r.out : 'routes.json exists (run `wb route` to inspect)'
+}
+
+async function checkAway(deps: ModeDeps, home: string, conversationId: string): Promise<boolean> {
+  if (!(Number(json(deps.read(join(home, 'chat', 'away.json'))).at) > 0)) return false
+  const r = await deps.run(['chat', 'away'], { session: conversationId })
+  return r.ok && r.out.trim() === 'away'
+}
+
+async function readTasksText(
+  deps: ModeDeps,
+  conversationId: string,
+  dir: string,
+  tasks: readonly { name: string; phase: string }[],
+  runs: readonly string[],
+): Promise<string> {
+  if (!tasks.length && !runs.length) return ''
+  const r = await deps.run(['status'], { session: conversationId, cwd: dir })
+  const listed = r.ok && r.out ? openListed(r.out) : ''
+  if (listed) return listed
+  return [...tasks.map((t) => `${t.name}: ${t.phase}`), ...runs.map((run) => `run ${run}`)].join('\n')
+}
+
+export async function handleHook(
+  event: HookEvent,
+  payload: HookPayload,
+  deps: ModeDeps = defaultDeps(),
+): Promise<HookOutput> {
+  // Never run inside a delegated wb subagent (`WB_TASK`)
+  if (deps.env.WB_TASK) return {}
+
+  const cwd = payload.cwd || payload.workspacePath || deps.env.PWD || deps.cwd()
+  const home = deps.home ?? wbHome(deps.env, cwd)
+  const skillDir = (deps.skillDir ?? deps.env.WB_AGY_SKILL_DIR ?? DEFAULT_SKILL_DIR).replace(/\/+$/, '')
+  const modesPath = join(home, 'agy-modes.json')
+  const now = deps.now()
+
+  const conversationId = String(
+    payload.conversationId ?? payload.conversation_id ?? deps.env.ANTIGRAVITY_CONVERSATION_ID ?? '',
+  ).trim()
+  if (!conversationId) return {}
+
+  const file = readModesFile(deps, modesPath)
+  const wasInMode = modesPlan(file.modes, [conversationId], now, false).kept
+  const prev: ConvState = file.conversations[conversationId] ?? {
+    lastCheckpointStep: -1,
+    lastStepIdx: -1,
+    said: emptySaid(),
+    tasksSig: '',
+    away: false,
+  }
+
+  if (event === 'SessionStart') {
+    if (!wasInMode) return {}
+    const nextModes = modesPlan(file.modes, [conversationId], now, true).modes
+    file.conversations[conversationId] = { ...prev, resumed: true }
+    writeModesFile(deps, modesPath, nextModes, file.conversations)
+    return {}
+  }
+
+  const lastUserInput = String(payload.lastUserInput ?? payload.last_user_input ?? '').trim()
+  const transcriptPath = String(payload.transcriptPath ?? payload.transcript_path ?? '')
+  const rawStepIdx = payload.stepIdx ?? payload.step_idx
+  const stepIdx = typeof rawStepIdx === 'number' ? rawStepIdx : undefined
+
+  if (QUIT_CMD.test(lastUserInput)) {
+    if (!wasInMode) return {}
+    const nextModes = modesPlan(file.modes, [conversationId], now, false).modes
+    delete file.conversations[conversationId]
+    writeModesFile(deps, modesPath, nextModes, file.conversations)
+    return {}
+  }
+
+  const activatedNow = WORKBENCH_CMD.test(lastUserInput)
+  if (!wasInMode && !activatedNow) return {}
+
+  const checkpointStep = latestCheckpointStep(transcriptPath ? deps.read(transcriptPath) : undefined)
+  const isFirstActivation = activatedNow && !wasInMode
+  const isPostCompact = !isFirstActivation && (
+    checkpointStep > prev.lastCheckpointStep
+    || (stepIdx !== undefined && prev.lastStepIdx >= 0 && stepIdx < prev.lastStepIdx)
+  )
+  const isResumed = !isFirstActivation && !!prev.resumed
+
+  // Gather current facts
+  const solo: Solo | null = soloOf(deps.read(join(home, 'subagents.json')), now / 1000)
+  const notes = (deps.read(join(home, 'notes.md')) ?? '').trim()
+  const wakeOff = deps.env.WB_AGY_WAKE === 'off'
+  const codingRaw = !solo ? String(json(deps.read(join(home, 'coding.json'))).mode ?? '') : ''
+  const coding = codingRaw in CODING_RULES ? codingRaw : 'decide'
+  const workflows = !solo && json(deps.read(join(home, 'workflows.json'))).deepmode === 'on' ? 'on' : 'off'
+  const routesVal = solo ? SOLO_MARK + solo.said : await readRoutesText(deps)
+  const want: Said = { notes, wakeOff, coding, routes: routesVal, workflows }
+
+  const tasks = openTasks(deps, home, conversationId, cwd)
+  const runs = openRuns(deps, home)
+  const tasksSig = [...tasks.map((t) => `${t.name}:${t.phase}`), ...runs].join(' ')
+  const away = await checkAway(deps, home, conversationId)
+
+  const blocks: string[] = []
+  let nextSaid: Said
+
+  if (isFirstActivation || isPostCompact || isResumed || activatedNow) {
+    const plan = tellPlan({ first: true, want, was: want, known: false, any: true, delegating: true, away })
+    nextSaid = plan.said
+    for (const say of plan.say) {
+      if (say === 'mode') {
+        blocks.push(
+          solo
+            ? `[workbench-mode] ${soloNote(solo, SAY['solo.rule'])} (${skillDir}/SKILL.md)`
+            : MODE_NOTE(skillDir),
+        )
+      } else if (say === 'coding' && CODING_RULES[want.coding]) {
+        blocks.push(CODING_RULES[want.coding]!)
+      } else if (say === 'notes') {
+        blocks.push(NOTES_NOTE(want.notes))
+      } else if (say === 'workflows') {
+        blocks.push(WORKFLOWS_RULE)
+      } else if (say === 'away') {
+        blocks.push(AWAY_NOTE)
+      } else if (say === 'wakeOff') {
+        blocks.push(WAKE_OFF_NOTE)
+      } else if (say === 'routes' && !solo && want.routes) {
+        blocks.push(ROUTES_NOTE(want.routes))
+      }
+    }
+    const statusText = await readTasksText(deps, conversationId, cwd, tasks, runs)
+    if (statusText) blocks.push(TASKS_NOTE(statusText))
+  } else {
+    const plan = tellPlan({ first: false, want, was: prev.said, known: true, any: true, delegating: true, away })
+    nextSaid = { ...plan.said }
+    const sayList = [...plan.say]
+    // Detect updates to non-empty notes.md (tellPlan only fires on empty -> non-empty)
+    if (want.notes !== prev.said.notes && want.notes !== '' && !sayList.includes('notes')) {
+      sayList.unshift('notes')
+      nextSaid = { ...nextSaid, notes: want.notes }
+    }
+    for (const say of sayList) {
+      if (solo && (say === 'coding' || say === 'workflows')) continue
+      if (say === 'notes') {
+        blocks.push(NOTES_NOTE(want.notes))
+      } else if (say === 'wakeOff') {
+        blocks.push(WAKE_OFF_NOTE)
+      } else if (say === 'coding') {
+        blocks.push(want.coding === 'decide' ? CODING_DECIDE : CODING_RULES[want.coding]!)
+      } else if (say === 'workflows') {
+        blocks.push(want.workflows === 'on' ? WORKFLOWS_RULE : WORKFLOWS_OFF)
+      } else if (say === 'routes' || say === 'routesChanged') {
+        if (solo) {
+          blocks.push(soloNote(solo, SAY['solo.rule']))
+        } else if (prev.said.routes.startsWith(SOLO_MARK)) {
+          blocks.push(SAY['solo.back'] + (want.routes ? ` ${ROUTES_NOTE(want.routes)}` : ''))
+        } else if (want.routes) {
+          blocks.push(ROUTES_NOTE(want.routes))
+        }
+      }
+    }
+    if (away && !prev.away) blocks.push(AWAY_NOTE)
+    if (tasksSig !== prev.tasksSig) {
+      const statusText = await readTasksText(deps, conversationId, cwd, tasks, runs)
+      if (statusText) blocks.push(TASKS_NOTE(statusText))
+    }
+  }
+
+  const injectSteps: InjectStep[] = blocks.map((text) => ({ systemMessage: { systemMessage: text } }))
+
+  if (activatedNow) {
+    const isFresh = await freshInstall({
+      done: async () => deps.exists(join(home, 'setup.json')),
+      tasks: async () => deps.list(join(home, 'tasks')).length,
+      results: async () => deps.size(join(home, 'results.jsonl')),
+    })
+    if (isFresh) injectSteps.push({ systemMessage: { systemMessage: SAY['firstrun.note'] } })
+  }
+
+  const nextCheckpoint = Math.max(prev.lastCheckpointStep, checkpointStep)
+  const nextStepIdx = stepIdx ?? prev.lastStepIdx
+  const stateChanged =
+    !wasInMode
+    || injectSteps.length > 0
+    || nextCheckpoint !== prev.lastCheckpointStep
+    || nextStepIdx !== prev.lastStepIdx
+    || !!prev.resumed
+    || away !== prev.away
+    || tasksSig !== prev.tasksSig
+
+  if (stateChanged) {
+    const nextModes = modesPlan(file.modes, [conversationId], now, true).modes
+    file.conversations[conversationId] = {
+      lastCheckpointStep: nextCheckpoint,
+      lastStepIdx: nextStepIdx,
+      said: nextSaid,
+      tasksSig,
+      away,
+    }
+    writeModesFile(deps, modesPath, nextModes, file.conversations)
+  }
+
+  return injectSteps.length > 0 ? { injectSteps } : {}
+}

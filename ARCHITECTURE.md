@@ -16647,6 +16647,50 @@ hook, `driver: "claude"` on the card).
   `cli.USER_DECIDES`, exit 3, #1762, #1810); a form nobody shows is `NO_FORM` all the same. Its
   permission asks and questions are the cards above, or wb's (*Asks with nobody at a terminal*).
 
+## The agy plugin
+
+Workbench inside Antigravity CLI (`agy`, #1975) is a pure-TypeScript plugin in `agy-plugin/`,
+with zero npm dependencies and strict ES2023 types checked via
+`BUN_BE_BUN=1 opencode check -p agy-plugin --no-pretty` (`tsconfig.json`, `env.d.ts`).
+
+- **Package & launcher** (`package.json` `agy-workbench`, `plugin.json` `workbench`, `assets/logo.svg`):
+  `hooks.json` declares flat `SessionStart` and `PreInvocation` command handlers invoking
+  `./bin/run hook <event>`. `bin/run` is a POSIX shell launcher that resolves the plugin root and
+  executes `cli.ts` with `bun`, else `BUN_BE_BUN=1 opencode`, else `node`; if invoked as `hook ...`
+  with no JS/TS runtime on `PATH`, it emits `{}` and exits `0`.
+- **Always-on rule** (`rules/workbench.md`): `trigger: always_on` (< 450 bytes so it stays well
+  inside `agy`'s 20K-token rules budget). Directs the model to read and follow the rendered
+  `/workbench` `SKILL.md` and `references/*.md` on demand when `[workbench-mode]` is active.
+- **wb runner** (`wb.ts`): `OWN` (`../bin/wb`), `findWb`, `wbEnv`, `wbHome`, and `sessionRunner`,
+  which sets `ANTIGRAVITY_AGENT=1` and `ANTIGRAVITY_CONVERSATION_ID` to the active conversation and
+  strips `CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_CODE_SESSION_ID`, `OPENCODE_SESSION_ID`, `WB_TASK`, and
+  `ANTIGRAVITY_SOURCE_METADATA` so `store.agy_session` attributes calls cleanly.
+- **Rendered & split `/workbench` procedure** (`skill.ts`, `cli.ts render-skill <outDir>`):
+  rewrites `skill/workbench/` via `AGY` (`mod/hooks/story.ts`) and `HOST_LINES` for `agy`
+  (`mcp_workbench_wb_*` tools, `run_command` with `WaitMsBeforeAsync: 500` for background waits,
+  `~/.gemini/config/AGENTS.md`, `ask_question`, `agy -p`, `/workbench-quit-and-hand-back`,
+  `agy -r <id>` / `/conversations`, and tool confirmation prompts). `splitSections` splits the
+  rendered `SKILL.md` body cleanly at `## ` headings into an entry `SKILL.md` (< 20,000 bytes,
+  < 400 lines) with an on-demand `## Procedure references` index and three core slices
+  (`planning-and-roles.md`, `spec-and-dispatch.md`, `review-and-finish.md`), plus all 15 rendered
+  `references/<name>.md` files (every reference file < 40,000 bytes and < 700 lines).
+  `agy-plugin/test/skill.test.ts` pins `hostLineMatches` (zero `0`s), size/line limits,
+  `REMOVED_HOST_PATTERNS`, and the content-completeness & order invariant (every `#`, `##`, and
+  `###` heading appears in exact source order across the four slices and reassembling them equals
+  the full rendered body byte-for-byte).
+- **Mode persistence, first-run & compaction recovery** (`mode.ts`, `cli.ts hook`):
+  `handleHook` returns `{}` immediately under `WB_TASK` without touching `$WB_HOME/agy-modes.json`.
+  Otherwise it persists active conversation IDs atomically in `$WB_HOME/agy-modes.json` using
+  `modesPlan` and `tellPlan` (`mod/hooks/core.ts`) and `soloOf`/`soloNote` (`mod/hooks/modeline.ts`).
+  `/workbench` entry (`/^(?:\/(?:workbench:)?workbench)(?:\s|$)/`) activates mode, injects
+  `[workbench-mode]` (naming `<skillDir>/SKILL.md` and `references/*.md`), and on a fresh install
+  (`freshInstall`) injects `AGY['firstrun.note']` word for word. Subsequent turns detect `/compact`
+  via `latestCheckpointStep` (`CHECKPOINT` rows in `transcript.jsonl`) and step-index regressions,
+  re-injecting `[workbench-mode]` + open tasks (`TASKS_NOTE` ending with `AGY['tasks.pickup']`)
+  once per compaction; midway rule changes (`coding.json`, `notes.md`, `workflows.json`,
+  `subagents.json` solo pause & resume) inject only the changed blocks, and ordinary turns return
+  `{}` (`agy-plugin/test/mode.test.ts` with `test/fixtures/compact_transcript.jsonl`).
+
 ## Both drivers on one machine
 
 Claude Code with the mod and OpenCode with the plugin, both installed, `/workbench` open in each
@@ -20404,10 +20448,17 @@ doc needs its own `!/` line).
 - **What a scheduled fire lets headless Claude use** (`schedule.TOOLS`, `ALLOWED`, `DENIED`, the permission mode) and `schedule.PROMPT`'s section names → driving.md's *Headless: a scheduled run* (a spec on stdin, `wb wait --backlog <batch>` loops with no `--timeout`, inside `schedule.BASH_TIMEOUT_MS` (the whole `FIRE_HOURS`, #1622), done at its `no open tasks` or `nothing left running` exit, `cli._batch_left`, #1613, held tasks included, #1622), and `tests.test_workbench.ScheduledRuns`. The fire's batch name (`<name>-YYYY-MM-DD[-N]`, `schedule.batch_name`, N up to `SAME_DAY` 99) → `schedule.NAME_RE`'s 34 against `store.NAME_RE`'s 48 (#1204). OpenCode's fire (2026-12-02): `schedule.FIRE_AGENT` ↔ agent.ts `AGENT` (the plugin's `workbench`); `schedule.fire_rules` ↔ claude -p's set above and the plugin's tool namespace (`workbench_*`, tools.ts and consent.ts `NAMESPACE`); `schedule.PROMPT_OPENCODE`'s section names and `FIRST_PLUGIN`'s `workbench-driving` ↔ driving.md and skill.ts's `partId`; skill.ts's host lines for *Headless: a scheduled run* ↔ that section's Claude Code text (`opencode-plugin/test/skill.test.ts`); the `opencode run` argv and its events ↔ `tests/fake_opencode.py` (`--agent` a config's agent, FAKE_RUNS' `argv`, `agent`, `pwd`, `content`, `env_names`).
 - **`launchd/workbench.chat.plist`, in a release** → the release before's sha256 into `cli.SHIPPED_PLISTS`, or `wb setup` keeps a copy of it as the user's (#1406).
 - **SKILL.md or a reference file reworded** (`skill/workbench/`) → `opencode-plugin/skill.ts`'s
-  `HOST_LINES`, which match Claude Code's exact wording (`skill.test.ts` names a rule that no longer
-  matches); **a new reference file** → nothing (each is a `workbench-<name>` skill); **a Claude
-  Code-only word in it** (a tool, a variable, `Claude` alone) → a host line, or `skill.test.ts`'s
-  offenders fail. **A plugin part that changes one of the rendering's "the plugin …" claims** (the
+  `HOST_LINES` and `agy-plugin/skill.ts`'s `HOST_LINES`, which match Claude Code's exact wording
+  (`opencode-plugin/test/skill.test.ts` and `agy-plugin/test/skill.test.ts` name any rule that no
+  longer matches); **a new reference file** → nothing (each is a `workbench-<name>` skill on
+  OpenCode and a `references/<name>.md` file on `agy`); **a Claude
+  Code-only word in it** (a tool, a variable, `Claude` alone) → a host line in both `skill.ts`
+  files, or both `skill.test.ts` offenders fail.
+- **`mod/hooks/core.ts`, `mod/hooks/story.ts` (`AGY`), or `mod/hooks/modeline.ts` changed** →
+  `agy-plugin/skill.ts` (`STORY_BLOCKS`) and `agy-plugin/mode.ts` (`modesPlan`, `tellPlan`,
+  `freshInstall`, `owns`, `soloOf`, `soloNote`, `AGY['firstrun.note']` / `'tasks.pickup'` /
+  `'solo.rule'` / `'solo.back'`); checked by `agy-plugin/test/mode.test.ts` and
+  `agy-plugin/test/skill.test.ts`. **A plugin part that changes one of the rendering's "the plugin …" claims** (the
   mod → the plugin turns each of SKILL.md's mod lines into one) → its host line and its
   `skill.test.ts` test: the `[workbench]` wakes and the `wake` option (`notices.ts`, #1313) → the
   wake line (`Where.wakes`); the coding gate's refusal and form (#1314); `/workbench` and the panel

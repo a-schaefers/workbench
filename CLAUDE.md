@@ -132,6 +132,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `BUN_BE_BUN=1 opencode check -p opencode-plugin`); `ocplugin.py` installs it (`wb setup --opencode`) and
   names it for `wb doctor`; every task's layer removes it (`"-workbench"`); the root `package.json` is OpenCode's
   Git install, the plugin with its wb (`files`: what wb reads at run time) (ARCHITECTURE.md, *The OpenCode plugin*).
+  `agy-plugin/`: the Antigravity CLI plugin (*The agy plugin*).
   `bin/`: the launchers. `tests/`: ARCHITECTURE.md's *The tests*. `.github/`, `scripts/`: CI and `ship.sh` (*Shipping to main*).
   `systemd/`, `launchd/`: keep the chat up. `docs/`: images (a replaced one gets a new name, for
   GitHub's cache), the release checklist and notes, `chat-api.md` (the chat's HTTP API; `chat-api.yaml`, its OpenAPI).
@@ -208,8 +209,8 @@ is the agent's, `store.caller_kind`, #1310), `WB_RUN`,
 driver's, under `WB_TASK` never: `store.opencode_session`, gated as `CLAUDECODE` is: `store.under_model`), `CLAUDECODE` (under it `wb patch send`
 sends and `wb route` changes the API side only on the mod's dialog's yes: `send-ok.json`,
 `route-ok.json`; `wb start --model` on an API model the same, `cli.start_gate`; an agent's call too:
-`store.under_model`); Antigravity's `ANTIGRAVITY_*` (`agy`: `store.agy_session`,
-`route-ok.<session>.json`); `AI_AGENT` or `AGENT=1` with none of those: another driver's (`other`, gated, no dialog;
+`store.under_model`); `ANTIGRAVITY_*` (`agy`, `store.agy_session`); `AI_AGENT` or `AGENT=1` with
+none of those: another driver's (`other`, gated, no dialog;
 scrubbed from the web's and schedule's children). A driver's `OPENCODE_SESSION_ID`, `OPENCODE`, `AGENT`, `AI_AGENT`, `OPENCODE_TERMINAL`,
 `WB_DRIVER`, `OPENCODE_CLIENT`, `OPENCODE_PRINT_LOGS` and `ANTIGRAVITY_*` never reach an agent (`runner.DRIVER_ENV`). Tests only: `WB_OPENCODE_BIN`,
 `WB_FAKE_MODELS`, `WB_FAKE_GPU_GB`, `WB_FAKE_CATALOG` (the fake's OpenCode catalog), `WB_FAKE_API`

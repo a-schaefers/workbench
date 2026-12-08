@@ -1,0 +1,10 @@
+{
+  "workbench": {
+    "SessionStart": [
+      { "type": "command", "command": "./bin/run hook SessionStart" }
+    ],
+    "PreInvocation": [
+      { "type": "command", "command": "./bin/run hook PreInvocation" }
+    ]
+  }
+}
