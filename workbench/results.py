@@ -343,6 +343,18 @@ def _step_rows(task: store.Task) -> list[dict]:
             if isinstance(e, dict) and e.get("kind") == "step"]
 
 
+def _paid_step_rows(task: store.Task) -> list[dict]:
+    """Step events after a move from a plan provider (#1904): plan rounds' steps carry catalog
+    estimates, never paid USD."""
+    rows = store.read_jsonl(task.dir / "events.jsonl")[0]
+    idx = max((i for i, e in enumerate(rows)
+               if isinstance(e, dict) and e.get("kind") == "fallback" and e.get("moved") is True),
+              default=-1)
+    if idx < 0:
+        return []
+    return [e for e in rows[idx + 1:] if isinstance(e, dict) and e.get("kind") == "step"]
+
+
 def step_cost(rows: list) -> float:
     """The step events' summed `cost` (OpenCode's own, live), over whatever rows it is given."""
     return sum(e["cost"] for e in rows if isinstance(e, dict) and e.get("kind") == "step"
@@ -392,7 +404,7 @@ def live_spend(model_id: str, st: dict, total: float) -> float | None:
         return None
     if (v := metered(st)) is not None:
         return v
-    if total > 0:
+    if total > 0 and not st.get("plan_sessions"):  # #1904: plan steps carry catalog estimates, not USD
         return round(total, 6)
     return 0.0 if catalog_price(model_id) == 0 else None
 
@@ -490,7 +502,11 @@ def _api_usage(task: store.Task) -> dict | None:
         return {**out, "source": "plan", "plan": plan}
     price = catalog_price(model)
     cur = st.get("session")
-    sids = list(dict.fromkeys([*(s for s in st.get("sessions") or [] if s), *([cur] if cur else [])]))
+    # #1904 (2026-12-08): exclude sessions from a plan provider before a fallback move to a paid
+    # model so their catalog estimates are never counted as paid USD
+    plan_sids = {s for s in (st.get("plan_sessions") or ()) if s}
+    sids = [s for s in dict.fromkeys([*(s for s in st.get("sessions") or [] if s), *([cur] if cur else [])])
+            if s not in plan_sids]
     costs = []
     for sid in sids:
         try:
@@ -523,9 +539,10 @@ def _api_usage(task: store.Task) -> dict | None:
         return {**out, "cost": round(sum(said), 6), "source": "opencode"}
     # the meter: the runner's, else the step events' cost (OpenCode's per step, but no step
     # carries its title or compaction requests, so a floor like the meter and labelled as one,
-    # #1022's review). Both are the whole task's, every session's.
+    # #1022's review). When plan sessions ran before a fallback move, only post-move steps count.
+    paid_steps = _paid_step_rows(task) if plan_sids else steps
     floor = metered(st)
-    if floor is None and (live := [e["cost"] for e in steps if _num(e.get("cost"))]) and sum(live) > 0:
+    if floor is None and (live := [e["cost"] for e in paid_steps if _num(e.get("cost"))]) and sum(live) > 0:
         floor = float(sum(live))
     if said and len(said) < len(costs) and floor is not None:
         # some sessions exported, some didn't (the engineer's call, #1022): the exported ones'
@@ -545,7 +562,10 @@ def _api_usage(task: store.Task) -> dict | None:
     # refused: these read "paid: unknown (no price for this model)" for a priced model, and the
     # week's spend "1 with no price" (#1106, 2026-11-23). A cut-off answer that named its model
     # stays unknown: it may have been billed
-    if not ran(task) or (sum(said) == 0 and not any(tokens.values()) and not served.get("model")):
+    paid_tok = any(_num(e.get(k)) and e[k] > 0 for e in paid_steps for k in (*TOKEN_KEYS, "cache"))
+    if not ran(task) or (sum(said) == 0 and (len(said) == len(costs) or not plan_sids)
+                         and not (paid_tok if plan_sids else any(tokens.values()))
+                         and not served.get("model")):
         return {**out, "cost": 0.0, "source": "none"}
     # a figure missing for a model the catalog prices is not "no price" (#1106)
     return out if price is None else {**out, "source": "unrecorded"}

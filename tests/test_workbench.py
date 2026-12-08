@@ -7203,8 +7203,100 @@ class RepoMoved(Base):
         subs = json.loads((store.home() / "rules" / "t-subm" / gitops.SUBMODULES).read_text())
         self.assertEqual(subs[0]["src"], str(new / "vendor/lib"))
         self.assertIn("edits in submodule vendor/lib can't land: lib.c", self.fails("accept", "t-subm", "-m", "x"))
-        shutil.rmtree(new / "vendor/lib")                    # its checkout gone: said, not skipped
+        shutil.rmtree(new / "vendor/lib")                    # its checkout alone gone: still checked via .git/modules
+        self.assertIn("edits in submodule vendor/lib can't land: lib.c", self.fails("accept", "t-subm", "-m", "x"))
+        shutil.rmtree(new / ".git/modules/vendor/lib")       # its git dir gone too: said, not skipped
         self.assertIn("edits in submodule vendor/lib can't be checked", self.fails("accept", "t-subm", "-m", "x"))
+
+    def test_a_task_from_a_removed_linked_worktree_with_submodules_runs_next_detects_edits_and_accepts(self):
+        # #1903 (2026-12-08): submodule_check ran git in `sub["src"]` (the starting linked
+        # worktree's checkout); once `claude --worktree` removed that worktree, `wb next` and
+        # `wb accept` failed with "gone or unreadable", and git also removes
+        # `<common>/worktrees/<wt>/modules/...` on `git worktree remove`
+        tmp = Path(self.tmp.name)
+        commit = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm"]
+        file_ok = ["-c", "protocol.file.allow=always"]
+        inner, lib = tmp / "inner", tmp / "lib"
+        for d in (inner, lib):
+            self.git(tmp, "init", "-q", str(d))
+        (inner / "in.c").write_text("int y;\n")
+        self.git(inner, "add", ".")
+        self.git(inner, *commit, "inner")
+        (lib / "lib.c").write_text("int x;\n")
+        self.assertEqual(self.git(lib, *file_ok, "submodule", "add", "-q", str(inner), "deps/inner").returncode, 0)
+        self.git(lib, "add", ".")
+        self.git(lib, *commit, "lib")
+        self.assertEqual(self.git(self.repo, *file_ok, "submodule", "add", "-q", "--name", "my_lib",
+                                  str(lib), "vendor/lib").returncode, 0)
+        self.assertEqual(self.git(self.repo, *file_ok, "submodule", "update", "-q", "--init", "--recursive").returncode, 0)
+        self.git(self.repo, *commit, "submodules")
+        w1 = tmp / "w1-sub"
+        self.assertEqual(self.git(self.repo, "worktree", "add", "-q", "-b", "feat", str(w1)).returncode, 0)
+        self.assertEqual(self.git(w1, *file_ok, "submodule", "update", "-q", "--init", "--recursive").returncode, 0)
+        os.environ["FAKE_SCENARIO"] = "ok"
+        run_wb("start", "t-1903", "--spec", str(self.spec), "--repo", str(w1), "--model", "mimo",
+               "--test", TEST_CMD)
+        wait_phase("t-1903", {"review"})
+        # Removing the linked worktree deletes both w1 and .git/worktrees/w1-sub/modules/...
+        self.assertEqual(self.git(self.repo, "worktree", "remove", "--force", str(w1)).returncode, 0)
+        self.assertFalse(w1.exists())
+        with mock.patch("sys.stdin", io.StringIO("Keep going.\n")):
+            self.assertIn("step 1 of t-1903 committed",
+                          run_wb("next", "t-1903", "--spec", "-", "-m", "feat: step one"))
+        wait_phase("t-1903", {"review"})
+        wt = store.Task("t-1903").worktree
+        # An edit inside either the filled submodule or its nested submodule is still caught
+        for f, body in ((wt / "vendor/lib/lib.c", "int z;\n"),
+                        (wt / "vendor/lib/deps/inner/in.c", "int w;\n")):
+            f.unlink()
+            f.write_text(body)
+        with mock.patch("sys.stdin", io.StringIO("Again.\n")):
+            err = self.fails("next", "t-1903", "--spec", "-", "-m", "feat: step two")
+        self.assertIn("edits in submodule vendor/lib can't land: lib.c", err)
+        self.assertIn("edits in submodule vendor/lib/deps/inner can't land: in.c",
+                      self.fails("accept", "t-1903", "-m", "feat: done"))
+        # Even if the main checkout deinit'd vendor/lib (no .git in self.repo/vendor/lib),
+        # <git_common>/modules/<module> still resolves and catches edits
+        self.assertEqual(self.git(self.repo, "submodule", "deinit", "-q", "-f", "vendor/lib").returncode, 0)
+        self.assertFalse((self.repo / "vendor/lib/.git").exists())
+        self.assertEqual(len(gitops.submodule_edits(wt)), 2)
+        # Undone: wb accept lands cleanly
+        (wt / "vendor/lib/lib.c").write_text("int x;\n")
+        (wt / "vendor/lib/deps/inner/in.c").write_text("int y;\n")
+        self.assertEqual(gitops.submodule_edits(wt), [])
+        self.assertIn("accepted t-1903", run_wb("accept", "t-1903", "-m", "feat: done"))
+
+    def test_submodule_check_never_walks_up_to_superproject_when_starting_worktree_was_removed(self):
+        # #1903 (2026-12-08): when a repo's main checkout never initialized a submodule (an empty
+        # directory with no `.git` and no `<git_common>/modules/...`) and the linked worktree
+        # that initialized it was removed, `git -C <empty>` must never walk up to the
+        # superproject's `.git`
+        tmp = Path(self.tmp.name)
+        commit = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm"]
+        file_ok = ["-c", "protocol.file.allow=always"]
+        lib = tmp / "lib-uninit"
+        self.git(tmp, "init", "-q", str(lib))
+        (lib / "lib.c").write_text("int x;\n")
+        self.git(lib, "add", ".")
+        self.git(lib, *commit, "lib")
+        self.assertEqual(self.git(self.repo, *file_ok, "submodule", "add", "-q", str(lib), "vendor/lib").returncode, 0)
+        self.git(self.repo, *commit, "sub")
+        fresh = tmp / "fresh"
+        self.assertEqual(self.git(tmp, "clone", "-q", str(self.repo), str(fresh)).returncode, 0)
+        self.assertFalse((fresh / "vendor/lib/.git").exists())
+        self.assertFalse((fresh / ".git/modules").exists())
+        w2 = tmp / "w2-sub"
+        self.assertEqual(self.git(fresh, "worktree", "add", "-q", "-b", "feat", str(w2)).returncode, 0)
+        self.assertEqual(self.git(w2, *file_ok, "submodule", "update", "-q", "--init").returncode, 0)
+        os.environ["FAKE_SCENARIO"] = "ok"
+        run_wb("start", "t-1903-u", "--spec", str(self.spec), "--repo", str(w2), "--model", "mimo")
+        wait_phase("t-1903-u", {"review"})
+        self.assertEqual(self.git(fresh, "worktree", "remove", "--force", str(w2)).returncode, 0)
+        edits, notes = gitops.submodule_check(store.Task("t-1903-u").worktree)
+        self.assertEqual(notes, [])
+        self.assertEqual(len(edits), 1)
+        self.assertIn("edits in submodule vendor/lib can't be checked", edits[0])
+        self.assertIn("edits in submodule vendor/lib can't be checked", self.fails("accept", "t-1903-u", "-m", "x"))
 
 
 class WorktreeSetup(Base):
@@ -58459,6 +58551,85 @@ class FallbackMoves(Base):
             self.assertIsNone(runner._fallback_move(task, 1, {"guard": "quota", "stuck": "out of credit"}))
         self.assertEqual(task.spec, before)
         self.assertIn(f"the significant role's fallback {FB_OTHER} can't start: ", self.events(task, "fallback")[-1]["text"])
+
+    def test_moving_from_a_plan_provider_to_a_paid_fallback_never_bills_the_plan_sessions_cost_as_usd(self):
+        # #1904 (2026-12-08): moving from a plan provider to a paid API fallback left the plan
+        # session in status `sessions`, so _spend_end's Meter.end_round and results._api_usage
+        # billed the plan session's catalog estimate as paid USD on the fallback's provider
+        from workbench import meter, results, spend
+        os.environ["FAKE_AUTH_EXPORT"] = json.dumps([
+            {"id": f"cred_{p}", "integrationID": p, "label": "main", "active": True,
+             "value": {"type": "key", "key": "sk-fallback-test"}} for p in ("opencode-go", "otherco")])
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 0.45, "roles": {"significant": {
+            "via": "api", "api": SPEND_GO, "thinking": "off", "fallback": FB_OTHER, "ts": time.time()}}})
+        task = self.api_task("t-plan2paid", SPEND_GO, "ok", WB_FAKE_API="opencode-go=quota", FAKE_COST="0.30")
+        runner.drive(task)
+        st, sp = task.status, task.spec
+        self.assertEqual(st["phase"], "review", st.get("last"))
+        self.assertEqual((sp["model"], sp["fallback"], sp["fallback_from"]), (FB_OTHER, True, SPEND_GO))
+        rows, _ = store.read_jsonl(meter.ledger_path())
+        paid_rows = [r for r in rows if isinstance(r, dict) and r.get("usd") is not None]
+        self.assertTrue(paid_rows)
+        self.assertEqual({r["provider"] for r in paid_rows}, {"otherco"})
+        self.assertEqual(round(sum(r["usd"] for r in paid_rows), 6), 0.30)
+        self.assertEqual(meter.today()["usd"], 0.30)
+        self.assertEqual(st["api"]["usd"], 0.30)
+        self.assertEqual(results.api_usage(task)["cost"], 0.30)
+        with mock.patch.object(spend, "usage_by_step", return_value=(None, [])):
+            row = results.record(task, "accepted")
+        self.assertEqual(row["api"]["cost"], 0.30)
+        self.assertEqual(len(st.get("plan_sessions") or []), 1)
+        self.assertEqual(st["plan_sessions"], st["sessions"])
+        self.assertNotIn(st["session"], st["plan_sessions"])
+
+    def test_moving_from_a_plan_provider_excludes_all_plan_sessions_even_before_a_paid_session_runs(self):
+        # #1904 (2026-12-08): plan handovers (status `sessions`) + current plan session, stale
+        # `api.plan`, plan `events.jsonl` step costs, and a paid fallback failing before any session
+        from workbench import meter, results, transcript
+        os.environ["FAKE_AUTH_EXPORT"] = json.dumps([
+            {"id": f"cred_{p}", "integrationID": p, "label": "main", "active": True,
+             "value": {"type": "key", "key": "sk-fallback-test"}} for p in ("opencode-go", "otherco")])
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 10, "roles": {"significant": {
+            "via": "api", "api": SPEND_GO, "thinking": "off", "fallback": FB_OTHER, "ts": time.time()}}})
+        task = self.api_task("t-plan-edge", SPEND_GO, "ok")
+        self.assertTrue(runner.checkout(task))
+        task.set_status(sessions=["ses_p0"], session="ses_p1",
+                        api={"usd": None, "metered": 0.4, "source": "opencode", "plan": "opencode-go"},
+                        served={"model": "plan-model", "by": "go"})
+        store.append_jsonl(task.dir / "events.jsonl", {
+            "ts": store.now(), "round": 1, "kind": "step", "in": 1000, "out": 100, "cost": 0.40})
+        fb = runner._fallback_move(task, 1, {"guard": "quota", "stuck": "out of credit"})
+        if kh := runner.CURRENT.pop("keyhole", None):
+            self.addCleanup(kh.close)
+        self.assertEqual(fb.id, FB_OTHER)
+        st = task.status
+        self.assertEqual(st["plan_sessions"], ["ses_p0", "ses_p1"])
+        self.assertEqual(st["sessions"], ["ses_p0", "ses_p1"])
+        self.assertIsNone(st.get("session"))
+        self.assertIsNone(st.get("api"))
+        self.assertIsNone(st.get("served"))
+        # Paid fallback failed before creating any session: no reconcile, live_spend unknown, results $0 none
+        with mock.patch.object(transcript, "finished_export",
+                               side_effect=AssertionError("plan session must not be exported")):
+            runner._spend_end(task)
+        self.assertEqual(meter.today()["usd"], 0.0)
+        self.assertIsNone(results.live_spend(FB_OTHER, task.status, 0.40))
+        u0 = results.api_usage(task)
+        self.assertEqual((u0["cost"], u0["source"]), (0.0, "none"))
+        # Now a paid session runs and books $0.12 (plan sessions still excluded from end_round & results)
+        task.set_status(session="ses_paid")
+        mt = meter.for_task(task)
+        mt.begin(1)
+        mt.step({"cost": 0.12, "tokens": {"input": 100, "output": 20}})
+        exports = {"ses_p0": {"info": {"cost": 0.40}}, "ses_p1": {"info": {"cost": 0.40}},
+                   "ses_paid": {"info": {"cost": 0.12}}}
+        with mock.patch.object(transcript, "finished_export",
+                               side_effect=lambda t, s: self.fail(f"plan session {s} exported")), \
+                mock.patch.object(transcript, "export", side_effect=lambda s, task=None: exports[s]):
+            runner._spend_end(task)
+            mt.end_round(exports)  # direct end_round with mixed sessions also ignores plan_sessions
+            self.assertEqual(meter.today()["usd"], 0.12)
+            self.assertEqual(results.api_usage(task)["cost"], 0.12)
 
 
 class MediaDefaults(Base):

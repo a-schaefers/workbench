@@ -8434,6 +8434,8 @@ def cmd_relocate(a):
         except (gitops.GitError, OSError) as e:
             die(str(e))
     old = Path(spec["repo"])
+    old_common = Path(spec["git_common"]) if spec.get("git_common") else None
+    new_common = gitops.common_dir(repo)
     cwd = Path(spec.get("cwd") or old)
     if cwd == old or cwd.is_relative_to(old):
         spec["cwd"] = str(repo / cwd.relative_to(old))
@@ -8442,8 +8444,15 @@ def cmd_relocate(a):
     subs = context.rules_dir(task) / gitops.SUBMODULES
     if isinstance(rows := store.read_json(subs, None), list):
         for row in rows:
-            if isinstance(row, dict) and Path(src := row.get("src") or "").is_relative_to(old):
+            if not isinstance(row, dict):
+                continue
+            if (src := row.get("src")) and Path(src).is_relative_to(old):
                 row["src"] = str(repo / Path(src).relative_to(old))
+            if gd := row.get("gitdir"):
+                if Path(gd).is_relative_to(old):
+                    row["gitdir"] = str(repo / Path(gd).relative_to(old))
+                elif old_common and new_common and Path(gd).is_relative_to(old_common):
+                    row["gitdir"] = str(new_common / Path(gd).relative_to(old_common))
         store.write_json(subs, rows)
     spec.update(repo=str(repo), git_common=str(gitops.common_dir(repo)))
     store.write_json(task.dir / "task.json", spec)
