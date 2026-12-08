@@ -10,6 +10,7 @@ import {
   shellWord,
   type FlowCommand,
 } from '../mod/hooks/flows.ts'
+import { HOOK_CMD_MS, checkHookTimeout } from './commands.ts'
 import type { SessionRun } from './wb.ts'
 
 export { FLOW_NOTE, flowCommands, flowDescription, flowHint, shellWord, type FlowCommand }
@@ -51,6 +52,7 @@ export async function handleFlowCommand(
   const r = await opts.run(['run', 'flows', '--json'], {
     session: opts.conversationId,
     cwd: opts.cwd,
+    timeout: checkHookTimeout(HOOK_CMD_MS),
   })
   if (!r.ok) return null
   const flow = flowCommands(r.out).find((c) => c.command === parsed.name)

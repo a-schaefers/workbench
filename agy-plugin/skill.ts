@@ -612,9 +612,10 @@ export const COMMAND_SKILLS: readonly CommandSkill[] = [
     name: 'workbench-update',
     description: 'Check for or install Workbench updates.',
     body:
-      'Follow the `[workbench]` message injected for `/workbench-update`: `PreInvocation` has already '
-      + 'run `wb update` (or reported its failure). Do not run `wb update` again; report the result and '
-      + 'remind the user to start or resume a new `agy` session if the plugin was updated.\n',
+      'Follow the `[workbench]` instructions injected for `/workbench-update`: run `wb update` via '
+      + '`run_command` (using the pinned `wb` path named in the message if `wb` is not on `PATH`), '
+      + 'report the result concisely, and remind the user to start or resume a new `agy` session if '
+      + 'the plugin was updated.\n',
   },
 ]
 

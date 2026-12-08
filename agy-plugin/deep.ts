@@ -3,7 +3,7 @@
 // Imports `keywords` and `onlyToggles` from `../mod/hooks/keywords.ts` (one shared copy held to
 // `tests/fixtures/keywords.json`). Ignores subagents and synthetic `[agent …]`/`[workbench]` wakes (#1325).
 import { keywords, onlyToggles } from '../mod/hooks/keywords.ts'
-import { isSyntheticWake } from './commands.ts'
+import { HOOK_CMD_MS, checkHookTimeout, isSyntheticWake } from './commands.ts'
 import type { SessionRun } from './wb.ts'
 
 export { keywords, onlyToggles }
@@ -58,6 +58,7 @@ export async function handleDeepCommand(
   const r = await opts.run(['deepmode', ...(arg ? [arg] : [])], {
     session: opts.conversationId,
     cwd: opts.cwd,
+    timeout: checkHookTimeout(HOOK_CMD_MS),
   })
   const suffix = arg ? ` ${arg}` : ''
   if (!r.ok) {
@@ -97,11 +98,15 @@ export async function handleDeepKeywords(
     const r = await opts.run(['deepmode', on ? 'on' : 'off'], {
       session: opts.conversationId,
       cwd: opts.cwd,
+      timeout: checkHookTimeout(HOOK_CMD_MS),
     })
     notes.push(TOGGLED(on, r.out, r.ok, onlyToggles(words)))
   }
   if (kw.deepcode && opts.inMode) {
-    const r = await opts.run(['deepmode', '--rule'], { session: opts.conversationId })
+    const r = await opts.run(['deepmode', '--rule'], {
+      session: opts.conversationId,
+      timeout: checkHookTimeout(HOOK_CMD_MS),
+    })
     notes.push(r.ok && r.out ? r.out : FALLBACK)
   }
   return { notes }

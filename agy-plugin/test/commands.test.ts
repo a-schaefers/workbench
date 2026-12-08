@@ -6,10 +6,13 @@ import {
   DONE_NOTE,
   HAND_BACK,
   HAND_ONE,
+  HOOK_BUDGET_MS,
+  HOOK_CMD_MS,
   QUIT,
   SCOUT_NOTE,
+  STOP_TAKEOVER_MS,
   UPDATE,
-  UPDATE_MS,
+  checkHookTimeout,
 } from '../commands.ts'
 import { FLOW_NOTE, type FlowCommand } from '../flows.ts'
 import { defaultDeps, handleHook, type ModeDeps } from '../mode.ts'
@@ -111,18 +114,23 @@ test('/workbench-quit succeeds: removes mode, drops listener & marks standby, an
   }
 })
 
-test('/workbench-quit failure (non-zero wb exit) retains mode and listener and never says Workbench mode is off', async () => {
+test('/workbench-quit failure or timeout retains mode and listener and never says Workbench mode is off', async () => {
   const home = makeScratch()
   try {
     const repo = join(home, 'repo')
     seedActiveMode(home, 'conv-qfail', repo, 4002)
     const calls: string[][] = []
+    let timedOut = false
     const deps = makeDeps(home, {
       cwd: repo,
       hostPid: 4002,
       run: async (args) => {
         calls.push([...args])
-        if (args[0] === 'stop') return { ok: false, out: 'lock busy on t1' }
+        if (args[0] === 'stop') {
+          return timedOut
+            ? { ok: false, out: '', timedOut: true }
+            : { ok: false, out: 'lock busy on t1' }
+        }
         return { ok: true, out: 'ok' }
       },
     })
@@ -146,6 +154,21 @@ test('/workbench-quit failure (non-zero wb exit) retains mode and listener and n
     expect(msg).toContain('Workbench mode is still on')
     expect(msg).toContain('lock busy on t1')
     expect(msg).not.toContain('Workbench mode is off')
+
+    timedOut = true
+    const tOut = await handleHook('PreInvocation', {
+      conversationId: 'conv-qfail',
+      lastUserInput: `/${QUIT}`,
+      cwd: repo,
+      stepIdx: 3,
+    }, deps)
+    const tMsg = textsOf(tOut)[0] ?? ''
+    expect(tMsg).toContain('still stopping')
+    expect(tMsg).toContain('wb status')
+    expect(tMsg).toContain('Workbench mode is still on')
+    expect(tMsg).not.toContain('Workbench mode is off')
+    const modesAfterTimeout = JSON.parse(readFileSync(join(home, 'agy-modes.json'), 'utf8')) as { modes: Record<string, number> }
+    expect(typeof modesAfterTimeout.modes['conv-qfail']).toBe('number')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -233,27 +256,42 @@ test('/workbench-quit-and-hand-back covers tasks taken over, #1550 zero taken ov
     expect(typeof modesFail.modes['conv-hbfail']).toBe('number')
     expect(readChatState(home).conversations['conv-hbfail']).toBeDefined()
     expect(failCalls.some((a) => a[0] === 'chat' && a[1] === 'listener' && a.includes('--drop'))).toBe(false)
+    // 4. Timeout with nothing taken over -> retains mode & listener, says still stopping + wb status
+    const depsTimeout = makeDeps(home, {
+      cwd: repo,
+      hostPid: 5003,
+      run: async (args) => (args[0] === 'takeover'
+        ? { ok: false, out: '', timedOut: true }
+        : { ok: true, out: 'ok' }),
+    })
+    const resTimeout = await handleHook('PreInvocation', {
+      conversationId: 'conv-hbfail',
+      lastUserInput: `/${HAND_BACK}`,
+      cwd: repo,
+      stepIdx: 3,
+    }, depsTimeout)
+    const msgTimeout = textsOf(resTimeout)[0] ?? ''
+    expect(msgTimeout).toContain('still stopping')
+    expect(msgTimeout).toContain('wb status')
+    expect(msgTimeout).toContain('Workbench mode is still on')
+    expect(msgTimeout).not.toContain('Workbench mode is off')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
 })
 
-test('/workbench-models stamps scout.json and /workbench-update reports success and failure without activating mode', async () => {
+test('/workbench-models stamps scout.json and /workbench-update delegates wb update to run_command without waiting in hook', async () => {
   const home = makeScratch()
   try {
     const repo = join(home, 'repo')
     mkdirSync(repo, { recursive: true })
     writeFileSync(join(home, 'scout.json'), JSON.stringify({ done_at: 42 }), 'utf8')
     const calls: Array<{ args: string[]; timeout?: number }> = []
-    let updateOk = true
     const deps = makeDeps(home, {
       cwd: repo,
       now: () => 1_700_000_000_000,
       run: async (args, opts) => {
         calls.push({ args: [...args], timeout: opts.timeout })
-        if (args[0] === 'update') {
-          return updateOk ? { ok: true, out: 'updated to abc1234' } : { ok: false, out: 'dirty worktree' }
-        }
         return { ok: true, out: 'ok' }
       },
     })
@@ -271,25 +309,90 @@ test('/workbench-models stamps scout.json and /workbench-update reports success 
     })
     expect(existsSync(join(home, 'agy-modes.json'))).toBe(false)
 
-    const uOk = await handleHook('PreInvocation', {
+    const uRes = await handleHook('PreInvocation', {
       conversationId: 'conv-util',
       lastUserInput: `/${UPDATE}`,
       cwd: repo,
       stepIdx: 1,
     }, deps)
-    expect(calls[0]).toEqual({ args: ['update'], timeout: UPDATE_MS })
-    expect(textsOf(uOk)[0]).toContain(`[workbench] The user ran /${UPDATE}: updated to abc1234`)
-    expect(textsOf(uOk)[0]).toContain('Start or resume a new `agy` session')
+    expect(calls).toEqual([])
+    expect(textsOf(uRes)[0]).toContain(`[workbench] The user ran /${UPDATE}: run `)
+    expect(textsOf(uRes)[0]).toContain('update` now via `run_command`')
+    expect(textsOf(uRes)[0]).toContain('start or resume a new `agy` session')
     expect(existsSync(join(home, 'agy-modes.json'))).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
-    updateOk = false
-    const uFail = await handleHook('PreInvocation', {
-      conversationId: 'conv-util',
-      lastUserInput: `/${UPDATE}`,
+test('every in-hook PreInvocation run stays strictly below pinned HOOK_BUDGET_MS and checkHookTimeout rejects >= HOOK_BUDGET_MS', async () => {
+  expect(HOOK_BUDGET_MS).toBe(25_000)
+  expect(HOOK_BUDGET_MS).toBeLessThan(30_000)
+  expect(STOP_TAKEOVER_MS).toBeLessThan(HOOK_BUDGET_MS)
+  expect(HOOK_CMD_MS).toBeLessThan(HOOK_BUDGET_MS)
+  expect(() => checkHookTimeout(0)).toThrow(RangeError)
+  expect(() => checkHookTimeout(undefined)).toThrow(RangeError)
+  expect(() => checkHookTimeout(HOOK_BUDGET_MS)).toThrow(RangeError)
+  expect(() => checkHookTimeout(30_000)).toThrow(RangeError)
+  expect(checkHookTimeout(STOP_TAKEOVER_MS)).toBe(STOP_TAKEOVER_MS)
+
+  const home = makeScratch()
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    mkdirSync(join(home, 'tasks', 't-open'), { recursive: true })
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    writeFileSync(join(home, 'chat', 'away.json'), '{"at":1700000000}\n', 'utf8')
+    const routesFile = join(home, 'routes.json')
+    writeFileSync(routesFile, JSON.stringify({ roles: { significant: { via: 'api', model: 'p/test-model' } } }), 'utf8')
+    writeFileSync(join(home, 'tasks', 't-open', 'task.json'), JSON.stringify({ name: 't-open', session: 'conv-budget' }), 'utf8')
+    writeFileSync(join(home, 'tasks', 't-open', 'status.json'), JSON.stringify({ phase: 'running' }), 'utf8')
+
+    const seenTimeouts: Array<{ args: string[]; timeout: number | undefined }> = []
+    const deps = makeDeps(home, {
       cwd: repo,
-      stepIdx: 2,
-    }, deps)
-    expect(textsOf(uFail)[0]).toBe(`[workbench] The user ran /${UPDATE}, but \`wb update\` failed:\ndirty worktree`)
+      hostPid: 9901,
+      env: { WB_ROUTES: routesFile },
+      run: async (args, opts) => {
+        seenTimeouts.push({ args: [...args], timeout: opts.timeout })
+        if (args[0] === 'run' && args[1] === 'flows') {
+          return {
+            ok: true,
+            out: JSON.stringify([{ name: 'audit', where: 'yours', description: 'Audit', command: 'audit-pr', params: {} }]),
+          }
+        }
+        if (args[0] === 'takeover') return { ok: true, out: 'took over t-open' }
+        return { ok: true, out: 'ok' }
+      },
+    })
+
+    for (const [stepIdx, input] of [
+      [0, '/workbench deepcode check budget'],
+      [1, '/deepmode on'],
+      [2, 'deepmode off'],
+      [3, '/audit-pr main'],
+      [4, `/${UPDATE}`],
+      [5, `/${QUIT}`],
+      [6, '/workbench'],
+      [7, `/${HAND_BACK}`],
+    ] as const) {
+      await handleHook('PreInvocation', {
+        conversationId: 'conv-budget',
+        lastUserInput: input,
+        cwd: repo,
+        stepIdx,
+        modelName: 'test-driver-model',
+      }, deps)
+    }
+
+    expect(seenTimeouts.length).toBeGreaterThan(7)
+    expect(seenTimeouts.some((c) => c.args[0] === 'update')).toBe(false)
+    for (const call of seenTimeouts) {
+      expect(typeof call.timeout).toBe('number')
+      expect(call.timeout!).toBeGreaterThan(0)
+      expect(call.timeout!).toBeLessThan(HOOK_BUDGET_MS)
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

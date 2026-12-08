@@ -16705,19 +16705,23 @@ with zero npm dependencies and strict ES2023 types checked via
   `{}` (`agy-plugin/test/mode.test.ts` with `test/fixtures/compact_transcript.jsonl`).
 - **Slash commands, deepmode/keywords, and flow commands** (`commands.ts`, `deep.ts`, `flows.ts`, `mode.ts`, #1981):
   - **Built-in slash commands** (`commands.ts`): `/workbench-quit`, `/workbench-quit-and-hand-back`,
-    `/workbench-models`, and `/workbench-update` run synchronously inside `PreInvocation` for root
-    conversations (`agy-plugin/test/commands.test.ts`). `/workbench-quit` runs
-    `wb stop --all --park-waiting`: on `ok === true`, it removes the conversation from
-    `agy-modes.json`, calls `quitHostChat` (standby + `listener --drop`), and injects `QUIT_NOTE`; on
-    `ok === false`, mode and `chat/listener.json` stay active and it injects a failure diagnostic
+    `/workbench-models`, and `/workbench-update` are handled inside `PreInvocation` for root
+    conversations (`agy-plugin/test/commands.test.ts`), with every synchronous in-hook `wb` call
+    strictly below `HOOK_BUDGET_MS = 25_000` (`checkHookTimeout`). `/workbench-quit` runs
+    `wb stop --all --park-waiting` (`STOP_TAKEOVER_MS = 20_000`): on `ok === true`, it removes the
+    conversation from `agy-modes.json`, calls `quitHostChat` (standby + `listener --drop`), and
+    injects `QUIT_NOTE`; on `ok === false` (or timeout, saying agents are still stopping and naming
+    `wb status`), mode and `chat/listener.json` stay active and it injects a failure/timeout diagnostic
     never saying Workbench mode is off. `/workbench-quit-and-hand-back` runs
-    `wb takeover --all --user`: when `!ok` and nothing matched `/^took over /m`, mode and listener
-    stay active with a failure diagnostic; when `ok` with zero tasks taken over (`#1550`), it leaves
-    mode and injects `HAND_BACK_NONE_NOTE` (`HAND_ONE`); when tasks were taken over, it leaves mode
-    and injects `DONE_NOTE` referencing `mcp_workbench_wb_diff`/`accept`/`discard`. `/workbench-models`
-    stamps `$WB_HOME/scout.json` `offered_at` and injects `SCOUT_NOTE`, and `/workbench-update` runs
-    `wb update` (`UPDATE_MS = 600_000`), both working whether mode is active or not without activating
-    mode.
+    `wb takeover --all --user` (`STOP_TAKEOVER_MS = 20_000`): when `!ok` and nothing matched
+    `/^took over /m`, mode and listener stay active with a failure or timeout (`still stopping; wb status`)
+    diagnostic; when `ok` with zero tasks taken over (`#1550`), it leaves mode and injects
+    `HAND_BACK_NONE_NOTE` (`HAND_ONE`); when tasks were taken over, it leaves mode and injects
+    `DONE_NOTE` referencing `mcp_workbench_wb_diff`/`accept`/`discard`. `/workbench-models`
+    stamps `$WB_HOME/scout.json` `offered_at` and injects `SCOUT_NOTE`, and `/workbench-update`
+    never waits on `wb update` inside the hook — it injects `UPDATE_PROMPT_NOTE` instructing the
+    driver to run `wb update` via `run_command`, both working whether mode is active or not without
+    activating mode.
   - **Deepmode & keywords** (`deep.ts`, `agy-plugin/test/deep.test.ts`): imports `keywords` and
     `onlyToggles` directly from `mod/hooks/keywords.ts` (held to `tests/fixtures/keywords.json`).
     `/deepmode [on|off]` and `/workbench-deepmode [on|off]` work in or out of mode without
@@ -16767,7 +16771,7 @@ with zero npm dependencies and strict ES2023 types checked via
     `~/.config/workbench/agy-gate` (`gateDir`, beside `routes.json`, masked by `agy 1.5.21`'s Linux
     `--sandbox` unlike `$HOME/.gemini/antigravity-cli/plugin_data`, while both `gateDir` and
     `$PLUGIN_DATA` are guarded in `PreToolUse`) and binds `gate.sock` (`0600`, or
-    `gate-<hostPid>.sock` if another live `agy` server already answers `ping` on `gate.sock`). Every `mcp_workbench_wb_*` `PreToolUse` clears any stale/forged ticket immediately before validating `SESSION_RE`, synchronously reserves the key in `inflight` before any `await` so concurrent or cross-conversation identical-arg calls deny both sides, cancels without storing a ticket if the hook socket client disconnects or times out (`HOOK_DRY_MS = 4_000` < `GATE_SOCK_TIMEOUT_MS = 10_000` < `agy`'s 30 s hook timeout; hung `wb` children receive `SIGTERM` then `SIGKILL` after `KILL_GRACE_MS = 2_000`), and registers
+    `gate-<hostPid>.sock` if another live `agy` server already answers `ping` on `gate.sock`). Every `mcp_workbench_wb_*` `PreToolUse` clears any stale/forged ticket immediately before validating `SESSION_RE`, synchronously reserves the key in `inflight` before any `await` so concurrent or cross-conversation identical-arg calls deny both sides, cancels without storing a ticket if the hook socket client disconnects or times out (`HOOK_DRY_MS = 4_000` < `GATE_SOCK_TIMEOUT_MS = 10_000` and `STOP_TAKEOVER_MS = 20_000` < `HOOK_BUDGET_MS = 25_000` < `agy`'s 30 s hook timeout; hung `wb` children receive `SIGTERM` then `SIGKILL` after `KILL_GRACE_MS = 2_000`), and registers
     `{key, conversationId, cwd, gated, approval}` in process memory ONLY (`TICKET_TTL_MS = 60_000` ms: the total window from when `PreToolUse` registers a `force_ask` prompt until the user clicks `Yes`; after 60 s the ticket expires and `tools/call` refuses, requiring a fresh prompt), with `PostToolUse` errors also sending `{op: 'clear'}`. Gated
     calls (`route`, `start --model`, `settings_set` when `gatedChange` asks, `patch_send` in `ask`,
     `upstream send` in `daily`/`ask`) check `wb chat away` and fresh skip-permissions

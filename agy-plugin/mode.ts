@@ -17,7 +17,7 @@ import {
   type ChatDeps, type ChatRun,
 } from './chat.ts'
 import {
-  HAND_BACK, QUIT, handleBuiltinCommand, isSubagent, isSyntheticWake,
+  HAND_BACK, HOOK_CMD_MS, QUIT, checkHookTimeout, handleBuiltinCommand, isSubagent, isSyntheticWake,
 } from './commands.ts'
 import { handleDeepCommand, handleDeepKeywords } from './deep.ts'
 import {
@@ -183,7 +183,7 @@ export function defaultDeps(env: Record<string, string | undefined> = process.en
 
 function makeDriverDeps(deps: ModeDeps, home: string): DriverDeps {
   const run: DriverRun = deps.driverRun ?? (async (args, opts) => {
-    const r = await deps.run(args, opts)
+    const r = await deps.run(args, { ...opts, timeout: checkHookTimeout(opts.timeout ?? HOOK_CMD_MS) })
     return { code: r.ok ? 0 : 1, out: r.out }
   })
   return {
@@ -199,7 +199,7 @@ function makeDriverDeps(deps: ModeDeps, home: string): DriverDeps {
 
 function makeChatDeps(deps: ModeDeps, home: string, cwd: string): ChatDeps {
   const run: ChatRun = async (args, opts) => {
-    const r = await deps.run(args, opts)
+    const r = await deps.run(args, { ...opts, timeout: checkHookTimeout(opts.timeout ?? HOOK_CMD_MS) })
     return { code: r.ok ? 0 : 1, out: r.out }
   }
   return {
@@ -349,13 +349,13 @@ function openRuns(deps: ModeDeps, home: string): string[] {
 async function readRoutesText(deps: ModeDeps): Promise<string> {
   const text = deps.read(routesPath(deps.env))
   if (!routesSaid(text)) return ''
-  const r = await deps.run(['route'], {})
+  const r = await deps.run(['route'], { timeout: checkHookTimeout(HOOK_CMD_MS) })
   return r.ok && r.out ? r.out : 'routes.json exists (run `wb route` to inspect)'
 }
 
 async function checkAway(deps: ModeDeps, home: string, conversationId: string): Promise<boolean> {
   if (!(Number(json(deps.read(join(home, 'chat', 'away.json'))).at) > 0)) return false
-  const r = await deps.run(['chat', 'away'], { session: conversationId })
+  const r = await deps.run(['chat', 'away'], { session: conversationId, timeout: checkHookTimeout(HOOK_CMD_MS) })
   return r.ok && r.out.trim() === 'away'
 }
 
@@ -367,7 +367,7 @@ async function readTasksText(
   runs: readonly string[],
 ): Promise<string> {
   if (!tasks.length && !runs.length) return ''
-  const r = await deps.run(['status'], { session: conversationId, cwd: dir })
+  const r = await deps.run(['status'], { session: conversationId, cwd: dir, timeout: checkHookTimeout(HOOK_CMD_MS) })
   const listed = r.ok && r.out ? openListed(r.out) : ''
   if (listed) return listed
   return [...tasks.map((t) => `${t.name}: ${t.phase}`), ...runs.map((run) => `run ${run}`)].join('\n')
@@ -420,7 +420,7 @@ export async function handleHook(
   const cmdOut = await handleBuiltinCommand(
     lastUserInput,
     { isSubagent: subagent, isSyntheticWake: synthetic },
-    { home, cwd, conversationId, now: deps.now, read: deps.read, writeAtomic: deps.writeAtomic, run: deps.run },
+    { home, cwd, conversationId, env: deps.env, now: deps.now, read: deps.read, writeAtomic: deps.writeAtomic, run: deps.run },
   )
   if (cmdOut.handled) {
     if (cmdOut.command === QUIT || cmdOut.command === HAND_BACK) {

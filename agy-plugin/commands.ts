@@ -1,18 +1,28 @@
 // Workbench slash commands for Antigravity CLI (`agy`, #1981):
 // `/workbench-quit`, `/workbench-quit-and-hand-back`, `/workbench-models`, `/workbench-update`.
-// Executed synchronously inside `PreInvocation` for root conversations only (ignoring subagents
-// and synthetic wakes, #1325). Mode retention is fail-safe: when `wb stop --all` or
-// `wb takeover --all` fails (non-zero exit and nothing taken over), Workbench mode and
-// `chat/listener.json` stay active and the injected `[workbench]` diagnostic says so clearly.
+// Handled inside `PreInvocation` for root conversations only (ignoring subagents and synthetic
+// wakes, #1325). Every synchronous `wb` call stays strictly below `HOOK_BUDGET_MS` (25 s < agy's
+// 30 s hook timeout): `wb stop --all` and `wb takeover --all` cap at `STOP_TAKEOVER_MS` (20 s,
+// keeping Workbench mode on and saying agents are still stopping if it runs out), while
+// `/workbench-update` never waits in the hook — it instructs the model to run `wb update` via
+// `run_command`.
 import { join } from 'node:path'
-import type { SessionRun } from './wb.ts'
+import { HOOK_BUDGET_MS, findWb, type SessionRun } from './wb.ts'
 
+export { HOOK_BUDGET_MS }
 export const QUIT = 'workbench-quit'
 export const HAND_BACK = 'workbench-quit-and-hand-back'
 export const MODELS = 'workbench-models'
 export const UPDATE = 'workbench-update'
-export const RUN_MS = 120_000
-export const UPDATE_MS = 600_000
+export const STOP_TAKEOVER_MS = 20_000
+export const HOOK_CMD_MS = 5_000
+
+export function checkHookTimeout(ms: number | undefined): number {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0 || ms >= HOOK_BUDGET_MS) {
+    throw new RangeError(`in-hook wb timeout ${String(ms)}ms must be > 0 and < HOOK_BUDGET_MS (${HOOK_BUDGET_MS}ms)`)
+  }
+  return ms
+}
 
 export type BuiltinCommandName = typeof QUIT | typeof HAND_BACK | typeof MODELS | typeof UPDATE
 
@@ -61,6 +71,11 @@ export const QUIT_FAIL_NOTE = (out: string): string =>
   `[workbench] The user ran /${QUIT}, but \`wb stop --all\` failed, so its agents may still be `
   + `running (\`wb status\`) and Workbench mode is still on:\n${out}`
 
+export const QUIT_TIMEOUT_NOTE = (out: string): string =>
+  `[workbench] The user ran /${QUIT}, and \`wb stop --all\` timed out after ${Math.round(STOP_TAKEOVER_MS / 1000)} s `
+  + `(agents are still stopping; check \`wb status\`), so Workbench mode is still on.`
+  + (out ? `\n${out}` : '')
+
 export const HAND_ONE =
   'To hand a parked task over, ask for it by name (`wb takeover <name>`; `wb status --all` lists them).'
 
@@ -70,6 +85,11 @@ export const HAND_BACK_NONE_NOTE = (out: string): string =>
 export const HAND_BACK_FAIL_NOTE = (out: string): string =>
   `[workbench] The user ran /${HAND_BACK}, but \`wb takeover --all\` failed (its agents may still be `
   + `running; \`wb status\`) and Workbench mode is still on:\n${out}`
+
+export const HAND_BACK_TIMEOUT_NOTE = (out: string): string =>
+  `[workbench] The user ran /${HAND_BACK}, and \`wb takeover --all\` timed out after ${Math.round(STOP_TAKEOVER_MS / 1000)} s `
+  + `(agents are still stopping; check \`wb status\`), so Workbench mode is still on.`
+  + (out ? `\n${out}` : '')
 
 export const DONE_NOTE = (out: string): string =>
   `[workbench] The user ran /${HAND_BACK}: this session's agents were stopped and their tasks `
@@ -105,11 +125,10 @@ export const SCOUT_NOTE =
   + '4. `wb scout --done --notes "<what you recommended or changed>"`.\n'
   + 'Keep it short; if nothing is worth changing, say so in one line.'
 
-export const UPDATE_NOTE = (out: string): string =>
-  `[workbench] The user ran /${UPDATE}: ${out}\nStart or resume a new \`agy\` session if the plugin was updated. Nothing else to do now.`
-
-export const UPDATE_FAIL_NOTE = (out: string): string =>
-  `[workbench] The user ran /${UPDATE}, but \`wb update\` failed:\n${out}`
+export const UPDATE_PROMPT_NOTE = (wbCmd: string): string =>
+  `[workbench] The user ran /${UPDATE}: run \`${wbCmd} update\` now via \`run_command\` `
+  + `(WaitMsBeforeAsync: 10000), report what changed in a couple of lines, and tell the user to `
+  + `start or resume a new \`agy\` session if the plugin was updated.`
 
 const BUILTIN_CMD_RE = /^\/(?:workbench:)?(workbench-quit|workbench-quit-and-hand-back|workbench-models|workbench-update)(?:\s+([\s\S]*))?$/
 
@@ -123,6 +142,7 @@ export interface CommandDeps {
   readonly home: string
   readonly cwd: string
   readonly conversationId: string
+  readonly env?: Record<string, string | undefined>
   readonly now: () => number
   readonly read: (path: string) => string | undefined
   readonly writeAtomic: (path: string, content: string) => void
@@ -151,26 +171,36 @@ export async function handleBuiltinCommand(
 
   const { name } = parsed
   if (name === QUIT) {
-    const { ok, out } = await deps.run(['stop', '--all', '--park-waiting'], {
+    const { ok, out, timedOut } = await deps.run(['stop', '--all', '--park-waiting'], {
       session: deps.conversationId,
       cwd: deps.cwd,
-      timeout: RUN_MS,
+      timeout: checkHookTimeout(STOP_TAKEOVER_MS),
     })
     if (!ok) {
-      return { handled: true, command: name, leaveMode: false, notes: [QUIT_FAIL_NOTE(out)] }
+      return {
+        handled: true,
+        command: name,
+        leaveMode: false,
+        notes: [timedOut ? QUIT_TIMEOUT_NOTE(out) : QUIT_FAIL_NOTE(out)],
+      }
     }
     return { handled: true, command: name, leaveMode: true, notes: [QUIT_NOTE(out)] }
   }
 
   if (name === HAND_BACK) {
-    const { ok, out } = await deps.run(['takeover', '--all', '--user'], {
+    const { ok, out, timedOut } = await deps.run(['takeover', '--all', '--user'], {
       session: deps.conversationId,
       cwd: deps.cwd,
-      timeout: RUN_MS,
+      timeout: checkHookTimeout(STOP_TAKEOVER_MS),
     })
     const tookOver = /^took over /m.test(out)
     if (!ok && !tookOver) {
-      return { handled: true, command: name, leaveMode: false, notes: [HAND_BACK_FAIL_NOTE(out)] }
+      return {
+        handled: true,
+        command: name,
+        leaveMode: false,
+        notes: [timedOut ? HAND_BACK_TIMEOUT_NOTE(out) : HAND_BACK_FAIL_NOTE(out)],
+      }
     }
     if (!tookOver) {
       return { handled: true, command: name, leaveMode: true, notes: [HAND_BACK_NONE_NOTE(out)] }
@@ -193,15 +223,12 @@ export async function handleBuiltinCommand(
     return { handled: true, command: name, leaveMode: false, notes: [SCOUT_NOTE] }
   }
 
-  const { ok, out } = await deps.run(['update'], {
-    session: deps.conversationId,
-    cwd: deps.cwd,
-    timeout: UPDATE_MS,
-  })
+  const found = findWb({}, deps.env ?? process.env)
+  const wbCmd = found.from === 'PATH' ? 'wb' : found.wb
   return {
     handled: true,
     command: name,
     leaveMode: false,
-    notes: [ok ? UPDATE_NOTE(out) : UPDATE_FAIL_NOTE(out)],
+    notes: [UPDATE_PROMPT_NOTE(wbCmd)],
   }
 }

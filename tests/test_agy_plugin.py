@@ -466,7 +466,7 @@ class AgyPluginSetupTests(unittest.TestCase):
                 self.assertIn("Follow the `[workbench]`", text, name)
         self.assertIn("Do not run `wb stop --all` again", (skills / "workbench-quit/SKILL.md").read_text())
         self.assertIn("Do not run `wb takeover --all` again", (skills / "workbench-quit-and-hand-back/SKILL.md").read_text())
-        self.assertIn("Do not run `wb update` again", (skills / "workbench-update/SKILL.md").read_text())
+        self.assertIn("run `wb update` via `run_command`", (skills / "workbench-update/SKILL.md").read_text())
 
         # Valid flow slash skill rendered with marker; conflicting user skill preserved untouched
         flow_skill = skills / "audit-pr"

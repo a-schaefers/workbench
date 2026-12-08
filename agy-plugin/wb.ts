@@ -16,7 +16,8 @@ export interface Found {
 }
 
 export const OWN = fileURLToPath(new URL('../bin/wb', import.meta.url))
-export const RUN_MS = 120_000
+export const HOOK_BUDGET_MS = 25_000
+export const RUN_MS = 20_000
 
 export const isExec = (path: string): boolean => {
   const st = statSync(path, { throwIfNoEntry: false })
@@ -62,6 +63,7 @@ export function wbHome(env: Record<string, string | undefined>, cwd: string = pr
 export interface Ran {
   readonly ok: boolean
   readonly out: string
+  readonly timedOut?: boolean
 }
 
 export type SessionRun = (
@@ -100,7 +102,15 @@ export function sessionRunner(
       args,
       { env, cwd: opts.cwd || undefined, timeout: opts.timeout ?? RUN_MS, maxBuffer: 1 << 20 },
       (err, stdout, stderr) => {
-        done({ ok: !err, out: `${String(stdout ?? '')}${err ? String(stderr ?? '') : ''}`.trim() })
+        const timedOut = !!(
+          err
+          && (((err as { killed?: boolean }).killed === true) || ((err as { signal?: string }).signal === 'SIGTERM'))
+        )
+        done({
+          ok: !err,
+          out: `${String(stdout ?? '')}${err ? String(stderr ?? '') : ''}`.trim(),
+          ...(timedOut ? { timedOut: true } : {}),
+        })
       },
     )
     if (child.stdin) {
