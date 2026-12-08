@@ -567,7 +567,9 @@ def profile_config(task: store.Task, m: models.Model) -> dict:
     `small_model` and the hidden agents' model (SYSTEM_AGENTS) on it, and the compaction a task's
     layer gets. Its OpenCode reads none of the user's config (its HOME is its own, in its lane),
     so a GPU model's provider entry comes whole from the user's OpenCode config (V1 `provider` or
-    V2 `providers`, converted to V1), narrowed to the one model, with the timeouts
+    V2 `providers`, converted to V1), narrowed to the one model, defaulting `npm` to
+    `@ai-sdk/openai-compatible` when neither provider nor model names one (#1959: `start_local`'s
+    keyhole blocks OpenCode's `/api/tags` probe), with the timeouts
     (provider_timeouts) and the turn's keyless keyhole last as its base and key (local_overlay:
     the review of 2026-12-07, the server's whole API was the agent's through a raw bridge; its own
     key stays in the keyhole); an API model's is built strictly from ``m``'s non-secret fields
@@ -591,6 +593,9 @@ def profile_config(task: store.Task, m: models.Model) -> dict:
         # _providers_of(read_config()), so a V2-only local server was offered but configured empty.
         entry = models._providers_of(models.read_config()).get(pid)
         prov = _v1_provider(entry or {}, key)
+        m_prov = ((prov.get("models") or {}).get(key) or {}).get("provider")
+        if not prov.get("npm") and not (isinstance(m_prov, dict) and m_prov.get("npm")):
+            prov["npm"] = "@ai-sdk/openai-compatible"
         base = {"provider": {pid: prov}}
         over, cfg = local_overlay(task, m), models._merge(_v1_model(m.config), prov["models"][key])
     buffer = compaction_buffer(cfg)
