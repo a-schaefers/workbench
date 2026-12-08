@@ -190,8 +190,9 @@ spend](ARCHITECTURE.md#spend-what-an-api-task-costs) across all providers.
 
 The subagents never touch your checkout, and their work is merged only after you accept it. Each
 subagent runs in a [sandbox](ARCHITECTURE.md#what-the-agent-knows) that confines its writes to its
-copy of the project and never lets it see your API key. It can run only listed commands, and git
-only to read. The sandbox uses Landlock on Linux and Seatbelt on macOS.
+copy of the project and never lets it see your API keys or your Claude subscription's token. It
+can't read your credential files, your Emacs's own folder or anything you hide with `wb hide`. It
+can run only listed commands, and git only to read. The sandbox uses Landlock on Linux and Seatbelt on macOS.
 
 Subagents on your own GPU don't send your code to any provider. A subagent on an API model sends
 what it reads to that model's provider. The orchestrator agent sends what it reads to its own
