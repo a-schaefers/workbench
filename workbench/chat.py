@@ -1471,12 +1471,13 @@ def taken(session: str | None = None) -> list[str]:
 
 
 def taken_in(tid: str, how: tuple[str, ...] = ("now",)) -> list[tuple[str, str]]:
-    """The messages addressed to conversation ``tid`` (their own `thread`, #1704) that it has (the
-    newest receipt per id says `now` and names ``tid``) and no ended turn lists, under
-    MESSAGE_EXPIRE old, each with its receipt's `by` (the host's key, as its turn ends name it):
-    what that conversation's running turn answers, whether or not it listens. caller_listens's
-    listener-only rule left an addressed reply from any other conversation with no `re`. ``how``
-    widens it (an interrupt's, to `into` too: a message handed into a turn already running)."""
+    """The messages for conversation ``tid`` (their own `thread`, #1704; or unthreaded and routed
+    to ``tid`` via `answersTo`, #1934) that it has (the newest receipt per id says ``how`` and
+    names ``tid``) and no ended turn lists, under MESSAGE_EXPIRE old, each with its receipt's
+    `by` (the host's key, as its turn ends name it): what that conversation's running turn answers,
+    whether or not it listens. caller_listens's listener-only rule left an addressed reply from any
+    other conversation with no `re`. ``how`` widens it (an interrupt's, to `into` too: a message
+    handed into a turn already running)."""
     if not tid:
         return []
     ended = {i for t in _turns() for i in t.get("ids") or [] if isinstance(i, str)}
@@ -1490,7 +1491,7 @@ def taken_in(tid: str, how: tuple[str, ...] = ("now",)) -> list[tuple[str, str]]
     for i, r in last.items():
         if r.get("how") not in how or r.get("thread") != tid or i in ended or now - r.get("ts", 0) > MESSAGE_EXPIRE:
             continue
-        if (inbound_at(i) or {}).get("thread") == tid:
+        if (m := inbound_at(i)) and (m.get("thread") or r.get("thread")) == tid:
             out.append((i, str(r.get("by") or "")))
     return out
 
@@ -1670,7 +1671,8 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
             if isinstance(r, dict) and _inbound(r)}
     # a headless turn's own (#1710): what it took, and its turn's key, whoever listens
     tid = stamp(extra.get("thread")).get("thread")
-    head = t if tid and dispatched(t := thread_record(tid)) else None
+    t = thread_record(tid) if tid else None
+    head = t if dispatched(t) else None
     if to:
         # "user": the user's thread, whatever this turn took: a consent question asked during an
         # agent's request went `to` that agent alone, pushed to no phone (#1042 review)
@@ -1696,7 +1698,7 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
     else:
         # the messages sent to this conversation (#1704): its own receipts say what its turn took,
         # listening or not; with none, the listener's turn's, as before
-        mine = taken_in(stamp(extra.get("thread")).get("thread", "")) if store.thread_rows() else []
+        mine = taken_in(tid or "") if store.thread_rows() else []
         rows.update({i: r for i, _ in mine if i not in rows and (r := inbound_at(i))})
         ids = [i for i, _ in mine if i in rows]
         ids += [i for i in taken() if i in rows and i not in ids and not rows[i].get("thread")] \
@@ -1709,11 +1711,15 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
             extra.setdefault("turn_by", mine[-1][1])  # its own turn's end makes a wait on it done
     # whose turn wrote it (`turn_by`, the listener's key, as its turns.jsonl rows have it): any
     # session's turn end counted, and another session's ending after the listener's "On it" told
-    # the agent Claude was done while the listener still worked (#1303, 2026-11-24)
+    # the agent Claude was done while the listener still worked (#1303, 2026-11-24). When the
+    # reply names a thread (`tid`) that `lst` does not host (e.g. a standby session's `--turn-answer`
+    # with `auto=True`, #1934), never stamp the unrelated listener's key via `_hosts_own` or
+    # `caller_listens`
     if head:
         extra.setdefault("turn_by", head["session"])
     elif (lst := listener()) and isinstance(lst.get("session"), str) and lst["session"] and (
-            caller_listens() or _hosts_own(lst, extra)):
+            (caller_listens() and (t is None or _listens_in(t, lst)))
+            or (_hosts_own(lst, extra) and (not tid or (t is not None and _listens_in(t, lst))))):
         extra.setdefault("turn_by", lst["session"])
     whose = list(dict.fromkeys(["user"] * bool(to and "user" in to) + [
         "user" if rows[i].get("from") == "user" else str(rows[i].get("from")) for i in ids]))
