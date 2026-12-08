@@ -1136,14 +1136,18 @@ def _agy_first() -> str:
 
 
 def agy_fire_settings(repo: str, wb: str, env: dict | None = None) -> str:
-    """Scoped `--settings` JSON for headless `agy -p` (#1982): allow wb, workbench_wb MCP, and
-    reading repo/skill; deny outward git push and gh. Sets modelProvider=gemini only when
-    GOOGLE_GEMINI_BASE_URL is set (fake_gemini in tests/CI)."""
+    """Scoped `--settings` JSON for headless `agy -p` (#1982): pin `toolPermission` to
+    `request-review` (never the user's own `settings.json` default, which may be `always-proceed`),
+    allow wb, workbench_wb MCP, and reading repo/skill, and deny outward git push and gh. Sets
+    modelProvider=gemini only when GOOGLE_GEMINI_BASE_URL is set (fake_gemini in tests/CI)."""
     skill_dir, _ = _agy_skill_dir()
     wbs = list(dict.fromkeys(("wb", wb, str(PKG_ROOT / "bin" / "wb"))))
     allow = [*(f"command({w})" for w in wbs), *(f"unsandboxed({w})" for w in wbs),
              "mcp(workbench_wb/*)", f"read_file({repo})", f"read_file({skill_dir})"]
-    doc: dict = {"permissions": {"allow": allow, "deny": ["command(git push)", "command(gh)"]}}
+    doc: dict = {
+        "toolPermission": "request-review",
+        "permissions": {"allow": allow, "deny": ["command(git push)", "command(gh)"]},
+    }
     src = os.environ if env is None else env
     if src.get("GOOGLE_GEMINI_BASE_URL"):
         doc["modelProvider"] = "gemini"

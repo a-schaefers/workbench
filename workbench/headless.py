@@ -2555,7 +2555,9 @@ def resume_argv(t: dict) -> tuple[str, list[str]] | None:
     if t["driver"] == "opencode":
         return chat._where(t) or os.getcwd(), [*(schedule._opencode_bin() or ["opencode"]), "-s", sid]
     if t["driver"] == "agy":
-        return chat._where(t) or os.getcwd(), [shutil.which("agy") or "agy", "-r", sid]
+        return chat._where(t) or os.getcwd(), [
+            shutil.which("agy") or "agy", "--settings", '{"toolPermission":"request-review"}', "-r", sid,
+        ]
     return chat._where(t) or os.getcwd(), ["claude", "--permission-mode", "default", "--resume", sid]
 
 

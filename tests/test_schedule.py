@@ -211,7 +211,11 @@ class AgySchedule(Base):
             self.assertEqual((t["title"], t["by"], t["headless"]), ("from schedule night", "schedule", True))
             self.assertEqual(chat.resume_command(t), f"cd {self.repo} && agy -r {cid}")
 
-            # Now test real `agy` soft-deny: unallowed `ls /` -> agy exits 0 with denied_actions -> outcome="error"!
+            # Even if the user's HOME settings.json sets `always-proceed`, `agy_fire_settings`
+            # pins `toolPermission: request-review` so unallowed `ls /` is still auto-denied -> outcome="error"!
+            user_settings = Path(os.environ["HOME"]) / ".gemini" / "antigravity-cli" / "settings.json"
+            user_settings.parent.mkdir(parents=True, exist_ok=True)
+            user_settings.write_text(json.dumps({"toolPermission": "always-proceed"}))
             srv.set_script([
                 tool_call_reply("run_command", {
                     "CommandLine": "ls /",

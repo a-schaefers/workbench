@@ -16923,8 +16923,10 @@ with zero npm dependencies and strict ES2023 types checked via
     PID exits or recycles).
 - **Headless runs & schedules** (`workbench/schedule.py`, `workbench/headless.py`, `scripts/install-agy.sh`, `.github/workflows/agy.yml`, #1982):
   - `wb schedule add --driver agy` and `wb server token add --dispatch --driver agy` / New chat run
-    `agy -p` with scoped `--settings` (`schedule.agy_fire_settings`, gating `"modelProvider": "gemini"` on
-    `GOOGLE_GEMINI_BASE_URL`) and `AGY_CLI_DISABLE_AUTO_UPDATE=true`, fail closed on headless
+    `agy -p` with scoped `--settings` (`schedule.agy_fire_settings`: pins `"toolPermission": "request-review"`
+    so a user's `always-proceed` in `settings.json` never lets an unattended fire run arbitrary tools,
+    and gates `"modelProvider": "gemini"` on `GOOGLE_GEMINI_BASE_URL`; `headless.resume_argv` likewise
+    pins `{"toolPermission":"request-review"}` on `wb attach`) and `AGY_CLI_DISABLE_AUTO_UPDATE=true`, fail closed on headless
     `denied_actions` / `auto-denied` even on exit `0` (`schedule.agy_outcome`, `headless._agy_outcome`),
     and capture Turn 1's `conversation_id` (`headless._agy_capture_session`) so Turn 2+ resumes via
     `-r <conversation_id>` and `store.unattended()` blocks `wb accept --merge` and `wb route` via both

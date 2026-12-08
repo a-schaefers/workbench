@@ -162,6 +162,9 @@ sys.exit(r.returncode)
             rec = chat.thread_record(tid)
             self.assertEqual(rec["session"], actual_cid)
             self.assertEqual(chat.resume_command(rec), f"cd {self.app} && agy -r {actual_cid}")
+            r_dir, r_argv = headless.resume_argv(rec)
+            self.assertEqual(r_dir, str(self.app))
+            self.assertEqual(r_argv[-3:], ['{"toolPermission":"request-review"}', "-r", actual_cid])
             idx_doc = store.read_json(chat.chat_dir() / headless.DIR / headless.INDEX, {})
             self.assertIn(actual_cid, idx_doc)
             self.assertEqual(idx_doc[actual_cid]["thread"], tid)
@@ -203,6 +206,10 @@ sys.exit(r.returncode)
 
     @unittest.skipUnless(shutil.which("agy"), "requires real `agy` CLI on PATH")
     def test_agy_headless_soft_deny_reports_error_and_never_ran(self):
+        # Even with `always-proceed` in user settings.json, headless `agy -p` pins `request-review`.
+        user_settings = Path(os.environ["HOME"]) / ".gemini" / "antigravity-cli" / "settings.json"
+        user_settings.parent.mkdir(parents=True, exist_ok=True)
+        user_settings.write_text(json.dumps({"toolPermission": "always-proceed"}))
         tok = chat.agent_add("hermes", repos=[self.app], dispatch="agy")
         with FakeGeminiServer([
             tool_call_reply("run_command", {
