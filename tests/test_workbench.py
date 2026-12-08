@@ -58965,6 +58965,58 @@ class FallbackMoves(Base):
             self.assertEqual(meter.today()["usd"], 0.12)
             self.assertEqual(results.api_usage(task)["cost"], 0.12)
 
+    def test_removing_a_starting_linked_worktree_with_local_only_on_the_main_repo_refuses_the_fallback_1913(self):
+        # #1913 (2026-12-08): _fallback_move passed spec.get("repo") instead of gitops.repo_of(spec)
+        # to privacy.local_only, missing local_only on the main repo once the linked worktree went.
+        w1 = Path(self.tmp.name) / "w1-1913-fb"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", "-b", "w1-1913-fb", str(w1)], check=True)
+        self.roles(FB_OTHER)
+        runner.models.hosted(fresh=True)
+        os.environ["FAKE_SCENARIO"] = "ok"
+        with mock.patch.object(cli, "spawn_runner"):
+            run_wb("start", "t-1913-fb", "--spec", str(self.spec), "--repo", str(w1), "--no-base-check")
+        task = store.Task("t-1913-fb")
+        self.assertEqual((task.spec["via"], task.spec["model"]), ("api", FB_PRIMARY))
+        self.assertTrue(runner.checkout(task))
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(w1)], check=True)
+        self.assertFalse(w1.exists())
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"local_only": True}}}))
+        got = runner._fallback_move(task, 1, {"guard": "quota", "stuck": "out of credit"})
+        if kh := runner.CURRENT.pop("keyhole", None):
+            self.addCleanup(kh.close)
+        self.assertIsNone(got)
+        [ev] = self.events(task, "fallback")
+        self.assertFalse(ev["moved"])
+        self.assertIn(f"{FB_OTHER} is an API model, and {self.repo.name} is kept local", ev["text"])
+        self.assertEqual(store.Task("t-1913-fb").spec["model"], FB_PRIMARY)
+
+    def test_removing_a_starting_linked_worktree_with_local_only_on_the_main_repo_stops_next_api_round_and_refuses_feedback_1913(self):
+        # #1913 (2026-12-08): local_only_now passed task.spec["repo"] instead of gitops.repo_of(task.spec)
+        # to privacy.local_only_reach, missing local_only on the main repo once the linked worktree went.
+        w1 = Path(self.tmp.name) / "w1-1913-now"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", "-b", "w1-1913-now", str(w1)], check=True)
+        self.roles(None)
+        runner.models.hosted(fresh=True)
+        os.environ["FAKE_SCENARIO"] = "ok"
+        with mock.patch.object(cli, "spawn_runner"):
+            run_wb("start", "t-1913-now", "--spec", str(self.spec), "--repo", str(w1), "--no-base-check")
+        task = store.Task("t-1913-now")
+        runner.drive(task)
+        self.assertEqual(task.status["phase"], "review", task.status.get("last"))
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(w1)], check=True)
+        self.assertFalse(w1.exists())
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"local_only": True}}}))
+        why = runner.local_only_now(task)
+        self.assertIn("this repo is local-only now; the task's model is API (meterco): wb takeover t-1913-now or wb discard t-1913-now", why)
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            cli.main(["feedback", "t-1913-now", "--text", "Another round."])
+        self.assertEqual(cm.exception.code, 3)
+        self.assertIn("this repo is local-only now", err.getvalue())
+        self.assertTrue(runner._local_only_stop(task))
+        st = store.Task("t-1913-now").status
+        self.assertEqual((st["phase"], st.get("infra")), ("stuck", runner.LOCAL_ONLY))
+
 
 class MediaDefaults(Base):
     """The default image and audio engines (#1047): images.json's "default" and audio.json's
