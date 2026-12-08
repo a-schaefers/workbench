@@ -197,6 +197,22 @@ Subagents on your own GPU don't send your code to any provider. A subagent on an
 what it reads to that model's provider. The orchestrator agent sends what it reads to its own
 model's provider, unless that model is local.
 
+## Sandboxed subagents
+
+A [sandbox profile](ARCHITECTURE.md#sandbox-profiles) runs a subagent with one MCP server's tools and
+nothing else of yours: no files, no shell, and on Linux a network of its own. Mail and a web browser,
+each in an Emacs of their own, are the first two. You can talk with one from the web app
+(`/sandbox mail`). The orchestrator agent can also [ask it a question](ARCHITECTURE.md#the-orchestrators-door)
+and get back one JSON object, checked against a schema. When a profile holds your data, that answer
+can only be IDs, counts, dates, yes or no, and fixed choices, so the orchestrator agent never reads
+your mail.
+
+A profile runs on its role's model: on your GPU, from an API provider, or [on your Claude
+subscription](ARCHITECTURE.md#claude-code-as-a-sandbox-engine) through Claude Code, after you run
+`wb setup --claude-code` once. This works the same with either orchestrator, OpenCode or Claude Code.
+[Building on Workbench's sandbox](ARCHITECTURE.md#building-on-workbenchs-sandbox) explains how to
+add your own.
+
 ## What else it does
 
 - Add the word `deepcode` to a request and the orchestrator agent runs several subagents in parallel

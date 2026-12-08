@@ -1102,6 +1102,31 @@ class ApiMenu(unittest.TestCase):
                                               "group": "xAI"})
         self.assertNotIn("group", settings._choice("x", "shared", "X", [("a", "A", "says a")], "a")["choices"][0])
 
+    def test_a_sandbox_roles_picker_offers_the_claude_subscription_and_a_coding_roles_never_does_1895(self):
+        # the owner, 2026-12-07: Settings shows reality and is where a model is picked; the
+        # subscription runs a profile's turns alone, so only a sandbox role is offered it
+        from workbench import claude_code
+        menu = {"api": [menu_model("anthropic", "Claude Sonnet 9", "claude-sonnet-9"), *MENU["api"]]}
+        sub = "claude-code/claude-sonnet-9"
+        with mock.patch.object(claude_code, "program", return_value="/usr/bin/claude"), \
+                mock.patch.object(claude_code, "missing", return_value=""):
+            offered = settings._api_stops("Mail", menu, "deepinfra/ds", [], True)
+            self.assertEqual([s[0] for s in offered if s[3] == settings.SUBSCRIPTION], [sub])
+            self.assertIn("anthropic/claude-sonnet-9", [s[0] for s in offered])  # the API's own stays
+            self.assertNotIn(sub, [s[0] for s in settings._api_stops("Complex coding", menu, "deepinfra/ds", [])])
+            [now] = [s for s in settings._api_stops("Mail", menu, sub, [], True) if s[0] == sub]
+            self.assertEqual(now[1:], ("Claude Sonnet 9 · " + settings.SUBSCRIPTION,
+                                       "Sandboxed agents only: on your Claude subscription, through Claude Code. "
+                                       "Nothing goes on the API day cap.", settings.IN_USE))
+        with mock.patch.object(claude_code, "program", return_value=None), \
+                mock.patch.object(claude_code, "missing", return_value=claude_code.NOT_INSTALLED):
+            self.assertNotIn(sub, [s[0] for s in settings._api_stops("Mail", menu, "deepinfra/ds", [], True)])
+            [now] = [s for s in settings._api_stops("Mail", menu, sub, [], True) if s[0] == sub]
+            self.assertIn("It can't run yet: " + claude_code.NOT_INSTALLED, now[2])  # set, it still shows, and why
+        with mock.patch("workbench.profiles.listed", return_value=[
+                mock.Mock(role="mail"), mock.Mock(role="significant"), mock.Mock(role=None)]):
+            self.assertEqual(settings._sandbox_roles(), {"mail"})  # never wb's own roles, every coding task's
+
     def test_wb_settings_lists_an_api_rows_models_in_use_and_counts_the_rest_1617(self):
         # every model in the page's list is 4 rows x 111 lines in wb settings, Claude's to read
         stops = settings._api_stops("Complex coding", MENU, "deepinfra/ds", [])
