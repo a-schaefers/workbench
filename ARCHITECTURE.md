@@ -10583,8 +10583,9 @@ client; the server needs no browser.
   it again`. A message sent to one conversation (its `thread`, #1704) only to a caller that passes
   that same `--thread`, else exit 1 `<id> was sent to conversation <thread>: only that conversation
   takes it` (none passed counts as another: an older host); a withdrawn one, `<id> was withdrawn:
-  the user took it back` (`chat.ClaimRefused`). `chat.withdraw` takes the same lock, so a claim and
-  a Withdraw never both win.
+  the user took it back` (`chat.ClaimRefused`). `chat.withdraw` takes the same lock (and
+  `headless.drive` / `headless.stop` / `headless.start` take it around `headless.waiting` and
+  `_take` / `_hand_off`, #1919), so a claim, a headless take and a Withdraw never both win.
 - `away.json`: `{at, by}` (seconds), by the mod's listener on a web message (`by` its key; the
   OpenCode plugin's through `wb chat ack --away`, `by` its session, `chat.went_away`) or the
   server on page use while on, from another device than this one (`by: "page"`; never a localhost
@@ -11563,8 +11564,8 @@ tmux (`chat._wbs`, 2026-12-05) (each turn is the user's spend, and it holds the 
   the plain call #1711 and #1713 build on): under `chat/headless/<thread>/turn.lock`, unless
   `turn.json`'s pid and start run (`running`), it detaches `python -m workbench.headless <thread>`
   (`cli.detach`, reaped by a thread of the spawner's: a zombie read as running) and writes its pid.
-  The driver (`headless.drive`) takes, under the lock, every message of the thread's without a
-  receipt (`headless.waiting`; one past `MESSAGE_EXPIRE` gets an `expired` receipt): their ids into
+  The driver (`headless.drive`) takes, under `turn.lock` and `claims.lock` (#1919), every message of the thread's without a
+  receipt (`headless.waiting`, which skips withdrawn messages; one past `MESSAGE_EXPIRE` gets an `expired` receipt): their ids into
   turn.json first, then each one's ack (`by` its session, `now`; `headless._take`, journal before ack:
   acked first, a driver killed between the two lost the message, #1802), runs one turn, and again;
   with none left it removes `turn.json` and exits. Each batch's turn.json keeps only the driver's
@@ -12224,7 +12225,9 @@ conversation, and the hosts honour it:
 - **End states**, each on the page: read (a receipt, `Read by …`); **withdrawn** (the row's
   `withdraw`, `POST /api/withdraw {id}`, the user's token or a delegate's, never an agent's:
   `chat.withdraw` under `claims.lock` writes a receipt `how: "withdrawn"` and takes it out of
-  `open.json`, or 409 `<id> is on its way` while a host's claim is under `CLAIM_STALE` old (the
+  `open.json`, or for a `held` message on a headless or sandboxed conversation withdraws an
+  un-receipted inbound user message addressed to a thread — checking `sandbox_may` for delegates —
+  so `headless.waiting` skips it and `snapshot()` shows it withdrawn, #1919; or 409 `<id> is on its way` while a host's claim is under `CLAIM_STALE` old (the
   OpenCode plugin renews its claim every `CLAIM_RENEW_MS` while the message waits in OpenCode's inbox,
   #1760), or `not waiting` once read, expired or withdrawn; the row reads `Withdrawn · <time>`, and a claim after it
   is refused); **expired** after `MESSAGE_EXPIRE` (`_retire`): `Expired before <title> read it · <time> ·

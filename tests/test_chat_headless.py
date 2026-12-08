@@ -310,6 +310,53 @@ class Headless(FakeDrivers):
         self.assertIn("[agent hermes] three", both["argv"][-1])
         self.assertIn("--resume", both["argv"])
 
+    def test_a_held_message_to_a_busy_headless_conversation_can_be_withdrawn_and_never_runs(self):
+        # #1919: POST /api/send with held=True on a headless thread never enters open.json, so
+        # withdraw() returned "not waiting" (HTTP 409) and headless.drive ran it as the next turn.
+        gate = Path(self.tmp.name) / "gate"
+        os.environ["FAKE_CLAUDE_GATE"] = str(gate)
+        wbu = chat.agent_add("helper", as_user=True, repos=[self.app], dispatch="claude")
+        first = self.send({"text": "one", "repo": self.app}, wbu)[1]
+        tid, mid1 = first["thread"], first["message"]["id"]
+        deadline = time.time() + 30
+        while not self.log.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.log.exists())
+
+        def api(method: str, path: str, body=None, tok=None) -> tuple[int, dict]:
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.request(method, path, json.dumps(body) if body is not None else None, {
+                "Host": f"localhost:{self.port}", "Content-Type": "application/json",
+                "Authorization": f"Bearer {tok or chat.token()}"})
+            r = c.getresponse()
+            out = (r.status, json.loads(r.read() or b"{}"))
+            c.close()
+            return out
+
+        code, two = self.send({"text": "never run this", "thread": tid}, wbu)
+        self.assertEqual(code, 200)
+        mid2 = two["message"]["id"]
+        self.assertNotIn(mid2, chat.open_work()["messages"])
+        st = api("GET", "/api/state")[1]
+        row2 = next(m for m in st["messages"] if m["id"] == mid2)
+        self.assertIsNone(row2["received"])
+        self.assertNotIn("withdrawn", row2)
+        self.assertEqual(api("POST", "/api/withdraw", {"id": mid1}, wbu)[0], 409)   # Turn 1 already took mid1
+        code, got = api("POST", "/api/withdraw", {"id": mid2}, wbu)
+        self.assertEqual((code, got["withdrawn"]), (200, True))
+        self.assertEqual(headless.waiting(tid), [])
+        st = api("GET", "/api/state")[1]
+        row2 = next(m for m in st["messages"] if m["id"] == mid2)
+        self.assertIsNone(row2["received"])
+        self.assertIsInstance(row2["withdrawn"], float)
+        self.assertEqual(api("POST", "/api/withdraw", {"id": mid2}, wbu)[0], 409)   # already withdrawn
+        gate.touch()
+        turns = self.settled(tid, 1)
+        time.sleep(0.2)                                                             # no second turn starts
+        self.assertEqual([t["ids"] for t in turns], [[mid1]])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(headless.turns(tid), turns)
+
     def test_opencode_runs_it_as_the_workbench_agent_on_its_own_session_and_never_approves_an_ask(self):
         cfg = Path(os.environ["WB_OPENCODE_CONFIG"])
         cfg.write_text(json.dumps({**OPENCODE_CONFIG, "model": "deepx/coder"}))

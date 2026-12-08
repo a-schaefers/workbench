@@ -513,7 +513,8 @@ def start(tid: str) -> str:
                 # taken over (#1711) between a send's hold and this start: what waits is the hosts'
                 with store.locked(d / "turn.lock"):
                     if not running(tid):
-                        _hand_off(waiting(tid))
+                        with store.locked(chat.chat_dir() / "claims.lock"):
+                            _hand_off(waiting(tid))
             console.say(SRC, "start refused: no headless conversation wb runs", thread=_name(tid))
             raise ValueError(f"{tid} is no headless conversation wb runs")
         d.mkdir(parents=True, exist_ok=True)
@@ -2202,7 +2203,8 @@ def stop(tid: str, wait: float = ATTACH_WAIT, holder: int | None = None) -> floa
         if stood:
             _standby(t, holder)
         if not running(tid):  # one held and never taken (its start failed): the driver hands off the rest
-            _hand_off(waiting(tid))
+            with store.locked(chat.chat_dir() / "claims.lock"):
+                _hand_off(waiting(tid))
     if stood:  # outside the lock
         console.say(SRC, "conversation stood by for a terminal: wb starts no turn in it", thread=_name(tid),
                     holder=holder)
@@ -2295,63 +2297,64 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         # newest), the hosts'; else OpenCode's service, where wb runs it still: its next turn
         # starts below, as the driver this ended would have (#1771's second review: it sat held,
         # in no host's open.json and no turn's, until some later send started a driver)
-        later = waiting(tid) if t else []
-        # only a turn that took no batch yet (no `turn_ts`: a tmux host booting, a driver before
-        # _take, as _recover_turn reads it); a carry-on turn took an empty one, and what came
-        # during it is the next turn's (the interrupt's eleventh review)
-        batch = [m for m in later if float(m.get("ts") or 0) <= before] \
-            if before is not None and not ids and "turn_ts" not in cur else []
-        later = [m for m in later if m not in batch]
-        handed = later if t and (hand_off or not chat.dispatched(t)) else []
-        said = said + (STOP_HANDED if handed else STOP_NEXT if later else "")
-        later_ids = [m["id"] for m in later]
-        ids = [i for i in ids if i not in later_ids]  # journaled, never taken (#1802): still the next turn's
-        # its own end raced this one, judged before _end_owed's own row: that row made the stopped
-        # batch read as answered, and it never was (the interrupt's tenth review)
-        # only a row naming the batch: a tmux boot's turn.json keeps the driver's spawn `ts`, and a
-        # carry-on turn that driver ran before read as this one's own end, the batch acked and never
-        # answered (the interrupt's fourteenth review, 2026-12-05)
-        took = {m["id"] for m in batch}
-        raced = any(took & set(r.get("ids") or []) for r in turns(tid))
-        if starting:
-            # what the starting pane's mod took (a `now` receipt) before kill ended it: no turn row
-            # lists it (the live branch's turn.json has no ids) and no host.json lets recover cut
-            # it, so it is ended here, as tmux_stop's (the #1772 second review)
-            _end_owed(t, float(cur.get("ts") or 0), "stopped", why, lambda _: said, handed=later_ids)
-        for m in batch:  # after _end_owed, which ends what a `now` receipt since the start took
-            chat.ack(m["id"], t.get("session") or "wb", "now", tid)
-        ids += [m["id"] for m in batch]
-        row = not (raced if batch else any(float(r.get("ts") or 0) >= began for r in turns(tid)))
-        cut = bool(starting) or row
-        if row:
-            store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
-                                                   "outcome": "stopped", "why": why, "end": store.now()})
-            msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
-            owed = _owed(tid, msgs, began) if t else []
-            if owed:
-                # `handed`: the stop reply answers none of those, so it and this turn's end never
-                # make a wait on one done (chat.wait_state): that is the next turn's answer
-                chat.reply(said, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
-                           driver={"tool": t.get("driver")}, handed=later_ids, **_own(t))
-            if t and why == "interrupted" and chat.dispatched(t):
-                # an interrupt's: the next turn resumes this session, whose transcript holds the
-                # request unfinished (a SIGTERMed -p run records no "[Request interrupted by
-                # user]"), and it carried it out (the stop note's first review, 2026-12-05): the
-                # hosts' line goes first in that turn's prompt. What the model read only: a batch
-                # this stop took before it ran is no request it knows of. Only while wb runs the
-                # conversation, whose next turn is its own (turn() alone reads the file): stood by
-                # for a terminal, the line waited for a -p turn days later (the stop note's second
-                # review, 2026-12-05)
-                # with no id (a carry-on turn's empty batch) still told: it resumed just the same
-                # (the stop note's third review, 2026-12-05); never for a turn that ran nothing (all
-                # it had was a batch this stop took before it ran, a tmux host booting)
-                told = [i for i in owed if i not in took]
-                acked = [i for i in ids if i not in owed and i not in took]
-                if told or acked or not (took or starting):
-                    _note_stopped(tid, told, acked)
-            if ids:
-                chat.turn_ended(ids, by=t.get("session"), thread=tid)
-        _hand_off(handed)
+        with store.locked(chat.chat_dir() / "claims.lock"):  # (#1919, 2026-12-08): never race chat.withdraw
+            later = waiting(tid) if t else []
+            # only a turn that took no batch yet (no `turn_ts`: a tmux host booting, a driver before
+            # _take, as _recover_turn reads it); a carry-on turn took an empty one, and what came
+            # during it is the next turn's (the interrupt's eleventh review)
+            batch = [m for m in later if float(m.get("ts") or 0) <= before] \
+                if before is not None and not ids and "turn_ts" not in cur else []
+            later = [m for m in later if m not in batch]
+            handed = later if t and (hand_off or not chat.dispatched(t)) else []
+            said = said + (STOP_HANDED if handed else STOP_NEXT if later else "")
+            later_ids = [m["id"] for m in later]
+            ids = [i for i in ids if i not in later_ids]  # journaled, never taken (#1802): still the next turn's
+            # its own end raced this one, judged before _end_owed's own row: that row made the stopped
+            # batch read as answered, and it never was (the interrupt's tenth review)
+            # only a row naming the batch: a tmux boot's turn.json keeps the driver's spawn `ts`, and a
+            # carry-on turn that driver ran before read as this one's own end, the batch acked and never
+            # answered (the interrupt's fourteenth review, 2026-12-05)
+            took = {m["id"] for m in batch}
+            raced = any(took & set(r.get("ids") or []) for r in turns(tid))
+            if starting:
+                # what the starting pane's mod took (a `now` receipt) before kill ended it: no turn row
+                # lists it (the live branch's turn.json has no ids) and no host.json lets recover cut
+                # it, so it is ended here, as tmux_stop's (the #1772 second review)
+                _end_owed(t, float(cur.get("ts") or 0), "stopped", why, lambda _: said, handed=later_ids)
+            for m in batch:  # after _end_owed, which ends what a `now` receipt since the start took
+                chat.ack(m["id"], t.get("session") or "wb", "now", tid)
+            ids += [m["id"] for m in batch]
+            row = not (raced if batch else any(float(r.get("ts") or 0) >= began for r in turns(tid)))
+            cut = bool(starting) or row
+            if row:
+                store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
+                                                       "outcome": "stopped", "why": why, "end": store.now()})
+                msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
+                owed = _owed(tid, msgs, began) if t else []
+                if owed:
+                    # `handed`: the stop reply answers none of those, so it and this turn's end never
+                    # make a wait on one done (chat.wait_state): that is the next turn's answer
+                    chat.reply(said, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
+                               driver={"tool": t.get("driver")}, handed=later_ids, **_own(t))
+                if t and why == "interrupted" and chat.dispatched(t):
+                    # an interrupt's: the next turn resumes this session, whose transcript holds the
+                    # request unfinished (a SIGTERMed -p run records no "[Request interrupted by
+                    # user]"), and it carried it out (the stop note's first review, 2026-12-05): the
+                    # hosts' line goes first in that turn's prompt. What the model read only: a batch
+                    # this stop took before it ran is no request it knows of. Only while wb runs the
+                    # conversation, whose next turn is its own (turn() alone reads the file): stood by
+                    # for a terminal, the line waited for a -p turn days later (the stop note's second
+                    # review, 2026-12-05)
+                    # with no id (a carry-on turn's empty batch) still told: it resumed just the same
+                    # (the stop note's third review, 2026-12-05); never for a turn that ran nothing (all
+                    # it had was a batch this stop took before it ran, a tmux host booting)
+                    told = [i for i in owed if i not in took]
+                    acked = [i for i in ids if i not in owed and i not in took]
+                    if told or acked or not (took or starting):
+                        _note_stopped(tid, told, acked)
+                if ids:
+                    chat.turn_ended(ids, by=t.get("session"), thread=tid)
+            _hand_off(handed)
         (d / "turn.json").unlink(missing_ok=True)
     # Said outside the lock. `why` is the caller's own word for it (an interrupt, a takeover in a
     # terminal), never the user's; what the turn was doing is not said
@@ -2902,25 +2905,26 @@ def drive(tid: str) -> int:
                 console.detail(SRC, "driver done: turn.json names another, or none", thread=_name(tid))
                 return 0
             t = chat.thread_record(tid)
-            msgs = waiting(tid)
-            if msgs and not chat.dispatched(t):
-                # taken over in a terminal since (#1711: `wb chat thread attach`, `claude --resume`):
-                # what waits goes to the hosts, as any message to a conversation that listens
-                _hand_off(msgs)
-                msgs = []
-            # a turn a restart cut, carried on with nothing new to say (resume_after_restart), once
-            carry = not msgs and not carried and carry_on() and chat.dispatched(t) \
-                and (words_dir(t) / CUT_FILE).exists()
-            if not msgs and not carry:
-                (d / "turn.json").unlink(missing_ok=True)
-                console.detail(SRC, "driver done: nothing waits", thread=_name(tid))
-                return 0
-            carried = carried or carry
-            live = bool(msgs) and claude_host(t) == "tmux"
-            if live:  # no ack: the host's mod takes them; no fork line at its registration (cli._fork_line)
-                store.write_json(d / "turn.json", _fresh(cur, host="tmux"))
-            else:
-                _take(d, cur, t, msgs)
+            with store.locked(chat.chat_dir() / "claims.lock"):  # (#1919, 2026-12-08): serialize with chat.withdraw
+                msgs = waiting(tid)
+                if msgs and not chat.dispatched(t):
+                    # taken over in a terminal since (#1711: `wb chat thread attach`, `claude --resume`):
+                    # what waits goes to the hosts, as any message to a conversation that listens
+                    _hand_off(msgs)
+                    msgs = []
+                # a turn a restart cut, carried on with nothing new to say (resume_after_restart), once
+                carry = not msgs and not carried and carry_on() and chat.dispatched(t) \
+                    and (words_dir(t) / CUT_FILE).exists()
+                if not msgs and not carry:
+                    (d / "turn.json").unlink(missing_ok=True)
+                    console.detail(SRC, "driver done: nothing waits", thread=_name(tid))
+                    return 0
+                carried = carried or carry
+                live = bool(msgs) and claude_host(t) == "tmux"
+                if live:  # no ack: the host's mod takes them; no fork line at its registration (cli._fork_line)
+                    store.write_json(d / "turn.json", _fresh(cur, host="tmux"))
+                else:
+                    _take(d, cur, t, msgs)
         if console.verbose():  # the batch, as a count and wb's own ids (outside the lock): never a message
             console.detail(SRC, "batch for a tmux host" if live else "batch taken" if msgs else
                            "carry-on: the cut turn again", thread=_name(tid), msgs=len(msgs),
@@ -2928,17 +2932,18 @@ def drive(tid: str) -> int:
         if live:
             why = tmux_start(t, msgs)  # outside the lock: turn.json names this driver, so no other starts
             with store.locked(d / "turn.lock"):
-                if not why:
-                    # its conversation shows the cut turn itself; what waits is its mod's to deliver
-                    (d / "interrupted.json").unlink(missing_ok=True)
-                    _hand_off(waiting(tid))
-                    (d / "turn.json").unlink(missing_ok=True)
-                    return 0
-                t, msgs = chat.thread_record(tid), waiting(tid)  # this batch runs as -p after all
-                if msgs and not chat.dispatched(t):  # stood by meanwhile (#1772: wb attach): the terminal's
-                    _hand_off(msgs)
-                    msgs = []
-                _take(d, cur, t, msgs)
+                with store.locked(chat.chat_dir() / "claims.lock"):  # (#1919, 2026-12-08): serialize with chat.withdraw
+                    if not why:
+                        # its conversation shows the cut turn itself; what waits is its mod's to deliver
+                        (d / "interrupted.json").unlink(missing_ok=True)
+                        _hand_off(waiting(tid))
+                        (d / "turn.json").unlink(missing_ok=True)
+                        return 0
+                    t, msgs = chat.thread_record(tid), waiting(tid)  # this batch runs as -p after all
+                    if msgs and not chat.dispatched(t):  # stood by meanwhile (#1772: wb attach): the terminal's
+                        _hand_off(msgs)
+                        msgs = []
+                    _take(d, cur, t, msgs)
             if not msgs:
                 continue
         turn(t, msgs)
@@ -3062,7 +3067,7 @@ def _recover_turn(d: Path, cur: dict) -> str:
     ids = [i for i in cur.get("ids") or [] if isinstance(i, str)]
     if ids:
         held = {m["id"] for m in waiting(tid)}
-        if not (ids := [i for i in ids if i not in held]):
+        if not (ids := [i for i in ids if i not in held and chat._receipt_how(i) not in ("withdrawn", "expired")]):
             return gone("ended")  # journaled, then killed before its ack: they wait for the next turn
     if row := _row_since(d, began, ids):  # its row was written (kill's): ended once, never cut again
         if (ids := [i for i in ids if not any(i in (r.get("ids") or []) for r in chat._turns())]):

@@ -1139,19 +1139,32 @@ def claim(msg_id: str, by: str, thread: str | None = None) -> bool:
 
 def withdraw(msg_id: str, by: str = "user") -> str:
     """The page's Withdraw (POST /api/withdraw, #1704): the user takes back a message of theirs no
-    conversation has yet. Under claims.lock, so it and a host's claim never both win: `withdrawn`
-    (a receipt `{id, ts, by, how: "withdrawn", thread?}`, the message out of open work, and every
-    claim after it refused), `on its way` (a host claimed it under CLAIM_STALE ago: its delivery
-    or its receipt comes), or `not waiting` (read, expired, withdrawn, or no message of the
-    user's)."""
+    conversation has yet (including a held message on a headless or sandboxed conversation, #1919).
+    Under claims.lock, so it, a host's claim and headless._take never both win: `withdrawn` (a
+    receipt `{id, ts, by, how: "withdrawn", thread?}`, the message out of open work, and every claim
+    and headless.waiting after it skipping or refusing it), `on its way` (a host claimed it under
+    CLAIM_STALE ago: its delivery or its receipt comes), or `not waiting` (read, expired, withdrawn,
+    or no message of the user's)."""
+    delegate = by[4:] if isinstance(by, str) and by.startswith("via:") else None
     with store.locked(chat_dir() / "claims.lock"):
         row = open_work()["messages"].get(msg_id)
+        if row and _received(msg_id):
+            row = None
+        elif not row:
+            # Held messages on headless or sandboxed threads never enter open.json (#1919, 2026-12-08):
+            # look up an un-receipted addressed inbound user message directly under claims.lock.
+            cand = inbound_at(msg_id)
+            if cand and isinstance(cand.get("thread"), str) and cand["thread"] \
+                    and not _expired(cand, store.now()) and not _received(msg_id):
+                row = cand
         if not row or row.get("from") != "user" or row.get("role") == "agent":
+            return "not waiting"
+        to = row.get("thread") if isinstance(row.get("thread"), str) else ""
+        if to and not sandbox_may(thread_record(to), None, delegate, True):
             return "not waiting"
         cur = (store.read_json(chat_dir() / "claims.json", {}) or {}).get(msg_id)
         if isinstance(cur, dict) and store.now() - cur.get("ts", 0) < CLAIM_STALE:
             return "on its way"
-        to = row.get("thread") if isinstance(row.get("thread"), str) else ""
         store.append_jsonl(chat_dir() / "receipts.jsonl", {"id": msg_id, "ts": store.now(), "by": by,
                                                            "how": "withdrawn", **({"thread": to} if to else {})})
         _open_update(lambda w: w["messages"].pop(msg_id, None))
