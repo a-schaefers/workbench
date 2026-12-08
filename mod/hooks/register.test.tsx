@@ -4,7 +4,7 @@ import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
 import { flowCommands, flowDescription } from './flows.js'
-import { OPENCODE } from './story.js'
+import { CLAUDE_CODE, OPENCODE } from './story.js'
 import type { WbTask } from '../types'
 
 // the no-break space the pane holds a unit whole with (`GPU 2+3`, `per M`, `61 tok/s`; #1048's review)
@@ -7110,6 +7110,53 @@ test('#1041: without workflows.json Dynamic workflows are off, and the conversat
   expect(names).toContain('workbench-mode')
   expect(names).not.toContain('dynamic-workflows')
   expect(rows.filter(r => r.includes('Dynamic workflows'))).toEqual([])
+})
+
+const SAY_SOLO = CLAUDE_CODE['solo.rule']
+test('Orchestrator only: while subagents are paused the solo rule stands in the delegation rules\' place, the modeline wears [solo], and their end is said once', async ($, on) => {
+  // the Agents switch's fourth stop (2026-12-07): subagents.json, its end judged by the clock (modeline.ts soloOf)
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const until = 1_800_000_000 + 90                                              // its end, a minute and a half on
+  const files: Record<string, string> = {
+    '/wb/workflows.json': JSON.stringify({ deepmode: 'on' }),
+    '/wb/subagents.json': JSON.stringify({ paused: true, until, since: 1_800_000_000, by: 'terminal', said: 'until 09:00' }),
+  }
+  fakeTasks(on, files, [])
+  on('ui.toast', () => ({ value: undefined }))
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('process.run', chatWb({}, () => ({ state: 'up', url: LINK })))
+  on('prompt.context', (_: any, e: any) => ({ blocks: e.blocks }))
+  const rows: string[] = []
+  on('session.append', (_: any, e: any, next: any) => { rows.push(e.message.content[0].text); return next(e) })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.skill.prompt({ skill: 'workbench', text: 'x', frontmatter: {}, source: 'userSettings' })
+  await clock.advance(3000)
+  const blocks = (await $.prompt.context({ blocks: [] })).blocks
+  const mode = blocks.find((b: any) => b.name === 'workbench-mode')
+  expect(mode?.text).toBe(`Subagents are paused until 09:00. ${SAY_SOLO}`)
+  expect(mode?.text).toContain('this overrides the delegation procedure')
+  expect(blocks.map((b: any) => b.name)).not.toContain('dynamic-workflows')     // moot while nothing is delegated
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 140 } })
+  expect(await modelineOf(ui)).toEqual([`[•_•] Claude's Workbench [solo] - ${LINK}`])
+  await ui.unmount()
+  const before = rows.length
+  await clock.advance(31_000)
+  await clock.advance(31_000)
+  await clock.advance(31_000)                                                  // its time passes: nothing wrote
+  const back = rows.slice(before).filter(r => r.includes('Subagents are back'))
+  expect(back).toHaveLength(1)
+  expect(back[0]).toContain('wb resume --all')
+  expect((await $.prompt.context({ blocks: [] })).blocks.find((b: any) => b.name === 'workbench-mode')?.text)
+    .not.toContain('Orchestrator only')
+  const again = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 140 } })
+  expect(await modelineOf(again)).toEqual([`[•_•] Claude's Workbench [deepcode] - ${LINK}`])
+  await again.unmount()
+  // paused again mid-conversation: one row, the solo rule alone (no workflows-off or coding row beside it)
+  const mid = rows.length
+  files['/wb/subagents.json'] = JSON.stringify({ paused: true, until: null, since: until, by: 'web', said: 'until the user turns them back on' })
+  await clock.advance(31_000)
+  await clock.advance(31_000)
+  expect(rows.slice(mid)).toEqual([`[workbench] Subagents are paused until the user turns them back on. ${SAY_SOLO}`])
 })
 
 test('#1507: a 2.1 Dynamic workflows on starts deepmode off, and the next load is told so once', async ($, on) => {

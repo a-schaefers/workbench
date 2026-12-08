@@ -799,6 +799,13 @@ yours to edit: the coding choice is the user's (`wb coding`), never changed by a
   Both or API, and feedback, next, resume and an API `--model` are refused. Tell the user in one
   line that it waits on Agents (Both or API lets it run: on their ask, `wb route all both`, then
   `wb resume` the stopped one), or takeover or discard.
+  **Orchestrator only** (`wb route all solo`, an hour; `solo:<N>m`, `solo:<N>h`, `solo:hold`) pauses
+  subagents: while it stands a `Subagents are paused …` block replaces the delegation procedure,
+  so do each request's work yourself, directly. Every start, feedback, next, resume and run start
+  exits 3 with that opening: never retry it. A round already running finishes and wakes you
+  (`cause` `solo`): accept it as it is, `wb takeover` it (no coding question while paused), or
+  leave it. Pause or end it only on the user's word (`wb route all both`, or the stop they name);
+  when it ends, a `[workbench]` note says so, and `wb resume --all` continues what it stopped.
 
 - **Lessons**: when the `lessons:` line says one was seen in more than one task, or you just
   corrected something the next agent will get wrong too, triage it now (`reference/skills.md`).

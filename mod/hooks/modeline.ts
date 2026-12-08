@@ -11,6 +11,28 @@ export const MODELINE = "Claude's Workbench"
 /** The modeline's badge while deepmode is on (workflows.json `deepmode: on`, #1628), as Claude Code's
  * `/effort` shows ultracode: after the name, dropped first when the pane is narrow. */
 export const DEEP_BADGE = '[deepcode]'
+/** The badge while subagents are paused (Orchestrator only, 2026-12-07), in the deep badge's place. */
+export const SOLO_BADGE = '[solo]'
+
+/** The pause as both hosts read $WB_HOME/subagents.json (routes.solo's rule, the one Python reads by):
+ * `{until, said}` while `paused` is true and `until` (epoch seconds; null until turned back) is
+ * ahead of `nowS`, else null (no file, torn, past). Pure: the hosts read the file and the clock. */
+export type Solo = { until: number | null; said: string }
+export function soloOf(text: string | undefined, nowS: number): Solo | null {
+  if (text === undefined) return null
+  let d: unknown
+  try { d = JSON.parse(text) } catch { return null }
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return null
+  const doc = d as Record<string, unknown>
+  if (doc.paused !== true) return null
+  const until = doc.until
+  if (until !== null && until !== undefined && typeof until !== 'number') return null
+  if (typeof until === 'number' && until <= nowS) return null
+  return { until: typeof until === 'number' ? until : null,
+    said: typeof doc.said === 'string' && doc.said ? doc.said : 'until the user turns them back on' }
+}
+/** The hosts' block in the delegation rules' place while paused: the story's words after the pause's end */
+export const soloNote = (s: Solo, rule: string) => `Subagents are paused ${s.said}. ${rule}`
 
 /** The link a modeline shows: `wb chat url --json` as the mod last read it (WbChat's `link`). */
 export type Link = WbChat['link']
@@ -37,10 +59,12 @@ const cut = (s: string, n: number) => (width(s) <= n ? s : n <= 0 ? '' : [...s].
  * there: the link cut by characters, `cols` a row and never at a word, so it stays one link.
  * `name`: the pane's name (OpenCode's panel says `Workbench` alone, #1312).
  */
-export function modeline(link: Link, cols: number, name: string = MODELINE, deep = false): { bar: string; rows: string[] } {
+export function modeline(link: Link, cols: number, name: string = MODELINE, deep = false, solo = false): { bar: string; rows: string[] } {
   const room = Math.max(1, cols - 2) // paddingX 1
-  // the badge only where the name is: the link's own rows come out as without it (target, #1628)
-  const head = `${FACE.rest} ${name}${deep ? ` ${DEEP_BADGE}` : ''}`
+  // the badge only where the name is: the link's own rows come out as without it (target, #1628);
+  // [solo] over [deepcode], which is moot while nothing is delegated (2026-12-07)
+  const badge = solo ? SOLO_BADGE : deep ? DEEP_BADGE : ''
+  const head = `${FACE.rest} ${name}${badge ? ` ${badge}` : ''}`
   const url = link.url ?? ''
   if ((link.state === 'up' || link.state === 'started') && url) {
     const whole = `${head} - ${url}`

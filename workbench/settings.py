@@ -123,7 +123,11 @@ _cache: dict | None = None  # {"at", "rows", "routes", "models"}
 AGENTS = [("both", "As each role says (default)", "Each role runs where its card says."),
           ("gpu", "GPU only", "Every role runs on its GPU model, and an API task already running stops before its "
            "next round. Each role keeps its own choice for when this is back."),
-          ("api", "API only", "Every role runs on its API model; a role with none can't start.")]
+          ("api", "API only", "Every role runs on its API model; a role with none can't start."),
+          # the fourth stop (2026-12-07): `wb route all solo`, an hour; routes.json's `use` stays the
+          # stop it returns to, and the row reads `solo` while the pause stands (routes.solo)
+          ("solo", "Orchestrator only", "Subagents pause for an hour: no task starts, rounds running now finish, "
+           "and the orchestrator does the work itself. Then back to the stop before it.")]
 BUSY = [("wait", "Wait (default)", "A task waits until the GPU is free."),
         ("api", "Use the role's API model", "A task whose role has an API model starts on it while "
          "the GPU is busy; a running task never moves.")]
@@ -1480,8 +1484,11 @@ def _build() -> dict:
             out.append(_note("gpu-only", "shared", GPU_ONLY.format(who=who)))
         # Every role on (the Agents switch): under the shared card's More, an override of every
         # role's Runs on (2026-12-04)
-        out.append({**_choice("agents", "shared", LABELS["agents"], AGENTS, r.get("use") or "both"), "more": True,
-                    **quiet})
+        paused = routes.solo()  # Orchestrator only (2026-12-07): drawn while it stands, GPU-only or not
+        out.append({**_choice("agents", "shared", LABELS["agents"], AGENTS,
+                              routes.SOLO if paused else r.get("use") or "both"), "more": True,
+                    **({} if paused else quiet),
+                    **({"until": paused["until"], "back": r.get("use") or "both"} if paused else {})})
         # every role's own Runs on: Both is its busy-GPU rule now (2026-12-04): the page-wide row
         # stays for wb settings set busy, the default for a role without its own
         out.append({**_choice("busy", "shared", LABELS["busy"], BUSY, r.get("busy") or "wait"), "hidden": True})
@@ -2971,8 +2978,8 @@ def current(key: str):
             return mode if head == "skills" else (", ".join(names) or None)
         if key in ("agents", "busy", "cap", "driver") or (head in ROLE_LABELS and rest in routes.all_roles()):
             doc = routes.read()
-            if key == "agents":
-                return doc.get("use") or "both"
+            if key == "agents":  # the fourth stop while the pause stands (2026-12-07)
+                return routes.SOLO if routes.solo() is not None else doc.get("use") or "both"
             if key == "busy":
                 return doc.get("busy") or "wait"
             if key == "cap":

@@ -2006,7 +2006,7 @@ components:
       description: >-
         The web app's server, as Settings' Console shows it. Built in the server itself; whether
         it starts with the machine is looked up at most every 10 seconds.
-      required: [state, version, newer_on_disk, pid, port, since, kept_by, boot, behind, tasks, level, log]
+      required: [state, version, newer_on_disk, pid, port, since, kept_by, boot, behind, tasks, subagents, level, log]
       properties:
         state:
           type: string
@@ -2042,6 +2042,23 @@ components:
         tasks:
           type: integer
           description: the tasks running now, which an update waits for
+        subagents:
+          type: object
+          required: [paused]
+          description: whether subagents may start; paused while Agents is Orchestrator only (`wb route all solo`)
+          properties:
+            paused:
+              type: boolean
+            until:
+              type: [number, "null"]
+              description: the pause's end, epoch seconds; null until turned back on
+            since:
+              type: number
+            by:
+              type: string
+            said:
+              type: string
+              description: its end in the user's clock, as `until 15:00`
         level:
           type: string
           enum: [normal, verbose]
