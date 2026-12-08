@@ -15187,9 +15187,10 @@ OpenCode's TUI, and the driver (the model with the final say: review, accept, th
 the session runs on, picked in OpenCode's own `/models`, a GPU model, an API model or Claude through
 OpenCode's `claude-agent` provider. Everything below the driver is one copy: `wb`, the runner, the
 lanes, the keyhole, routes.json and the roles, the web app, results.jsonl, the skill library. The
-supported hosts are the two CLIs (the owner, locked 2026-11-25): OpenCode's TUI and Claude Code's;
-OpenCode Desktop, `opencode web` and IDE surfaces are neither built for nor tested, and whatever of
-the plugin works there is incidental. How the plugin is built: *The OpenCode plugin*; its rule is the
+supported hosts are the CLIs (the owner, locked 2026-11-25): OpenCode's TUI and Claude Code's, and
+from 2026-12-08 Antigravity's CLI (`agy`), whose plugin is yet to be built (it follows the same
+host-shape rule, agy-native); OpenCode Desktop, `opencode web` and IDE or desktop surfaces are
+neither built for nor tested, and whatever of a plugin works there is incidental. How the plugin is built: *The OpenCode plugin*; its rule is the
 host-shape decision (https://github.com/a-schaefers/workbench/issues/1296#issuecomment-7158435888):
 the same outcomes, OpenCode-native, wb the system of record, the kernel pure decisions only, and
 Claude Code's path unchanged by a byte (its tests unedited, SKILL.md its own copy).
