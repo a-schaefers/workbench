@@ -761,6 +761,41 @@ test('two conversations on one server: a message sent to each goes into its own 
   expect(w.lane.owed.get(toRoot.id)?.session).toBe('ses_root')                  // its own turn answers it
 })
 
+// #1915 (2026-12-08): `deliver()` checked `sid === this.listening && this.busy`, so an agent's
+// message steered into a busy non-listening session was acked `--how now` instead of `--how into`
+test('an agent\'s message into a busy non-listening thread is acked `into`, while a user\'s or an idle thread\'s stays `now` (#1915)', async () => {
+  const aBusy = '1800000000000-aaaaaa', uBusy = '1800000000001-bbbbbb', aIdle = '1800000000002-cccccc'
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await ev(w, 'x1', 'execution.succeeded', 'ses_root')
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'and this' } })  // ses_two listens; both idle
+  await ev(w, 'x2', 'execution.succeeded', 'ses_two')
+  w.mine()
+  await ev(w, 's1', 'execution.started', 'ses_root')                           // ses_root is busy, ses_two listens & idle
+  w.files['open.json'] = waiting(
+    { id: aBusy, ts: 1_800_000_000, from: 'hermes', role: 'agent', text: 'check this', thread: 'opencode:ses_root' },
+    message(uBusy, 'follow up', { ts: 1_800_000_001, thread: 'opencode:ses_root' }),
+  )
+  w.calls.length = 0
+  await w.lane.poll()
+  await ev(w, 'd1', 'inbox.delivered', 'ses_root', { inboxID: inboxId(aBusy) })
+  await ev(w, 'd2', 'inbox.delivered', 'ses_root', { inboxID: inboxId(uBusy) })
+  expect(w.said().filter(s => s.startsWith('chat ack'))).toEqual([
+    `chat ack ${aBusy} --by ses_root --how into`,
+    `chat ack ${uBusy} --by ses_root --how now --away`,
+  ])
+  await ev(w, 'x3', 'execution.succeeded', 'ses_root')                         // ses_root is idle again
+  w.files['open.json'] = waiting(
+    { id: aIdle, ts: 1_800_000_002, from: 'hermes', role: 'agent', text: 'next', thread: 'opencode:ses_root' },
+  )
+  w.calls.length = 0
+  await w.lane.poll()
+  await ev(w, 'd3', 'inbox.delivered', 'ses_root', { inboxID: inboxId(aIdle) })
+  expect(w.said().filter(s => s.startsWith('chat ack'))).toEqual([
+    `chat ack ${aIdle} --by ses_root --how now`,
+  ])
+})
+
 test('a message sent to a conversation no TUI shows now, or that left the Workbench agent, waits, and says its age once delivered (#1704)', async () => {
   const late = message('1800000000000-aaaaaa', 'still there?', { thread: 'opencode:ses_root', ts: 1_800_000_000 - 600 })
   const w = world()
