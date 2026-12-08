@@ -5,6 +5,22 @@
     ],
     "PreInvocation": [
       { "type": "command", "command": "./bin/run hook PreInvocation" }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          { "type": "command", "command": "./bin/pretool-fast PreToolUse" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          { "type": "command", "command": "./bin/pretool-fast PostToolUse" }
+        ]
+      }
     ]
   }
 }

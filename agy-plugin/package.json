@@ -8,11 +8,15 @@
     "wb.ts",
     "skill.ts",
     "mode.ts",
+    "consent.ts",
+    "mcp.ts",
     "cli.ts",
     "plugin.json",
     "hooks.json",
+    "mcp_config.json",
     "assets/logo.svg",
     "rules/workbench.md",
-    "bin/run"
+    "bin/run",
+    "bin/pretool-fast"
   ]
 }

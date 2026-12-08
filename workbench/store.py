@@ -961,11 +961,11 @@ def driver_models(session: str | None = None) -> set[str]:
 
 
 def driver_of(spec: dict) -> str | None:
-    """Which driver a task belongs to (task.json): `opencode` (its `driver.tool`), `claude` (a
-    `session` and no `driver`: every task before 2.2's), or None (no session: by directory)."""
+    """Which driver a task belongs to (task.json): `opencode` or `agy` (its `driver.tool`),
+    `claude` (a `session` and no `driver`: every task before 2.2's), or None (no session: by directory)."""
     d = spec.get("driver")
-    if isinstance(d, dict) and d.get("tool") == "opencode":
-        return "opencode"
+    if isinstance(d, dict) and d.get("tool") in ("opencode", "agy"):
+        return d["tool"]
     return "claude" if spec.get("session") else None
 
 

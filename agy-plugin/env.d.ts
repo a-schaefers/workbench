@@ -1,5 +1,5 @@
 // Ambient runtime declarations for `BUN_BE_BUN=1 opencode check -p agy-plugin --no-pretty`
-// without node_modules (#1975). Only what agy-plugin uses.
+// without node_modules (#1975, #1976). Only what agy-plugin uses.
 
 declare const process: {
   readonly env: Record<string, string | undefined>
@@ -9,22 +9,54 @@ declare const process: {
   readonly argv: readonly string[]
   cwd(): string
   exit(code?: number): never
+  on(event: 'SIGTERM' | 'SIGINT' | 'exit', listener: () => void): void
   readonly stdin: AsyncIterable<Buffer | string> & {
     setEncoding?(encoding: string): void
     readonly isTTY?: boolean
+    on(event: 'data' | 'end' | 'error' | 'close', listener: (chunk?: unknown) => void): void
+    resume(): void
   }
   readonly stdout: { write(chunk: string): boolean }
   readonly stderr: { write(chunk: string): boolean }
 }
 
+declare interface Error {
+  readonly code?: unknown
+}
+
+declare function setTimeout(callback: () => unknown, ms: number): unknown
+declare function clearTimeout(timer: unknown): void
+declare function setInterval(callback: () => unknown, ms: number): unknown
+declare function clearInterval(timer: unknown): void
+
+declare interface AbortSignal {
+  readonly aborted: boolean
+  addEventListener?(type: 'abort', listener: () => void): void
+  removeEventListener?(type: 'abort', listener: () => void): void
+}
+
+declare class AbortController {
+  readonly signal: AbortSignal
+  abort(): void
+}
+
+declare class TextDecoder {
+  constructor(label?: string)
+  decode(input?: unknown): string
+}
+
 declare interface Buffer {
+  readonly [index: number]: number | undefined
   readonly length: number
-  toString(encoding?: string): string
+  subarray(start?: number, end?: number): Buffer
+  indexOf(value: string | number, byteOffset?: number): number
+  toString(encoding?: string, start?: number, end?: number): string
 }
 
 declare const Buffer: {
   concat(list: readonly unknown[]): Buffer
-  from(data: string, encoding?: string): Buffer
+  from(data: string | Uint8Array, encoding?: string): Buffer
+  alloc(size: number): Buffer
   byteLength(str: string, encoding?: string): number
 }
 
@@ -45,19 +77,27 @@ declare module 'node:fs' {
   export interface Stat {
     isFile(): boolean
     isDirectory(): boolean
+    isSocket?(): boolean
     readonly mode: number
     readonly size: number
     readonly mtimeMs: number
+    readonly dev: number
+    readonly ino: number
   }
-  export function statSync(path: string, options: { throwIfNoEntry: false }): Stat | undefined
+  export function statSync(path: string, options?: { throwIfNoEntry?: boolean }): Stat | undefined
   export function existsSync(path: string): boolean
   export function readFileSync(path: string, encoding: 'utf8'): string
   export function realpathSync(path: string): string
   export function writeFileSync(path: string, data: string, encoding?: 'utf8'): void
-  export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined
+  export function mkdirSync(path: string, options?: { recursive?: boolean; mode?: number }): string | undefined
+  export function chmodSync(path: string, mode: number): void
   export function renameSync(oldPath: string, newPath: string): void
   export function readdirSync(path: string): string[]
   export function unlinkSync(path: string): void
+  export function openSync(path: string, flags: string): number
+  export function fstatSync(fd: number): Stat
+  export function readSync(fd: number, buffer: Buffer, offset: number, length: number, position: number | null): number
+  export function closeSync(fd: number): void
   export function mkdtempSync(prefix: string): string
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void
 }
@@ -79,6 +119,26 @@ declare module 'node:crypto' {
   export function createHash(algorithm: 'sha256'): Hash
 }
 
+declare module 'node:net' {
+  export interface Socket {
+    readonly destroyed?: boolean
+    readonly writable?: boolean
+    on(event: 'data' | 'end' | 'error' | 'close' | 'connect', listener: (arg?: unknown) => void): Socket
+    once(event: 'data' | 'end' | 'error' | 'close' | 'connect', listener: (arg?: unknown) => void): Socket
+    write(data: string): boolean
+    end(data?: string): void
+    destroy(): void
+    setTimeout(ms: number, cb?: () => void): Socket
+  }
+  export interface Server {
+    on(event: 'error' | 'close', listener: (arg?: unknown) => void): Server
+    listen(path: string, cb?: () => void): Server
+    close(cb?: () => void): Server
+  }
+  export function createServer(onConnection: (socket: Socket) => void): Server
+  export function connect(path: string): Socket
+}
+
 declare module 'node:child_process' {
   export interface ExecFileOptions {
     readonly env?: Record<string, string | undefined>
@@ -89,7 +149,10 @@ declare module 'node:child_process' {
   export interface ChildProcess {
     readonly stdout: { on(event: 'data', listener: (chunk: unknown) => void): void }
     readonly stderr: { on(event: 'data', listener: (chunk: unknown) => void): void }
-    readonly stdin: { end(data: string): void }
+    readonly stdin: {
+      end(data?: string): void
+      on?(event: 'error', listener: () => void): void
+    }
     on(event: 'error', listener: (error: unknown) => void): void
     on(event: 'close', listener: (code: number | null) => void): void
     kill(signal?: string): boolean
@@ -108,19 +171,27 @@ declare module 'node:child_process' {
   export function spawn(
     command: string,
     args: readonly string[],
-    options: { env: Record<string, string | undefined>; stdio: readonly string[] },
+    options: { env: Record<string, string | undefined>; cwd?: string; stdio: readonly string[] },
   ): ChildProcess
 }
 
 declare module 'bun:test' {
-  export function test(name: string, body: () => unknown): void
-  export function expect(value: unknown): {
+  interface Matchers {
     toBe(expected: unknown): void
     toEqual(expected: unknown): void
     toContain(expected: unknown): void
+    toContainEqual(expected: unknown): void
+    toMatch(expected: RegExp): void
     toBeLessThan(expected: number): void
     toBeGreaterThan(expected: number): void
     toBeUndefined(): void
+    toBeDefined(): void
+    toBeNull(): void
+    toBeTruthy(): void
+    toBeFalsy(): void
+    toHaveLength(expected: number): void
     toThrow(expected?: unknown): void
   }
+  export function test(name: string, body: () => unknown): void
+  export function expect(value: unknown): Matchers & { readonly not: Matchers }
 }

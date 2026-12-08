@@ -394,6 +394,13 @@ class AgyDriver(Base):
             with mock.patch.object(cli, "spawn_runner"):
                 out = self.start("t-agywait", "ok")
             self.assertTrue(out.endswith("\nnext: wb wait t-agywait\n"), out)
+            spec = store.Task("t-agywait").spec
+            self.assertEqual(spec["session"], "conv-1")
+            self.assertEqual(spec["driver"], {"tool": "agy", "machine": store.machine()})
+            self.assertEqual(store.driver_of(spec), "agy")
+            self.assertIn("t-agywait", run_wb("status"))
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-2"}):
+                self.assertIn("open elsewhere (other sessions'): t-agywait", run_wb("status"))
 
         with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "sub-1",
                                           "ANTIGRAVITY_SOURCE_METADATA": json.dumps({"rootConversationId": "root-1"})}):

@@ -1,10 +1,13 @@
-// Antigravity CLI plugin entrypoint (#1975), launched by `./bin/run`:
-//   cli.ts hook SessionStart | PreInvocation   (reads JSON on stdin, prints JSON on stdout, exits 0)
+// Antigravity CLI plugin entrypoint (#1975, #1976), launched by `./bin/run`:
+//   cli.ts hook SessionStart | PreInvocation | PreToolUse | PostToolUse
+//   cli.ts mcp                                 (stdio MCP server + $PLUGIN_DATA/gate.sock)
 //   cli.ts render-skill <outDir>               (writes rendered SKILL.md + references/*.md)
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { handleHook, type HookEvent, type HookPayload } from './mode.ts'
+import { handleConsentHook, type ConsentPayload, type HookEvent as ConsentEvent } from './consent.ts'
+import { runMcpServer } from './mcp.ts'
+import { handleHook, type HookEvent as ModeEvent, type HookPayload } from './mode.ts'
 import { readSkill, render, type Where } from './skill.ts'
 import { findWb } from './wb.ts'
 
@@ -19,26 +22,59 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8')
 }
 
+function parseJsonObject(raw: string): Record<string, unknown> {
+  if (!raw.trim()) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
+  } catch { /* fall back to empty */ }
+  return {}
+}
+
 export async function runCli(argv: readonly string[]): Promise<number> {
   const [cmd, arg] = argv
   if (cmd === 'hook' && (arg === 'SessionStart' || arg === 'PreInvocation')) {
     try {
       const raw = await readStdin()
-      let payload: HookPayload = {}
-      if (raw.trim()) {
-        try {
-          const parsed = JSON.parse(raw)
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed as HookPayload
-        } catch {
-          payload = {}
-        }
-      }
-      const out = await handleHook(arg as HookEvent, payload)
+      const payload = parseJsonObject(raw) as HookPayload
+      const out = await handleHook(arg as ModeEvent, payload)
       process.stdout.write(JSON.stringify(out) + '\n')
     } catch {
       process.stdout.write('{}\n')
     }
     return 0
+  }
+
+  if (cmd === 'hook' && (arg === 'PreToolUse' || arg === 'PostToolUse')) {
+    let raw = ''
+    try {
+      raw = await readStdin()
+      const payload = parseJsonObject(raw) as ConsentPayload
+      const out = await handleConsentHook(arg as ConsentEvent, payload)
+      if (arg === 'PreToolUse') {
+        if (out && Object.keys(out).length > 0) {
+          process.stdout.write(JSON.stringify(out) + '\n')
+        }
+      } else {
+        process.stdout.write(JSON.stringify(out) + '\n')
+      }
+    } catch {
+      if (arg === 'PreToolUse') {
+        if (raw.includes('mcp_workbench_wb_')) {
+          process.stdout.write(JSON.stringify({
+            decision: 'deny',
+            reason: 'workbench: internal gate error',
+          }) + '\n')
+        }
+      } else {
+        process.stdout.write('{}\n')
+      }
+    }
+    return 0
+  }
+
+  if (cmd === 'mcp') {
+    return runMcpServer()
   }
 
   if (cmd === 'render-skill' && arg) {
@@ -66,7 +102,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return 0
   }
 
-  process.stderr.write('usage: cli.ts <hook SessionStart|PreInvocation | render-skill <outDir>>\n')
+  process.stderr.write(
+    'usage: cli.ts <hook SessionStart|PreInvocation|PreToolUse|PostToolUse | mcp | render-skill <outDir>>\n',
+  )
   return 2
 }
 
@@ -82,7 +120,11 @@ if (isMain(process.argv[1])) {
     (code) => process.exit(code),
     () => {
       if (process.argv[2] === 'hook') {
-        process.stdout.write('{}\n')
+        if (process.argv[3] === 'PreToolUse') {
+          process.stdout.write('{"decision":"deny","reason":"workbench: internal gate error"}\n')
+        } else {
+          process.stdout.write('{}\n')
+        }
         process.exit(0)
       }
       process.exit(1)

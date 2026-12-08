@@ -2290,6 +2290,9 @@ def _owner_keys() -> dict:
         # (shells run in OpenCode's long-lived service), and `driver` saying whose it is
         **({"session": oc, "driver": {**store.driver_record(oc), **_headless_fire()}}
            if not sid and (oc := store.opencode_session()) else {}),
+        # or the Antigravity CLI conversation whose MCP tool or shell ran it (#1976): its root id
+        **({"session": ag, "driver": {"tool": "agy", "machine": store.machine(), **_headless_fire()}}
+           if not sid and not oc and (ag := store.agy_session()) else {}),
         # a headless conversation wb runs (#1748): its tasks stay its own, whoever is near them,
         # until a terminal takes the conversation over (_fenced)
         **({"headless_thread": ht["thread"]} if (ht := _headless_caller()) else {}),
@@ -3611,9 +3614,10 @@ def cmd_adopt(a):
             die(f"{a.name} records no session: it goes by directory")
         if why := _fenced(a.name, spec, a.session) or _headless_refusal(a.name, spec):
             die(why)
-        if store.driver_of(spec) == "opencode":  # an OpenCode session's: by its heartbeat (#1309)
+        if (drv := store.driver_of(spec)) in ("opencode", "agy"):  # an OpenCode or Antigravity session's (#1309, #1976)
             if not _owner_gone(spec):
-                die(f"{a.name} belongs to an OpenCode session ({spec['session']}) not known to be gone")
+                who = "OpenCode" if drv == "opencode" else "Antigravity"
+                die(f"{a.name} belongs to an {who} session ({spec['session']}) not known to be gone")
             spec.pop("driver")
         elif not _gone(old, spec.get("claude_start"), spec.get("claude_machine")):
             die(f"{a.name} belongs to a live Claude Code session (pid {old}"
@@ -3651,8 +3655,9 @@ def _adopt_opencode(a):
         if why := _fenced(a.name, spec, [sid]) or _headless_refusal(a.name, spec):
             die(why)
         if not _owner_gone(spec):
-            if store.driver_of(spec) == "opencode":
-                die(f"{a.name} belongs to an OpenCode session ({spec['session']}) not known to be gone")
+            if (drv := store.driver_of(spec)) in ("opencode", "agy"):
+                who = "OpenCode" if drv == "opencode" else "Antigravity"
+                die(f"{a.name} belongs to an {who} session ({spec['session']}) not known to be gone")
             pid = spec.get("claude_pid")  # none recorded: unknown, not gone, as _gone says
             die(f"{a.name} belongs to a Claude Code session not known to be gone (no pid recorded)"
                 if pid is None else f"{a.name} belongs to a live Claude Code session (pid {pid})")
@@ -3883,12 +3888,12 @@ def _owner_gone(spec: dict) -> bool:
     its store, the fire's too, so `live` says nothing of one nobody drives (_headless_fire)."""
     if _fenced("", spec):  # a headless conversation wb still runs is its owner (#1748)
         return False
-    if store.driver_of(spec) == "opencode":  # against the store it recorded, never another's
+    if (drv := store.driver_of(spec)) in ("opencode", "agy"):  # against the store/host it recorded, never another's
         d = spec.get("driver")
         fire = d.get("headless") if isinstance(d, dict) else None
         if isinstance(fire, dict) and _gone(fire.get("pid"), fire.get("start"), d.get("machine")):
             return True
-        return store.driver_state(spec.get("session"), d) == "gone"
+        return drv == "opencode" and store.driver_state(spec.get("session"), d) == "gone"
     return _gone(spec.get("claude_pid"), spec.get("claude_start"), spec.get("claude_machine"))
 
 
@@ -11753,8 +11758,8 @@ def cmd_chat(a):
         print("listening")
     elif a.action == "thread":  # the hosts' registration of their conversation (#1702)
         chat_thread(a)
-    elif a.action == "away":  # the OpenCode plugin's: is the user away from the terminal (#1319)
-        print("away" if chat.away(store.opencode_session() or a.by or "") else "here")
+    elif a.action == "away":  # the OpenCode and Antigravity plugins': is the user away from the terminal (#1319, #1976)
+        print("away" if chat.away(store.opencode_session() or store.agy_session() or a.by or "") else "here")
     elif a.action == "back":  # and back at it: they typed, or answered a dialog there
         chat.back()
         print("back")

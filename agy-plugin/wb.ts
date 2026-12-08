@@ -38,7 +38,7 @@ export function findWb(
   exec: (path: string) => boolean = isExec,
   own: string = OWN,
 ): Found {
-  const given = options?.wb
+  const given = typeof options?.wb === 'string' && options.wb ? options.wb : env.WB_BIN
   if (typeof given === 'string' && given) {
     return { wb: given, found: isAbsolute(given) && exec(given), from: 'options' }
   }
