@@ -25,7 +25,7 @@ from tests import test_workbench as tw  # the module: its test classes would run
 
 ROOT = Path(__file__).resolve().parent.parent
 STATUS_KEYS = ["behind", "boot", "kept_by", "level", "log", "newer_on_disk", "pid", "port", "since", "state",
-               "tasks", "version"]
+               "subagents", "tasks", "version"]
 # Made up for this file, in the shapes the real ones have. None may reach the log.
 QUERY_TOKEN = "CANARY-query-token-" + "q7" * 12
 INSTALL_KEY = "wbi-1765000000-" + "c0ffee11" * 8

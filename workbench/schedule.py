@@ -1029,6 +1029,12 @@ def fire(name: str) -> int:
                  said="the last fire is still running")
             print(f"{name}: skipped, the last fire is still running")
             return 0
+        # Orchestrator only (2026-12-07): its driver could start nothing and has no editor to do the
+        # work with, and a flow's run would only pause: skipped with a row, as for money (#1495)
+        if why := routes.admit():
+            _row(name, {"ts": started, "outcome": "skipped", "why": why}, said=why)
+            print(f"{name}: skipped: {why}")
+            return 0
         # the fire's life in the operator's log: this line, then its outcome's (_row), each NORMAL
         console.say("schedule", "fire begins", name=name, what="flow" if s.get("flow") else "backlog",
                     flow=s.get("flow"), driver=None if s.get("flow") else driver_of(s))

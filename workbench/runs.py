@@ -2194,6 +2194,8 @@ def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
         return "running", ""
     # the day cap's own refusal, the one that clears at midnight (meter.RESETS, anywhere in what
     # wb start said): no cap, no price or an unreadable routes.json say "day cap" too, and never clear
+    if r.returncode == 3 and routes.SOLO_SAID in said and not store.Task(name).exists:
+        return "solo", said[said.index(routes.SOLO_SAID):].splitlines()[0]  # tick's check missed it by a moment
     if r.returncode == 3 and meter.RESETS in (r.stderr or "") + (r.stdout or ""):
         # its day, cap and model, so the next pass doesn't run wb start again while they hold (_cap_held)
         run.log(kind="retry", stage=stage["id"], key=it.key, day=meter.day(), cap=meter.cap(),
@@ -2284,6 +2286,9 @@ def _take(run: Run, stage: dict, it: Item) -> None:
                 # must_fix never sent, under --overnight too (#1589, 2026-11-27)
                 if capped := _refix_held(run, stage, it, code):
                     _pause_at_cap(run, capped)
+                    return
+                if why := routes.admit(code.name):  # Orchestrator only (2026-12-07): the refix waits
+                    _pause_solo(run, why)
                     return
                 # journalled first, as _start journals an item (_refixes, #1801, 2026-12-04)
                 row = {"kind": "refix", "stage": stage["id"], "key": it.key, "src": it.src,
@@ -2485,7 +2490,7 @@ def held_infra() -> frozenset:
     """Status `infra` values _outside holds an item for."""
     from . import cli, runner
     return frozenset({runner.SPEND, "provider", runner.LOCAL_ONLY, cli.BAILED, runner.SIGNAL_INFRA, cli.UPDATE,
-                      "restart", "runner died"})
+                      "restart", "runner died", routes.SOLO})
 
 
 def _run_stopped(run: Run, name: str) -> bool:
@@ -2713,6 +2718,17 @@ def _pause_at_cap(run: Run, why: str) -> None:
                                  f"wb run resume {run.name} once the cap allows")
 
 
+def _pause_solo(run: Run, why: str) -> None:
+    """Subagents paused (Orchestrator only, 2026-12-07): no item or refix starts. Under --overnight
+    the run waits and goes on by itself once the pause ends (each pass asks routes.admit, which
+    writes nothing); else it pauses, said once, for wb run resume, as at the cap."""
+    if run.spec.get("overnight"):
+        return
+    if run.set_status_if(_going, phase="paused", why=why):
+        run.notify("run_paused", f"paused: {why}. Done work is kept: wb run resume {run.name} once subagents "
+                                 "are back")
+
+
 def _room(run: Run, stage: dict, st: dict, m) -> str | None:
     """Why stage's next item can't start now (None: it can): the run's items in flight, the
     provider's slots, a user's task waiting first, the GPU's one waiting item per stage."""
@@ -2867,6 +2883,11 @@ def tick(run: Run) -> bool:
                 m = paid_model(s, it)  # no task yet: its role's model now
                 if _room(run, s, st, m):
                     break
+                # Orchestrator only (2026-12-07): asked before wb start, so a pass writes nothing
+                # (a refused start's journal row woke the driver at once: #1543's spin)
+                if why := routes.admit():
+                    _pause_solo(run, why)
+                    break
                 if why := _budget_stop(run, s, m):
                     _pause_at_budget(run, why)
                     break
@@ -2877,6 +2898,9 @@ def tick(run: Run) -> bool:
                     prev = escalation_key(it.key, k - 1) if k > 1 else re.sub(r"#e\d+\Z", "", it.key)
                     run.log(kind="escalated", stage=s["id"], key=it.key, after=prev, role=item_role(s, it))
                 got, why = ("paused", capped) if (capped := _cap_held(run, s, it, m)) else _start(run, s, it, n, m)
+                if got == "solo":
+                    _pause_solo(run, why)
+                    break
                 if got == "budget":
                     _pause_at_budget(run, why)
                     break
@@ -3593,6 +3617,8 @@ def cmd_start(a) -> None:
     from . import cli, context
     if not RUN_RE.match(a.name or ""):
         _die("a run's name: lowercase letters, digits and hyphens, at most 24 (its items are <run>-<stage>-<n>)")
+    if why := routes.admit():  # Orchestrator only (2026-12-07): no run's items while subagents are paused
+        _die(why, 3)
     if why := taken(a.name):
         _die(why)
     if bool(a.flow) == bool(a.plan):
@@ -3948,6 +3974,8 @@ def cmd_resume(a) -> None:
     if phase == "running" and driver_alive(run):
         print(f"run {run.name} is running")
         return
+    if why := routes.admit():  # Orchestrator only (2026-12-07): it would only pause again
+        _die(why, 3)
     if why := _resume(run):
         _die(why)
     print(f"resumed {run.name}: done work kept, the rest goes on")

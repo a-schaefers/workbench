@@ -117,7 +117,7 @@ ABOUT_MAX = 200
 # words a role can't be named: wb route's own (all, cap, busy, driver, add, remove; seen, learn and
 # undo, roles that grow with use: #1733) and its sides
 RESERVED = frozenset({"all", "cap", "busy", "driver", "add", "remove", "gpu", "api", "both", "auto", "none",
-                      "fallback", "use", "off", "on", "seen", "learn", "undo"})
+                      "fallback", "use", "off", "on", "seen", "learn", "undo", "solo"})
 VIAS = ("gpu", "api")
 # the Agents switch (#1016, #1023): routes.json `use`, over every role's own `via`; missing is
 # "both", each role as set. `wb route all gpu|api|both` sets it, never a role's via, so going
@@ -682,6 +682,115 @@ def agents_gpu() -> bool:
     except RoutesError as err:
         defaulted(err)
         return False
+
+
+# Orchestrator only (the owner's "do it", 2026-12-06): the Agents switch's fourth stop. Subagents
+# pause: no new task, round or run item starts, rounds already running finish, and the orchestrator
+# does the work itself. Timed by default (SOLO_SECS), ended by the clock when read past: nothing
+# writes on expiry, so no daemon. Not a fourth `use`: an older wb, mod or plugin reads any other
+# value as an unreadable routes.json (every wb start exit 3), routes.resolve's non-GPU branch is the
+# API path, and the stop it returns to would be lost; nor a key there, which an older wb's normalize
+# drops at its next write. So $WB_HOME/subagents.json, per state directory as the tasks, the GPU
+# lease and the provider slots it stops are: {paused: true, until: epoch s | null (until turned
+# back), since, by, said}, `said` its end in the user's clock ("until 15:00"), the hosts' words.
+# Every subagent start path asks admit() and nothing else; no automatic trip on a cap or an outage
+# (the owner's option 1)
+SOLO = "solo"
+SOLO_NAME = "Orchestrator only"
+SOLO_FILE = "subagents.json"
+SOLO_SECS = 3600  # `wb route all solo`: an hour; solo:<N>m, solo:<N>h, solo:hold (until turned back)
+SOLO_MAX_SECS = 7 * 86400
+SOLO_HOLD = "hold"
+SOLO_SAID = "Subagents are paused"  # every refusal's opening: runs and the hosts match it
+# the runner's `last` for a task it stopped before a round (cli.INTERRUPTED: wb resume --all continues it)
+SOLO_STOPPED = "stopped before a round: subagents are paused (Orchestrator only)"
+# a takeover's allowance while paused (cli._take_over): the hosts' edit gates pass on it
+SOLO_ALLOW = "Agents: Orchestrator only, the user's choice"
+
+
+def solo_path() -> Path:
+    return store.home() / SOLO_FILE
+
+
+def until_said(until: float | None) -> str:
+    """A pause's end in words, the user's local clock: `until 15:00`, `until Tue 15:00` when not
+    today, or `until the user turns them back on`."""
+    if until is None:
+        return "until the user turns them back on"
+    import time
+    when = time.localtime(until)
+    same = time.strftime("%Y-%m-%d", when) == time.strftime("%Y-%m-%d")
+    return "until " + time.strftime("%H:%M" if same else "%a %H:%M", when)
+
+
+def solo(now: float | None = None) -> dict | None:
+    """The pause while it stands, `{until, since, by, said}`, else None: no file, one that can't be
+    read, `paused` not true, or `until` past (``now``, else the clock). The one place Python
+    compares it with the clock; read fresh on every call; never writes. Fails open, as agents_gpu."""
+    try:
+        doc = store.read_json(solo_path(), None)
+    except OSError:
+        return None
+    if not isinstance(doc, dict) or doc.get("paused") is not True:
+        return None
+    until = doc.get("until")
+    if until is not None and (isinstance(until, bool) or not isinstance(until, (int, float))):
+        return None
+    if until is not None and until <= (store.now() if now is None else now):
+        return None
+    return {"until": until, "since": doc.get("since"), "by": doc.get("by"), "said": until_said(until)}
+
+
+def solo_secs(word: str) -> float | None:
+    """`solo`'s length from wb route's word: `solo` an hour, `solo:<N>m`, `solo:<N>h`, `solo:hold`
+    (None: until turned back). ValueError for anything else."""
+    _, sep, arg = word.partition(":")
+    if not sep:
+        return float(SOLO_SECS)
+    if arg == SOLO_HOLD:
+        return None
+    if m := re.fullmatch(r"([1-9][0-9]{0,4})([mh])", arg):
+        secs = int(m.group(1)) * (60 if m.group(2) == "m" else 3600)
+        if secs <= SOLO_MAX_SECS:
+            return float(secs)
+    raise ValueError(f"wb route all solo[:<N>m|:<N>h|:{SOLO_HOLD}]: an hour, minutes or hours (a week at "
+                     f"most), or until turned back")
+
+
+def solo_set(secs: float | None, by: str) -> dict:
+    """Pause the subagents for ``secs`` (None: until turned back): the file written whole."""
+    now = store.now()
+    until = None if secs is None else round(now + secs, 3)
+    doc = {"paused": True, "until": until, "since": now, "by": by, "said": until_said(until)}
+    store.write_json(solo_path(), doc)
+    return doc
+
+
+def solo_end() -> None:
+    """Subagents run again: the file gone (an expiry leaves it, read as not paused)."""
+    try:
+        solo_path().unlink()
+    except FileNotFoundError:
+        pass
+
+
+def admit(task: str = "") -> str:
+    """The one admission gate every subagent start path asks (Orchestrator only, 2026-12-07): wb
+    start (a door task too), feedback, next and resume (``task``: a round of that task), a run's
+    items and refixes, a schedule's fire, wb bench run, and the runner before each round it
+    starts itself (auto-fix, self-review, a handover, a rerun, the role's fallback). '' while
+    subagents may start, else the one line its refusal says (exit 3): do the work yourself. A
+    caller nobody answers for (store.unattended: a schedule, a headless conversation) is told
+    instead to wait and say so, as it has no editor to do the work with."""
+    if (p := solo()) is None:
+        return ""
+    head = f"{SOLO_SAID} {p['said']} (Agents: {SOLO_NAME}, the user's choice)"
+    if store.unattended():
+        return f"{head}: nothing starts until then; tell the user in one line"
+    if task:
+        return (f"{head}: no round of {task} runs now; wb takeover {task} and finish it yourself in its "
+                "worktree (no coding question while paused), or leave it until then")
+    return f"{head}: do this work yourself, directly, instead of starting a subagent"
 
 
 def busy_of(doc: dict, role: str) -> str:

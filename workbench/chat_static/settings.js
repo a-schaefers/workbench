@@ -1317,6 +1317,9 @@
                 fact(t('not started at boot'));
             if (typeof s.tasks === 'number' && s.tasks > 0)
                 fact(tn('{count} task|{count} tasks', s.tasks));
+            const sub = conSubagents(s);
+            if (sub)
+                fact(sub.text, sub.paused ? 'con-fact con-flag con-sub' : 'con-fact con-sub');
             if (s.newer_on_disk)
                 fact(t('newer code on disk'), 'con-fact con-flag', t('Restart runs the code installed now'));
             if (typeof s.behind === 'number' && s.behind > 0)
@@ -1327,6 +1330,27 @@
         const path = !conDown && s.log && typeof s.log.path === 'string' ? s.log.path : '';
         con.foot.hidden = !path;
         con.foot.replaceChildren(...(path ? [para('small', t('The whole log is `{path}`; in a terminal, `wb logs`.', { path }))] : []));
+    }
+    // The Agents switch's pause (Orchestrator only, 2026-12-07), as the status says it: "Subagents: Running",
+    // or "Paused until <its time>" while `until` is ahead by this page's clock (an expiry writes nothing, so
+    // the page judges it, and draws the line again when that time comes)
+    let conSubTimer = 0;
+    function conSubagents(s) {
+        clearTimeout(conSubTimer);
+        conSubTimer = 0;
+        const p = s.subagents;
+        if (!p || typeof p !== 'object')
+            return null;
+        const until = typeof p.until === 'number' ? p.until * 1000 : null;
+        if (!p.paused || (until !== null && until <= Date.now()))
+            return { text: t('Subagents: Running'), paused: false };
+        if (until === null)
+            return { text: t('Subagents: Paused until turned back on'), paused: true };
+        conSubTimer = setTimeout(conDrawStatus, Math.min(until - Date.now() + 500, 2 ** 31 - 1));
+        const d = new Date(until), today = d.toDateString() === new Date().toDateString();
+        const when = today ? d.toLocaleTimeString(i18nLocales(), { hour: 'numeric', minute: '2-digit' })
+            : d.toLocaleString(i18nLocales(), { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+        return { text: t('Subagents: Paused until {when}', { when }), paused: true };
     }
     function conTakeStatus(s) {
         if (!s || typeof s !== 'object')

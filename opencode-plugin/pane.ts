@@ -23,7 +23,7 @@ import type { Registration, RpcDefinition, RpcHandlers } from './host.d.ts'
 import { applyPin, wbRunner, type DriverHost, type Run } from './driver.ts'
 import { wbEnv, wbHome, type Options } from './wb.ts'
 import { apiWorking, isEst, UNWRITTEN, viewFacts, type TaskFacts } from '../mod/hooks/tasks.ts'
-import { LINK_STATES, linkDown, type Link } from '../mod/hooks/modeline.ts'
+import { LINK_STATES, linkDown, soloOf, type Link } from '../mod/hooks/modeline.ts'
 import { ACTIVE, CLOSED, freshInstall, NEEDS, PARKS } from '../mod/hooks/core.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import type { ChatLink, RouteJson, StatusFile, TaskFile, WatchLine } from '../mod/types/wire.d.ts'
@@ -46,6 +46,8 @@ export interface Tasks {
   readonly now: number; readonly home: string; readonly tasks: PaneTask[]; readonly cap: Cap | null
   /** workflows.json `deepmode: on`: the modeline's `[deepcode]` badge (#1628) */
   readonly deep?: boolean
+  /** subagents.json's pause standing (Orchestrator only, 2026-12-07): the `[solo]` badge in its place */
+  readonly solo?: boolean
 }
 export type Line = Readonly<WatchLine>
 export interface Live { readonly task: string; readonly lines: Line[]; readonly why?: string }
@@ -211,7 +213,8 @@ export class PaneData {
       cap = this.roles.cap
     }
     const deep = json<{ deepmode?: string }>(this.files.read(join(this.home, 'workflows.json'))).deepmode === 'on'
-    return { now, home: this.home, tasks, cap, deep }
+    const solo = soloOf(this.files.read(join(this.home, 'subagents.json')), now / 1000) !== null
+    return { now, home: this.home, tasks, cap, deep, solo }
   }
 
   // The transcript of `task`: a stopped one read again when its status moved; a running one every

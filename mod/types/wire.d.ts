@@ -393,6 +393,8 @@ export type ConsoleStatus = {
   state?: 'running' | 'stopped'; version?: string; newer_on_disk?: boolean; pid?: number; port?: number; since?: number
   kept_by?: 'systemd' | 'launchd' | 'wb' | 'hand'; boot?: boolean | null; behind?: number | null; tasks?: number
   level?: 'normal' | 'verbose'; log?: { path?: string; bytes?: number }
+  /** the Agents switch's pause, Orchestrator only (2026-12-07): `until` epoch seconds, null until turned back */
+  subagents?: { paused: boolean; until?: number | null; since?: number; by?: string; said?: string }
 }
 /** GET /api/console[?after=<cursor>&n=<1..500>]: the status, the last `n` lines (or those after the cursor),
  * the log's level and the server's clock. GET /api/console/stream?after=<cursor> then sends `event: lines`
