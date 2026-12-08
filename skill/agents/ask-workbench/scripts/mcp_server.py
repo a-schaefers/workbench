@@ -423,16 +423,19 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
     if not rid or len(rid) > 64:
         raise Refusal("id is a request's id, from ask_workbench")
     rows: list = []
-    sent: dict = {}  # the agent's requests' send times, read when a reply names another request
+    sent: dict = {}  # the agent's requests' (ts, thread), read when a reply names another request
 
     def later(ids: set) -> bool:
-        """Whether any of ``ids`` is a request of this agent's sent after ``rid``."""
+        """Whether any of ``ids`` is a request of this agent's sent after ``rid`` in its thread."""
+        if not ids:
+            return False
         if ids - sent.keys():
             mine = _mine()
-            sent.update({i: m.get("ts", 0) for i, m in _messages().items() if mine(m)})
-        # a request past the state's newest 200 is older than every request it lists
-        at = sent.get(rid, float("-inf"))
-        return any(sent[i] > at for i in ids if i in sent)
+            sent.update({i: (m.get("ts") or 0, m.get("thread") or "")
+                         for i, m in _messages().items() if mine(m)})
+        # a request past the state's newest 200 is older than every unthreaded request it lists
+        at, req_thread = sent.get(rid, (float("-inf"), ""))
+        return any(i in sent and sent[i][1] == req_thread and sent[i][0] > at for i in ids)
 
     def where(got: dict) -> str:
         if got.get("expired"):
@@ -452,9 +455,10 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
             done = got.get("done")
         else:
             # a turn ended after a later reply ended after this request's newest one too; and a
-            # reply to a request sent after this one, not naming it, came from a later turn (one
-            # runs at a time), so the turn that took this one has ended, whether or not it replied
-            # here (it can answer the user alone). One to an earlier request says nothing of it
+            # reply to a request sent after this one in the same conversation, not naming it, came
+            # from a later turn (one runs at a time), so the turn that took this one has ended,
+            # whether or not it replied here (it can answer the user alone). One to an earlier
+            # request or another conversation says nothing of it
             done = (n >= 0 and got.get("done")) or later(
                 {i for r in rows[n + 1:] for i in r.get("re") or [] if i != rid})
         if done:

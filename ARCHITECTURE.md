@@ -10418,9 +10418,10 @@ client; the server needs no browser.
     agent's whole conversation and its `done` for the newest row it is after, so the replies kept
     are those whose `re` names the id, and it is done when: no reply came after it and a turn that
     took it ended; its newest reply is the newest and a turn ended after it; or a later reply's
-    turn ended, or a reply names a request sent after it (`/api/state`'s `ts`) and not it (that
-    came from a later turn: the one that took it may have answered the user alone). A reply to an
-    earlier request says nothing of it. With none of its own among the replies the hold is
+    turn ended, or a reply names a request sent after it (`/api/state`'s `ts`, in the same
+    `thread` or both unthreaded) and not it (that came from a later turn: the one that took it may
+    have answered the user alone). A reply to an earlier request or another conversation says nothing
+    of it. With none of its own among the replies the hold is
     `until=reply` (with `until=done` the later reply's ended turn answered at once, over and over:
     3,105 waits in 2 s, the review); a wait back with nothing new ends it; `timeout` goes in
     tenths. Status `done`, `waiting on the user` (`waiting_on_user`), `queued` (`listener:
@@ -20037,7 +20038,8 @@ listening driver and the answering one named (an OpenCode session with its model
 (`claude-workbench`'s scripts, the old variables, the tool's old name) still running (#1366); with nobody
 listening, a request not read yet `queued`, one read `still working` and held until its reply lands, then `replied`,
 answered within the grace on a later call (never its whole `wait`), and a listener back within the grace goes on to
-`done` (#1697 and its review; the scripts copied with a short `QUIET_PAUSE`).
+`done` (#1697 and its review; the scripts copied with a short `QUIET_PAUSE`), and a reply to a later request in another
+conversation never marks an earlier request `done` while a later one in the same conversation still does (#1935).
 
 **Rate limits** (`RateLimits`, #1020): the runner in-process (`runner.drive`) on a task written as `wb start --role`
 writes it (`via: api`, `provider`, `role`), the keyhole started in the test as `drive` will start it (#1015,

@@ -38637,6 +38637,47 @@ class AgentMcp(Base):
         self.assertEqual(r["status"], "done")
         self.assertEqual([x["text"] for x in r["replies"]], ["On it.", "Done: the parser's fix is on branch parser-fix."])
 
+    def test_get_reply_is_not_marked_done_by_a_reply_to_another_conversation_but_still_by_the_same(self):
+        # #1935: later() compared send times across all of the caller's requests with no thread
+        # check, so a reply in another conversation ended an earlier get_reply wait early
+        tok = self._agent()
+        self._listening()
+        rpc = self._server(token=tok)
+        rpc("initialize", {"protocolVersion": "2025-06-18"})
+        m_queue = rpc.tool("ask_workbench", text="unthreaded request")["structuredContent"]["id"]
+        time.sleep(0.01)
+        m_alpha = self.chat.send("alpha request", "my-agent", role="agent", thread="claude:alpha")["id"]
+        self.chat.ack(m_queue, "s1")
+        self.chat.ack(m_alpha, "s-alpha")
+        self.chat.reply("On it in alpha.", [m_alpha])
+        time.sleep(0.01)
+        m_other = self.chat.send("other request", "my-agent", role="agent", thread="claude:other")["id"]
+        self.chat.ack(m_other, "s-other")
+        self.chat.reply("Done in other.", [m_other])
+        # a reply in claude:other does not end either unthreaded #chat (0 replies) or claude:alpha (interim reply)
+        r_q = rpc.tool("get_reply", id=m_queue, wait=0)["structuredContent"]
+        self.assertEqual((r_q["status"], r_q["replies"]), ("still working", []))
+        r_a = rpc.tool("get_reply", id=m_alpha, wait=0)["structuredContent"]
+        self.assertEqual((r_a["status"], [x["text"] for x in r_a["replies"]]),
+                         ("still working", ["On it in alpha."]))
+        # a newer request in the same conversation DOES still supersede and mark the earlier one done
+        time.sleep(0.01)
+        m_queue2 = rpc.tool("ask_workbench", text="unthreaded follow-up")["structuredContent"]["id"]
+        self.chat.ack(m_queue2, "s1")
+        self.chat.reply("Done queue follow-up.", [m_queue2])
+        r_q = rpc.tool("get_reply", id=m_queue, wait=0)["structuredContent"]
+        self.assertEqual((r_q["status"], r_q["replies"]), ("done", []))
+        r_a = rpc.tool("get_reply", id=m_alpha, wait=0)["structuredContent"]
+        self.assertEqual((r_a["status"], [x["text"] for x in r_a["replies"]]),
+                         ("still working", ["On it in alpha."]))
+        time.sleep(0.01)
+        m_alpha2 = self.chat.send("alpha follow-up", "my-agent", role="agent", thread="claude:alpha")["id"]
+        self.chat.ack(m_alpha2, "s-alpha")
+        self.chat.reply("Done alpha follow-up.", [m_alpha2])
+        r_a = rpc.tool("get_reply", id=m_alpha, wait=0)["structuredContent"]
+        self.assertEqual((r_a["status"], [x["text"] for x in r_a["replies"]]),
+                         ("done", ["On it in alpha."]))
+
     @unittest.skipUnless(shutil.which("opencode"), "needs the real opencode")
     def test_real_opencode_calls_the_mcp_servers_tools_end_to_end(self):
         # #1138's acceptance: a real MCP client's tool calls, from the config line the docs give
