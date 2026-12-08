@@ -570,13 +570,21 @@ def profile_config(task: store.Task, m: models.Model) -> dict:
     V2 `providers`, converted to V1), narrowed to the one model, with the timeouts
     (provider_timeouts) and the turn's keyless keyhole last as its base and key (local_overlay:
     the review of 2026-12-07, the server's whole API was the agent's through a raw bridge; its own
-    key stays in the keyhole); an API model's is the keyhole's (keyhole_overlay last, as in
-    write_config_layer), its pins (api_pins) and OpenRouter's routing. Never write_config_layer's
-    whole: that merges the user's permissions, servers and OPENCODE_CONFIG_CONTENT, none of which
-    a sandbox may have."""
+    key stays in the keyhole); an API model's is built strictly from ``m``'s non-secret fields
+    (`npm` from ``m.package`` and `models.<key>.id` from ``m.name`` when it differs from
+    ``key``, never reading the user's config: #1933), merged with the keyhole's
+    (keyhole_overlay last, as in write_config_layer), its pins (api_pins) and OpenRouter's routing.
+    Never write_config_layer's whole: that merges the user's permissions, servers and
+    OPENCODE_CONFIG_CONTENT, none of which a sandbox may have."""
     pid, _, key = m.id.partition("/")
     if m.kind == "api":
-        base, over = {}, models._merge(models._merge(api_pins(task), openrouter_routing(task)), keyhole_overlay(task))
+        prov: dict = {}
+        if m.package:
+            prov["npm"] = m.package
+        if key and m.name and m.name != key:
+            prov["models"] = {key: {"id": m.name}}
+        base = {"provider": {pid: prov}} if prov else {}
+        over = models._merge(models._merge(api_pins(task), openrouter_routing(task)), keyhole_overlay(task))
         cfg = api_entry(task) or {}
     else:
         # Read both V1 `provider` and V2 `providers` (#1905, 2026-12-08): discovery reads

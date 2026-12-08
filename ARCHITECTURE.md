@@ -4682,12 +4682,15 @@ one port comes from it: a GPU model takes the lease, is loaded and gets a keyles
 2026-12-07), its port the keyhole's; an
 API model takes a provider slot, the meter (`meter.book_left`, then `for_task`), its pins (`pin_api`)
 and its keyhole (`runner.start_keyhole`, then `write_catalog`), its port the keyhole's alone. Then
-the layer (`sandbox.write_layer`: `context.profile_layer` merged with `runner.profile_config`, the
-model's provider read from both `provider` and V2 `providers` (`models._providers_of`), converted
+the layer (`sandbox.write_layer`: `context.profile_layer` merged with `runner.profile_config`, where
+a local model's provider is read from both `provider` and V2 `providers` (`models._providers_of`), converted
 from V2 (`_v1_provider`, `_v1_model`: `package` as `npm`, `settings` as `options`, `capabilities` as
 `modalities` and `tool_call`/`reasoning`/`attachment`, list `variants` as an object, model `package`
-as `provider.npm`, #1905) and narrowed to it with the keyhole's overlay (`runner.local_overlay` for a local
-model: its key stays in the keyhole), its pins,
+as `provider.npm`, #1905) and narrowed to it with `runner.local_overlay` (its key stays in the keyhole),
+while an API model's provider is built strictly from `m`'s non-secret fields (`npm` from `m.package`
+and `models.<key>.id` from `m.name` when it differs from `<key>`, never reading the user's config so
+keys, `headers`, `env`, `baseURL` and sibling models never enter the layer, #1933) with `api_pins`,
+`openrouter_routing` and `keyhole_overlay`, its pins,
 `small_model`, the hidden agents and compaction; never `write_config_layer`'s user permissions,
 servers or `OPENCODE_CONFIG_CONTENT`; 0600 in the backing task's `rules/`), then the lane
 (`context.profile_wrap`). Two processes share one password (`OPENCODE_PASSWORD`, made for the turn,
