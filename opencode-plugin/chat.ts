@@ -835,10 +835,12 @@ export class ChatLane {
     }
     const inbox = inboxId(id)
     if (!inbox) return // no id of wb's shape (chat.send's): never one to hand over
+    // an agent's into a turn it didn't open is `into` (for any busy session via busyNow, not only
+    // the listener: #1915, 2026-12-08): that turn's plain reply isn't its answer (#1175)
+    const into = !!agent && await this.busyNow(sid)
     this.sent.add(id)
-    // an agent's into a turn it didn't open is `into`: that turn's plain reply isn't its answer (#1175)
     const text = chatPrompt(m, late)
-    this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && sid === this.listening && this.busy, sid, thread, claimed: now, text })
+    this.inflight.set(inbox, { id, agent, via: viaOf(m), into, sid, thread, claimed: now, text })
     try {
       await this.sessions!.prompt({ sessionID: sid, id: inbox, text,
         metadata: { source: SOURCE, chat: id }, delivery: 'steer' })
