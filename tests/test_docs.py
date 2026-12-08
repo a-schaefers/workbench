@@ -662,6 +662,19 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertEqual(sorted(k for k in keys["week_spend"] if f"`{k}`" not in spent), [],
                          "name these in /api/state's `spend`")
 
+    def test_every_host_has_its_column_in_adding_a_host_and_its_plugin_in_claude_mds_hosts(self):
+        # the owner, 2026-12-08: the hosts are described in one place, for whoever adds the next;
+        # a host in story.HOSTS without its column or its plugin directory named fails here
+        from workbench import story
+        plugin = {"claude-code": "mod/", "opencode": "opencode-plugin/", "agy": "agy-plugin/"}
+        self.assertEqual(sorted(plugin), sorted(story.HOSTS), "a new host: name its plugin here")
+        section = ARCH.split("\n## Adding a host\n", 1)[1].split("\n## ", 1)[0]
+        header = next(line for line in section.splitlines() if line.startswith("| Duty |"))
+        self.assertEqual(len(header.strip("|").split("|")) - 2, len(story.HOSTS), header)
+        hosts = CLAUDE.split("\n## Hosts\n", 1)[1].split("\n## ", 1)[0]
+        for d in plugin.values():
+            self.assertIn(f"`{d}`", hosts)
+
     def test_claude_md_stays_under_claude_codes_size_warning(self):
         # Claude Code warns past 40,000 characters, and every session that changes the code
         # loads this file (local agents too, when workbench delegates work on itself)
