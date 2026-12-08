@@ -4779,7 +4779,7 @@ answers, the server's stdin closed ends its runs mid-stream (the client prints 2
 `error` line and exits 1), `FAKE_SERVE_LOG` records each POST and the stdin's
 end (with the server's network namespace, `netns`, and a run's client's, `client_netns`), `FAKE_LEAVE` has
 the server leave a `setsid`'d grandchild deaf to SIGTERM (its host pid in that file), `serve --port N` listens on N (0: the kernel's pick), `FAKE_SERVE_SPAM` (bytes) has the server print more after its url line; the `door` scenario (a
-tool's output and prose with canaries, then `FAKE_RESULT` as it is, a repair round's `FAKE_RESULT_FIX`) is
+refused tool call with canaries in its input and error, a tool's output and prose with canaries, then `FAKE_RESULT` as it is, a repair round's `FAKE_RESULT_FIX`) is
 `test_door.py`'s; the `canary` and
 `canaryhang` scenarios put canaries in a tool's input and output and the reply (`Canary`: no canary
 outside the thread's rows and the backing task, in no process's argv, no `wb` output).
@@ -4965,7 +4965,15 @@ client as a conversation's turn runs its own, through `drawn["client"]` (`sandbo
 lane with the server's port alone and, with `net`, a namespace of its own; the 3b review, 2026-12-07)
 (`opencode run --server <url> --session <ses> --agent wb-code -m
 <model> --auto --format json`, the prompt on stdin, `--title "door: <card>"` on the first run), the session wb's
-own and new for each drive, the client in `runner.CURRENT["proc"]` so a stop reaches it. The object: the last one
+own and new for each drive, the client in `runner.CURRENT["proc"]` so a stop reaches it. **Its progress**: the
+status `last` is `asking sandbox <profile> (waiting for the GPU first)` (an API model: `asking sandbox <profile>`)
+until the lease is held and the model loaded, then `asking sandbox <profile>: the model loaded, its agent at work`
+(API: `…: its agent at work`), then wb's own counts as the run goes (`door._Progress` reads the run's events file
+every `door.PROGRESS_SECS` 2 s and once more at its end; `door._progress` says them): `asking sandbox mail: 148 tool
+calls, 96 refused or failed`, with `tools`, `tok_in` and `tok_out`, counted across both runs, the repair round's
+head `asking sandbox <profile> again (its answer didn't hold its schema)`. Never a tool's name, input, output or
+error, nor the agent's text: any of them can quote mail (the first real mail door run, 2026-12-07: `last` said
+"waiting for the GPU first" for the whole 25-minute turn and its 148 calls). The object: the last one
 in the text after the last tool call (`schema.last_object`), checked (`schema.check`); one that doesn't hold gets
 one repair round in the same session (`runner.SCHEMA_FIX`), then the task fails. Valid: `tasks/<task>/result.json`,
 round 1's `summary.md` (the head `task · card · sandbox · model · minutes`, the object as data, accept and
@@ -5001,7 +5009,13 @@ orchestrator starts one itself.
 `{needs_answer: [id], count: integer, oldest: date|null}`, closed; an id is what a mail MCP server's tools give:
 an IMAP UID, a provider's opaque id, or a Message-ID header with or without its angle brackets,
 `^<?[A-Za-z0-9][A-Za-z0-9._%+=/:@-]{0,253}>?$`, at most 256) and `agent/roles/browse-report.md` (profile
-`browse`; `browse-report.json`: `{answer: string ≤ 4000, sources: [http(s) URL] ≤ 20}`). A profile named
+`browse`; `browse-report.json`: `{answer: string ≤ 4000, sources: [http(s) URL] ≤ 20}`). mail-triage's card tells
+its agent to read mail only through its server's mail tools (one that lists messages, `mail_list`, and one that
+reads one by id, `mail_read`, prefixed with the server's name: whichever the server has), never a tool that
+evaluates code or reads files to reach the mail store, a shell or a program, never to retry a call the sandbox
+refused, and when the tools can't read the mail to answer with what they did read, an honest count (the first real
+mail door run, 2026-12-07: a local model read the maildir with an eval tool and looped on shell calls the sandbox
+refused, 96 of its 148 calls). A profile named
 otherwise: `wb card copy mail-triage`, then its `profile` key. Neither is a role (*Roles*): they run on the
 profile's role.
 

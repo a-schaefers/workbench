@@ -175,6 +175,31 @@ class TheDoor(DoorCase):
         self.assertNotIn("canary", task.status["last"])
         self.assertNotIn("canary", task.report(1))
 
+    def test_the_status_line_counts_the_turns_tool_calls_as_they_come_and_never_says_what_they_read(self):
+        # the first real mail door run (2026-12-07): `last` said "waiting for the GPU first" for the
+        # whole 25-minute turn while its agent made 148 calls, 96 of them refused
+        self.result({"answer": "nine", "sources": ["not a url"]}, fix=BROWSE_OK)
+        self.assertEqual(self.start()[0], 0)
+        real, said = store.Task.set_status, []
+
+        def recorded(task, **fields):  # every status write of the turn, the progress thread's too
+            if task.name == "ask-1":
+                said.append(fields)
+            return real(task, **fields)
+        with mock.patch.object(store.Task, "set_status", recorded):
+            task = self.drive()
+        self.assertEqual(task.status["phase"], "review", task.status)
+        lasts = [f["last"] for f in said if "last" in f]
+        for line in ("asking sandbox browse: the model loaded, its agent at work",
+                     "asking sandbox browse: 2 tool calls, 1 refused or failed",
+                     "asking sandbox browse again (its answer didn't hold its schema): 2 tool calls, 1 refused or failed",
+                     "asking sandbox browse again (its answer didn't hold its schema): 4 tool calls, 2 refused or failed"):
+            self.assertIn(line, lasts)
+        self.assertEqual(task.status["tools"], 4)          # both runs', as `wb status` and the pane read it
+        for f in said:  # wb's counts alone: no tool's name, input, output or error, no word of the agent's
+            for word in ("canary", "emacs-mail", "shell", "refused:", "I read"):
+                self.assertNotIn(word, json.dumps(f))
+
     def test_a_turn_with_no_object_fails_and_says_so_without_its_words(self):
         self.result("no object here, canary-PROSE-9q")
         self.assertEqual(self.start()[0], 0)
@@ -267,7 +292,7 @@ class Canary(DoorCase):
     console log, any other state file or a wb command's output; and at accept or discard the
     backing task goes."""
 
-    CANARIES = (b"canary-TOOL-out-9q", b"canary-REPLY-9q")
+    CANARIES = (b"canary-TOOL-out-9q", b"canary-REPLY-9q", b"canary-TOOLIN-9q", b"canary-TOOL-err-9q")
 
     def outside(self, box: Path) -> dict:
         found = {}
