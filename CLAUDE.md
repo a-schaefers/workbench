@@ -45,10 +45,9 @@ or comment without the user's yes for it.
   then green on a commit) is made deterministic (wait on the event) or deleted that day, unasked.
 - Educated guesses are fine (the owner, 2026-11-24): a sound default ships without exhaustive local
   tests or GPU benches. Measure when unclear and cheap; else decide, ship, let real use correct it.
-- Versions are cut by hand. A theme of work gets one version, and each release within it adds
-  `-N`: 2.6.3-1, 2.6.3-2, … as high as needed (the owner, 2026-12-03: patch and minor numbers
-  were jumping too fast). The next patch (2.6.4) starts only with the next theme; a minor for a
-  bigger change, 3.0 only for one big enough. A theme's work is one GitHub milestone, its version.
+- Versions are cut by hand. Every release adds 1 to `-N`, whatever its theme: 2.6.7-1, 2.6.7-2, …
+  2.6.7-99. Only the owner moves a number left of `-N`, never a patch, minor or major on your own
+  (the owner, 2026-12-08: they were jumping too fast); `tests/test_docs.py` pins the bases allowed.
 - `chat.py`, `webpush.py`, `chat_static/`: CI's `chat.yml` runs the browser test (Playwright isn't a dependency).
 - `workbench/story.py` (the chat's, hosts' and docs' sentences): `python3 scripts/gen_story.py` rewrites its copies (`mod/hooks/story.ts` too).
   The page's scripts are TypeScript, `chat_static/src/`: edit there, `python3 scripts/web.py build`, commit
