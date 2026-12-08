@@ -7357,7 +7357,7 @@ of: `… its GPU model <id>, isn't found (not in OpenCode's config now)`, #1573)
   (`_start_fresh` with `FALLBACK_SAID`, never counted as an overflow handover: the window, catalog
   and variants differ, so the session never carries over), under the fallback's own lease
   (`runner._leased`: a provider slot, or the GPU's, queued for it), after `_go_on`'s day-cap check.
-  A fallback that can't take it (or whose keyhole can't start: task.json put back; or, for a task
+  A fallback that can't take it (including `--local-only` or `privacy.local_only` on `gitops.repo_of(spec)`, #1913, or whose keyhole can't start: task.json put back; or, for a task
   with `--image`'s pictures, which its fresh session sends again, one `models.takes_images` doesn't
   say yes to) leaves the
   provider's stop as before, a `fallback {moved: false}` event saying why. A run's item first waits, queued,
@@ -7796,8 +7796,9 @@ and no instructions file (`cli._need_claude_md`, its notes kept off the JSON) (#
 exit 3 (`cli._local_only_since`, `_local_only_now`, by `runner.api_task`: a task with no `via` by its model's kind, #1111): `this repo is local-only now; the task's model is API (<provider>):
 wb takeover <t> or wb discard <t>` (the model is fixed per task; a mark on a place its lane reads: `<key>, which its
 lane reads (--sibling lib|wb allow --path|commands.json "paths"), is local-only now; …`, `privacy.since_start_line`); `wb resume --all` prints that line for such a task and
-goes on with the rest, as for a worktree problem. The runner checks the same (`runner.local_only_now`, which
-`_local_only_now` calls) before the lease and before every round (`runner._local_only_stop`, #1215: a task queued for
+goes on with the rest, as for a worktree problem. The runner checks the same (`runner.local_only_now`,
+reading `gitops.repo_of(task.spec)` so removing a starting linked worktree still sees the main repo's
+`local_only`, #1913, which `_local_only_now` calls) before the lease and before every round (`runner._local_only_stop`, #1215: a task queued for
 a slot, or in checkout, setup or the base check, sent round 1 to the provider anyway and billed it, and so did the
 rounds the runner starts itself): `stuck` before anything more is sent, status `infra` `local_only` (`runner.LOCAL_ONLY`),
 a `stopped` event `by` it, a `stuck` notice with `cause` `local_only`, `task <t>: round N didn't run, so nothing more went
@@ -9435,7 +9436,8 @@ owner: "offer to set that up for the person"; the turn ends "install or change n
   (`context.repo_dirs`, #776), `runner.checkout`, `runner.prepare` (`--copy`; siblings stay relative to `spec["repo"]`, #909),
   `cli._settle_proposals` (`--take-claude-md` for a gitignored file), `cli.cmd_next`
   (commands.json's standing `test` and `repo_test_at`), `cli._merge_line` (commands.json's `merge`,
-  via its resolved `repo`) (#1912), and `wb bench add` (`bench._repo`, #909; a case's siblings from
+  via its resolved `repo`) (#1912), `runner.local_only_now` and `runner._fallback_move` (`local_only`
+  on the repo, #1913), and `wb bench add` (`bench._repo`, #909; a case's siblings from
   case.json `checkout`) follow `repo_of` too; commands.json `repos` matches a linked worktree by git
   dir (`context.repo_conf`). `wb
   relocate` (`gitops.relocate`) checks the base is there, finds the worktree's admin dir (relative

@@ -6531,7 +6531,8 @@ def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, le
         return None
     if not routes.fallback_of(doc, role):
         return None
-    repo, sub = Path(spec.get("repo") or "."), spec.get("subdir")
+    # once a starting linked worktree is gone, spec["repo"] lacks git_common so local_only missed the main repo (#1913, 2026-12-08)
+    repo, sub = gitops.repo_of(spec), spec.get("subdir")
     local = ("this task is kept local (--local-only)" if spec.get("local_only") else
              f"{repo.name} is kept local ({kept})" if (kept := privacy.local_only(repo, sub)) else "")
     primary = SimpleNamespace(id=spec["model"], provider=provider_of(task))
@@ -7249,7 +7250,8 @@ def local_only_now(task: store.Task) -> str:
     places = [(s, f"--sibling {n}") for s, n in zip(context.siblings(task), task.spec.get("siblings") or ())]
     places += [(p, ("wb allow --path" if p in granted else 'commands.json "paths"')
                 + (' "*"' if p == "*" else "")) for p in context.lane_paths(task)]
-    if hit := privacy.local_only_reach(task.spec["repo"], task.spec.get("subdir"),
+    # once a starting linked worktree is gone, spec["repo"] lacks git_common so local_only_reach missed the main repo (#1913, 2026-12-08)
+    if hit := privacy.local_only_reach(gitops.repo_of(task.spec), task.spec.get("subdir"),
                                        task.spec.get("base"), places):
         return privacy.since_start_line(task, *hit)
     return ""
