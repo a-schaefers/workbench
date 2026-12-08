@@ -167,15 +167,32 @@ def _unsecret(text: str) -> str:
     return TOKEN.sub("<token>", re.sub(r"(https?://)[^@/\s]+@", r"\1", text))
 
 
-def _git(cwd, *args, check=True, env=None, timeout=None) -> subprocess.CompletedProcess:
+def _git(cwd, *args, check=True, env=None, timeout=None, detach=False) -> subprocess.CompletedProcess:
     t0, cmd = _CLOCK(), ("git", *args)
+    # #1902 (2026-12-08): never prompt on a terminal or GUI askpass/pinentry (gitops.NO_TERMINAL);
+    # commit-writing calls pass detach=True + COMMIT_SECS so a stalled signer's whole session ends
+    full_env = {**os.environ, **gitops.NO_TERMINAL, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
     try:
-        r = subprocess.run(["git", "-C", str(cwd), *gitops.PLAIN, *gitops.NO_HOOKS, *args],
-                           capture_output=True, stdin=subprocess.DEVNULL, start_new_session=True,
-                           env={**os.environ, **(env or {})}, timeout=timeout)
+        if not detach:
+            r = subprocess.run(["git", "-C", str(cwd), *gitops.PLAIN, *gitops.NO_HOOKS, *args],
+                               capture_output=True, stdin=subprocess.DEVNULL, start_new_session=True,
+                               env=full_env, timeout=timeout)
+        else:
+            with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+                p = subprocess.Popen(["git", "-C", str(cwd), *gitops.PLAIN, *gitops.NO_HOOKS, *args],
+                                     stdout=out, stderr=err, stdin=subprocess.DEVNULL, start_new_session=True,
+                                     env=full_env)
+                try:
+                    p.wait(timeout=timeout)
+                except BaseException:
+                    gitops.end_session(p.pid, gone=lambda: p.poll() is not None)
+                    p.wait()
+                    raise
+                out.seek(0), err.seek(0)
+                r = subprocess.CompletedProcess(cmd, p.returncode, out.read(), err.read())
     except subprocess.TimeoutExpired:
         log_child("patch", cmd, t0, fail="timed out", cwd=cwd)
-        raise gitops.GitError(f"git {args[0]}: no answer in {timeout}s") from None
+        raise gitops.GitError(f"git {_verb(args)}: no answer in {timeout}s") from None
     except OSError as e:
         log_child("patch", cmd, t0, fail="did not start", err=e.strerror, cwd=cwd)
         raise
@@ -188,6 +205,22 @@ def _git(cwd, *args, check=True, env=None, timeout=None) -> subprocess.Completed
     # a status that is the call's answer (check=False: no such ref, a conflict) is no failure
     log_child("patch", cmd, t0, r.returncode, err=r.stderr if r.returncode else None, cwd=cwd)
     return r
+
+
+def _unmerged(wt) -> bool:
+    """Whether ``wt``'s index holds unmerged conflict entries (stage > 0)."""
+    return bool(_git(wt, "ls-files", "-u", check=False).stdout.strip())
+
+
+def _sign_error(repo, err: str) -> str | None:
+    """When ``repo`` signs commits and ``err`` is a signing or commit-writing failure (not a
+    merge conflict), the explanation naming ``gitops.unlock_how`` and the signer's error; else None
+    (#1902, 2026-12-08)."""
+    low = err.lower()
+    if gitops.signs(repo) and any(w in low for w in ("no answer in", "failed to sign",
+                                                       "failed to write commit", "gpg failed")):
+        return f"commits here are signed and {gitops.unlock_how(repo)} ({scrub(_no_subject(err))})"
+    return None
 
 
 def _verb(args) -> str:
@@ -580,17 +613,29 @@ def _rebase(root, at, *args, env=None) -> tuple[str | None, str | None]:
     """`git rebase *args` in a scratch worktree at ``at``: (the new tip, None), or (None, the
     patch that stopped it, "<short sha> <subject>"), aborted. The live tree is never touched."""
     with scratch(root, at) as wt:
-        r = _git(wt, *REBASE_PLAIN, "rebase", "-q", "--no-autosquash", *args, check=False, env=env)
+        try:
+            r = _git(wt, *REBASE_PLAIN, "rebase", "-q", "--no-autosquash", *args, check=False, env=env,
+                     timeout=gitops.COMMIT_SECS, detach=True)
+        except gitops.GitError as e:
+            _git(wt, "rebase", "--abort", check=False)
+            if why := _sign_error(root, str(e)):
+                console.say("patch", "failed: git rebase", cwd=console.where(root), err=console.err(e))
+                raise PatchError(f"rebase stopped: {why}") from None
+            raise
         if not r.returncode:
             return _out(wt, "rev-parse", "HEAD"), None
         stopped = _out(wt, "rev-parse", "-q", "--verify", "REBASE_HEAD", check=False)
+        # #1902 (2026-12-08): REBASE_HEAD is set on a signing failure too; only unmerged paths are a conflict
+        unmerged = _unmerged(wt)
         _git(wt, "rebase", "--abort", check=False)
-        if not stopped:  # not a conflict: no identity, a broken repo
-            err = _unsecret((r.stderr or r.stdout).decode("utf-8", "replace").strip())
-            console.say("patch", "failed: git rebase", cwd=console.where(root), exit=r.returncode,
-                        err=child_said(r.stderr) or None)
-            raise gitops.GitError(f"git rebase: {err[-300:]}", argv=("rebase", *args), err=_no_subject(err[-300:]))
-        return None, _subject(root, stopped)
+        if stopped and unmerged:
+            return None, _subject(root, stopped)
+        err = _unsecret((r.stderr or r.stdout).decode("utf-8", "replace").strip())
+        console.say("patch", "failed: git rebase", cwd=console.where(root), exit=r.returncode,
+                    err=child_said(r.stderr) or None)
+        if not unmerged and (why := _sign_error(root, err)):
+            raise PatchError(f"rebase stopped: {why}")
+        raise gitops.GitError(f"git rebase: {err[-300:]}", argv=("rebase", *args), err=_no_subject(err[-300:]))
 
 
 def _ident_rows(root, span) -> list:
@@ -1484,7 +1529,7 @@ def stamp_driver(wt) -> str:
             f.write(new)
         try:
             _git(wt, "-c", "commit.cleanup=verbatim", "commit", "-q", "--amend", "--no-verify",
-                 "--allow-empty", "-F", f.name)
+                 "--allow-empty", "-F", f.name, timeout=gitops.COMMIT_SECS, detach=True)
         finally:
             Path(f.name).unlink(missing_ok=True)
     except (gitops.GitError, subprocess.CalledProcessError, OSError) as e:
@@ -1588,7 +1633,31 @@ def upstream(root, kind, commit, slug) -> None:
         raise PatchError(f"no upstream to branch from: git -C {root} branch -u {remote}/main {PATCH_BRANCH}")
     wt.parent.mkdir(parents=True, exist_ok=True)
     _git(root, "worktree", "add", "-q", "-b", pr, str(wt), up)
-    picked = _git(wt, "cherry-pick", sha, check=False)
+
+    def cleanup_wt():
+        _git(wt, "cherry-pick", "--abort", check=False)
+        _git(root, "worktree", "remove", "--force", "--force", str(wt), check=False)
+        _git(root, "worktree", "prune", check=False)
+        _git(root, "branch", "-q", "-D", pr, check=False)
+
+    try:
+        picked = _git(wt, "cherry-pick", sha, check=False, timeout=gitops.COMMIT_SECS, detach=True)
+    except gitops.GitError as e:
+        cleanup_wt()
+        if why := _sign_error(root, str(e)):
+            console.say("patch", "failed: git cherry-pick", branch=pr, patch=sha[:12], err=console.err(e))
+            raise PatchError(f"{pr} was not prepared: {why}") from None
+        raise
+    if picked.returncode and not _unmerged(wt):
+        # #1902 (2026-12-08): a signing or commit failure leaves no unmerged paths; abort and report it
+        err = _unsecret((picked.stderr or picked.stdout).decode("utf-8", "replace").strip())
+        cleanup_wt()
+        console.say("patch", "failed: git cherry-pick", branch=pr, patch=sha[:12], exit=picked.returncode,
+                    err=child_said(picked.stderr) or None)
+        if why := _sign_error(root, err):
+            raise PatchError(f"{pr} was not prepared: {why}")
+        raise gitops.GitError(f"git cherry-pick: {err[-300:]}", argv=("cherry-pick", sha),
+                              err=_no_subject(err[-300:]))
     what = _subject(root, sha)
     url = _out(root, "config", "--get", f"remote.{remote}.url", check=False)
     repo = _owner_repo(url)  # gh takes owner/repo, never a URL (gh repo fork <url> was printed)
@@ -2562,15 +2631,42 @@ def init(root: Path, dest: Path) -> None:
             _git(dest, "switch", "-q", "--no-track", "-c", PATCH_BRANCH, have or f"origin/{track}")
             _git(dest, "branch", "-q", f"--set-upstream-to=origin/{track}", PATCH_BRANCH)
             files = sorted(str(p) for p in saved.glob("*.patch")) if saved else []
-            if files and _git(dest, "am", "-q", "--3way", *files, check=False).returncode:
-                _git(dest, "am", "--abort", check=False)
-                raise PatchError(f"the marketplace clone's commits don't apply in {dest}")
+            if files:
+                try:
+                    r = _git(dest, "am", "-q", "--3way", *files, check=False,
+                             timeout=gitops.COMMIT_SECS, detach=True)
+                except gitops.GitError as e:
+                    _git(dest, "am", "--abort", check=False)
+                    if why := _sign_error(dest, str(e)):
+                        raise PatchError(why) from None
+                    raise
+                if r.returncode:
+                    unmerged = _unmerged(dest)
+                    err = _unsecret((r.stderr or r.stdout).decode("utf-8", "replace").strip())
+                    _git(dest, "am", "--abort", check=False)
+                    if not unmerged and (why := _sign_error(dest, err)):
+                        raise PatchError(why)
+                    raise PatchError(f"the marketplace clone's commits don't apply in {dest}")
             carried = len(files)
             diff = saved / "uncommitted.diff" if saved else None
             if diff and diff.exists() and diff.stat().st_size:
                 if _git(dest, "apply", "--index", str(diff), check=False).returncode:
                     raise PatchError(f"the marketplace clone's uncommitted changes don't apply in {dest}")
-                _git(dest, "commit", "-q", "-m", CARRIED)
+                try:
+                    r = _git(dest, "commit", "-q", "-m", CARRIED, check=False,
+                             timeout=gitops.COMMIT_SECS, detach=True)
+                except gitops.GitError as e:
+                    if why := _sign_error(dest, str(e)):
+                        raise PatchError(why) from None
+                    raise
+                if r.returncode:
+                    err = _unsecret((r.stderr or r.stdout).decode("utf-8", "replace").strip())
+                    if why := _sign_error(dest, err):
+                        raise PatchError(why)
+                    console.say("patch", "failed: git commit", cwd=console.where(dest), exit=r.returncode,
+                                err=child_said(r.stderr) or None)
+                    raise gitops.GitError(f"git commit: {err[-300:]}", argv=("commit", "-q", "-m", CARRIED),
+                                          err=_no_subject(err[-300:]))
                 carried += 1
     except (PatchError, gitops.GitError) as e:
         if made:

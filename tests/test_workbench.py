@@ -32147,6 +32147,143 @@ class LocalPatches(Base):
                 self.assertRaises(ZeroDivisionError):
             cli.main(["doctor"])
 
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+    def test_patch_signing_failure_never_hangs_askpass_and_is_not_reported_as_conflict(self):
+        # #1902 (2026-12-08): patches._git kept DISPLAY/SSH_ASKPASS without NO_TERMINAL or timeout,
+        # and _rebase/upstream reported a failed signature (REBASE_HEAD / CHERRY_PICK_HEAD with no
+        # unmerged paths) as a patch conflict
+        tmp = Path(self.tmp.name)
+        key = tmp / "signing"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "secret", "-f", str(key)], check=True)
+        ask = tmp / "askpass"
+        asked = tmp / "asked"
+        ask.write_text(f"#!/bin/sh\n: > {shlex.quote(str(asked))}\nsleep 30\n")
+        ask.chmod(0o755)
+        os.environ.pop("SSH_AUTH_SOCK", None)
+        os.environ.update(SSH_ASKPASS=str(ask), DISPLAY=":0", WAYLAND_DISPLAY="wayland-0")
+
+        self.as_clone()
+        # create commits before enabling signing; signing fails on replay during update/drop/upstream
+        first = self.commit(self.copy, "mine.txt", "mine\n", "first patch")
+        second = self.commit(self.copy, "other.txt", "other\n", "second patch")
+        self.commit(self.origin, "news.txt", "news\n", "upstream news")
+        for k, v in (("gpg.format", "ssh"), ("user.signingkey", str(key)), ("commit.gpgsign", "true")):
+            self.g(self.copy, "config", k, v)
+
+        t0 = time.monotonic()
+        out = self.wb("update")
+        self.assertLess(time.monotonic() - t0, 15)
+        self.assertFalse(asked.exists())
+        self.assertIn("commits here are signed", out)
+        self.assertIn("the key needs unlocking first", out)
+        self.assertNotIn("no longer applies", out)
+        self.assertNotIn("wb patch drop", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), second)
+        self.assertEqual(self.worktrees(), 1)
+        self.assertEqual(list((store.home() / "patches").iterdir()), [])
+
+        out = self.wb("patch", "drop", first)
+        self.assertIn("commits here are signed", out)
+        self.assertIn("the key needs unlocking first", out)
+        self.assertNotIn("doesn't apply", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), second)
+        self.assertEqual(self.worktrees(), 1)
+
+        out = self.wb("patch", "upstream", second, "--name", "fix-sign")
+        self.assertIn("commits here are signed", out)
+        self.assertIn("the key needs unlocking first", out)
+        self.assertNotIn("conflicts there", out)
+        self.assertNotIn("cherry-pick --continue", out)
+        self.assertEqual(self.worktrees(), 1)
+        self.assertEqual(self.g(self.copy, "branch", "--list", "pr/fix-sign"), "")
+
+        # real unmerged paths still report the conflict message even with commit.gpgsign=true
+        self.g(self.copy, "config", "commit.gpgsign", "false")
+        self.g(self.copy, "reset", "--hard", self.base)
+        clash = self.commit(self.copy, "README.md", "mine\n", "a real conflict")
+        self.commit(self.origin, "README.md", "theirs\n", "upstream rewrite")
+        self.g(self.copy, "config", "commit.gpgsign", "true")
+        out = self.wb("update")
+        self.assertIn(f"the local patch {clash[:7]} a real conflict no longer applies", out)
+        self.assertIn(f"wb patch drop {clash[:7]}", out)
+        out = self.wb("patch", "upstream", clash, "--name", "real-conflict")
+        self.assertIn("conflicts there", out)
+        self.assertIn("git cherry-pick --continue", out)
+        self.g(self.copy, "worktree", "remove", "--force", str(store.home() / "upstream/real-conflict"))
+        self.g(self.copy, "branch", "-D", "pr/real-conflict")
+
+        # stalled signer times out cleanly in COMMIT_SECS, kills its process group, and does not hang stamp_driver
+        self.g(self.copy, "reset", "--hard", second)
+        slow = tmp / "slowgpg"
+        slow.write_text("#!/bin/sh\nexec sleep 30\n")
+        slow.chmod(0o755)
+        self.g(self.copy, "config", "gpg.format", "openpgp")
+        self.g(self.copy, "config", "gpg.program", str(slow))
+        with mock.patch.object(gitops, "COMMIT_SECS", 2), mock.patch.object(gitops, "SIGN_SECS", 1):
+            t0 = time.monotonic()
+            out = self.wb("update")
+            self.assertLess(time.monotonic() - t0, 15)
+            self.assertIn("commits here are signed", out)
+            self.assertIn("the key needs unlocking first", out)
+            self.assertNotIn("no longer applies", out)
+            # stamp_driver also respects COMMIT_SECS instead of hanging
+            self.g(self.copy, "config", "commit.gpgsign", "false")
+            self.g(self.copy, "worktree", "add", "-q", "-b", "pr/stamp-test",
+                   str(tmp / "stamp-wt"), self.base)
+            self.g(tmp / "stamp-wt", "cherry-pick", second)
+            self.g(self.copy, "config", "commit.gpgsign", "true")
+            t0 = time.monotonic()
+            res = patches.stamp_driver(tmp / "stamp-wt")
+            self.assertLess(time.monotonic() - t0, 15)
+            self.assertTrue(res.startswith("not added ("), res)
+            self.g(self.copy, "worktree", "remove", "--force", str(tmp / "stamp-wt"))
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+    def test_patch_init_signing_failure_reports_unlock_how_and_keeps_marketplace_untouched(self):
+        # #1902 (2026-12-08): wb patch init runs git am and git commit; a signing failure there
+        # reported "don't apply" or raw git error instead of gitops.unlock_how
+        tmp = Path(self.tmp.name)
+        key = tmp / "signing"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "secret", "-f", str(key)], check=True)
+        ask = tmp / "askpass"
+        asked = tmp / "asked"
+        ask.write_text(f"#!/bin/sh\n: > {shlex.quote(str(asked))}\nsleep 30\n")
+        ask.chmod(0o755)
+        gcfg = tmp / "gitconfig"
+        gcfg.write_text(f"[user]\n\tname = t\n\temail = t@t\n[gpg]\n\tformat = ssh\n"
+                        f"[user]\n\tsigningkey = {key}\n[commit]\n\tgpgsign = true\n")
+        os.environ.pop("SSH_AUTH_SOCK", None)
+        os.environ.update(GIT_CONFIG_GLOBAL=str(gcfg), SSH_ASKPASS=str(ask), DISPLAY=":0")
+
+        # Case 1: uncommitted change -> git commit fails to sign
+        (self.market / "mine.txt").write_text("dirty\n")
+        dest1 = tmp / "src1"
+        head_before = self.g(self.market, "rev-parse", "HEAD")
+        out = self.wb("patch", "init", "--dir", str(dest1))
+        self.assertFalse(asked.exists())
+        self.assertIn("commits here are signed", out)
+        self.assertIn("the key needs unlocking first", out)
+        self.assertIn("the marketplace install is as it was", out)
+        self.assertNotIn("don't apply", out)
+        self.assertFalse(dest1.exists())
+        self.assertTrue(self.market.exists())
+        self.assertEqual(self.g(self.market, "rev-parse", "HEAD"), head_before)
+
+        # Case 2: local commit -> git am fails to sign
+        self.g(self.market, "add", "mine.txt")
+        self.g(self.market, "-c", "commit.gpgsign=false", "commit", "-qm", "local commit")
+        head_before = self.g(self.market, "rev-parse", "HEAD")
+        dest2 = tmp / "src2"
+        out = self.wb("patch", "init", "--dir", str(dest2))
+        self.assertFalse(asked.exists())
+        self.assertIn("commits here are signed", out)
+        self.assertIn("the key needs unlocking first", out)
+        self.assertIn("the marketplace install is as it was", out)
+        self.assertNotIn("don't apply", out)
+        self.assertFalse(dest2.exists())
+        self.assertTrue(self.market.exists())
+        self.assertEqual(self.g(self.market, "rev-parse", "HEAD"), head_before)
+
 
 class Projects(Base):
     """wb init, and wb start's demand for a CLAUDE.md."""
