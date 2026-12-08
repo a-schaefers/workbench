@@ -518,6 +518,35 @@ class Reach(Sandbox):
                                                                  "about": {"task": "t-1", "n": 1}}, self.cmdr), refused)
         self.assertEqual(self.call("POST", "/api/v1/send", {"text": "plain words", "thread": tid}, self.cmdr)[0], 200)
 
+    def test_a_held_message_to_a_sandboxed_thread_can_be_withdrawn_by_its_caller_alone(self):
+        # #1919: held messages to a sandboxed conversation can be withdrawn by the user or the
+        # owning delegate before a turn takes them, never by another delegate or an agent token.
+        tid = self.opened(self.app, via="cmdr")
+        code, sent = self.call("POST", "/api/v1/send", {"text": "never run", "thread": tid}, self.cmdr)
+        self.assertEqual(code, 200)
+        mid = sent["message"]["id"]
+        self.assertNotIn(mid, chat.open_work()["messages"])
+        st = self.call("GET", "/api/v1/state?profiles=1", tok=self.cmdr)[1]
+        row = next(m for m in st["messages"] if m["id"] == mid)
+        self.assertIsNone(row["received"])
+        self.assertNotIn("withdrawn", row)
+        self.assertEqual(self.call("POST", "/api/v1/withdraw", {"id": mid}, self.other)[0], 409)
+        self.assertEqual(self.call("POST", "/api/v1/withdraw", {"id": mid}, self.hermes)[0], 403)
+        code, got = self.call("POST", "/api/v1/withdraw", {"id": mid}, self.cmdr)
+        self.assertEqual((code, got["withdrawn"]), (200, True))
+        self.assertEqual(headless.waiting(tid), [])
+        st = self.call("GET", "/api/v1/state?profiles=1", tok=self.cmdr)[1]
+        row = next(m for m in st["messages"] if m["id"] == mid)
+        self.assertIsNone(row["received"])
+        self.assertIsInstance(row["withdrawn"], float)
+        self.assertEqual(self.call("POST", "/api/v1/withdraw", {"id": mid}, self.cmdr)[0], 409)
+        self.assertEqual(self.call("POST", "/api/v1/withdraw", {"id": mid}, self.user)[0], 409)
+        code, sent2 = self.call("POST", "/api/v1/send", {"text": "user can withdraw too", "thread": tid}, self.cmdr)
+        self.assertEqual(code, 200)
+        mid2 = sent2["message"]["id"]
+        self.assertEqual(self.call("POST", "/api/v1/withdraw", {"id": mid2}, self.user)[0], 200)
+        self.assertEqual(headless.waiting(tid), [])
+
     def test_a2a_never_reaches_a_sandboxed_conversation_for_any_caller(self):
         # A2A carries no `profiles=1`: a sandboxed conversation is none there, even to the user
         tid, q, _ = self.sandbox()
