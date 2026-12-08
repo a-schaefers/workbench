@@ -270,36 +270,49 @@ export class NoticeLane {
     return cur
   }
 
+  // Whether ``root`` is a headless conversation wb runs for an agent (chat/headless/index.json or
+  // task/run `headless_thread`) not taken over in a live TUI here (#1906, 2026-12-08)
+  isHeadless(root: string, taskThread = '', agents = this.headlessIndex()): boolean {
+    if (!root) return false
+    const takenOver = root === this.typed && showingHere().includes(root)
+    return !takenOver && (!!agents[root] || taskThread === `opencode:${root}`)
+  }
+
   // The session here a task (or run) is delivered to, '' for none: its recorded `session`
   // (OpenCode's, `driver.tool`), when this server's store holds it, judged by the kernel's owns (a
-  // recorded session gone is wb adopt's to move); with no session recorded (a scheduled flow, a
-  // `wb start` typed in a terminal), a root session here near it by directory (`nearest`)
-  async ownerOf(spec: TaskFile): Promise<string> {
+  // recorded session gone is wb adopt's to move, and a headless thread not taken over in a live
+  // TUI here stays headless.py's, #1906); with no session recorded (a scheduled flow, a `wb start`
+  // typed in a terminal), a root session here near it by directory (`nearest`)
+  async ownerOf(spec: TaskFile, isRun = false): Promise<string> {
     const sid = typeof spec.session === 'string' ? spec.session : ''
     const tool = spec.driver && typeof spec.driver === 'object' ? String(spec.driver.tool ?? '') : ''
     if (!sid) return this.nearest(spec)
     if (tool !== 'opencode') return ''
-    const fire = await this.fireOwner(spec)
+    const fire = await this.fireOwner(spec, isRun)
     if (fire !== undefined) return fire
     const root = await this.root(sid)
+    const taskThread = typeof spec.headless_thread === 'string' ? spec.headless_thread : ''
     const mine = owns({ session: sid, ids: [root ? sid : '-'], driver: tool, host: 'opencode', gone: false,
-      cwd: '', repo: '', subdir: '', here: '', home: '', fold: false }).mine
+      cwd: '', repo: '', subdir: '', here: '', home: '', fold: false,
+      taskThread, sessionThread: '', headless: this.isHeadless(root, taskThread) }).mine
     return mine && root ? root : ''
   }
 
   // A scheduled fire's task (task.json `driver.headless`, cli._headless_fire) once the fire's
   // process has exited: the session shown here near it (`nearest`) takes it with `wb adopt`, which
   // judges the fire gone as wb does (cli._owner_gone: its start, its machine) and makes the task
-  // that session's for good, the pane's too; '' while no session here takes it. undefined: not a
-  // fire's, or the fire lives (a pid it can't tell lives too), so its session is the owner. The
-  // fire's session sits in the same store, so a fire's notice went to it as the owner, an unwatched
-  // turn in a dead run's session, acked, and the morning's session was never woken (#1699's
-  // review, 2026-12-03), as Claude Code's mod claims a headless Claude fire's by its pid.
-  async fireOwner(spec: TaskFile): Promise<string | undefined> {
+  // that session's for good, the pane's too; '' while no session here takes it. For a run (`isRun`),
+  // there is no `wb adopt`: once the fire's process has exited, route by `nearest` (#1906).
+  // undefined: not a fire's, or the fire lives (a pid it can't tell lives too), so its session is
+  // the owner. The fire's session sits in the same store, so a fire's notice went to it as the
+  // owner, an unwatched turn in a dead run's session, acked, and the morning's session was never
+  // woken (#1699's review, 2026-12-03), as Claude Code's mod claims a headless Claude fire's by its pid.
+  async fireOwner(spec: TaskFile, isRun = false): Promise<string | undefined> {
     const d = spec.driver && typeof spec.driver === 'object' && spec.driver.tool === 'opencode' ? spec.driver : null
     const fire = d?.headless && typeof d.headless === 'object' ? d.headless as Row : null
     const pid = Number(fire?.pid)
     if (!fire || !Number.isInteger(pid) || pid <= 1 || this.deps.alive(pid)) return undefined
+    if (isRun) return this.nearest(spec)
     const name = String(spec.name ?? '')
     if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(name)) return ''
     if (this.deps.now() - (this.fireRefused.get(name) ?? -Infinity) < CLAIM_MS) return ''
@@ -336,19 +349,20 @@ export class NoticeLane {
     const ran = [...this.lately].sort((a, b) => b[1] - a[1]).map(([sid]) => sid)
     const tried = new Set<string>()
     let agents: Record<string, unknown> | undefined
+    const taskThread = typeof spec.headless_thread === 'string' ? spec.headless_thread : ''
     for (const sid of [this.typed, ...ran].slice(0, 20)) {
       const root = sid ? await this.root(sid) : ''
       if (!root || tried.has(root)) continue
       tried.add(root)
       if (root !== this.typed && !shownHere(root)) continue
       agents ??= this.headlessIndex()
-      if (agents[root] && !(root === this.typed && showingHere().includes(root))) continue
       const dir = (await this.sessions.get({ sessionID: root }).catch(() => undefined))?.location?.directory
       if (!dir) continue
       let here = dir
       try { here = this.deps.real ? this.deps.real(dir) : dir } catch { /* gone: as given */ }
       if (owns({ session: '', ids: [], driver: '', host: 'opencode', gone: false, cwd, repo, subdir, here,
-        home: this.deps.userHome ?? '', fold: !!this.deps.fold }).mine) return root
+        home: this.deps.userHome ?? '', fold: !!this.deps.fold,
+        taskThread, sessionThread: '', headless: this.isHeadless(root, '', agents) }).mine) return root
     }
     return ''
   }
@@ -532,8 +546,13 @@ export class NoticeLane {
       const picks = d.picks.map(i => rows[i]!).filter(Boolean)
       if (picks.every(r => r.ts <= acked)) continue
       const spec = json<Row>(this.deps.read(this.path('runs', name, 'run.json')))
-      const sid = await this.ownerOf({ session: spec.session, driver: { tool: spec.session_kind === 'opencode' ? 'opencode' : '' },
-        cwd: spec.cwd, repo: spec.repo } as TaskFile)
+      const drv = spec.driver && typeof spec.driver === 'object' ? spec.driver as Row : {}
+      const sid = await this.ownerOf({
+        session: spec.session,
+        driver: { ...drv, tool: spec.session_kind === 'opencode' ? 'opencode' : '' },
+        cwd: spec.cwd, repo: spec.repo, subdir: spec.subdir,
+        headless_thread: spec.headless_thread,
+      } as TaskFile, true)
       if (!sid) continue // another driver's, another server's or no session's: theirs (or wb wait's)
       const status = json<Row>(this.deps.read(this.path('runs', name, 'status.json')))
       for (const row of picks) {

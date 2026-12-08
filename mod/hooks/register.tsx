@@ -2220,14 +2220,14 @@ type OwnerKeys = { session?: string; repo?: string; cwd?: string; subdir?: strin
 const driverOf = (t: { session?: string; driver?: unknown }): string =>
   typeof t.driver === 'string' ? t.driver
     : (t.driver as { tool?: unknown } | null)?.tool === 'opencode' ? 'opencode' : t.session ? 'claude' : ''
-const ownerOf = (t: OwnerKeys) => mem.headless ? headlessOwner(t) : owns({
+const ownerOf = (t: OwnerKeys) => owns({
   session: String(t.session ?? ''), ids: [...mem.ids], driver: driverOf(t), host: 'claude',
   gone: mem.deadPids.has(pidKey(t)), cwd: String(t.cwd ?? ''), repo: String(t.repo ?? ''),
   subdir: String(t.subdir ?? ''), here: mem.cwd, home: mem.home, fold: mem.fold,
+  taskThread: typeof t.headless_thread === 'string' ? t.headless_thread : '',
+  sessionThread: mem.headless, headless: false,
 })
 const mine = (t: OwnerKeys) => ownerOf(t).mine
-const headlessOwner = (t: OwnerKeys) => ({
-  mine: (!!t.session && mem.ids.has(String(t.session))) || t.headless_thread === mem.headless, claims: false })
 
 // Whether another session's task's Claude Code process is gone (mem.deadPids, for `mine`): `kill
 // -0` and its start (task.json `claude_start`: a recycled pid is another process, #532), a live

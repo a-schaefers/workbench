@@ -6,6 +6,7 @@ import type { Golden } from './run.js'
 const at = {
   session: '', ids: ['s1', 's2'], driver: '', host: 'claude', gone: false,
   cwd: '', repo: '', subdir: '', here: '/w/me/proj', home: '/w/me', fold: false,
+  taskThread: '', sessionThread: '', headless: false,
 }
 const mine = { mine: true, claims: true }
 const not = { mine: false, claims: false }
@@ -58,5 +59,21 @@ export default {
       why: 'a session with no ids yet goes by directory, its session or not' },
     { fn: 'owns', in: { ...at, session: 'other', driver: 'claude', gone: true, cwd: '/w/me/proj/', repo: '/w/me/proj/' }, out: mine, twin,
       why: 'a trailing slash is the same directory' },
+    { fn: 'owns', in: { ...at, session: 'oc1', ids: ['oc1'], driver: 'opencode', host: 'opencode', taskThread: 'opencode:oc1', headless: true }, out: not,
+      why: 'an OpenCode headless session not taken over in a TUI is never owned by NoticeLane (#1906)' },
+    { fn: 'owns', in: { ...at, session: 'oc1', ids: ['oc1'], driver: 'opencode', host: 'opencode', taskThread: 'opencode:oc1', headless: false }, out: mine, twin,
+      why: 'an OpenCode headless session taken over in a TUI owns its own tasks (#1906)' },
+    { fn: 'owns', in: { ...at, session: '', ids: [], host: 'opencode', cwd: '/w/me/proj', repo: '/w/me/proj', headless: true }, out: not,
+      why: 'a headless OpenCode session never claims sessionless tasks by directory (#1906)' },
+    { fn: 'owns', in: { ...at, session: 's-turn', driver: 'claude', taskThread: 'claude:c1', sessionThread: 'claude:c1' }, out: mine, twin,
+      why: 'a headless conversation owns its own thread’s task from an earlier turn’s id (#1815, #1906)' },
+    { fn: 'owns', in: { ...at, session: 's1', driver: 'claude', sessionThread: 'claude:c1' }, out: mine, twin,
+      why: 'a headless conversation owns a task with its own session id (#1815, #1906)' },
+    { fn: 'owns', in: { ...at, session: 'other', driver: 'claude', gone: true, cwd: '/w/me/proj', repo: '/w/me/proj', sessionThread: 'claude:c1' }, out: not, twin,
+      why: 'a headless conversation never owns or claims a gone user task near it (#1815, #1906)' },
+    { fn: 'owns', in: { ...at, cwd: '/w/me/proj', repo: '/w/me/proj', sessionThread: 'claude:c1' }, out: not, twin,
+      why: 'a headless conversation never claims a sessionless task near it (#1815, #1906)' },
+    { fn: 'owns', in: { ...at, cwd: '/w/me/proj', repo: '/w/me/proj', taskThread: 'opencode:oc1' }, out: not, twin,
+      why: 'a sessionless task of a headless thread is never owned by another session (#1906)' },
   ],
 } satisfies Golden

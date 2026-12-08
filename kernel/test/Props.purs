@@ -146,23 +146,33 @@ type OwnerFacts =
   , here :: String
   , home :: String
   , fold :: Boolean
+  , taskThread :: String
+  , sessionThread :: String
+  , headless :: Boolean
   }
 
--- | Whose task it is: the session's own id's always; a live session's never; another driver's
--- | never by directory (#1309); in home or /, nothing by directory but where wb start ran (#1403);
--- | whole components only (/x/ab is not inside /x/a); what is mine is mine to claim.
+-- | Whose task it is: never a headless session not taken over in a TUI (#1906); a headless
+-- | conversation's only its own thread and ids (#1815); else the session's own id's always; a
+-- | live session's never; another driver's never by directory (#1309); in home or /, nothing by
+-- | directory but where wb start ran (#1403); whole components only (/x/ab is not inside /x/a);
+-- | a sessionless task of a headless thread never another's; what is mine is mine to claim.
 judgeOwner :: OwnerFacts -> Array String
 judgeOwner f =
-  check (not (byIds && own) || o.mine) "a task of the session's own id is not mine"
-    <> check (not (byIds && not own && f.driver /= f.host) || not o.mine && not o.claims)
+  check (not f.headless || not o.mine && not o.claims) "a headless session owns or claims a task"
+    <> check (not (f.sessionThread /= "" && not f.headless) || o.mine == (f.taskThread == f.sessionThread || own && f.session /= ""))
+      "a headless conversation's ownership is not its thread and ids"
+    <> check (f.headless || not (byIds && own) || o.mine) "a task of the session's own id is not mine"
+    <> check (f.sessionThread /= "" || not (byIds && not own && f.driver /= f.host) || not o.mine && not o.claims)
       "another driver's task is mine by directory"
-    <> check (not (byIds && not own && not f.gone) || not o.mine) "a live session's task is mine"
-    <> check (not (broad && not byIds && (f.cwd /= "" || f.repo /= "")) || not o.mine)
+    <> check (f.sessionThread /= "" || not (byIds && not own && not f.gone) || not o.mine) "a live session's task is mine"
+    <> check (f.sessionThread /= "" || not (broad && not byIds && (f.cwd /= "" || f.repo /= "")) || not o.mine)
       "home or / claims a task without a session by directory"
-    <> check (not (broad && byIds && not own && f.cwd /= f.here) || not o.claims)
+    <> check (f.sessionThread /= "" || not (broad && byIds && not own && f.cwd /= f.here) || not o.claims)
       "home or / claims another session's task that didn't start there"
-    <> check (not (f.here == "/x/a" && not byIds && f.repo == "/x/ab" && (f.cwd == "" || f.cwd == "/x/ab")) || not o.mine)
+    <> check (f.sessionThread /= "" || not (f.here == "/x/a" && not byIds && f.repo == "/x/ab" && (f.cwd == "" || f.cwd == "/x/ab")) || not o.mine)
       "/x/ab is inside /x/a"
+    <> check (not (not byIds && f.taskThread /= "" && f.sessionThread == "") || not o.mine && not o.claims)
+      "a sessionless task of a headless thread is claimed by another"
     <> check (not o.mine || o.claims) "mine but not mine to claim"
   where
   o = owns f
@@ -459,7 +469,7 @@ places = [ "", "/", "/x", "/x/a", "/x/ab", "/x/a/b", "/x/a/", "/X/A", "/w/me", "
 
 ownerFrom :: Int -> { s :: Int, facts :: OwnerFacts }
 ownerFrom s0 =
-  { s: r 10
+  { s: r 13
   , facts:
       { session: pick [ "", "s1", "s2", "s3" ] (r 0)
       , ids: fromMaybe [] (index [ [], [ "s1" ], [ "s1", "s2" ] ] (r 1 `mod` 3))
@@ -472,6 +482,9 @@ ownerFrom s0 =
       , here: pick places (r 8)
       , home: "/w/me"
       , fold: r 9 `mod` 4 == 0
+      , taskThread: pick [ "", "claude:c1", "opencode:oc1" ] (r 10)
+      , sessionThread: pick [ "", "", "claude:c1", "opencode:oc1" ] (r 11)
+      , headless: r 12 `mod` 4 == 0
       }
   }
   where

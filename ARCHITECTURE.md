@@ -5546,7 +5546,7 @@ for all; #693; an OpenCode driver's: *The OpenCode driver* below). Among owners 
 nothing until a surface attaches. A task or run a conversation wb runs for an agent started (task.json or
 run.json `headless_thread`) is that thread's alone, both ways (*The task fence*, #1748, #1814, #1815): no
 session near it is woken for it or adopts it while the thread is dispatched, and that conversation's caller
-(`cli._headless_scope`; the mod in its tmux host, `headlessOwner`) owns only its own thread's and ids'.
+(`cli._headless_scope`; the mod in its tmux host through `owns`'s `sessionThread`) owns only its own thread's and ids'.
 
 ### The OpenCode driver: whose task it is
 On the OpenCode path (2.2, #1296) the driver (the model with the final say) is an OpenCode
@@ -11802,9 +11802,11 @@ tmux (*Live in tmux*, below, is the optional extra).
   directory nor a gone owner's: `cli._scope` and `runs._runs_in_scope` list no other, and its `wb adopt`
   dies with `<task> isn't this conversation's: a conversation wb runs for an agent (<thread>) takes none
   of the user's tasks` (`cli._headless_refusal`). The mod in its tmux host (`WB_HEADLESS`, `mem.headless`)
-  owns by the same rule (`headlessOwner`: never `claims`, so no `wb adopt`); the OpenCode plugin's
-  `nearest` never picks a session `chat/headless/index.json` names unless the user typed in it there and a
-  TUI shows it now.
+  owns by the same rule (`owns`'s `sessionThread`, `mem.headless`: never another's by directory or
+  a gone owner's, so no `wb adopt`); the OpenCode plugin's `ownerOf` and `nearest` pass `taskThread`
+  and `headless` into `owns` (`isHeadless`, #1906) so a session `chat/headless/index.json` or
+  `headless_thread` names is never delivered or acked unless the user typed in it there and a TUI
+  shows it now.
 - **A new project.** `wb server token add <name> --dispatch --new-under <dir>` (again for more, at most
   `NEW_UNDER_MAX` 20; `wb server token set <name> --new-under|--no-new-under` later, `chat.token_new_under`; chat-agents.json
   `new_under`, `chat.token_roots`; refused in a model's shell, `cli.NEW_UNDER_REFUSED`, and without `--dispatch`;
@@ -14970,14 +14972,18 @@ one shared types module).
   each open phase that has a task, in `store.OPEN_ORDER`, `waiting` those not parked; `done` the
   tasks done. The pane's group header (`tasks.ts`: `2 running · 1 stuck`, `1/3 done`) and the
   status line (`register.tsx`'s `taskParts`: `<N> awaiting review`, `<N> stuck`) draw from it.
-- **`owns({session, ids, driver, host, gone, cwd, repo, subdir, here, home, fold})`** → `{mine,
+- **`owns({session, ids, driver, host, gone, cwd, repo, subdir, here, home, fold, taskThread, sessionThread, headless})`** → `{mine,
   claims}`: whose task it is (*Waking the driver, exactly once*), `claims` the same with its session gone (what
   `claim` may `wb adopt`). The host gathers the facts (the mod: `mem.ids`, `mem.deadPids`, its
-  directory, `mem.fold`, the task's driver as `store.driver_of` names it); paths compare by whole
-  components, lower case under `fold`. Its twin is `cli._scope` (`kernel.owns_twin` patches
-  `_owner_gone`, `store.folds_case`, `Path.home`), which stays the lock. A caller that is a
-  conversation wb runs for an agent never reaches it (*The task fence*, #1815): the mod's tmux host
-  judges by `headlessOwner`, `cli._scope` by `_headless_scope`, its own ids and thread alone.
+  directory, `mem.fold`, the task's driver as `store.driver_of` names it, `taskThread` from
+  `headless_thread`, `sessionThread` from `mem.headless`; OpenCode's `NoticeLane`: `headless` when
+  the candidate session is managed headless by `headless.py` and not taken over in a live TUI here,
+  #1906); paths compare by whole components, lower case under `fold`. When `headless` is true,
+  `owns` returns `{mine: false, claims: false}`; when `sessionThread` is non-empty (*The task
+  fence*, #1815), it owns and claims only its own thread's tasks (`taskThread == sessionThread`) or
+  its own ids', never another's by directory or a gone owner's; a sessionless task with `taskThread`
+  is never another session's by directory. Its twin is `cli._scope` (`kernel.owns_twin` patches
+  `_owner_gone`, `_headless_scope`, `store.folds_case`, `Path.home`), which stays the lock.
 - **`noticesDue({rows, startedAt, now, runs})`** → `{due: [{task, picks}], noticed: [{task, ts}]}`: from
   notify.jsonl's rows (`{task, kind, ts, tasks}`), per task in the order they first come due its
   every question and its newest notice, none older than an hour before the later of the load's
@@ -16216,7 +16222,9 @@ the jobs' `update-told.json`, below).
   domains (an older one, a test's ctx) gets none of it.
 - **Whose.** A task is delivered to the root of its `session` (a subagent that ran `wb start`
   reports to its driver) when its `driver.tool` is `opencode` and this server's store holds the
-  session (`session.get`), judged by `owns`; another server's or Claude Code's task is left alone,
+  session (`session.get`), judged by `owns` (with `taskThread` and `isHeadless`: a session
+  `chat/headless/index.json` or `opencode:<root>` `headless_thread` names is left to `headless.py`
+  unless taken over in a live TUI here, #1906); another server's or Claude Code's task is left alone,
   unacked and untoasted (its own host, or `wb wait`, delivers it), and a recorded session gone stays
   `wb adopt`'s to move. But a scheduled fire's task (task.json `driver.headless`, #1699), whose
   session sits in this store though nobody drives it, once the fire's pid is no longer alive
@@ -16231,9 +16239,9 @@ the jobs' `update-told.json`, below).
   lane: a script's or git hook's `opencode run` once acked a run's one wake and got an unwatched
   turn on it, #1542), newest first, the first whose directory (`session.get`'s `location`,
   realpathed) the kernel's `owns` finds near its `cwd` or `repo` (a session in `~` or `/` claims
-  none; one with neither key goes to none); never a session `chat/headless/index.json` names (a
-  conversation wb runs for an agent, `headlessIndex`) unless the user typed in it here and a TUI shows
-  it now (`showingHere`: taken over, the user's), #1815; `wb ack`'s compare-and-set keeps it to one session, or
+  none; one with neither key goes to none; a headless conversation `isHeadless` marks in `owns`
+  never matches unless the user typed in it here and a TUI shows it now, `showingHere`: taken over,
+  the user's, #1815, #1906); `wb ack`'s compare-and-set keeps it to one session, or
   one host. A session new here (its first execution, a new typed one) has notify.jsonl read again.
 - **Delivery** (each due notice's `noticePlan`, `busy` the session's execution under way): `wake`:
   `wb ack <task> <ts>` (exit 3: another server or `wb wait` took it; any other failure: tried again
@@ -16259,7 +16267,9 @@ the jobs' `update-told.json`, below).
   stays the once-only guarantee.
 - **A run's own notices** (#1278's S9, `deliverRuns`, `parseRunLines`: rows with `run` and no `task`):
   delivered to the session here that ran `wb run start` (run.json `session` with `session_kind`
-  `opencode`, judged as a task's; a run with no session, a scheduled flow's, by its `cwd` and `repo`
+  `opencode`, `driver.headless` and `headless_thread` passed through `ownerOf`, judged as a task's,
+  except a dead scheduled OpenCode fire's run routes directly by `nearest` since `wb adopt` takes
+  tasks only, #1906; a run with no session, a scheduled flow's, by its `cwd` and `repo`
   as a sessionless task's), by core.ts's `runNoticesDue` (each run's newest within twelve hours, not
   an hour: a flow done overnight is told in the morning, #1491, #1493) and `runNoticePlan` (still true while
   the run is in the row's `phase`), `wb ack <run> <ts> --run`, then a queued synthetic, `noticeId("run:<run>",
@@ -18070,7 +18080,7 @@ $WB_HOME (~/.local/state/workbench)
   workflows.json                 Dynamic workflows (deepmode; wb deepmode, wb workflows, #1041, #1278): {deepmode: on|off, side?: roles|gpu|api (#1627), ts}; none: off, roles; 2.1's {mode, ts} read as off (#1507)
   runs/<run>/                    a deep workflow's (wb run, *Deep workflows*, #1278): run.json {name, flow (whole, each code card's stage `kind: code`: `runs.settled`; a repo's as clamped: `runs.tighten`), flow_name, flow_sha (the flow as given), source (shipped, user or repo: `runs.flow_source`), params, exists? ({<stage>: [paths]}: the
                                  `unless_exists` paths at base, runs.existing, #1295), context (whole: each spec's {context} cut, #1519),
-                                 repo (the top), package_dir? (the directory started from, under it: each item's --repo, #1494), subdir? (with package_dir: the package its items get, `cli._package` from it, null for a plain subdirectory; the run's directory scope, `runs._run_near`), base, base_ref, base_branch (`gitops.start_branch`: each item's, #1541), cwd, budget_usd, budget_min, overnight, trial, no_claude_md, side (routes.run_side at its start, #1627), created, driver {python, machine},
+                                 repo (the top), package_dir? (the directory started from, under it: each item's --repo, #1494), subdir? (with package_dir: the package its items get, `cli._package` from it, null for a plain subdirectory; the run's directory scope, `runs._run_near`), base, base_ref, base_branch (`gitops.start_branch`: each item's, #1541), cwd, budget_usd, budget_min, overnight, trial, no_claude_md, side (routes.run_side at its start, #1627), created, driver {python, machine, headless? (`cli._headless_fire` under a scheduled OpenCode fire, #1906)},
                                  session? (Claude Code's, or an OpenCode driver's with session_kind: opencode, #1309), claude_pid?, claude_start?, skip?, unattended (refuse|fail, #1710), headless_thread? (a conversation wb runs started it)}; status.json {phase running|checkpoint|paused|stopped|review|closed|failed,
                                  why, cause? (item: a checkpoint an item's null raised, runs._going), pid, start, machine, spawned, stages {<id>: {done, running, null, filtered, not_run}}, spent_usd, gpu_min,
                                  budget_usd, budget_min, updated_at}; journal.jsonl ({ts, kind start|item|retry|output|null|not_run|refix|refix_cancelled|refix_held|escalate|escalated|fed|amend|notice|stopped|resuming|resumed|held|reaped|decide_off|decide_busy,

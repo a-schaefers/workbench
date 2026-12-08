@@ -156,6 +156,7 @@ export interface Here { readonly sessionID: string; readonly dir: string; readon
 export const mine = (t: PaneTask, here: Here): boolean => owns({
   session: t.session, ids: here.sessionID ? [here.sessionID] : [], driver: t.driver, host: 'opencode', gone: false,
   cwd: t.cwd, repo: t.repo, subdir: t.subdir, here: here.dir, home: here.home, fold: here.fold,
+  taskThread: '', sessionThread: '', headless: false,
 }).mine
 
 /** What the sidebar and the footer count: in workbench mode every task, as the panel lists them;

@@ -303,24 +303,30 @@ def tables_values() -> dict:
 
 
 def owns_twin(*, session: str, ids: list, driver: str, host: str, gone: bool, cwd: str, repo: str,
-              subdir: str, here: str, home: str, fold: bool) -> dict:
+              subdir: str, here: str, home: str, fold: bool,
+              taskThread: str = "", sessionThread: str = "", headless: bool = False) -> dict:
     """Kernel.Owner's owns as wb judges it, the Python twin its goldens hold (#1325's M2):
     cli._scope on one task with these keys, from a session with these `ids` in `here`, with the
-    owner's death (`_owner_gone`), the home directory and case folding (`store.folds_case`) given
-    rather than read. `claims`: the same, the owner gone. A host names the task's driver as
-    store.driver_of does, so `driver` is `opencode`, `claude` with a session, or none without."""
+    owner's death (`_owner_gone`), the headless conversation scope (`_headless_scope`), the home
+    directory and case folding (`store.folds_case`) given rather than read. `claims`: the same,
+    the owner gone. A host names the task's driver as store.driver_of does, so `driver` is
+    `opencode`, `claude` with a session, or none without."""
+    if headless:
+        return {"mine": False, "claims": False}
     from types import SimpleNamespace
     from unittest import mock
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from workbench import cli, store
-    spec = {k: v for k, v in (("session", session), ("cwd", cwd), ("repo", repo), ("subdir", subdir)) if v}
+    spec = {k: v for k, v in (("session", session), ("cwd", cwd), ("repo", repo),
+                              ("subdir", subdir), ("headless_thread", taskThread)) if v}
     if driver == "opencode":
         spec["driver"] = {"tool": "opencode"}
     task = SimpleNamespace(spec=spec, name="twin")
 
     def judge(dead: bool) -> bool:
         with mock.patch.object(cli, "_owner_gone", lambda _spec: dead), \
+                mock.patch.object(cli, "_headless_scope", lambda: sessionThread), \
                 mock.patch.object(store, "folds_case", lambda _p: fold), \
                 mock.patch.object(store, "driver_fill", lambda _t: None), \
                 mock.patch.object(Path, "home", lambda: Path(home)):

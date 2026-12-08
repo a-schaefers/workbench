@@ -2230,6 +2230,36 @@ class Runs(Base):
         self.assertIn("--overnight goes with --budget-usd", err)
         self.assertFalse(runs.run_dir("nm2").exists())
 
+    def test_a_scheduled_opencode_fires_wb_run_start_records_its_headless_fire_in_run_json(self):
+        # #1906 (2026-12-08): runs.cmd_start wrote run.json without cli._headless_fire(), so a
+        # scheduled OpenCode fire's run notices stayed bound to its dead fire session
+        from workbench import schedule
+        fire = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(fire.wait)
+        self.addCleanup(fire.kill)
+        schedule.sched_dir("night").mkdir(parents=True)
+        store.write_json(schedule.sched_dir("night") / "fire.json",
+                         {"pid": fire.pid, "started": store.now(), "batch": "night-x"})
+        flow = {"v": 1, "name": "f1", "stages": [
+            {"id": "code", "kind": "code", "items": ["a"]},
+            {"id": "claude", "final": True, "from": "code"}]}
+        plan = self.plan(flow)
+        with mock.patch.object(runs, "spawn", return_value=0), \
+                mock.patch.dict(os.environ, {"WB_SCHEDULE": "night", "OPENCODE_SESSION_ID": "ses_fire",
+                                             "CLAUDECODE": "", "CLAUDE_CODE_SESSION_ID": ""}), \
+                mock.patch.object(store, "_lineage", return_value=[os.getpid(), fire.pid]):
+            run_wb("run", "start", "r-fire", "--plan", plan, "--repo", str(self.repo))
+        spec = runs.Run("r-fire").spec
+        self.assertEqual(spec["session"], "ses_fire")
+        self.assertEqual(spec["session_kind"], "opencode")
+        self.assertEqual(spec["driver"]["headless"],
+                         {"schedule": "night", "pid": fire.pid, "start": models._started(fire.pid)})
+        with mock.patch.object(runs, "spawn", return_value=0), \
+                mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_user",
+                                             "CLAUDECODE": "", "CLAUDE_CODE_SESSION_ID": ""}):
+            run_wb("run", "start", "r-user", "--plan", plan, "--repo", str(self.repo))
+        self.assertNotIn("headless", runs.Run("r-user").spec["driver"])
+
 
 class RunsApi(Base):
     """A run on an API role (#1278), on the fake's catalog (WB_FAKE_CATALOG, tests.test_workbench's
