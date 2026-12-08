@@ -2260,6 +2260,109 @@ class Runs(Base):
             run_wb("run", "start", "r-user", "--plan", plan, "--repo", str(self.repo))
         self.assertNotIn("headless", runs.Run("r-user").spec["driver"])
 
+    def test_downstream_stages_use_the_main_checkout_after_starting_linked_worktree_is_removed_1930(self):
+        # #1930 (2026-12-08): runs.cmd_start wrote no `git_common` to run.json, and _base_of / _start
+        # read run.spec["repo"] / package_dir directly, so removing the starting linked worktree
+        # lost the reviewed tree in _base_of and failed downstream _start with "is not a directory".
+        pkg = self.repo / "packages" / "p"
+        pkg.mkdir(parents=True)
+        (pkg / "CLAUDE.md").write_text("# p\nA package.\n")
+        (pkg / "x.py").write_text("x = 1\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-qm", "add package"], check=True)
+        w1 = Path(self.tmp.name) / "w1-1930"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", "-b", "w1-1930", str(w1)], check=True)
+        flow = {"v": 1, "name": "wt1930", "params": {}, "stages": [
+            {"id": "code", "kind": "code", "items": ["write answer"], "prompt": "Write the answer to answer.txt."},
+            {"id": "review", "card": "review", "from": "code", "prompt": "Review {item}:\n{diff}"},
+            {"id": "claude", "final": True, "from": "review"}]}
+        plan = self.plan(flow)
+        with mock.patch.object(runs, "spawn", return_value=0):
+            code, _, err = wb("run", "start", "r-wt", "--plan", plan, "--repo", str(w1 / "packages" / "p"))
+        self.assertEqual(code, 0, err)
+        run = runs.Run("r-wt")
+        self.assertEqual(run.spec["repo"], str(w1.resolve()))
+        self.assertEqual(run.spec["git_common"], str(runs.gitops.common_dir(self.repo)))
+        self.assertEqual(run.spec["package_dir"], str((w1 / "packages" / "p").resolve()))
+        self.assertEqual(run.spec["subdir"], "packages/p")
+        code_stage, review_stage = runs.stages(run.flow)[0], runs.stages(run.flow)[1]
+        self.assertEqual(runs._start(run, code_stage, runs.Item("code", "1", "write answer"), 1), ("running", ""))
+        run.log(kind="item", stage="code", key="1", n=1, task="r-wt-code-1")
+        wait_phase("r-wt-code-1", {"review"})
+        code_task = store.Task("r-wt-code-1")
+        tree = code_task.status["review_trees"]["1"]["tree"]
+
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(w1)], check=True)
+        self.assertFalse(w1.exists())
+
+        rev_item = runs.Item("review", "1", {"task": "r-wt-code-1", "round": 1})
+        base_rev = runs._base_of(run, review_stage, rev_item)
+        self.assertNotEqual(base_rev, run.spec["base"])
+        got_tree = subprocess.run(["git", "-C", str(self.repo), "rev-parse", f"{base_rev}^{{tree}}"],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(got_tree, tree)
+        os.environ["FAKE_RESULT_BY"] = json.dumps({"Review ": {"ok": True, "must_fix": [], "summary": "good"}})
+        self.assertEqual(runs._start(run, review_stage, rev_item, 1), ("running", ""))
+        rev_task = store.Task("r-wt-review-1")
+        self.assertEqual(rev_task.spec["base"], base_rev)
+        self.assertEqual(rev_task.spec.get("subdir"), "packages/p")
+        self.assertEqual(rev_task.spec["repo"], str(self.repo.resolve()))
+        wait_phase("r-wt-review-1", {"review"})
+
+        # Older in-flight run.json without git_common falls back to an existing run task's git_common.
+        old_spec = {k: v for k, v in run.spec.items() if k != "git_common"}
+        store.write_json(run.dir / "run.json", old_spec)
+        self.assertEqual(runs._repo_of(runs.Run("r-wt")).resolve(), self.repo.resolve())
+        legacy_rev = runs._base_of(runs.Run("r-wt"), review_stage, rev_item)
+        self.assertNotEqual(legacy_rev, run.spec["base"])
+        self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "rev-parse", f"{legacy_rev}^{{tree}}"],
+                                        capture_output=True, text=True, check=True).stdout.strip(), tree)
+
+        # Plain repo-root run (no package_dir / subdir) also starts downstream stages after linked worktree removal.
+        w2 = Path(self.tmp.name) / "w2-1930"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", "-b", "w2-1930", str(w2)], check=True)
+        with mock.patch.object(runs, "spawn", return_value=0):
+            code, _, err = wb("run", "start", "r-wt2", "--plan", plan, "--repo", str(w2))
+        self.assertEqual(code, 0, err)
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(w2)], check=True)
+        self.assertFalse(w2.exists())
+        run2 = runs.Run("r-wt2")
+        self.assertEqual(runs._start(run2, runs.stages(run2.flow)[0], runs.Item("code", "1", "write answer"), 1),
+                         ("running", ""))
+        self.assertEqual(store.Task("r-wt2-code-1").spec["repo"], str(self.repo.resolve()))
+        wait_phase("r-wt2-code-1", {"review"})
+
+    def test_decide_pass_honors_local_only_on_main_repo_after_starting_linked_worktree_is_removed_1930(self):
+        # #1930 (2026-12-08): _decide_pass passed run.spec.get("repo") to decide.ask(place=...),
+        # so an external removed linked worktree failed to match local_only: true on the main repo.
+        from workbench import decide
+        w1 = Path(self.tmp.name) / "w1-1930-dec"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", "-b", "w1-1930-dec", str(w1)], check=True)
+        with mock.patch.object(runs, "spawn", return_value=0):
+            code, _, err = wb("run", "start", "r-dec", "--flow", "audit", "--param", "areas=src",
+                              "--param", "focus=bugs", "--repo", str(w1))
+        self.assertEqual(code, 0, err)
+        run = runs.Run("r-dec")
+        store.write_json(run.output_file("find", 1), {"key": "1", "result": {"findings": [{
+            "id": "F1", "title": "Bug", "file": "a.py", "lines": "1-2",
+            "claim": "c", "severity": "high", "verify": "v"}]}})
+        run.log(kind="item", stage="find", key="1", n=1, task="r-dec-find-1")
+        run.log(kind="output", stage="find", key="1", state="done", why="", task="r-dec-find-1")
+
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(w1)], check=True)
+        self.assertFalse(w1.exists())
+
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"local_only": True}}}))
+        decide.path().parent.mkdir(parents=True, exist_ok=True)
+        store.write_json(decide.path(), {"mode": "suggest", "url": "http://203.0.113.7:8000", "model": "m",
+                                         "hosted": True})
+        with mock.patch.object(models, "_open", side_effect=AssertionError("must not reach hosted endpoint")):
+            runs._decide_pass(run, runs.stage_by(run.flow, "dedup"), runs.state(run))
+        offs = [r for r in run.journal() if r.get("kind") == "decide_off"]
+        self.assertEqual(len(offs), 1)
+        self.assertIn("is local-only", offs[0]["why"])
+
 
 class RunsApi(Base):
     """A run on an API role (#1278), on the fake's catalog (WB_FAKE_CATALOG, tests.test_workbench's

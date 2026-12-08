@@ -2108,6 +2108,18 @@ def _code_report(t: store.Task, n) -> str:
     return t.report(n).strip() or f"(round {n}'s report is empty)"
 
 
+def _repo_of(run: Run) -> Path:
+    """The run's live checkout via gitops.repo_of (or an older run's task `git_common` once its
+    starting linked worktree is gone, #1930)."""
+    sp = run.spec
+    if "git_common" not in sp and sp.get("repo") and not Path(sp["repo"]).is_dir():
+        common = next((t.spec["git_common"] for n in run_tasks(run)
+                       if (t := store.Task(n)).exists and t.spec.get("git_common")), None)
+        if common:
+            sp = {**sp, "git_common": common}
+    return gitops.repo_of(sp)
+
+
 def _base_of(run: Run, stage: dict, it: Item) -> str:
     """An item's base: the run's, but for a report over one code item the reviewed round's tree
     committed on it (gitops.review_commit), so its worktree holds the change it reads. At the
@@ -2126,7 +2138,7 @@ def _base_of(run: Run, stage: dict, it: Item) -> str:
     if not tree:
         return base
     try:
-        return gitops.review_commit(Path(run.spec["repo"]), t.name, rnd, tree, t.spec.get("base") or base) or base
+        return gitops.review_commit(_repo_of(run), t.name, rnd, tree, t.spec.get("base") or base) or base
     except gitops.GitError:
         return base
 
@@ -2141,8 +2153,16 @@ def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
     specs.mkdir(parents=True, exist_ok=True)
     path = specs / f"{stage['id']}-{n}.md"
     path.write_text(_spec_of(run, stage, it), encoding="utf-8")
-    # the directory the run was started from (#1494): wb start's package walk goes up from it
-    argv = ["start", name, "--spec", str(path), "--repo", spec.get("package_dir") or spec["repo"],
+    # the directory the run was started from (#1494): wb start's package walk goes up from it, or
+    # the live checkout's subdir once a starting linked worktree is gone (#1930)
+    pkg = spec.get("package_dir")
+    if pkg and Path(pkg).is_dir():
+        repo_arg = pkg
+    else:
+        live = _repo_of(run)
+        sub = live / spec["subdir"] if spec.get("subdir") else None
+        repo_arg = str(sub if sub and sub.is_dir() else live)
+    argv = ["start", name, "--spec", str(path), "--repo", repo_arg,
             "--base", _base_of(run, stage, it),
             "--role", item_role(stage, it), "--queue", "--group", run.name, "--run", run.name,
             "--stage", stage["id"], "--item", it.key, "--checkin", "0"]
@@ -2373,7 +2393,8 @@ def _decide_pass(run: Run, s: dict, st: dict) -> bool:
                 text += "\n\nPassed on before it in this run:\n" + _earlier_text(earlier, CUTS["item"])
             q = {"drop": {"type": "noul", "instructions": render(s["question"], ctx)}}
             try:
-                got = decide.ask(text, q, place=run.spec.get("repo"), timeout=DECIDE_TIMEOUT_S)["drop"].get("noul")
+                got = decide.ask(text, q, place=str(_repo_of(run)) if run.spec.get("repo") else None,
+                                 timeout=DECIDE_TIMEOUT_S)["drop"].get("noul")
                 if isinstance(got, bool) or not isinstance(got, (int, float)) or not 0 <= got <= 1:
                     raise decide.DecideError("its answer isn't a probability")
                 p = float(got)
@@ -3711,6 +3732,8 @@ def cmd_start(a) -> None:
     spec = {"name": a.name, "flow": flow, "flow_name": flow["name"], "flow_sha": sha, "source": source,
             "params": params, **({"exists": exists} if exists else {}),
             "context": ctx, "repo": str(repo),
+            # the repository's own git dir: where its checkout lives once `repo` is removed (#1930)
+            **({"git_common": str(common)} if (common := gitops.common_dir(repo)) else {}),
             # and the package its items get (cli._package from it, wb start's walk: their
             # `subdir`, null for a plain subdirectory): the run's directory scope (_run_near)
             **({"package_dir": str(start_dir), "subdir": _package_of(repo, start_dir, base)}

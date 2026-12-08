@@ -9183,7 +9183,7 @@ on off. Any error there is the ledger's silence, never the batch's.
 `DECIDE_AT` 0.8 by default, `max_items`): no task, no card, no role. The driver (`runs._decide_pass`, each
 pass, before it starts items) asks each pending item, the state its prompt and the items passed on
 before it (the newest that fit `CUTS["item"]`, `runs._earlier_text`: older ones left out, said), with
-`DECIDE_TIMEOUT_S` 20, for at most `DECIDE_PASS_S` (8 s) a pass and only while the run goes: the rest
+`DECIDE_TIMEOUT_S` 20, for at most `DECIDE_PASS_S` (8 s) a pass and only while the run goes, with `place` via `runs._repo_of` (so `local_only` holds even after a starting linked worktree is gone, #1930): the rest
 wait for the next pass, so a slow model never holds the driver from taking and starting items or
 seeing a stop. With decide on `suggest`, an item at or over the threshold goes to `not_run` with why
 `decide: <p>`, and the report's entry carries `set_aside: true` and the item's input as `result`, so
@@ -17046,8 +17046,8 @@ while a task of the user's waits for one, `cli._api_pending`; on the GPU one wai
 API, `cli._busy_api`, #1567). Each start
 is `wb start <run>-<stage>-<n> --spec specs/… --role R --queue --group <run> --run --stage --item --checkin 0`,
 a report's with `--report --card --schema --tools --ask-budget 0 --no-self-review --no-base-check --setup ''`
-(`runs._start`). Its `--base` is the run's, but for a report over one code item (no compare) the reviewed
-round's tree committed on it (`runs._base_of`, `gitops.review_commit`, pinned at `gitops.REVIEWED_REF`
+(`runs._start`, passing `--repo` as `package_dir` while it exists, else `runs._repo_of` with `subdir` when set, falling back on older runs to an item task's `git_common`, #1930). Its `--base` is the run's, but for a report over one code item (no compare) the reviewed
+round's tree committed on it (`runs._base_of`, via `runs._repo_of` and `gitops.review_commit`, pinned at `gitops.REVIEWED_REF`
 `refs/workbench/review/<code task>/<n>-commit`, gone with the code task's review refs), so a reviewer's worktree
 holds the change it reviews: at the base, reviewers retyped it from the diff to run a test, on the base (#1503);
 a chooser's stays at the base, each attempt only in its diff. Each start is a subprocess, so refusals are the
@@ -18101,7 +18101,7 @@ $WB_HOME (~/.local/state/workbench)
   workflows.json                 Dynamic workflows (deepmode; wb deepmode, wb workflows, #1041, #1278): {deepmode: on|off, side?: roles|gpu|api (#1627), ts}; none: off, roles; 2.1's {mode, ts} read as off (#1507)
   runs/<run>/                    a deep workflow's (wb run, *Deep workflows*, #1278): run.json {name, flow (whole, each code card's stage `kind: code`: `runs.settled`; a repo's as clamped: `runs.tighten`), flow_name, flow_sha (the flow as given), source (shipped, user or repo: `runs.flow_source`), params, exists? ({<stage>: [paths]}: the
                                  `unless_exists` paths at base, runs.existing, #1295), context (whole: each spec's {context} cut, #1519),
-                                 repo (the top), package_dir? (the directory started from, under it: each item's --repo, #1494), subdir? (with package_dir: the package its items get, `cli._package` from it, null for a plain subdirectory; the run's directory scope, `runs._run_near`), base, base_ref, base_branch (`gitops.start_branch`: each item's, #1541), cwd, budget_usd, budget_min, overnight, trial, no_claude_md, side (routes.run_side at its start, #1627), created, driver {python, machine, headless? (`cli._headless_fire` under a scheduled OpenCode fire, #1906)},
+                                 repo (the top), git_common? (the repo's git dir, real path: `runs._repo_of` finds the live checkout via `gitops.repo_of` once a starting linked worktree is gone, #1930), package_dir? (the directory started from, under it: each item's --repo, #1494), subdir? (with package_dir: the package its items get, `cli._package` from it, null for a plain subdirectory; the run's directory scope, `runs._run_near`), base, base_ref, base_branch (`gitops.start_branch`: each item's, #1541), cwd, budget_usd, budget_min, overnight, trial, no_claude_md, side (routes.run_side at its start, #1627), created, driver {python, machine, headless? (`cli._headless_fire` under a scheduled OpenCode fire, #1906)},
                                  session? (Claude Code's, or an OpenCode driver's with session_kind: opencode, #1309), claude_pid?, claude_start?, skip?, unattended (refuse|fail, #1710), headless_thread? (a conversation wb runs started it)}; status.json {phase running|checkpoint|paused|stopped|review|closed|failed,
                                  why, cause? (item: a checkpoint an item's null raised, runs._going), pid, start, machine, spawned, stages {<id>: {done, running, null, filtered, not_run}}, spent_usd, gpu_min,
                                  budget_usd, budget_min, updated_at}; journal.jsonl ({ts, kind start|item|retry|output|null|not_run|refix|refix_cancelled|refix_held|escalate|escalated|fed|amend|notice|stopped|resuming|resumed|held|reaped|decide_off|decide_busy,
