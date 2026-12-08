@@ -20,7 +20,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
 from workbench import chat, cli, schedule, store  # noqa: E402
-from tests.test_workbench import REAL_UNIT_ACTIVE, ROOT, Base, ThreadingHTTPServer, run_wb  # noqa: E402
+from tests.test_workbench import (  # noqa: E402
+    REAL_BOOT_OFF, REAL_BOOT_SETUP, REAL_UNIT_ACTIVE, ROOT, Base, ThreadingHTTPServer, run_wb,
+)
 
 
 def free_port() -> int:
@@ -669,12 +671,20 @@ class SetupLaunchd(Base):
         fakebin = Path(self.tmp.name) / "fakebin"
         fakebin.mkdir()
         self.calls = Path(self.tmp.name) / "launchctl.calls"
+        self.full_calls = Path(self.tmp.name) / "launchctl.full"
         self.loaded = Path(self.tmp.name) / "loaded"
+        self.disabled = Path(self.tmp.name) / "disabled"
         (fakebin / "launchctl").write_text(
             "#!/bin/sh\n"
             f'echo "$1" >> "{self.calls}"\n'
+            f'echo "$*" >> "{self.full_calls}"\n'
+            f'[ "$1" = disable ] && {{ touch "{self.disabled}"; exit 0; }}\n'
+            f'[ "$1" = enable ] && {{ [ -n "$FAKE_LAUNCHCTL_ENABLE_FAIL" ] && '
+            f'{{ echo "enable failed" >&2; exit 1; }}; rm -f "{self.disabled}"; exit 0; }}\n'
             f'[ "$1" = print ] && {{ [ -e "{self.loaded}" ]; exit; }}\n'
-            f'[ "$1" = bootstrap ] && touch "{self.loaded}"\n'
+            f'[ "$1" = bootstrap ] && {{ [ -e "{self.disabled}" ] && '
+            f'{{ echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }}; '
+            f'touch "{self.loaded}"; exit 0; }}\n'
             f'[ "$1" = bootout ] && rm -f "{self.loaded}"\n'
             "exit 0\n")
         (fakebin / "launchctl").chmod(0o755)
@@ -691,6 +701,9 @@ class SetupLaunchd(Base):
     def ran(self) -> list[str]:
         return self.calls.read_text().splitlines() if self.calls.exists() else []
 
+    def ran_full(self) -> list[str]:
+        return self.full_calls.read_text().splitlines() if self.full_calls.exists() else []
+
     def test_setup_writes_the_agent_with_its_python_first_and_rewrites_only_its_own(self):
         import plistlib
         self.assertEqual(cli.install_service(), f"ok  web app kept up by launchd's workbench.chat ({self.plist} (written))")
@@ -700,12 +713,12 @@ class SetupLaunchd(Base):
         self.assertIn("/opt/homebrew/bin", env["PATH"].split(os.pathsep))     # the shipped PATH still on it
         self.assertEqual(env["WB_HOME"], str(store.home()))
         self.assertIn(cli.SERVICE_MARK.encode(), self.plist.read_bytes())
-        self.assertEqual(self.ran(), ["print", "bootstrap"])
+        self.assertEqual(self.ran(), ["print", "enable", "bootstrap"])
         self.assertEqual(cli.install_service(), f"ok  web app kept up by launchd's workbench.chat ({self.plist})")
-        self.assertEqual(self.ran()[2:], ["print"])                          # unchanged and loaded: left as it is
+        self.assertEqual(self.ran()[3:], ["print", "enable"])                # unchanged and loaded: still re-enabled
         os.environ["WB_SKILLS"] = str(Path(self.tmp.name) / "skills-moved")  # setup's environment changed
         cli.install_service()
-        self.assertEqual(self.ran()[3:], ["print", "bootout", "bootstrap"])  # launchd reads it only when bootstrapped
+        self.assertEqual(self.ran()[5:], ["print", "enable", "bootout", "bootstrap"])  # launchd reads it only when bootstrapped
         self.assertEqual(plistlib.loads(self.plist.read_bytes())["EnvironmentVariables"]["WB_SKILLS"],
                          os.environ["WB_SKILLS"])
         mine = self.plist.read_bytes().replace(cli.SERVICE_MARK.encode(), b"Mine")  # the user's own copy
@@ -777,6 +790,53 @@ class SetupLaunchd(Base):
         self.assertEqual(self.ran()[-1], "bootout")
         self.assertTrue(said.startswith("--  web app service: launchd's workbench.chat didn't answer within"), said)
         self.assertIn(f"launchctl bootout gui/{os.getuid()}/workbench.chat", said)
+
+    def test_boot_on_runs_launchctl_enable_when_loaded_and_before_bootstrap_and_routes_failures_through_failed(self):
+        # #1949: _boot_off persists `launchctl disable`; boot_setup / _install_launchd must run
+        # `launchctl enable` on the loaded/unchanged path (same session) and before `bootstrap`
+        # (after logout or plist change), routing failures through _failed.
+        target = f"gui/{os.getuid()}/{chat.LAUNCHD_LABEL}"
+        with mock.patch.object(cli, "boot_setup", REAL_BOOT_SETUP), \
+                mock.patch.object(cli, "boot_off", REAL_BOOT_OFF):
+            cli.boot_setup()
+            self.assertTrue(self.loaded.exists())
+            self.assertFalse(self.disabled.exists())
+            before = len(self.ran_full())
+            cli.boot_off()
+            self.assertTrue(self.disabled.exists())
+            self.assertEqual(self.ran_full()[before:], [f"disable {target}"])
+
+            # Same session: agent is still loaded and plist is unchanged -> enable still runs
+            before = len(self.ran_full())
+            out = cli.boot_setup()
+            self.assertFalse(self.disabled.exists())
+            self.assertEqual(self.ran_full()[before:], [f"print {target}", f"enable {target}"])
+            self.assertTrue(out[0].startswith("ok  web app kept up by launchd's workbench.chat"), out)
+
+            # Unloaded (e.g. after logout): bootstrap rejects a disabled label unless enable runs first
+            cli.boot_off()
+            self.assertTrue(self.disabled.exists())
+            self.loaded.unlink()
+            before = len(self.ran_full())
+            out = cli.boot_setup()
+            self.assertFalse(self.disabled.exists())
+            self.assertTrue(self.loaded.exists())
+            self.assertEqual(self.ran_full()[before:], [
+                f"print {target}", f"enable {target}", f"bootstrap gui/{os.getuid()} {self.plist}",
+            ])
+            self.assertTrue(out[0].startswith("ok  web app kept up by launchd's workbench.chat"), out)
+
+            # Failing `launchctl enable` routes through _failed (restoring wb's own server if stopped)
+            before = len(self.ran_full())
+            with mock.patch.dict(os.environ, FAKE_LAUNCHCTL_ENABLE_FAIL="1"), \
+                    mock.patch.object(chat, "stop_started", return_value=True), \
+                    mock.patch.object(chat, "ensure", return_value={"state": "started", "url": ""}) as ensured, \
+                    mock.patch.object(cli, "_failed", wraps=cli._failed) as failed:
+                said = cli.install_service()
+            failed.assert_called_once_with(["launchctl", "enable", target], "enable failed", True)
+            ensured.assert_called_once_with(chat.port())
+            self.assertEqual(said, f"--  web app service: launchctl enable {target} failed: enable failed")
+            self.assertEqual(self.ran_full()[before:], [f"print {target}", f"enable {target}"])
 
 
 if __name__ == "__main__":

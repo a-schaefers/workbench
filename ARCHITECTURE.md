@@ -9992,8 +9992,10 @@ and nothing else (the phone link and its QR code went with #1616).
   `service_env` and a comment carrying `cli.SERVICE_MARK` (an absent copy, the shipped file's
   plain copy, an earlier release's (`cli.SHIPPED_PLISTS`, sha256s: 1.91's, which its comment said
   to copy by hand, ran on without the PATH and WB_* variables, #1406) or one with the mark is
-  rewritten; any other is the user's, kept, and the line says `, yours`), boots out a
-  loaded agent whose plist changed, and `launchctl bootstrap`s it. Then the service's chat must
+  rewritten; any other is the user's, kept, and the line says `, yours`), runs `launchctl enable
+  gui/<uid>/workbench.chat` unconditionally (clearing any persistent `launchctl disable` override from
+  `wb server boot off` even when an unchanged agent is already loaded, and before `bootstrap`,
+  #1949), boots out a loaded agent whose plist changed, and `launchctl bootstrap`s it. Then the service's chat must
   answer on `chat.PORT` within `START_WAIT` (`cli._came_up`): `enable --now` and `bootstrap`
   succeed when the server exits at once, and setup said `ok` over an app left down. One that
   doesn't is stopped (`systemctl --user disable --now wb-chat`, `launchctl bootout`), wb's own
@@ -11880,8 +11882,8 @@ tmux (*Live in tmux*, below, is the optional extra).
   run again once with `--resume`.
 - **Start at boot.** `wb server on --boot`, `wb server boot on` and the dispatch token's `add` (unless
   `--no-boot`) run `cli.boot_setup`: chat.json `boot: true`, the web app on, its service
-  (`install_service`: systemd's `wb-chat` linked, enabled and started; launchd's on macOS, which
-  starts at login: automatic login's note), then Linux's linger (`loginctl show-user -p Linger`; off:
+  (`install_service`: systemd's `wb-chat` linked, enabled and started; launchd's on macOS enabled
+  and bootstrapped, which starts at login: automatic login's note), then Linux's linger (`loginctl show-user -p Linger`; off:
   `loginctl enable-linger <user>`, which logind allows a user for themself where polkit does; refused,
   the `sudo loginctl enable-linger <user>` line for the user, never run). `wb server boot off`
   (`boot_off`) disables the unit only, linger left. All three are the user's alone (`cli.BOOT_REFUSED`
@@ -19450,7 +19452,7 @@ what is asked, the first accept's merge offer once, and an agent's call changing
 `InitClaudeMd`, #1748: `wb init <dir> --claude-md -` writing, linking and committing a new project's CLAUDE.md
 once, `cli.init_repo` refusing the home and a directory inside another repo); `test_gpu.py` (sharing, `can_share`, the budget);
 `test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, the polling watcher, the launchers; `Completion`: the scripts and the man page against the parser walked, bash driven, zsh and fish parsed and fish's `complete -C` when on PATH, `wb complete` through `bin/wb`, groff's render when on PATH, setup's four files under a temp HOME);
-`test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd, #1281, #1342, #1343);
+`test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd including `launchctl enable`/`disable`, #1281, #1342, #1343, #1949);
 `test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, a Keep grading the decision model's pick (#1722), the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
 `test_chat_mirror.py` (#1706, the mirror: off by default, nothing posted and no `mirror` in `wb server url
 --json`; `wb server mirror on|off` keeping chat.json's other keys, refused in a model's shell, and Settings' row; a
