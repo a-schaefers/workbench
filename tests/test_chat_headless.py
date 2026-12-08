@@ -1044,6 +1044,57 @@ class Recover(FakeDrivers):
         self.assertIn("A new turn carries on now", texts[0])
         self.assertEqual(texts[-1], "Done: added --json.")
 
+    def test_a_message_sent_during_attach_standby_starts_once_standby_grace_passes_and_recover_runs(self):
+        # #1947: recover skipped threads without turn.json, leaving a message that arrived during
+        # attach standby (or before an attached terminal exited) unstarted once dispatched again
+        tok = chat.agent_add("hermes", dispatch="claude")
+        first = self.send({"text": "one", "repo": self.app}, tok)[1]
+        tid = first["thread"]
+        self.settled(tid, 1)
+        self.assertFalse((headless.thread_dir(tid) / "turn.json").exists())
+        holder = os.getpid()
+        self.assertIsNone(headless.stop(tid, 0, holder=holder))
+        headless.release(tid, holder)
+        self.assertFalse(chat.dispatched(chat.thread_record(tid)))
+        got = self.send({"text": "during standby", "thread": tid}, tok)[1]
+        mid = got["message"]["id"]
+        self.assertEqual(got["routed"], "thread")
+        self.assertIn(mid, chat.open_work()["messages"])
+        self.assertEqual(headless.recover(), [])                               # still within STANDBY_GRACE
+        self.assertFalse(headless.running(tid))
+        self.assertEqual(len(self.calls()), 1)
+        with mock.patch.object(chat, "STANDBY_GRACE", 0):
+            self.assertEqual(headless.recover(), [])
+        self.assertTrue(headless.running(tid) or len(headless.turns(tid)) >= 2)
+        turns = self.settled(tid, 2)
+        self.assertEqual(turns[1]["ids"], [mid])
+        self.assertNotIn(mid, chat.open_work()["messages"])
+        said = chat.wait_state(mid, "hermes")
+        self.assertTrue(said["done"])
+        self.assertEqual(said["replies"][-1]["text"], "Done: added --json.")
+        self.assertEqual(roster_kinds(tid), ["open", "standby", "standby", "dispatch"])
+
+    def test_a_new_thread_with_no_turn_dir_starts_when_recover_finds_its_waiting_message(self):
+        # #1947: even before any headless turn directory exists, recover starts a dispatched
+        # thread whose waiting message arrived while a host or stand-by held it
+        tok = chat.agent_add("hermes", dispatch="claude")
+        with mock.patch.object(headless, "index_put", lambda _t: None):
+            t = headless.open_thread(self.app, "hermes", {"dispatch": True, "driver": "claude"})
+        tid = t["thread"]
+        self.assertFalse((headless.chat.chat_dir() / headless.DIR).exists())
+        headless._standby(t)
+        self.assertFalse(chat.dispatched(chat.thread_record(tid)))
+        mid = self.send({"text": "first while stood by", "thread": tid}, tok)[1]["message"]["id"]
+        self.assertIn(mid, chat.open_work()["messages"])
+        self.assertEqual(headless.recover(), [])
+        with mock.patch.object(chat, "STANDBY_GRACE", 0):
+            self.assertEqual(headless.recover(), [])
+        self.assertTrue(headless.running(tid) or headless.turns(tid))
+        turns = self.settled(tid, 1)
+        self.assertEqual(turns[0]["ids"], [mid])
+        self.assertNotIn(mid, chat.open_work()["messages"])
+        self.assertTrue(chat.wait_state(mid, "hermes")["done"])
+
 
 class ThreadState(FakeDrivers):
     """What an agent learns (#1748): a send's answer, GET /api/thread/state and /api/wait carry the
