@@ -1825,9 +1825,16 @@ def wait_state(after: str, caller: str, delegate: str | None = None, flag: bool 
         ours = lambda r: row_thread(r) == ta
     elif ta:
         # #1937 (2026-12-08): when `after` belongs to a conversation (`ta`), keep only replies from
-        # `ta` (or explicitly answering `after` via `re`, e.g. `wb chat reply --to <id>` after
-        # adoption), never another conversation's reply whose turn end would close this wait early
-        ours = lambda r: row_thread(r) not in boxes and (row_thread(r) == ta or after in (r.get("re") or ()))
+        # `ta` (including unstamped `--to` replies whose `re` belongs to `ta`, #1935) or explicitly
+        # answering `after` via `re`, never another conversation's reply whose turn end would close
+        # this wait early
+        by_id = {r["id"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
+        ours = lambda r: row_thread(r) not in boxes and (
+            row_thread(r) == ta
+            or after in (r.get("re") or ())
+            or (not row_thread(r) and any(
+                row_thread(by_id.get(i) or inbound_at(i) or {}) == ta for i in (r.get("re") or ())))
+        )
     else:
         ours = lambda r: row_thread(r) not in boxes
     replies = [r for r in rows[at + 1:] if isinstance(r, dict) and addressed(r, caller) and ours(r)]
