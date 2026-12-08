@@ -122,7 +122,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
 - `agent/HANDBOOK.md`: in every agent prompt, so keep it short (prefill time). `agent/WRITING.md`:
   the writing role's, in its place in every writing prompt: keep it short too (under 3,000 bytes).
 - `skill/workbench/`: the `/workbench` procedure; `skill/agents/ask-workbench/`: other agents' skill for the chat's API, either driver (`ask_workbench.py`; `mcp_server.py`, the same over MCP, loopback only). `mod/`,
-  `opencode-plugin/` (`ocplugin.py` installs it), `agy-plugin/`: the host plugins (*Hosts*).
+  `opencode-plugin/` (`ocplugin.py` installs it), `agy-plugin/` (`agyplugin.py`): the host plugins (*Hosts*).
   `kernel/`: the PureScript kernel (`BOUNDARY.md`, its contract), built by `scripts/kernel.py` (its toolchain
   fetched by hash into `~/.cache/workbench/kernel`) into the committed `mod/hooks/kernel.js`, imported only by
   `mod/hooks/core.ts` (`register.tsx` and `tasks.ts` read its tables and decisions there); its seeded props in `kernel/test`;

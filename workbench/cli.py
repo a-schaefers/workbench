@@ -30,7 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from . import (__version__, ask_mcp, audio, bench, cards, chat, claude_code, completion, console, context, door, driver, gitops, hardware, images,
+from . import (__version__, agyplugin, ask_mcp, audio, bench, cards, chat, claude_code, completion, console, context, door, driver, gitops, hardware, images,
                lane, lessons, media, models, ocplugin, optimize, patches, progress, results, roster, router, routes, runs,
                savings, scan, skills, stats, store, story, studio, transcript, tuning, upstream, verify, videos,
                webpush)
@@ -12972,35 +12972,59 @@ def cmd_setup(a):
     OpenCode path's fallback (#1311): the wb link and the OpenCode plugin's entry
     (ocplugin.install), never Claude Code's skill link, which OpenCode would also list (it scans
     ~/.claude/skills: #1296, row 8); without it the same for an OpenCode user (_setup_opencode).
+    With --agy, the Antigravity CLI path (#1979): the wb link, symlinked copy of agy-plugin/, and
+    rendered /workbench skills in ~/.gemini/config/skills/; --uninstall removes Workbench's agy
+    plugin link and Workbench-managed skills while preserving user skills.
     With --done, only setup.json: First run is over. With --claude-code, only the Claude Code
     subscription's token for sandboxed turns (#1895: claude_code.setup, `claude setup-token` in
     the user's terminal, the token stored 0600 and never shown)."""
+    if a.uninstall and not a.agy:
+        die("--uninstall is only valid with --agy", 2)
+    if a.agy and (a.opencode or a.done or a.claude_code):
+        die("--agy cannot be combined with --opencode, --done, or --claude-code", 2)
     if a.done:
         setup_done()
         sys.exit(0)
     if a.claude_code:
         from . import claude_code
         sys.exit(claude_code.setup())
+    if a.agy and a.uninstall:
+        try:
+            for said in agyplugin.uninstall():
+                print(said)
+            console.say("wb", "setup: the agy plugin was uninstalled")
+        except RuntimeError as e:
+            die(str(e))
+        sys.exit(0)
     if _install_kind() == "opencode":
         # a generation directory OpenCode replaces on its next update and later removes: links, a
         # service unit and options naming it would outlive it, and pin the plugin to an old wb.
         # The checklist still: refused before it, First run's step 1 failed on the main OpenCode
         # install and its API keys line was never said (#1496, 2026-11-26)
+        flag = "--agy" if a.agy else "--opencode"
+        host = "agy" if a.agy else "opencode"
         print(f"--  wb setup links nothing to OpenCode's install at {PKG_ROOT}: OpenCode replaces that "
               f"directory when it updates, and its plugin runs the wb it brings as it is. For wb in "
               f"your own terminal, a clone: git clone https://github.com/{ocplugin.REPO}, then bin/wb "
-              f"setup --opencode there")
+              f"setup {flag} there")
         print("first run:")
-        for line in first_run(host="opencode"):
+        for line in first_run(host=host):
             print(line)
         print("next: wb doctor")
         sys.exit(0)
-    opencode = _setup_opencode(a)
+    agy = bool(a.agy)
+    opencode = False if agy else _setup_opencode(a)
+    if agy:
+        try:
+            agyplugin.preflight(PKG_ROOT)
+        except RuntimeError as e:
+            console.say("wb", "setup: BAD, the agy plugin was not installed", err=console.err(e))
+            die(str(e))
     if opencode and not a.opencode:
         print("--  set up for OpenCode (an OpenCode session, or its plugin and no Claude Code here), "
               "as --opencode: no Claude Code skill link")
     links = [(Path.home() / ".local/bin/wb", PKG_ROOT / "bin/wb")]
-    if not opencode:
+    if not opencode and not agy:
         links.append((context.claude_home() / "skills/workbench", PKG_ROOT / "skill/workbench"))
     bad = False
     for at, to in links:
@@ -13023,7 +13047,21 @@ def cmd_setup(a):
         print(f"ok  {at} → {to} " + (f"(was {was})" if was is not None else "(made)"))
         console.say("wb", "setup: link replaced" if was is not None else "setup: link made", at=console.where(at),
                     to=console.where(to), was=console.where(was) or None)
-    if opencode:
+    if agy:
+        try:
+            n = 0
+            for said in agyplugin.install(PKG_ROOT):
+                print(said)
+                n += 1
+            console.say("wb", "setup: the agy plugin is in place", lines=n)
+        except RuntimeError as e:
+            console.say("wb", "setup: BAD, the agy plugin was not installed", err=console.err(e))
+            die(str(e))
+        try:
+            patches.note_install(PKG_ROOT)
+        except (gitops.GitError, OSError) as e:
+            console.detail("wb", "setup: this clone not noted as the one holding the user's patches", err=_log_why(e))
+    elif opencode:
         try:
             n = 0
             for said in ocplugin.install():
@@ -13049,7 +13087,10 @@ def cmd_setup(a):
         console.say("wb", "setup: the old /delegate skill link removed", at=console.where(old))
     bindir = str(Path.home() / ".local/bin")
     if bindir not in os.environ.get("PATH", "").split(os.pathsep):
-        if opencode:  # the plugin runs the wb its options name, whatever OpenCode's PATH
+        if agy:
+            print(f"--  {bindir} isn't on PATH: Antigravity's plugin runs {PKG_ROOT / 'bin/wb'}, "
+                  f"so only your own terminal lacks it. {path_advice(claude=False)}")
+        elif opencode:  # the plugin runs the wb its options name, whatever OpenCode's PATH
             print(f"--  {bindir} isn't on PATH: OpenCode's plugin runs {PKG_ROOT / 'bin/wb'} (its "
                   f"options), so only your own terminal lacks it. {path_advice(claude=False)}")
         elif mod_listed():  # the plugin's bin/ and the mod's lookup cover Claude Code (#1190)
@@ -13070,13 +13111,14 @@ def cmd_setup(a):
             print(f"--  {line}")
     except (RuntimeError, OSError) as e:
         console.detail("wb", "setup: wb optimize did not start", err=console.err(e))
+    host = "agy" if agy else "opencode" if opencode else "claude-code"
     print("first run:")  # what a working setup still needs, each with its fix (#111)
-    for line in first_run(host="opencode" if opencode else "claude-code"):
+    for line in first_run(host=host):
         print(line)
     if chat.is_on():  # where the web app is: setup printed no word of it (#1355)
-        print("--  " + story.text("link.where", "opencode" if opencode else "claude-code"))
+        print("--  " + story.text("link.where", host))
     print("next: wb doctor")
-    console.say("wb", "setup ended", host="opencode" if opencode else "claude-code", bad=bad,
+    console.say("wb", "setup ended", host=host, bad=bad,
                 service=None if a.no_service else "asked", copy=console.where(PKG_ROOT))
     sys.exit(1 if bad else 0)
 
@@ -13329,6 +13371,8 @@ def first_run(host: str = "claude-code") -> list[str]:
     out.append(f"ok  {len(found)} local model(s) registered" if found else NO_LOCAL_OPTIONAL if stored else
                ("--  no local model registered yet: run /workbench in OpenCode (the Workbench agent), and "
                 "it picks one for this machine (wb scout)" if host == "opencode" else
+                "--  no local model registered yet: run /workbench in Antigravity CLI, and it picks one "
+                "for this machine (wb scout)" if host == "agy" else
                 "--  no local model registered yet: run /workbench in Claude Code, and Claude picks one "
                 "for this machine (wb scout)"))
     # a provider of the user's that discovery passed over (another host, not opted in): its fix
@@ -13757,7 +13801,8 @@ def _update(a, web: bool = False) -> bool:
     # a clone OpenCode's plugin loads, which Claude Code doesn't have (wb setup --opencode, the
     # OpenCode path's fallback): pulled and rebased alone. Claude's steps refused it without
     # claude, and with claude failed on a marketplace it doesn't know (#1321's findings 4 and 15)
-    claude_steps = not (kind == "clone" and ocplugin.loaded_from() and not _claude_has_workbench())
+    claude_steps = not (kind == "clone" and (ocplugin.loaded_from() or agyplugin.loaded_from())
+                        and not _claude_has_workbench())
     steps = [["claude", "plugin", "marketplace", "update", "workbench"],
              ["claude", "plugin", "update", "workbench@workbench"]] if claude_steps else []
     behind = None  # a marketplace copy is one commit deep: its news can't be counted beforehand
@@ -13946,7 +13991,8 @@ def _update(a, web: bool = False) -> bool:
             n = ""
         print(f"updated {kind} {before[:7]}..{after[:7]}{n}; " + ("/reload-plugins or a restart picks up "
               "the pane" if claude_steps else "OpenCode loads its plugin from this clone: restart "
-              "OpenCode if it doesn't pick it up"))
+              "OpenCode if it doesn't pick it up" if ocplugin.loaded_from() else
+              "Antigravity CLI loads its plugin from this clone: start a new agy session if it doesn't pick it up"))
         console.say("update", f"updated{n}", kind=kind, was=before[:7], now=after[:7])
         if rebased:
             print("\n".join([*settled.dropped, *patches.landed_lines(rebased)]))
@@ -13973,6 +14019,12 @@ def _update(a, web: bool = False) -> bool:
         except (RuntimeError, OSError, gitops.GitError) as e:
             console.say("update", "couldn't refresh the OpenCode plugin's copy", why=_git_said(e) or console.err(e))
             print(f"couldn't refresh the OpenCode plugin's copy (wb setup --opencode does): {e}")
+        try:
+            for line in agyplugin.refresh(PKG_ROOT):
+                print(line)
+        except (RuntimeError, OSError, gitops.GitError) as e:
+            console.say("update", "couldn't refresh the agy plugin's copy", why=_git_said(e) or console.err(e))
+            print(f"couldn't refresh the agy plugin's copy (wb setup --agy does): {e}")
     if kind == "clone":  # a pull request merged: its pr/ branch, worktree and body go (#1005)
         try:
             for line in [*patches.closed_lines(PKG_ROOT, settled), *patches.retire_sent(PKG_ROOT),
@@ -14391,9 +14443,15 @@ def cmd_doctor(a):
         oc_lines = ocplugin.doctor_lines()
     except RuntimeError as e:  # a config file that doesn't parse or can't be read (#1311's review)
         oc_lines = [(None, f"the OpenCode plugin: {e}")]
-    # the OpenCode path alone: Claude Code's wb link and skill aren't BAD there (#1321's finding 26)
+    try:  # the agy path's install (#1979): optional, so none only informs
+        agy_lines = agyplugin.doctor_lines()
+    except RuntimeError as e:
+        agy_lines = [(False, f"agy plugin: {e}")]
+    # the OpenCode / agy path alone: Claude Code's wb link and skill aren't BAD there (#1321's finding 26)
     kind = _install_kind()
     opencode_only = not mod_listed() and (kind == "opencode" or any(good is not None for good, _ in oc_lines))
+    agy_only = not mod_listed() and any(good is not None for good, _ in agy_lines)
+    other_host_only = opencode_only or agy_only
     # Claude's Bash runs `wb` by name whatever WB_BIN says: WB_BIN only moves the mod's own calls
     # (the 2026-11-16 audit: doctor said ok beside "the mod can't run it")
     on_path, wb_bin = shutil.which("wb"), os.environ.get("WB_BIN")
@@ -14409,12 +14467,18 @@ def cmd_doctor(a):
         print("--  wb isn't on this shell's PATH: Claude Code gets it from the plugin's bin/; for "
               "your own terminal, " + (path_advice(claude=False) if linked
                                        else "link bin/wb into a PATH directory (wb setup)"))
-    elif opencode_only:  # the plugin runs the wb it names or brings (#1311)
-        print("--  wb isn't on this shell's PATH: OpenCode's plugin runs its own (its line below says "
-              "which); for your own terminal, " + (
-                  path_advice(claude=False) if linked else
-                  f"a clone's: git clone https://github.com/{ocplugin.REPO}, then bin/wb setup --opencode "
-                  "there" if kind == "opencode" else "link bin/wb into a PATH directory (wb setup --opencode)"))
+    elif other_host_only:  # the plugin runs the wb it names or brings (#1311, #1979)
+        if opencode_only:
+            print("--  wb isn't on this shell's PATH: OpenCode's plugin runs its own (its line below says "
+                  "which); for your own terminal, " + (
+                      path_advice(claude=False) if linked else
+                      f"a clone's: git clone https://github.com/{ocplugin.REPO}, then bin/wb setup --opencode "
+                      "there" if kind == "opencode" else "link bin/wb into a PATH directory (wb setup --opencode)"))
+        else:
+            print("--  wb isn't on this shell's PATH: Antigravity's plugin runs its own (its line below says "
+                  "which); for your own terminal, " + (
+                      path_advice(claude=False) if linked
+                      else "link bin/wb into a PATH directory (wb setup --agy)"))
     else:
         line(False, f"wb isn't on PATH: Claude Code runs it by name in Bash; the mod runs {mod_wb(wb_bin, on_path, linked)}; "
              + (path_advice() if linked else "link bin/wb into a PATH directory (wb setup)")
@@ -14698,10 +14762,10 @@ def cmd_doctor(a):
               'off with commands.json "paths": ["*"]')
     skill = context.claude_home() / "skills/workbench/SKILL.md"
     listed = mod_listed()  # information only: a mod loaded another way isn't listed here
-    if skill.exists() or not opencode_only:
+    if skill.exists() or not other_host_only:
         line(skill.exists(), f"/workbench skill at {skill.parent}" if skill.exists() else
              f"/workbench isn't in {skill.parent.parent}: wb setup links it")
-    else:  # OpenCode alone, set up by wb setup --opencode, which links no Claude Code skill
+    else:  # OpenCode / agy alone, which links no Claude Code skill
         print(f"--  /workbench isn't in {skill.parent.parent}: Claude Code's path only (wb setup links it)")
     elsewhere("/workbench", skill.parent, PKG_ROOT / "skill/workbench")
     stale = _mod_behind() if listed else None
@@ -14711,6 +14775,11 @@ def cmd_doctor(a):
           "--  the Claude Code mod (the pane, the wake-ups) isn't among Claude Code's installed "
           "plugins: claude plugin install workbench@workbench, unless it loads another way")
     for good, said in oc_lines:
+        if good is None:
+            print(f"--  {said}")
+        else:
+            line(good, said)
+    for good, said in agy_lines:
         if good is None:
             print(f"--  {said}")
         else:
@@ -16388,6 +16457,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--opencode", action="store_true", help="for OpenCode alone: link wb and add this "
                    "copy's OpenCode plugin to OpenCode's config, with this wb in its options "
                    f"(OpenCode's own install, {ocplugin.ADD}, brings its wb: after it, this names a clone's)")
+    s.add_argument("--agy", action="store_true", help="for Antigravity CLI (agy): link wb, symlink an "
+                   "immutable copy of agy-plugin/, and render /workbench skills into ~/.gemini/config/skills/")
+    s.add_argument("--uninstall", action="store_true", help="with --agy: remove Workbench's agy plugin "
+                   "link and Workbench-managed skills, keeping every user skill untouched")
     # a link of wb's that points elsewhere is replaced by default (#1322); --force now only
     # replaces a web app service unit link that points elsewhere, kept and used without it
     s.add_argument("--force", action="store_true", help="replace the web app's service unit link "

@@ -88,7 +88,7 @@ tools, and finally the simplest tool that can do the job. The Studio page shows 
 
 ## Install
 
-Install the plugin in OpenCode or in Claude Code.
+Install the plugin in OpenCode, Claude Code or Antigravity CLI.
 
 ### OpenCode Workbench (CLI only)
 
@@ -108,6 +108,16 @@ claude plugin install workbench@workbench
 
 Open Claude Code in your project, choose the strongest Claude model for the orchestrator agent with
 `/model`, and type `/workbench`.
+
+### Antigravity CLI Workbench (`agy`)
+
+```sh
+git clone https://github.com/a-schaefers/workbench
+workbench/bin/wb setup --agy
+```
+
+Open `agy` in your project and type `/workbench` (`wb setup --agy --uninstall` removes the plugin
+link and Workbench-managed skills while keeping your own skills untouched).
 
 ## Architecture
 
