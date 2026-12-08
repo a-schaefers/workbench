@@ -3722,10 +3722,11 @@ the drive ends. A `KeyholeError` fails the task through `_load_failed` (`<model>
 remedy (an environment key's refusal names its own, #1189), or is OpenCode failing to run or answer
 `opencode auth …`, which a key stored again doesn't mend (`keyhole_failure(e, provider)`, #1070). The layer's provider entry gets `keyhole_overlay(task)`:
 `provider.<pid>.options` from `layer_options`, and the same base and token as the task model's
-own `provider.api` and `options` (`models.<id>`, with the variants, below) where the model has an
-entry anyway: the task's catalog file, or one in a config file or the user's content, V1 or V2
-(`models.has_model_entry`); an entry of wb's alone made OpenCode a model its catalog lacks, with
-none of its limits, where it should be "Model unavailable". Merged last over
+own `provider.api` and `options` (`models.<key>`, keyed by `id.split("/", 1)[1]` rather than
+`m.name`, so config aliases and catalog mode models match: #1917; with the variants, below) where
+the model has an entry anyway: the task's catalog file, or one in a config file or the user's
+content, V1 or V2 (`models.has_model_entry`); an entry of wb's alone made OpenCode a model its
+catalog lacks, with none of its limits, where it should be "Model unavailable". Merged last over
 `agent_providers`, the timeouts and a stored key; `rules_env(layer, keyhole_over)` says it again
 in `OPENCODE_CONFIG_CONTENT`'s provider overlay, which loads after the user's own content, so a
 `baseURL` there can't send the task's requests elsewhere. The model's own entry matters because

@@ -6266,8 +6266,12 @@ def keyhole_overlay(task: store.Task) -> dict:
     # /chat/completions instead of its Messages route (RealOpenCodeAPI). V1 `provider.npm`
     # sets it on the model (v1/config/migrate.ts migrateModel)
     copilot = kh.model.provider == keyhole.COPILOT and bool(kh.model.package)
-    if own or copilot or models.has_model_entry(kh.model.provider, kh.model.name):
-        entry["models"] = {kh.model.name: {"provider": {"api": kh.base, **(
+    # Key by the config key (id past `<provider>/`), not kh.model.name (#1917, 2026-12-08):
+    # aliases set `name` from the entry's `id` and catalog mode models from `modelID`, while
+    # every config and layer map indexes by the config key.
+    key = kh.model.id.split("/", 1)[1]
+    if own or copilot or models.has_model_entry(kh.model.provider, key):
+        entry["models"] = {key: {"provider": {"api": kh.base, **(
             {"npm": kh.model.package} if copilot else {})}, "options": dict(opts), **own}}
     return {"provider": {kh.model.provider: entry}}
 
