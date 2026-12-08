@@ -887,6 +887,83 @@ class Addressed(Base):
         into_rep = b.say("Noted.", m2["id"])
         self.assertEqual((into_rep["re"], into_rep.get("turn_by")), ([m2["id"]], b.key))
 
+    def test_a_wait_on_a_threaded_message_or_reply_never_takes_another_threads_reply_or_turn_end(self):
+        # #1937 (2026-12-08): wait_state previously scoped `ours` only for sandboxed threads, so
+        # Thread B's reply and turn end leaked into Thread A's `/api/wait` and closed it early
+        a = self.host("claude", "sid-A")
+        b = self.host("claude", "sid-B")
+        agent = chat.agent_add("hermes")
+        self.assertTrue(chat.token_lend("hermes", a.thread))
+        self.assertTrue(chat.token_lend("hermes", b.thread))
+        m_a = self.send("work on A", a.thread, cid="cid-a", tok=agent)[1]["message"]
+        m_b = self.send("work on B", b.thread, cid="cid-b", tok=agent)[1]["message"]
+        self.assertEqual((a.poll(), b.poll()), (["work on A"], ["work on B"]))
+        # Thread A has 0 replies yet; Thread B replies and ends its turn (both with ids and empty)
+        b.say("B finished.", m_b["id"])
+        chat.turn_ended([m_b["id"]], by=b.key, thread=b.thread)
+        chat.turn_ended([], by=b.key, thread=b.thread)
+        w0 = chat.wait_state(m_a["id"], "hermes")
+        self.assertEqual((w0["replies"], w0["done"]), ([], False))
+        # Thread A posts an interim reply; Thread B handles another message and ends its turn
+        r_a1 = a.say("On A.", m_a["id"])
+        m_b2 = self.send("more on B", b.thread, cid="cid-b2", tok=agent)[1]["message"]
+        self.assertEqual(b.poll(), ["more on B"])
+        b.say("B2 finished.", m_b2["id"])
+        chat.turn_ended([m_b2["id"]], by=b.key, thread=b.thread)
+        chat.turn_ended([], by=b.key, thread=b.thread)
+        w_m = chat.wait_state(m_a["id"], "hermes")
+        self.assertEqual(([r["id"] for r in w_m["replies"]], w_m["done"]), ([r_a1["id"]], False))
+        w_r = chat.wait_state(r_a1["id"], "hermes")
+        self.assertEqual((w_r["replies"], w_r["done"]), ([], False))
+        # Thread A finishes and ends its own turn: both waits now complete with A's replies only
+        r_a2 = a.say("All done on A.", m_a["id"])
+        chat.turn_ended([m_a["id"]], by=a.key, thread=a.thread)
+        w_m2 = chat.wait_state(m_a["id"], "hermes")
+        self.assertEqual(([r["id"] for r in w_m2["replies"]], w_m2["done"]), ([r_a1["id"], r_a2["id"]], True))
+        w_r2 = chat.wait_state(r_a1["id"], "hermes")
+        self.assertEqual(([r["id"] for r in w_r2["replies"]], w_r2["done"]), ([r_a2["id"]], True))
+        # user-addressed waits stay isolated across threads too
+        u_a = self.send("user A", a.thread, cid="cid-ua")[1]["message"]
+        u_b = self.send("user B", b.thread, cid="cid-ub")[1]["message"]
+        self.assertEqual((a.poll(), b.poll()), (["user A"], ["user B"]))
+        ru_a1 = a.say("Working on user A.", u_a["id"])
+        b.say("User B done.", u_b["id"])
+        chat.turn_ended([u_b["id"]], by=b.key, thread=b.thread)
+        wu_m = chat.wait_state(u_a["id"], "user")
+        self.assertEqual(([r["id"] for r in wu_m["replies"]], wu_m["done"]), ([ru_a1["id"]], False))
+        wu_r = chat.wait_state(ru_a1["id"], "user")
+        self.assertEqual((wu_r["replies"], wu_r["done"]), ([], False))
+        ru_a2 = a.say("User A done.", u_a["id"])
+        chat.turn_ended([u_a["id"]], by=a.key, thread=a.thread)
+        wu_r2 = chat.wait_state(ru_a1["id"], "user")
+        self.assertEqual(([r["id"] for r in wu_r2["replies"]], wu_r2["done"]), ([ru_a2["id"]], True))
+
+    def test_a_wait_on_a_threaded_message_still_keeps_a_reply_naming_it_in_re_and_unthreaded_waits_stay_unchanged(self):
+        a = self.host("claude", "sid-A")
+        b = self.host("claude", "sid-B")
+        c = self.host("claude", "sid-C")
+        agent = chat.agent_add("hermes")
+        self.assertTrue(chat.token_lend("hermes", a.thread))
+        self.assertTrue(chat.token_lend("hermes", b.thread))
+        m_a = self.send("for A", a.thread, cid="cid-adopt", tok=agent)[1]["message"]
+        m_b = self.send("for B", b.thread, cid="cid-b-other", tok=agent)[1]["message"]
+        self.assertEqual((a.poll(), b.poll()), (["for A"], ["for B"]))
+        # another session adopting m_a with `--to <m_a>` (explicit `re`) still reaches the wait,
+        # while an unrelated reply from B to the same agent does not
+        b.say("Unrelated B.", m_b["id"])
+        rep_c = c.say("Adopted A.", m_a["id"])
+        w = chat.wait_state(m_a["id"], "hermes")
+        self.assertEqual([r["id"] for r in w["replies"]], [rep_c["id"]])
+        # an unthreaded message (`ta == ""`) still receives a non-sandboxed reply as before
+        m_u = self.send("unthreaded", cid="cid-plain")[1]["message"]
+        self.assertIsNone(m_u.get("thread"))
+        run_wb("chat", "claim", m_u["id"], "--by", b.key)
+        run_wb("chat", "ack", m_u["id"], "--by", b.key, "--how", "now", "--thread", b.thread)
+        rep_u = b.say("Answered unthreaded.", m_u["id"])
+        chat.turn_ended([m_u["id"]], by=b.key, thread=b.thread)
+        wu = chat.wait_state(m_u["id"], "user")
+        self.assertEqual(([r["id"] for r in wu["replies"]], wu["done"]), ([rep_u["id"]], True))
+
 
 class Owed(Base):
     """Owed answers on disk (#1705, the threads plan's durable obligations): what a conversation
