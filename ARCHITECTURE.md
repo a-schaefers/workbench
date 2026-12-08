@@ -16447,7 +16447,7 @@ for an agent, #1748) and `messages.jsonl`'s size.
   `REPLY_ID`). Nothing while a revert is staged in the
   session (a prompt commits it: `session.revert.staged` until `cleared`/`committed`). On
   `session.inbox.delivered`: `wb chat ack <id> --by <session> --how now` (an agent's into a running
-  turn `into`, #1175) and, for the user's own, `--away` (never a delegate's, `[web chat] (via <name>) …`,
+  turn `into` via `busyNow` per session, not only the listener: #1175, #1915) and, for the user's own, `--away` (never a delegate's, `[web chat] (via <name>) …`,
   `viaOf`, #1724). On `session.inbox.cancelled` (only
   `Session.cancelInbox` publishes it: the user cancelled the pending item in the TUI or the app)
   the message is dismissed, never sent again: `wb chat ack <id> --by <session> --how now`, not
