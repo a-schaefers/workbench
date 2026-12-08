@@ -270,14 +270,24 @@ class AgyPluginSetupTests(unittest.TestCase):
             )
             self.assertEqual(val.returncode, 0, val.stderr + val.stdout)
 
-        # Off-git fallback also copies cleanly
-        off_git = self.root_tmp / "offgit"
-        shutil.copytree(self.repo, off_git, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        with mock.patch.dict(os.environ, self.env, clear=True):
-            disk_made = agyplugin.make_copy(off_git)
-        self.assertIsNotNone(disk_made)
-        self.assertTrue((disk_made[0] / "wb-env.sh").is_file())
-        self.assertTrue((disk_made[0].parent / "mod/hooks/core.ts").is_file())
+        # Off-git fallback also copies cleanly — even when nested inside an ancestor git repo (as CI's TMPDIR under checkout is!)
+        for off_git in (self.root_tmp / "offgit", self.repo / ".offgit-nested"):
+            shutil.copytree(
+                self.repo,
+                off_git,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(".git", ".offgit-nested"),
+            )
+            try:
+                with mock.patch.dict(os.environ, self.env, clear=True):
+                    self.assertIsNone(agyplugin.head_tree(off_git))
+                    disk_made = agyplugin.make_copy(off_git)
+                self.assertIsNotNone(disk_made)
+                self.assertTrue((disk_made[0] / "wb-env.sh").is_file())
+                self.assertTrue((disk_made[0] / "mcp_config.json").is_file())
+                self.assertTrue((disk_made[0].parent / "mod/hooks/core.ts").is_file())
+            finally:
+                shutil.rmtree(off_git, ignore_errors=True)
 
     def test_wb_doctor_states_and_refresh_on_head_advance(self):
         # Not installed -> informational only, no BAD

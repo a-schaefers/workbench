@@ -241,9 +241,9 @@ def _collect_closure(
 
 def shared_files(root: Path | None = None, rev: str = "HEAD") -> list[tuple[str, str]]:
     """`(path, blob)` at ``rev`` for every relative file outside `agy-plugin/` imported transitively by `agy-plugin/*.ts`."""
-    root = root or PKG_ROOT
+    root = (root or PKG_ROOT).resolve()
     try:
-        out = gitops.git_bytes(root, "ls-tree", "-r", "-z", rev, quiet=True)
+        out = gitops.git_bytes(root, "ls-tree", "--full-tree", "-r", "-z", rev, quiet=True)
     except (gitops.GitError, OSError) as e:
         console.detail("agyplugin", "shared files cannot be listed from git", why=type(e).__name__)
         return []
@@ -299,8 +299,11 @@ def _disk_shared_files(root: Path) -> list[str]:
 
 def head_tree(root: Path | None = None) -> tuple[str, str] | None:
     """`(commit, key)` at `HEAD` combining `HEAD:agy-plugin`, `HEAD:skill/workbench` (if committed), and `shared_files` blobs; None off git."""
-    root = root or PKG_ROOT
+    root = (root or PKG_ROOT).resolve()
     try:
+        top = Path(gitops.git(root, "rev-parse", "--show-toplevel", quiet=True).strip()).resolve()
+        if top != root:
+            return None
         out = gitops.git(root, "rev-parse", "HEAD", "HEAD:agy-plugin", quiet=True).split()
     except (gitops.GitError, OSError) as e:
         console.detail("agyplugin", "no commit to copy agy-plugin/ from (off git, or without it)",
@@ -363,7 +366,7 @@ def make_copy(root: Path | None = None) -> tuple[Path, str] | None:
             return final / "agy-plugin", str(note.get("commit") or commit)
 
         def write_entries(tmp: Path) -> None:
-            for row in gitops.git_bytes(root, "ls-tree", "-r", "-z", f"{commit}:agy-plugin").split(b"\0"):
+            for row in gitops.git_bytes(root, "ls-tree", "--full-tree", "-r", "-z", f"{commit}:agy-plugin").split(b"\0"):
                 if not row:
                     continue
                 meta, _, name = row.partition(b"\t")
