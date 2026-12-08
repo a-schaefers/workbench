@@ -2134,19 +2134,49 @@
         return out.concat([...put.values()]);
     };
     // A POST's answer carries a state built without `profiles=1` (C3: the POSTs take no flag), so it
-    // lists no sandboxed conversation and none of its rows. Taken whole, it took them off the page, and
-    // the stream never put them back: its patches send only what changed since ITS last state. So they
-    // are kept from the page's own state, each where it was, until the stream says otherwise (sandbox
-    // phase 4, 2026-12-07)
+    // lists no sandboxed conversation and none of its rows; with only one non-sandboxed conversation
+    // beside sandboxed ones, hiding those collapses the snapshot to the unstamped single-thread shape
+    // (no `threads`, `thread` stripped from replies, `received.thread` stripped from read inbound
+    // messages, `repo`/`thread` omitted from `tasks`). Taken whole, it dropped the list or hid the
+    // normal thread's history until reload, and the stream never put unchanged rows back: its patches
+    // send only what changed since ITS last state. So when `s.threads` is missing we keep the prior
+    // `threads` and restore stripped row/receipt/task stamps, and always splice missing sandboxed
+    // conversations and rows from the page's own state until the stream says otherwise (#1958).
     function withSandboxed(s) {
         const boxes = (state.threads || []).filter(th => th.profile);
         if (!boxes.length)
             return s;
         const ids = new Set(boxes.map(th => th.thread)), had = new Set((s.messages || []).map(m => m.id));
-        const listed = new Set((s.threads || []).map(th => th.thread)), threads = [...(s.threads || [])];
-        (state.threads || []).forEach((th, i) => { if (th.profile && !listed.has(th.thread))
-            threads.splice(Math.min(i, threads.length), 0, th); });
-        return { ...s, threads, messages: [...(s.messages || []), ...state.messages.filter(m => ids.has(rowThread(m)) && !had.has(m.id))] };
+        const threads = s.threads ? [...s.threads] : [...(state.threads || [])];
+        if (s.threads) {
+            const listed = new Set(s.threads.map(th => th.thread));
+            (state.threads || []).forEach((th, i) => { if (th.profile && !listed.has(th.thread))
+                threads.splice(Math.min(i, threads.length), 0, th); });
+        }
+        const prevById = !s.threads ? new Map(state.messages.map(m => [m.id, m])) : null;
+        const messages = (s.messages || []).map(m => {
+            const p = prevById?.get(m.id);
+            if (!p)
+                return m;
+            const thread = !m.thread && p.thread ? p.thread : undefined;
+            const received = m.received && !m.received.thread && p.received?.thread
+                ? { ...m.received, thread: p.received.thread } : undefined;
+            return thread || received ? { ...m, ...(thread ? { thread } : {}), ...(received ? { received } : {}) } : m;
+        });
+        let tasks = s.tasks;
+        if (!s.threads && s.tasks?.length && state.tasks?.length) {
+            const taskByName = new Map(state.tasks.map(k => [k.name, k]));
+            tasks = s.tasks.map(k => {
+                const p = taskByName.get(k.name);
+                if (!p)
+                    return k;
+                const repo = k.repo === undefined && p.repo !== undefined ? p.repo : undefined;
+                const thread = k.thread === undefined && p.thread !== undefined ? p.thread : undefined;
+                return repo !== undefined || thread !== undefined
+                    ? { ...k, ...(repo !== undefined ? { repo } : {}), ...(thread !== undefined ? { thread } : {}) } : k;
+            });
+        }
+        return { ...s, threads, ...(tasks ? { tasks } : {}), messages: [...messages, ...state.messages.filter(m => ids.has(rowThread(m)) && !had.has(m.id))] };
     }
     const applyPatch = (p) => apply({ ...p, messages: merge(state.messages, p.messages) }, { quiet: !p.messages });
     // The page reloads itself onto a new build or language (2026-12-04, the owner: "nobody should ever

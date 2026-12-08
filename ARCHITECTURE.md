@@ -12209,8 +12209,11 @@ chip and head say `sandbox: <profile>` before its status, and it shows no way ba
 a note or a mirror is plain too, and the paced reveal's last step (`finishFlow`) keeps it plain; a row
 drawn before the list said whose it was is made again (`row.dataset.plain`, checked in `render`). A
 POST's answer carries a state built without the flag, so it lists neither the conversation nor its
-rows: the page keeps its own (`withSandboxed`) until the stream says otherwise, since the stream's
-patches send only what changed since its own last state. The page's offline copy of the thread
+rows (and with one non-sandboxed conversation beside sandboxed ones, omits `threads` and strips
+`thread`, `received.thread` and task `repo`/`thread` stamps): the page keeps its own sandboxed
+conversations and rows, and when `threads` is omitted keeps its prior `threads` and row, receipt
+and task stamps (`withSandboxed`), until the stream says otherwise, since the stream's patches send
+only what changed since its own last state. The page's offline copy of the thread
 (`wb-chat-thread` in localStorage) never holds a sandboxed conversation's rows. A push of one says
 `latest()`'s fixed line; the service worker is unchanged. In wire.d.ts: `ChatThread.profile`,
 `NewChatOptions.profiles` (`[{profile, ok, why?, description?, code?}]`).
@@ -20685,7 +20688,8 @@ doc needs its own `!/` line).
   written without them would let one into wb's output). **`store.SANDBOX_PREFIX`** (`sb_`) → `store.NAME_RE`
   refusing `_`, `sandbox_task` and `holder_name` (`models.busy`, the GPU wait lines, `cli._holder`, `top._holder`).
   **The page's plain-text rule** (`plainRow`, keyed on the row's thread, and `withSandboxed`) → `chat.snapshot`'s
-  stamps and `threads` while a sandboxed conversation's rows are in it, and the POSTs' unflagged `state`.
+  stamps and `threads` while a sandboxed conversation's rows are in it, and the POSTs' unflagged `state`
+  (omitting `threads` and stripping row/receipt/task stamps when one non-sandboxed conversation remains).
   **The 4.4 sentence** in `skill/workbench/SKILL.md` → emacs-os-mcp's instructions for the main Emacs and the
   commander's CLAUDE.md, each written by its own project.
 - **The builders' pathways** (`sandbox_run.py`, the Connect page's Sandboxes; *Building on Workbench's sandbox*):
