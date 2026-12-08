@@ -437,7 +437,7 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
         at, req_thread = sent.get(rid, (float("-inf"), ""))
         return any(i in sent and sent[i][1] == req_thread and sent[i][0] > at for i in ids)
 
-    def where(got: dict) -> str:
+    def where(got: dict, after_id: str) -> str:
         if got.get("expired"):
             return "expired"
         # an error row (2026-12-05): the chat's wait answers it done, and it read "done", its
@@ -454,12 +454,11 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
         if n == len(rows) - 1:  # no replies, or the newest is this request's
             done = got.get("done")
         else:
-            # a turn ended after a later reply ended after this request's newest one too; and a
-            # reply to a request sent after this one in the same conversation, not naming it, came
-            # from a later turn (one runs at a time), so the turn that took this one has ended,
-            # whether or not it replied here (it can answer the user alone). One to an earlier
-            # request or another conversation says nothing of it
-            done = (n >= 0 and got.get("done")) or later(
+            # #1951: trust wait_state for `rows[n]` (or `rid` when `n == -1`), never `rows[-1]`,
+            # which may be another conversation's reply whose turn already ended
+            row_done = (got.get("done") if after_id in (rid, rows[n]["id"]) else _wait(rows[n]["id"], 0).get("done")) \
+                if n >= 0 else (got.get("done") if after_id == rid else False)
+            done = row_done or later(
                 {i for r in rows[n + 1:] for i in r.get("re") or [] if i != rid})
         if done:
             return "done"
@@ -485,7 +484,8 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
     listening = (got.get("listener") or {}).get("driver")
     heard = got.get("listener") is not None
     rows += got.get("replies") or []
-    status = where(got)
+    seen = {r.get("id") for r in rows if isinstance(r, dict) and r.get("id")}
+    status = where(got, rid)
     if expired(status):  # never taken: no hold for a turn that won't come
         status = "expired"
     # held to the turn's end, not to the first reply: "On it" comes first, and a get_reply that
@@ -493,21 +493,30 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
     deadline = time.monotonic() + wait
     # when it was last seen replied (a reply in hand, nobody listening): final past ALONE_GRACE
     quiet = time.monotonic() if status == "replied" else None
+    stale_cursor = False
     while (status in ("still working", "queued", "retrying") or status == "replied"
            and time.monotonic() - quiet < ALONE_GRACE) and (left := deadline - time.monotonic()) >= 1:
         # the wait's `done` is for the newest row it is after. With no reply of this request's
         # among them, that is another request's reply, whose turn may have ended already: the
         # wait answered at once, over and over (3,105 waits in 2 s, the #1138 review), so then it
-        # holds for a new reply instead. With one, a turn ended after the newest ends this too
-        # retrying: the error row's turn has ended, so `done` after it answers at once: hold for
-        # the host's own run's reply instead
-        ours = (not rows or any(rid in (r.get("re") or []) for r in rows)) and status != "retrying"
-        got = _wait(rows[-1]["id"] if rows else rid, left, "done" if ours else "reply")
-        new = got.get("replies") or []
+        # holds for a new reply instead. With one (`n >= 0`), trust wait_state for `rows[n]`
+        # (#1951), not `rows[-1]`, unless `rows[n]` itself returned already-seen rows
+        n = max((k for k, r in enumerate(rows) if rid in (r.get("re") or [])), default=-1)
+        ours = (not rows or n >= 0) and status != "retrying" and not stale_cursor
+        cursor = rows[n]["id"] if ours and n >= 0 else rows[-1]["id"] if rows else rid
+        got = _wait(cursor, left, "done" if ours else "reply")
+        raw = got.get("replies") or []
+        new = [r for r in raw if not isinstance(r, dict) or r.get("id") not in seen]
+        if raw and not new and ours and n >= 0 and n < len(rows) - 1:
+            # unthreaded `rows[n]` saw only already-seen `rows[n+1:]`: advance to `rows[-1]` once
+            stale_cursor = True
+            continue
+        stale_cursor = False
         rows += new
+        seen.update(r["id"] for r in new if isinstance(r, dict) and r.get("id"))
         listening = (got.get("listener") or {}).get("driver") or listening
         heard = got.get("listener") is not None
-        status = where(got)
+        status = where(got, cursor)
         if status != "replied":
             quiet = None
         elif quiet is None or any(rid in (r.get("re") or []) for r in new):

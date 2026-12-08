@@ -424,11 +424,33 @@ def failed(r: dict) -> str:
     return f"{head}; nothing more comes of it: send it again{after}"
 
 
-def follow(after: str, until: str, deadline: float) -> int:
+def _req_info(after: str) -> tuple[set[str] | None, str | None]:
+    """For ``--after <id>``, ``({after}, thread)`` when ``after`` is a request in /api/state,
+    ``(None, thread)`` for a reply, or ``(None, None)`` when unreachable or absent."""
+    try:
+        code, got = call("GET", "/api/state")
+    except OSError:
+        return None, None
+    if code != 200:
+        return None, None
+    m = next((r for r in (got.get("messages") or []) if isinstance(r, dict) and r.get("id") == after), None)
+    if not isinstance(m, dict):
+        return None, None
+    thread = m.get("thread") if isinstance(m.get("thread"), str) and m.get("thread") else None
+    if m.get("from") == "user" or m.get("role") == "agent":
+        return {after}, thread
+    return None, thread
+
+
+def follow(after: str, until: str, deadline: float, req_id: str | set[str] | None = None,
+           thread: str | None = None) -> int:
     """Print the driver's replies after ``after`` until the turn is done (``until`` "reply": first
     a new reply, for a later report), and which driver answered, once and again when it changes."""
-    last, alone, paused, pause, cut, cut_since = after, False, False, RETRY_FIRST, None, None
+    req = {req_id} if isinstance(req_id, str) else set(req_id) if req_id else None
+    last, poll_after, cur_thread = after, after, thread
+    alone, paused, pause, cut, cut_since = False, False, RETRY_FIRST, None, None
     said, quiet = "", None  # quiet: when a reply came with nobody listening (final past ALONE_GRACE)
+    seen: set[str] = set()
 
     def answered() -> int:
         print(f"[no driver is listening now: a later report comes with ask_workbench.py --after {last}]",
@@ -443,7 +465,8 @@ def follow(after: str, until: str, deadline: float) -> int:
                    else "the driver is still at work")
             return _say(f"{why}: ask_workbench.py --after {last} waits on", 1)
         each = int(max(0, min(WAIT_EACH, left)))
-        q = urlencode({"after": last, "timeout": each, "until": until})
+        skipped = poll_after != last
+        q = urlencode({"after": poll_after, "timeout": each, "until": "reply" if skipped else until})
         try:
             code, got = call("GET", f"/api/wait?{q}", timeout=each + 30)
         except OSError as e:  # a reset or refused connection: the server restarting
@@ -462,9 +485,27 @@ def follow(after: str, until: str, deadline: float) -> int:
         if code != 200:
             return _say(got.get("error") or f"HTTP {code}", 1)
         broke = None  # the newest row an error row: its turn failed on the host
-        for r in got.get("replies") or []:
+        matched = False
+        raw = got.get("replies") or []
+        all_seen = bool(raw) and all(isinstance(r, dict) and r.get("id") in seen for r in raw)
+        for r in raw:
+            rid = r.get("id") if isinstance(r, dict) else None
+            if rid and rid in seen:
+                continue
+            if rid:
+                seen.add(rid)
+            # #1950 (2026-12-08): when following a request (`req`), skip replies stamped with a
+            # non-empty `re` for another request; advance `poll_after` only within the same
+            # conversation (never onto another thread's reply, which would trap the cursor there)
+            re_list = r.get("re") or []
+            if req and re_list and not (req & set(re_list)):
+                if not r.get("thread") or r.get("thread") == cur_thread:
+                    poll_after = r["id"]
+                continue
+            matched = True
             if r.get("kind") == "error":  # the host's line, never the driver's report: stderr
-                broke, last = r, r["id"]
+                broke, last, poll_after = r, r["id"], r["id"]
+                cur_thread = r.get("thread") or cur_thread
                 # `auto`: its wait ended, but the host's own run answers later, a new reply
                 until = "reply" if r.get("retry") == "auto" else until
                 print(f"[{failed(r)}]\n[reply {last}]", file=sys.stderr, flush=True)
@@ -476,22 +517,33 @@ def follow(after: str, until: str, deadline: float) -> int:
                 print(f"[answered by {by}]", file=sys.stderr, flush=True)
             print(r.get("text", ""), flush=True)
             print(flush=True)
-            last, until = r["id"], "done"
+            last, poll_after, until = r["id"], r["id"], "done"
+            cur_thread = r.get("thread") or cur_thread
             print(f"[reply {last}]", file=sys.stderr, flush=True)
         if broke is not None and broke.get("retry") != "auto":
             return _say("send the request again: a new ask_workbench.py \"<request>\"", FAILED)
         if got.get("waiting_on_user") and not paused:  # a dialog or a question for the user
             paused = True
             print("[waiting on the user: the driver is paused on their answer]", file=sys.stderr, flush=True)
-        if got.get("done") and until == "done":
+        done_now = got.get("done")
+        if skipped and until == "done" and (not matched or done_now):
+            # `got` came from `poll_after` (a skipped reply), not `last`: check `last`'s own wait
+            try:
+                dc, dg = call("GET", "/api/wait?" + urlencode({"after": last, "timeout": 0}), timeout=30)
+                done_now = bool(dc == 200 and dg.get("done"))
+            except OSError:
+                done_now = False
+        if done_now and until == "done":
             print(f"[done: follow up with ask_workbench.py --after {last}]", file=sys.stderr)
             return 0
         if got.get("listener") is not None:
             alone, quiet = False, None
+            if all_seen and not matched:
+                time.sleep(max(0, min(1.0, deadline - time.monotonic())))
             continue
         if broke is not None:  # `retry: auto`: an "On it" before it is no answer, the host's run is
             quiet = None
-        if got.get("replies") and broke is None:
+        if matched and broke is None:
             # nobody listens, so no turn's end is recorded (a driver records it only while it
             # listens): a reply is the answer, and a later one comes with --after (#1697), once
             # nobody has listened for ALONE_GRACE (a listener back meanwhile goes on to `done`)
@@ -558,7 +610,7 @@ def main(argv=None) -> int:
     deadline = time.monotonic() + a.timeout
     try:
         if a.after:  # a message already sent: no listener needed, its reply can still come (#1697)
-            return follow(a.after, "reply", deadline)
+            return follow(a.after, "reply", deadline, *_req_info(a.after))
         _, health = call("GET", "/api/health")
         if not health.get("listening") and not place:  # only a new request needs a session to read it
             return _say("no driver is listening (no Claude Code or OpenCode session in workbench "
@@ -571,7 +623,7 @@ def main(argv=None) -> int:
             print(went(sent), file=sys.stderr, flush=True)
         if sent.get("listener") is None and not sent.get("thread"):
             return _say(f"no driver is listening: message {mid} waits in the queue", 2)
-        return follow(mid, "done", deadline)
+        return follow(mid, "done", deadline, mid, sent.get("thread"))
     except Refused as e:
         return _say(f"the token was refused: {e}", 3)
     except Unreachable as e:
