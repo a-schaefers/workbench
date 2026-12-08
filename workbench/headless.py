@@ -54,7 +54,7 @@ from pathlib import Path
 from . import chat, console, permit, schedule, store
 
 DIR = "headless"         # chat/headless/<thread, ':' as '-'>/: turn.json, turn.lock, turns.jsonl, turn.log
-DRIVERS = ("claude", "opencode")
+DRIVERS = ("claude", "opencode", "agy")
 TURN_HOURS = schedule.FIRE_HOURS  # one turn's driver is stopped past this
 IDLE_HOURS = 24          # a headless thread no turn ran in this long takes no project's send: a new one opens
 ENV = "WB_HEADLESS"      # a headless turn's thread: no merge under it (store.unattended)
@@ -70,6 +70,7 @@ SOURCE = "{who} wrote the message(s) below through the web chat's API"
 # a conversation the user started from the web app's New chat (#1713): `by` the user
 SOURCE_WEB = "the user started it from the web app (New chat) and wrote the message(s) below"
 HOW = {"claude": "Claude Code runs headless: claude -p", "opencode": "OpenCode runs headless: opencode run",
+       "agy": "Antigravity CLI runs headless: agy -p",
        # on OpenCode's background service (#1748): no `opencode run`, the private run of 2026-12-03 found
        # the line above in such a session; a TUI may show it live and take it over
        "service": "OpenCode's background service runs it, and a terminal may show it live"}
@@ -252,8 +253,10 @@ def opencode_model() -> str:
 
 def installed(driver: str) -> bool:
     """Whether ``driver``'s binary is found here (the web app's New chat lists only those, #1713)."""
-    return bool(shutil.which("claude")) if driver == "claude" else \
-        bool(schedule._opencode_bin()) if driver == "opencode" else False
+    return (bool(shutil.which("claude")) if driver == "claude"
+            else bool(schedule._opencode_bin()) if driver == "opencode"
+            else bool(shutil.which("agy")) if driver == "agy"
+            else False)
 
 
 def unavailable(driver: str, model: str | None = None) -> str:
@@ -265,6 +268,8 @@ def unavailable(driver: str, model: str | None = None) -> str:
     from . import models
     if driver == "claude":
         return "" if shutil.which("claude") else "claude (Claude Code) isn't on this PATH"
+    if driver == "agy":
+        return "" if shutil.which("agy") else "agy (Antigravity CLI) isn't on this PATH"
     if driver != "opencode":
         return f"no driver {driver!r}"
     if not schedule._opencode_bin():
@@ -318,7 +323,7 @@ def open_thread(repo: str, name: str, rec: dict, title: str | None = None, creat
         # wb's own sentence (a binary not found, a model's id): no caller's text in it
         console.say(SRC, "conversation not opened: its driver can't run here", driver=driver, by=_name(name), why=why)
         return None
-    session = str(uuid.uuid4()) if driver == "claude" else _opencode_id()
+    session = str(uuid.uuid4()) if driver in ("claude", "agy") else _opencode_id()
     tid = f"{driver}:{session}"
     if profile:
         from . import sandbox
@@ -641,6 +646,7 @@ def prompt(t: dict, msgs: list[dict], first: bool, cut: dict | None = None, host
     who = ", ".join(dict.fromkeys(f"agent {m['from']}" if m.get("role") == "agent" else "the user"
                                   for m in msgs or (cut or {}).get("messages") or [])) or "the user"
     opening = (schedule._opencode_first() if t["driver"] == "opencode"
+               else schedule._agy_first() if t["driver"] == "agy"
                else FIRST_CLAUDE.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md"))
     source = SOURCE_WEB if t.get("by") == "user" else SOURCE.format(who=who)
     return lead(FIRST.format(repo=chat._where(t), source=source, how=HOW[host or t["driver"]], first=opening)
@@ -668,6 +674,12 @@ def _argv(t: dict, text: str, resumed: bool, model: str) -> tuple[list[str], dic
                 *claude_permissions(thread_dir(t["thread"]), permit.thread_mode(t), t["thread"]),
                 "--allowedTools", *schedule.ALLOWED, "--disallowedTools", *schedule.DENIED,
                 *(("--resume", session) if resumed else ("--session-id", session)), "--", text], {}
+    if t["driver"] == "agy":
+        wb = schedule._fire_wb(os.environ)
+        p_flag = [f"-p={text}"] if text.startswith("-") else ["-p", text]
+        return [shutil.which("agy") or "agy", "--settings", schedule.agy_fire_settings(chat._where(t), wb),
+                "--output-format", "json", *(("-r", session) if resumed else ()), *p_flag], \
+            {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
     wb = schedule._fire_wb(os.environ)
     return [*(schedule._opencode_bin() or ["opencode"]), "run", "--standalone", "--agent", schedule.FIRE_AGENT,
             "--session", session, "-m", model, "--format", "json",
@@ -719,6 +731,9 @@ def driver_args(t: dict, model: str, setting: dict | None = None) -> tuple[list[
         if e:
             return [], {}, f"{(m or model).split('#', 1)[0]}#{e}" if (m or model) else model
         return [], {}, m or model
+    if t["driver"] == "agy":
+        flags = [*(("--model", m) if m else ()), *(("--effort", e) if e else ())]
+        return flags, {}, ""
     flags, add = [*(("--model", m) if m else ())], {}
     if e:
         # Both, always (the driver's tenth review, 2026-12-05): a CLAUDE_CODE_EFFORT_LEVEL the chat
@@ -1006,6 +1021,32 @@ def _opencode_outcome(code: int, out: str, err: str) -> dict:
             if isinstance(raw, dict) and raw.get("type") == "error":
                 row.update(opencode_failure(raw.get("error")))
     return row
+
+
+def _agy_outcome(code: int, out: str, err: str) -> dict:
+    """An Antigravity CLI turn's row fields (schedule.agy_outcome's) and its final text (`text`)."""
+    row = schedule.agy_outcome(code, out, err)
+    doc = schedule._parse_agy_json(out)
+    if isinstance(doc, dict) and isinstance(doc.get("response"), str) and doc["response"]:
+        row["text"] = doc["response"]
+    return row
+
+
+def _agy_capture_session(t: dict, cid: str | None) -> dict:
+    """Record agy's actual conversation_id onto thread ``t``'s roster and index.json (#1982)."""
+    if not cid or cid == t.get("session"):
+        return t
+    tid = t["thread"]
+    with store.locked(thread_dir(tid) / "turn.lock"):
+        cur = chat.thread_record(tid)
+        if cur is None:
+            return {**t, "session": cid}
+        if cid not in (cur.get("sessions") or ()) or cur.get("session") != cid:
+            chat._thread_row("alias", tid, {k: cur.get(k) for k in chat.THREAD_FIELDS if k != "follows"}
+                             | {"driver": "agy", "session": cid})
+            cur = chat.thread_record(tid) or {**cur, "session": cid}
+        index_put(cur)
+        return cur
 
 
 QUOTA_WORDS = ("quota", "insufficient", "exceeded your", "usage limit", "credits")
@@ -1931,7 +1972,15 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     ids = [m["id"] for m in msgs]
     began = store.now()
     row: dict = {"ts": began, "ids": ids, "driver": driver, "outcome": "error"}
-    resumed = any(r.get("session") == session for r in turns(tid))
+    if driver == "agy":
+        prev_cid = next((r["session"] for r in reversed(turns(tid)) if schedule.session_of(r.get("session"))), "")
+        if prev_cid:
+            session = prev_cid
+            if t.get("session") != prev_cid:
+                t = {**t, "session": prev_cid}
+        resumed = bool(prev_cid)
+    else:
+        resumed = any(r.get("session") == session for r in turns(tid))
     own = opencode_model() if driver == "opencode" else ""
     setting = chat.driver_setting({"thread": tid})  # read once: the argv, set_ts and refusals all from it
     flags, set_env, model = driver_args(t, own, setting)
@@ -1942,10 +1991,12 @@ def turn(t: dict, msgs: list[dict]) -> dict:
             flags, model = _without_model(driver, flags, model, own)
             console.detail(SRC, "the set model was refused before: the session's own", thread=_name(tid),
                            refused=_name(refused), model=_name(model))
-    if driver == "claude":
+    if driver in ("claude", "agy"):
         if "--model" in flags:
             row["model"] = flags[flags.index("--model") + 1]
-        if eff := (flags[flags.index("--effort") + 1] if "--effort" in flags else set_env.get(EFFORT_ENV)):
+        if "--effort" in flags:
+            row["effort"] = flags[flags.index("--effort") + 1]
+        elif driver == "claude" and (eff := set_env.get(EFFORT_ENV)):
             row["effort"] = eff  # what this turn ran on: GET /api/driver's report for it (chat.driver_ran)
     cut_at = thread_dir(tid) / "interrupted.json"
     cut = store.read_json(cut_at, None)
@@ -1971,8 +2022,10 @@ def turn(t: dict, msgs: list[dict]) -> dict:
                                 resumed, model))
     else:
         argv, add = _argv(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, stopped=stopped), resumed, model)
-        if flags:  # before `--` and the prompt
-            argv[-2:-2] = flags
+        if flags:  # before `--` (or `-p`) and the prompt
+            idx = argv.index("--") if "--" in argv else next(i for i, x in enumerate(argv)
+                                                             if x == "-p" or x.startswith("-p="))
+            argv[idx:idx] = flags
         add = {**add, **set_env}
         if model:
             row["model"] = model
@@ -1992,7 +2045,8 @@ def turn(t: dict, msgs: list[dict]) -> dict:
             p, blocked = attempt(argv), ""
             if p.returncode and "refused" not in row and (setting.get("model") or setting.get("effort")) and (
                     "--model" in argv and _claude_no_model(p.stdout or "") if driver == "claude"
-                    else model != own and _opencode_no_model(_opencode_outcome(p.returncode, p.stdout or "", ""))):
+                    else driver == "opencode" and model != own
+                    and _opencode_no_model(_opencode_outcome(p.returncode, p.stdout or "", ""))):
                 # the set model is none the engine has: once more on the session's own (OPENCODE_NO_MODEL)
                 row["refused"] = setting.get("model") or model
                 flags, retry = _without_model(driver, flags, model, own)
@@ -2014,8 +2068,8 @@ def turn(t: dict, msgs: list[dict]) -> dict:
                         row.pop("model", None)
                     p = attempt(argv)
             row["exit"] = p.returncode
-            row.update((_opencode_outcome if driver == "opencode" else _claude_outcome)(
-                p.returncode, p.stdout or "", p.stderr or ""))
+            row.update((_opencode_outcome if driver == "opencode" else _agy_outcome if driver == "agy"
+                        else _claude_outcome)(p.returncode, p.stdout or "", p.stderr or ""))
             if blocked:
                 row["why"] = blocked
             if driver == "claude" and row.get("refused") and (on := _claude_ran_on(p.stdout or "")):
@@ -2028,6 +2082,8 @@ def turn(t: dict, msgs: list[dict]) -> dict:
             console.say(SRC, "turn's driver didn't start", thread=_name(tid), driver=driver, err=console.err(e))
     if driver == "opencode" and row.get("outcome") == "ran":
         row["session"] = session  # its id is wb's (--session): it exists now
+    if driver == "agy":
+        t = _agy_capture_session(t, row.get("session"))
     # a carried-on turn (nothing new: resume_after_restart) answers what the cut one had taken
     answers = msgs or ([m for m in cut.get("messages") or [] if isinstance(m, dict) and m.get("id")]
                        if isinstance(cut, dict) else [])
@@ -2498,6 +2554,8 @@ def resume_argv(t: dict) -> tuple[str, list[str]] | None:
     sid = cmd.rsplit(" ", 1)[1]
     if t["driver"] == "opencode":
         return chat._where(t) or os.getcwd(), [*(schedule._opencode_bin() or ["opencode"]), "-s", sid]
+    if t["driver"] == "agy":
+        return chat._where(t) or os.getcwd(), [shutil.which("agy") or "agy", "-r", sid]
     return chat._where(t) or os.getcwd(), ["claude", "--permission-mode", "default", "--resume", sid]
 
 
@@ -3106,6 +3164,8 @@ def _recover_turn(d: Path, cur: dict) -> str:
         settled = _from_events(d, t, cur)
         if settled.get("finished"):
             settled.pop("finished")
+            if drv == "agy":
+                t = _agy_capture_session(t, settled.get("session"))
             _close(t, {"ts": began, "ids": ids, "driver": drv, "outcome": "error", **settled}, msgs, began)
             return gone("ended")
     phrase, names = _doing(tid)
@@ -3170,6 +3230,9 @@ def _from_events(d: Path, t: dict, cur: dict) -> dict:
             done = False
         if done and got.get("outcome") == "ran":
             got["session"] = t["session"]
+    elif drv == "agy":
+        got = _agy_outcome(0, out, "")
+        done = "agy" in got
     else:
         if chat.sandboxed(t):
             from . import claude_code

@@ -1,0 +1,103 @@
+# Runs the Antigravity CLI (`agy`) plugin tests and real-`agy` headless integration tests
+# against tests/fake_gemini.py (no Gemini API key or secrets).
+
+name: agy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'agy-plugin/**'
+      - 'mod/hooks/**'
+      - 'opencode-plugin/**'
+      - 'skill/workbench/**'
+      - 'workbench/agyplugin.py'
+      - 'workbench/schedule.py'
+      - 'workbench/headless.py'
+      - 'workbench/chat.py'
+      - 'workbench/cli.py'
+      - 'workbench/console.py'
+      - 'scripts/install-agy.sh'
+      - 'tests/fake_gemini.py'
+      - 'tests/test_agy_plugin.py'
+      - 'tests/test_schedule.py'
+      - 'tests/test_headless.py'
+      - '.github/workflows/agy.yml'
+  pull_request:
+    paths:
+      - 'agy-plugin/**'
+      - 'mod/hooks/**'
+      - 'opencode-plugin/**'
+      - 'skill/workbench/**'
+      - 'workbench/agyplugin.py'
+      - 'workbench/schedule.py'
+      - 'workbench/headless.py'
+      - 'workbench/chat.py'
+      - 'workbench/cli.py'
+      - 'workbench/console.py'
+      - 'scripts/install-agy.sh'
+      - 'tests/fake_gemini.py'
+      - 'tests/test_agy_plugin.py'
+      - 'tests/test_schedule.py'
+      - 'tests/test_headless.py'
+      - '.github/workflows/agy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agy-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  AGY_CLI_DISABLE_AUTO_UPDATE: 'true'
+  OPENCODE_VERSION: '2.3.0'
+  OPENCODE_SHA256: 'fc0f81522aceeabac47693d88389efa2bc517ce74c2c38fd6967819fcc6e4d3b'
+  WB_TEST_HANG_SECS: '300'
+
+jobs:
+  agy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - run: python3 --version
+      - run: |
+          git config --global user.name "workbench CI"
+          git config --global user.email "ci@invalid"
+      - name: Install pinned agy and verify hash check
+        run: |
+          scripts/install-agy.sh >> "$GITHUB_PATH"
+          (
+            tampered="$RUNNER_TEMP/tampered.tar.gz"
+            printf 'tampered' > "$tampered"
+            bad_sha="45c992ac7a08475fe895a4fc7cbb865f62d8454027f2f5174a5902c4621b426a"
+            if AGY_ARCHIVE="$tampered" AGY_DIR="$RUNNER_TEMP/agy-bad" scripts/install-agy.sh 1.5.21-6662629461196800 "$bad_sha"; then
+              echo "install-agy.sh accepted a tampered SHA-256!" >&2
+              exit 1
+            fi
+          )
+      - name: Validate agy and agy-plugin
+        run: |
+          [ "$(agy --version)" = "1.5.21" ]
+          agy plugin validate --strict agy-plugin
+      - name: Install pinned OpenCode
+        run: scripts/install-opencode.sh "$OPENCODE_VERSION" "$OPENCODE_SHA256" >> "$GITHUB_PATH"
+      - name: Test and typecheck agy-plugin
+        run: |
+          BUN_BE_BUN=1 opencode test agy-plugin/test
+          BUN_BE_BUN=1 opencode check -p agy-plugin --no-pretty
+      - name: User namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          python3 -c 'from workbench import netns; print("network namespace:", netns.probe() or "ok")'
+      - name: Run agy plugin and headless integration tests
+        run: python3 -m unittest tests.test_agy_plugin tests.test_schedule.AgySchedule tests.test_headless.AgyHeadless
