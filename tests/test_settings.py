@@ -2350,3 +2350,261 @@ class RestartRow(Rows):
         self.assertIn("the web app is off", got["said"])
         detached.assert_not_called()
         self.assertFalse(chat.changes_path().exists())
+
+
+class SandboxRows(Rows):
+    """Settings' Sandboxes and Hidden from agents (2026-12-07): a card per sandbox profile from the
+    test's own profiles directory (beside its routes.json), the door cards that ask it, this machine's
+    line, Add a profile, and the user's hidden list; each change the one wb call the user's own is."""
+    DESC = "Reads the docs CANARY-DESCRIPTION"
+
+    def setUp(self):
+        super().setUp()
+        from workbench import profiles
+        self.profiles = profiles
+        self.runtime = Path(self.tmp.name) / "r"
+        self.runtime.mkdir(mode=0o700)
+        os.environ["XDG_RUNTIME_DIR"] = str(self.runtime)
+        os.environ["WB_ROLES"] = str(Path(self.tmp.name) / "roles")  # the door cards: the shipped ones alone
+        # this machine's fail-closed rules (another part's, test_profiles' too): none, on any kernel
+        stub = mock.patch.object(context, "profile_refusal", lambda p: None, create=True)
+        stub.start()
+        self.addCleanup(stub.stop)
+        self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {
+            "trivial": {"via": "gpu", "api": "deepseek/deepseek-flash"},
+            "significant": {"via": "api", "api": "deepseek/deepseek-flash"},
+            "art": {"custom": True, "label": "Art", "about": "art", "generator": "image:grok"},
+            "notes": {"custom": True, "label": "Notes", "about": "notes", "via": "gpu"}}}))
+
+    def write(self, name: str, **doc) -> Path:
+        d = self.profiles.directory()
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (path := d / f"{name}.json").write_text(json.dumps({"version": 1, **doc}))
+        return path
+
+    def two(self):
+        """mail on an API model, holding the user's data, its socket its own; browse on this machine's."""
+        self.write("mail", server="emacs-mail", model="any", private=True, role="trivial", socket="/srv/mail/mcp.sock",
+                   description=self.DESC)
+        self.write("browse", server="emacs-browse", model="local")
+        settings.drop()
+
+    def by(self) -> dict:
+        settings.drop()
+        return {r["key"]: r for r in settings.rows()}
+
+    def test_a_profiles_card_shows_what_its_file_says_and_on_this_machines_model_holds_your_data_fixed(self):
+        self.two()
+        self.write("broken", raw="no json")  # a file wb can't follow: its state and Remove alone
+        (self.profiles.directory() / "broken.json").write_text("{not json")
+        rows = settings.rows()
+        mine = [r["key"] for r in rows if r["group"] in ("sandboxes", "addprofile") or r["group"].startswith("profile:")]
+        self.assertEqual(mine, ["sandbox-net", "sandbox-ready",
+                                "profile-broken", "premove-broken",
+                                "profile-browse", "pmodel-browse", "pprivate-browse", "prole-browse", "pcards-browse",
+                                "pserver-browse", "premove-browse",
+                                "profile-mail", "pabout-mail", "pmodel-mail", "pprivate-mail", "prole-mail", "pcards-mail",
+                                "pserver-mail", "premove-mail", "add-profile"])
+        by = {r["key"]: r for r in rows}
+        # its card: titled by its name, in the Sandboxes section; its state as wb profiles says it
+        self.assertEqual((by["profile-mail"]["card"], by["profile-mail"]["section"]), ("mail", "sandboxes"))
+        self.assertEqual(by["profile-mail"]["text"], "Can't run now: it is not started: nothing is at its socket "
+                         "/srv/mail/mcp.sock (start the server that serves it there).")
+        self.assertTrue(by["profile-mail"]["ask"])
+        self.assertEqual(by["pabout-mail"]["text"], self.DESC)
+        self.assertEqual((by["pmodel-mail"]["value"], by["pprivate-mail"]["value"]), ("any", "yes"))
+        self.assertNotIn("fixed", by["pprivate-mail"])
+        self.assertEqual([c["label"] for c in by["pmodel-mail"]["choices"]], ["On this machine only", "The role's model"])
+        self.assertIn("ids, counts and dates only, and it runs only with its network closed whole",
+                      next(c["says"] for c in by["pprivate-mail"]["choices"] if c["value"] == "yes"))
+        # on this machine's model it always holds your data: fixed, said why
+        self.assertEqual((by["pprivate-browse"]["value"], by["pprivate-browse"]["fixed"], by["pprivate-browse"]["says"]),
+                         ("yes", True, settings.HOLDS_LOCAL))
+        # its role: each role that runs on a model (no generator's), and where it runs now
+        role = by["prole-mail"]
+        self.assertEqual(role["value"], "trivial")
+        self.assertEqual([c["value"] for c in role["choices"]], ["significant", "trivial", "writing", "notes"])
+        says = {c["value"]: c["says"] for c in role["choices"]}
+        self.assertIn("runs on this machine's GPU, the router's pick.", says["trivial"])
+        self.assertRegex(says["significant"], r"runs on .+ through .+\.$")
+        self.assertEqual(by["prole-browse"]["value"], "significant")  # no role in its file: the default
+        # the door cards that ask it, with their tools (the shipped two); none for a profile no card names
+        self.assertEqual(by["pcards-mail"]["text"], "Cards that ask it: mail-triage (mail_list, mail_read alone).")
+        self.assertEqual(by["pcards-browse"]["text"], "Cards that ask it: browse-report (every tool of its server).")
+        self.write("docs", server="docs", model="local")
+        cards = Path(os.environ["WB_ROLES"])
+        cards.mkdir()
+        (cards / "mail-sweep.md").write_text("---\ndescription: Sweep it\nprofile: mail\n---\nGo.\n")
+        by = self.by()
+        self.assertEqual(by["pcards-mail"]["text"],
+                         "Cards that ask it: mail-sweep (every tool of its server); mail-triage (mail_list, mail_read alone).")
+        # its server and socket under More, its own socket said as it is, the default said as such
+        self.assertEqual((by["pserver-mail"]["text"], by["pserver-mail"]["more"]),
+                         ("Its server is emacs-mail, reached at /srv/mail/mcp.sock.", True))
+        self.assertIn("(the default, from its name)", by["pserver-browse"]["text"])
+        self.assertEqual(by["pcards-docs"]["text"], "No door card asks it: only a conversation opened on it uses it.")
+        self.assertTrue(by["premove-mail"]["more"])
+        # `wb settings` lists them as a card each
+        lines = cli.settings_lines(settings.rows())
+        self.assertIn("Sandbox profile mail", lines)
+        self.assertIn("  add-profile: Add a profile: wb profiles add <profile> --server NAME --model local|any "
+                      "[--private] [--role ROLE] [--description TEXT] [--socket PATH], on the user's ask", lines)
+
+    def test_the_section_says_whether_new_chat_is_on_and_a_delegate_token_is_made_and_where_to_fix_each(self):
+        # the owner's first /sandbox (2026-12-07): no delegate token and New chat off stopped it first
+        from workbench import chat
+        row = self.by()["sandbox-ready"]
+        self.assertEqual(row["text"], "New chat is off: turn it on under Web app, or no conversation opens on a profile; "
+                         "no delegate token yet: a program that opens one for you (the emacs-os commander's /sandbox) "
+                         "needs one, made on the Connect page.")
+        self.assertTrue(row["ask"])
+        chat.set_new_chat(True)
+        chat.agent_add("bot")  # an agent's token is no delegate's
+        chat.agent_add("emacs", as_user=True)
+        row = self.by()["sandbox-ready"]
+        self.assertEqual(row["text"], "New chat is on; delegate token: emacs.")
+        self.assertNotIn("ask", row)
+
+    def test_with_no_profile_the_section_says_what_one_is_and_offers_add_a_profile(self):
+        by = self.by()
+        self.assertEqual(by["sandbox-none"]["text"], settings.PROFILE_NONE)
+        self.assertEqual(by["add-profile"]["group"], "addprofile")
+        self.assertFalse(any(k.startswith(("pmodel-", "profile-")) for k in by))
+
+    def test_each_profile_change_is_one_wb_profiles_add_force_rebuilt_from_its_file_with_one_field_changed(self):
+        self.two()
+        log = self.fake_wb()
+        base = ["profiles", "add", "mail", "--server=emacs-mail"]
+        tail = ["--socket=/srv/mail/mcp.sock", f"--description={self.DESC}", "--force"]
+        for key, value, want in (
+                ("pmodel-mail", "local", [*base, "--model=local", "--private", "--role=trivial", *tail]),
+                ("pprivate-mail", "no", [*base, "--model=any", "--role=trivial", *tail]),
+                ("prole-mail", "significant", [*base, "--model=any", "--private", "--role=significant", *tail]),
+                # browse: its default socket and no description, so neither is written; no role, none
+                ("pmodel-browse", "any", ["profiles", "add", "browse", "--server=emacs-browse", "--model=any", "--force"]),
+                ("premove-mail", "remove", ["profiles", "remove", "mail"])):
+            with self.subTest(key=key):
+                got = settings.apply(key, value)
+                self.assertTrue(got["ok"], got)
+                self.assertEqual(json.loads(log.read_text().splitlines()[-1]), want)
+        # Holds your data on this machine's model is never written: it always does
+        with self.assertRaisesRegex(ValueError, "always holds your data"):
+            settings.apply("pprivate-browse", "no")
+        n = len(log.read_text().splitlines())
+        (self.profiles.directory() / "mail.json").write_text("{")  # its file gone bad since the page drew it
+        with self.assertRaisesRegex(ValueError, "can't be followed"):
+            settings.apply("pmodel-mail", "any")
+        self.assertEqual(len(log.read_text().splitlines()), n)
+
+    def test_add_a_profiles_form_builds_its_wb_profiles_add_and_never_force(self):
+        log = self.fake_wb()
+        form = lambda **f: json.dumps({"name": "docs", "server": "docs-srv", "model": "any", "private": "yes",  # noqa: E731
+                                       "role": "", "description": "", "socket": "", **f})
+        for fields, want in (({}, ["--model=any", "--private"]),
+                             ({"private": "no", "role": "writing"}, ["--model=any", "--role=writing"]),
+                             ({"model": "local", "private": "no", "description": "Reads docs", "socket": "/srv/d.sock"},
+                              ["--model=local", "--socket=/srv/d.sock", "--description=Reads docs"])):
+            with self.subTest(fields):
+                self.assertTrue(settings.apply("add-profile", form(**fields))["ok"])
+                self.assertEqual(json.loads(log.read_text().splitlines()[-1]),
+                                 ["profiles", "add", "docs", "--server=docs-srv", *want])
+        for bad, said in (({"name": "../x"}, "1 to 32 of"), ({"server": "a b"}, ""), ({"model": "cloud"}, "local or any"),
+                          ({"socket": "relative.sock"}, "")):
+            with self.subTest(bad), self.assertRaises(ValueError) as e:
+                settings.apply("add-profile", form(**bad))
+            self.assertIn(said, str(e.exception))
+        self.assertEqual(len(log.read_text().splitlines()), 3)
+
+    def test_the_machine_line_says_whether_a_sandboxed_agents_network_closes_whole_and_if_not_why(self):
+        from workbench import lane
+        for kind, why, has, ask in ((None, "", "This machine closes a sandboxed agent's network whole", False),
+                                    (None, "user namespaces are off (kernel.unprivileged_userns_clone=0)",
+                                     "can't close a sandboxed agent's network whole: user namespaces are off "
+                                     "(kernel.unprivileged_userns_clone=0). A profile that holds your data can't run here", True),
+                                    ("seatbelt", "", "This Mac closes a sandboxed agent's network whole", False)):
+            with self.subTest(kind=kind, why=why), mock.patch.object(lane, "kind", return_value=kind), \
+                    mock.patch.object(context, "profile_net_why", return_value=why):
+                row = self.by()["sandbox-net"]
+                self.assertIn(has, row["text"])
+                self.assertEqual(bool(row.get("ask")), ask)
+
+    def home(self) -> Path:
+        """A home of the test's own under the real one: a temp one lies in /tmp, which no lane hides."""
+        import shutil
+        import tempfile
+        home = Path(tempfile.mkdtemp(dir=Path.home(), prefix=".wb-settings-test-"))
+        self.addCleanup(shutil.rmtree, home, True)
+        os.environ["HOME"] = str(home)  # Base puts the environment back
+        return home
+
+    def test_the_hidden_card_lists_each_path_with_remove_and_hides_a_new_one(self):
+        home = self.home()
+        (home / ".private").mkdir()
+        conf = Path(os.environ["WB_COMMANDS"])
+        conf.write_text(json.dumps({"hidden": ["~/.private", "~/.later"]}))
+        by = self.by()
+        hidden = [k for k in by if by[k]["group"] == "hidden"]
+        self.assertEqual(hidden, ["hidden", "unhide-~/.private", "unhide-~/.later", "hide-add"])
+        self.assertEqual(by["hidden"]["brief"], "2 paths")
+        self.assertEqual((by["unhide-~/.private"]["label"], by["unhide-~/.private"]["text"]),
+                         ("~/.private", "Hidden from every subagent."))
+        self.assertEqual(by["unhide-~/.later"]["text"], "Not there yet: kept for when it is.")
+        log = self.fake_wb()
+        self.assertTrue(settings.apply("unhide-~/.later", "remove")["ok"])
+        self.assertEqual(json.loads(log.read_text().splitlines()[-1]), ["hide", "--remove=~/.later"])
+        self.assertTrue(settings.apply("hide-add", json.dumps({"path": "-rf"}))["ok"])  # never read as a flag
+        self.assertEqual(json.loads(log.read_text().splitlines()[-1]), ["hide", "--", "-rf"])
+        with self.assertRaises(ValueError):
+            settings.apply("hide-add", json.dumps({"path": "  "}))
+
+    def test_the_users_page_changes_the_hidden_list_and_a_profile_and_a_delegates_token_is_refused_both(self):
+        # #1724: a delegate's token (WB_ACTOR web:<name>) speaks for the user, so a leaked one could take a
+        # place off the hidden list or open a sandbox: refused by wb itself, the page saying wb's words;
+        # hiding more is anyone's. The real wb, in the test's own state
+        home = self.home()
+        (home / ".private").mkdir()
+        conf = Path(os.environ["WB_COMMANDS"])
+        conf.write_text(json.dumps({"hidden": ["~/.private"]}))
+        self.two()
+        for key, value in (("unhide-~/.private", "remove"), ("pmodel-mail", "local"), ("premove-mail", "remove"),
+                           ("add-profile", json.dumps({"name": "docs", "server": "d", "model": "local"}))):
+            with self.subTest(key=key):
+                got = settings.apply(key, value, via="bot")
+                self.assertFalse(got["ok"], got)
+                self.assertIn("is the user's alone, never a token's that speaks for them (bot): the user does it in "
+                              "Settings or in a terminal of their own.", got["page"])
+                self.assertNotIn("wb ", got["page"])
+        self.assertEqual(json.loads(conf.read_text())["hidden"], ["~/.private"])
+        self.assertEqual(self.profiles.load("mail").model, "any")
+        self.assertFalse((self.profiles.directory() / "docs.json").exists())
+        self.assertTrue(settings.apply("hide-add", json.dumps({"path": "~/.more"}), via="bot")["ok"])
+        # the user's own page: each goes through, logged under one key with its value in a line
+        self.assertTrue(settings.apply("pmodel-mail", "local")["ok"])
+        self.assertEqual(self.profiles.load("mail").model, "local")
+        self.assertTrue(settings.apply("unhide-~/.private", "remove")["ok"])
+        self.assertEqual(json.loads(conf.read_text())["hidden"], ["~/.more"])
+        self.assertTrue(settings.apply("premove-mail", "remove")["ok"])
+        self.assertFalse((self.profiles.directory() / "mail.json").exists())
+        from workbench import chat  # the log as written: changes() leaves out who a delegate's was by
+        rows, _ = store.read_jsonl(chat.changes_path())
+        got = [(c["key"], c["from"], c["to"], c["by"], c.get("via")) for c in reversed(rows)][:4]
+        self.assertEqual(got, [("profile-mail", "local, holds your data, role trivial", "none", "web", None),
+                               ("hidden", "~/.private, ~/.more", "~/.more", "web", None),
+                               ("profile-mail", "any, holds your data, role trivial",
+                                "local, holds your data, role trivial", "web", None),
+                               ("hidden", "~/.private", "~/.private, ~/.more", "web", "bot")])
+        self.assertEqual(settings.label_of("profile-mail"), "Sandbox profile mail")
+        # wb hide's own refusal is the page's line
+        got = settings.apply("hide-add", json.dumps({"path": "~"}))
+        self.assertFalse(got["ok"])
+        self.assertIn("it is the whole of / or of your home", got["page"])
+
+    def test_key_for_reads_a_profile_or_hidden_list_change_and_never_a_listing(self):
+        for argv, want in ((["profiles", "add", "x", "--server", "s", "--model", "any", "--force"], ("profile-x", "saved")),
+                           (["profiles", "add", "x", "--server=s", "--model=any", "--description", "y z"], ("profile-x", "saved")),
+                           (["profiles", "remove", "x"], ("profile-x", "removed")),
+                           (["hide", "~/.a"], ("hidden", "~/.a")), (["hide", "--remove", "~/.a"], ("hidden", "~/.a")),
+                           (["hide", "--remove=~/.a"], ("hidden", "~/.a")), (["hide", "--", "-a"], ("hidden", "-a")),
+                           (["profiles"], None), (["profiles", "--json"], None), (["hide"], None)):
+            with self.subTest(argv):
+                self.assertEqual(settings.key_for(argv), want)

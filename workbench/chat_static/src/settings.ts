@@ -17,7 +17,8 @@
   // titles in English, as the server's rows name them; each said through t() where it is drawn
   // (the Console's group is known here so it is no card of Experimental's: its section draws it)
   const GROUPS = [['console', i18nKey('Console')], ['significant', i18nKey('Complex coding')], ['trivial', i18nKey('Trivial coding')], ['writing', i18nKey('English writing')],
-    ['addrole', i18nKey('Add a role')], ['setup', i18nKey('Every subagent')],
+    ['addrole', i18nKey('Add a role')], ['setup', i18nKey('What every subagent gets')], ['hidden', i18nKey('Hidden from agents')],
+    ['sandboxes', i18nKey('This machine')], ['addprofile', i18nKey('Add a profile')],
     ['shared', i18nKey('Orchestrator and subagents')], ['gpu', i18nKey('GPU')], ['api', i18nKey('API')],
     ['asking', i18nKey('Asking first')], ['media', i18nKey('Media engines')], ['workflows', i18nKey('Deep workflows')],
     ['terminal', i18nKey('Terminal')], ['experimental', i18nKey('Experimental')], ['web', i18nKey('Look and chat')]]
@@ -40,8 +41,13 @@
       i18nKey('The server behind this page: stop, start, restart and update it, and read the log every part of Workbench writes.')],
     ['roles', i18nKey('Roles'), ['significant', 'trivial', 'writing'],
       i18nKey('Who does which work: each role\'s model, on the GPU or an API, and roles of your own.')],
-    ['subagents', i18nKey('Every subagent'), ['setup'],
-      i18nKey('What every subagent gets, whatever its role: what it is told, its skills, plugins and tools, and what is kept from it.')],
+    ['subagents', i18nKey('Every subagent'), ['setup', 'hidden'],
+      i18nKey('What every subagent gets, whatever its role: what it is told, its skills, plugins and tools, what is kept from it, and the places your hidden list keeps from it.')],
+    // Sandboxes (2026-12-07, the owner: "I should also be able to look at the dashboard and see reality regardless
+    // of what you have done for me"): this machine's line, a card per profile (its group `profile:<name>`,
+    // its rows' `section`), then Add a profile's button, as Roles' Add a role
+    ['sandboxes', i18nKey('Sandboxes'), ['sandboxes'],
+      i18nKey('Sandboxed agents with one MCP server each (your mail, a browser): whether each can run, its model, whether it holds your data, and the cards that ask it.')],
     ['models', i18nKey('Models and spending'), ['shared', 'gpu', 'api'],
       i18nKey('Where the orchestrator agent and subagents run, the GPU\'s models and the API\'s, and what a day may cost.')],
     ['asking', i18nKey('Asking first'), ['asking'], i18nKey('What gets asked before it is done, and what just goes ahead.')],
@@ -52,6 +58,12 @@
     ['web', i18nKey('Web app'), ['web'], i18nKey('This page: its look and language, its chats, and the devices it is open on.')]]
   const BUILT_IN = 3                    // Roles' built-in role cards, before the user's own
   const ADD_ROLE = 'add-role'           // Add a role's row (group addrole): its form behind the Roles button
+  // each section's Add button (Add a role; Add a profile, 2026-12-07): its form's row, opened in its place after the cards
+  const ADDERS: Record<string, string> = { roles: ADD_ROLE, sandboxes: 'add-profile' }
+  const ADDING = new Set(Object.values(ADDERS))
+  // where a section's own groups part for the cards a row's `section` puts there: the user's roles after the
+  // built-ins (a profile's card goes after Sandboxes' one group, this machine's line, as any section's)
+  const SPLIT: Record<string, number> = { roles: BUILT_IN }
   const SEG_MAX = 4                     // a segmented control up to this many choices, a <select> past it
   const OTHER = '\u0000other'           // the select's "Other model…" (never a model id: a NUL)
   const FILTER_AT = 12                  // a select of more choices gets a filter box above it (#1617)
@@ -120,8 +132,8 @@
   const drafts = new Map<string, Record<string, string>>()
   const OPENED = '\u0000open'           // a draft's mark: its made name opened to be typed
   const filters = new Map<string, string>()  // a filter box's text by its row, kept through a redraw (#1617)
-  // Add a role's form open (its button pressed), kept through a redraw until Cancel or an add goes through
-  let addOpen = false
+  // an Add form open (its button pressed), by its row, kept through a redraw until Cancel or an add goes through
+  const addOpen = new Set<string>()
   // Folded cards (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications
   // and Spend today 4,000 px down): the power groups and Recent changes are <details> cards with a
   // one-line summary of their state, closed on a phone and open on a wider screen until the user
@@ -130,7 +142,7 @@
   // A section of one card named as the section (Terminal, Experimental…) shows it unfolded, its heading
   // the section's (2026-12-04): the name twice, and a section that was only a folded line; Asking first
   // keeps its fold, whose line says its level
-  const FOLD = new Set(['asking', 'gpu', 'api', 'setup', 'workflows', 'terminal', 'experimental', 'changes'])
+  const FOLD = new Set(['asking', 'gpu', 'api', 'setup', 'hidden', 'workflows', 'terminal', 'experimental', 'changes'])
   const OPEN_KEY = 'wb-settings-open'
   let openState: Record<string, boolean> = {}
   const readOpen = () => {                 // at each show: another tab of this device may have folded one
@@ -260,7 +272,7 @@
         line = String(body.said || '')
         refused.delete(key)
         drafts.delete(key)               // a form's fields as sent: empty again
-        if (key === ADD_ROLE) addOpen = false  // the role made: its card is the news, the form closed again
+        if (ADDING.has(key)) addOpen.delete(key)  // the role or profile made: its card is the news, the form closed again
         said = okWords(before, rows ? rows.find(x => x.key === key) : undefined, value, body)
       } else {
         // the server's own words (`page`, settings.page_line), else its error by the row's label, no `wb:`
@@ -292,7 +304,7 @@
     if (went && then) send(then.key, then.value)  // its toast is the next answer's
     else WB.toast(said, { error: !went })       // a refusal stays to be read (#1624)
     draw()                              // from the answer's rows: a refusal reverts the control
-    if (went && key === ADD_ROLE) focusAdd()  // its form gone with the focus in it: on to Roles' button again
+    if (went && ADDING.has(key)) focusAdd(key)  // its form gone with the focus in it: on to its button again
     if (lost && !queue.length) load()   // the change may have landed all the same: ask
     pump()
   }
@@ -656,10 +668,10 @@
     line.append(b, waits)
     // the form behind Roles' button: Cancel closes it, its fields and a refusal of them dropped (a reopened
     // form showed an empty form under the old refusal: the review, 2026-12-04)
-    if (row.key === ADD_ROLE) {
+    if (ADDING.has(row.key)) {
       const no = el('button', 'plain set-cancel', t('Cancel'))
       no.type = 'button'
-      no.addEventListener('click', () => { addOpen = false; drafts.delete(ADD_ROLE); refused.delete(ADD_ROLE); filters.forEach((_, k) => { if (k.startsWith(ADD_ROLE)) filters.delete(k) }); draw(); focusAdd() })
+      no.addEventListener('click', () => { addOpen.delete(row.key); drafts.delete(row.key); refused.delete(row.key); filters.forEach((_, k) => { if (k.startsWith(row.key)) filters.delete(k) }); draw(); focusAdd(row.key) })
       const btns = el('div', 'set-actions set-form-btns')
       b.remove(); waits.remove()
       btns.append(b, no)
@@ -900,22 +912,24 @@
   // Roles' Add a role (the owner, 2026-12-04: it "almost appears like 'Add a role' is itself a role"): a
   // button after the role cards, drawn as no card is, that opens the form in its place; the form's Cancel,
   // or an add that went through, closes it again (`addOpen`, kept through a live redraw)
-  const focusAdd = () => root?.querySelector<HTMLElement>('.set-add-role')?.focus({ preventScroll: true })
-  function addRoleBox(all: SettingRow[]): HTMLElement | null {
-    const r = all.find(x => x.key === ADD_ROLE && !x.hidden)
+  // (Add a profile the same, 2026-12-07: ``key`` its row; the button's `data-add` names it)
+  const focusAdd = (key = ADD_ROLE) => root?.querySelector<HTMLElement>(`.set-add-role[data-add="${CSS.escape(key)}"]`)?.focus({ preventScroll: true })
+  function addBox(all: SettingRow[], key: string): HTMLElement | null {
+    const r = all.find(x => x.key === key && !x.hidden)
     if (!r) return null
     const box = el('div', 'set-addrole')
-    if (!addOpen) {
+    if (!addOpen.has(key)) {
       const b = el('button', 'set-add-role')
       b.type = 'button'
+      b.dataset.add = key
       b.setAttribute('aria-expanded', 'false')
       const plus = el('span', 'set-plus', '+')
       plus.setAttribute('aria-hidden', 'true')
       b.append(plus, t(r.label))
       b.addEventListener('click', () => {
-        addOpen = true
+        addOpen.add(key)
         draw()
-        root?.querySelector<HTMLElement>(`.set-row[data-key="${ADD_ROLE}"] input, .set-row[data-key="${ADD_ROLE}"] textarea`)?.focus()
+        root?.querySelector<HTMLElement>(`.set-row[data-key="${key}"] input, .set-row[data-key="${key}"] textarea`)?.focus()
       })
       box.append(b)
       return box
@@ -1287,7 +1301,7 @@
     const caret = (x: Element | null) => x instanceof HTMLInputElement || x instanceof HTMLTextAreaElement ? x.selectionStart : null
     const held = row ? { key: row.dataset.key, tag: a.tagName, value: a.dataset.value, field: a.dataset.field, at: caret(a) }
       : !a || a === document.body ? refocus : null
-    const onAdd = !!a && a.classList.contains('set-add-role')  // Roles' button, in no row: found again by its class
+    const onAdd = a && a.classList.contains('set-add-role') ? a.dataset.add || ADD_ROLE : ''  // an Add button, in no row: found again by its row
     // the Console's log goes into the new tree as it is, and a node taken out of the page loses where it
     // was scrolled, the focus in it and what was selected in it (a line being copied): each put back below
     const inCon = a && con.box.contains(a) ? a as HTMLElement : null
@@ -1333,14 +1347,14 @@
           listed.push(s)
           continue
         }
-        const groups = [...base.slice(0, id === 'roles' ? BUILT_IN : base.length), ...extra.filter(g => home(g) === id),
-          ...(id === 'roles' ? base.slice(BUILT_IN) : [])]
+        const split = SPLIT[id] ?? base.length
+        const groups = [...base.slice(0, split), ...extra.filter(g => home(g) === id), ...base.slice(split)]
         const drawn = groups.filter(g => all.some(r => r && r.group === g && !r.hidden))
         const cards = el('div', 'cards')
         const made = drawn.map(g => groupCard(g, titleOf(g), drawn.length === 1 && titleOf(g) === name)).filter(c => c) as HTMLElement[]
         cards.prepend(...made)
-        // Roles with no role card still has Add a role's button (the routes unreadable: no role rows)
-        const add = id === 'roles' ? addRoleBox(all) : null
+        // Roles with no role card still has Add a role's button (the routes unreadable: no role rows); Sandboxes Add a profile's
+        const add = ADDERS[id] ? addBox(all, ADDERS[id]!) : null
         if (!cards.children.length && !add && id !== 'web') continue  // Web app has the device cards after it
         const s = { id, title: t(name), blurb: t(desc) }
         out.append(add ? bar!.section(s, cards, add) : bar!.section(s, cards))
@@ -1355,7 +1369,7 @@
     if (inCon && inCon.isConnected) inCon.focus({ preventScroll: true })
     if (picked && sel && picked.a.isConnected && picked.f.isConnected) try { sel.setBaseAndExtent(picked.a, picked.ao, picked.f, picked.fo) } catch {}
     bar?.mark()
-    if (onAdd) focusAdd()
+    if (onAdd) focusAdd(onAdd)
     if (typing && typing.key) {
       const field = typing.field ? `[data-field="${CSS.escape(typing.field)}"]` : ''
       let input = root.querySelector<HTMLInputElement>(`.set-row[data-key="${CSS.escape(typing.key)}"] input${typing.other ? '[data-other]' : typing.filter ? `[data-filter]${field}` : ''}`)

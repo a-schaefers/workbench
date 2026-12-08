@@ -37,6 +37,7 @@ The operator's log (console.py): a profile added or replaced, by whom, at normal
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -849,6 +850,32 @@ def add(name: str, server: str, model: str, role: str | None = None, socket: str
     return p, replaced[0]
 
 
+def remove(name: str, by: str = "terminal") -> Path:
+    """Delete profile ``name``'s file (`wb profiles remove`, 2026-12-07: Settings' Remove), under
+    the config lock add writes it under, and its confirmed record: nothing else (its server, its
+    socket, the cards that name it and every other profile stay). A link there is removed, never
+    its target, as a link in the user's dotfiles is the user's. The file removed; Refused, nothing
+    removed, for no such name or file."""
+    if not valid_name(name):
+        raise Refused(f"{shown(name, 48)!r} is no profile name: {NAME_SAID}")
+    path = directory() / f"{name}.json"
+    try:
+        with store.locked(store.config_lock(path)):
+            if not os.path.lexists(path):
+                raise Refused(f"{name} has no profile file (wb profiles lists them)", 1)
+            if os.path.isdir(path) and not os.path.islink(path):
+                raise Refused(f"{console.where(path)} is a directory, no profile file: nothing removed", 1)
+            os.unlink(path)
+    except OSError as e:
+        raise Refused(f"{console.where(path)} can't be removed: {e.strerror or type(e).__name__}", 1) from None
+    with contextlib.suppress(OSError), store.locked(store.home() / "locks" / "profiles.lock"):
+        doc = store.read_json(_confirmed_path(), {})
+        if isinstance(doc, dict) and doc.pop(name, None) is not None:
+            store.write_json(_confirmed_path(), doc, mode=0o600)
+    console.say("profiles", "profile removed", name=name, file=console.where(path), by=by)
+    return path
+
+
 def wrote_line(p: Profile, replaced: bool) -> str:
     """add's one line: what it wrote, and where."""
     if p.socket == Path(""):
@@ -964,6 +991,31 @@ def report(found: list | None = None) -> list[dict]:
     --json`, and the list GET /api/v1/thread/new answers as `profiles`. ``ok`` is ready()'s. A
     file whose name is no profile name has no row: no client could address it."""
     return [row(*v) for v in (verdicts() if found is None else found) if not v[0].misnamed]
+
+
+def detail(found: list | None = None) -> list[dict]:
+    """`wb profiles --json` (2026-12-07, Settings' Sandboxes): report()'s rows, each with what its
+    file says too, for a file wb can follow: `server`, `socket` (the path wb dials), `model`,
+    `private`, `role` (null: the default, significant) and `cards`, the door cards that name it
+    ([{card, server_tools}], `server_tools` null for every tool of its server: cards.doors). The
+    API's `profiles` stays report()'s: a client picks a profile, it needn't know its socket."""
+    from . import cards  # only here: cards imports routes and schema, and a listing seldom needs them
+    found = verdicts() if found is None else found
+    try:  # the cards are read only when a profile has a file to show: none, no card read
+        doors = cards.doors() if any(p.ok for p, _, _ in found) else []
+    except (OSError, RuntimeError, ValueError):
+        doors = []
+    out = []
+    for p, ok, why in found:
+        if p.misnamed:
+            continue
+        r = row(p, ok, why)
+        if p.ok:
+            r.update(server=p.server, socket=str(p.socket) if p.socket != Path("") else None, model=p.model,
+                     private=p.private, role=p.role,
+                     cards=[{"card": d["card"], "server_tools": d["server_tools"]} for d in doors if d["profile"] == p.name])
+        out.append(r)
+    return out
 
 
 def none_line() -> str:

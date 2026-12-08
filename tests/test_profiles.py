@@ -136,6 +136,7 @@ class Profiles(tc.Log):
             self.addCleanup(shutil.rmtree, self.runtime, True)
         self.runtime.mkdir(mode=0o700, exist_ok=True)
         os.environ["XDG_RUNTIME_DIR"] = str(self.runtime)
+        os.environ["WB_ROLES"] = str(Path(self.tmp.name) / "roles")  # the door cards: the shipped ones alone
         # this machine's fail-closed rules are context's (another part): none here, on any kernel
         self.refusal = [None]
         self.real_refusal = getattr(context, "profile_refusal", None)
@@ -884,7 +885,11 @@ class Command(Profiles):
         self.up("mail", description=MAIL)
         with mock.patch.object(profiles, "changed", return_value=""):  # the mark has its own test
             self.assertEqual(tc.wb("profiles"), (0, f"mail: ok\n  {MAIL}\n", ""))
-            self.assertEqual(json.loads(tc.wb("profiles", "--json")[1]), [{"profile": "mail", "ok": True, "description": MAIL}])
+            # its file's fields too (2026-12-07, Settings' Sandboxes), and the shipped door card that asks it
+            self.assertEqual(json.loads(tc.wb("profiles", "--json")[1]), [{
+                "profile": "mail", "ok": True, "description": MAIL, "server": "emacs-mail",
+                "socket": str(profiles.default_socket("mail")), "model": "any", "private": False, "role": None,
+                "cards": [{"card": "mail-triage", "server_tools": ["mail_list", "mail_read"]}]}])
             self.write("browse")
             self.write("broken", {"version": 3})
             code, out, err = tc.wb("profiles")
@@ -901,8 +906,11 @@ class Command(Profiles):
             rows = json.loads(out)
             self.assertEqual([(r["profile"], r["ok"], sorted(r)) for r in rows],
                              [("broken", False, ["code", "ok", "profile", "why"]),
-                              ("browse", False, ["code", "ok", "profile", "why"]),
-                              ("mail", True, ["description", "ok", "profile"])])
+                              # a file wb follows, its Emacs not started: what it says, all the same
+                              ("browse", False, ["cards", "code", "model", "ok", "private", "profile", "role",
+                                                 "server", "socket", "why"]),
+                              ("mail", True, ["cards", "description", "model", "ok", "private", "profile", "role",
+                                              "server", "socket"])])
             self.assertTrue(rows[1]["why"].startswith("it is not started: no descriptor at "))
             # each refusal its own code (2026-12-07): a file wb can't follow, an Emacs not started
             self.assertEqual([r.get("code") for r in rows], ["profile_file", "profile_not_started", None])
@@ -962,6 +970,80 @@ class Command(Profiles):
         self.assertEqual(tc.wb("profiles", "add", "mail", "--server", "emacs-mail", "--model", "any", "--force")[0], 0)
         self.assertNotIn("private", json.loads(path.read_text()))
         self.assertEqual(tc.wb("profiles"), (0, f"mail: ok\n  {MAIL}\n", ""))
+
+    def test_wb_profiles_json_says_each_files_server_socket_model_private_role_and_the_cards_that_ask_it(self):
+        # Settings' Sandboxes (2026-12-07) draws a profile's card from these: a socket that isn't the
+        # default, a role, private, and a door card of the user's own with no server_tools (every tool)
+        self.write("docs", server="docs-srv", model="any", private=True, role="writing", socket="/srv/docs/mcp.sock",
+                   description=CANARY)
+        cards = Path(os.environ["WB_ROLES"])
+        cards.mkdir()
+        (cards / "docs-digest.md").write_text("---\ndescription: Digest the docs\nprofile: docs\n---\nRead them.\n")
+        self.write("broken", {"version": 3})
+        code, out, err = tc.wb("profiles", "--json")
+        self.assertEqual((code, err), (1, ""))
+        rows = {r["profile"]: r for r in json.loads(out)}
+        self.assertEqual({k: v for k, v in rows["docs"].items() if k not in ("ok", "why", "code")}, {
+            "profile": "docs", "description": CANARY, "server": "docs-srv", "socket": "/srv/docs/mcp.sock",
+            "model": "any", "private": True, "role": "writing", "cards": [{"card": "docs-digest", "server_tools": None}]})
+        # a file wb can't follow says nothing of what it holds
+        self.assertEqual(sorted(rows["broken"]), ["code", "ok", "profile", "why"])
+        # the API's `profiles` stays report()'s: a client picks a profile, never its socket
+        self.assertEqual(sorted(profiles.report()[1]), ["code", "description", "ok", "profile", "why"])
+
+    def test_wb_profiles_remove_deletes_that_profiles_file_and_its_record_and_nothing_else(self):
+        tc.wb("profiles", "add", "mail", "--server", "emacs-mail", "--model", "local")
+        tc.wb("profiles", "add", "browse", "--server", "emacs-browse", "--model", "any")
+        path = profiles.directory() / "mail.json"
+        code, out, err = tc.wb("profiles", "remove", "mail")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"removed {console.where(path)}: profile mail (its server and the cards that name it "
+                         "are untouched)\n")
+        self.assertEqual(os.listdir(profiles.directory()), ["browse.json"])
+        self.assertEqual(sorted(store.read_json(store.home() / profiles.CONFIRMED)), ["browse"])
+        self.assertRegex(self.bodies("profiles")[-1], rf"^N profiles profile removed name=mail file=\S+ by=terminal$")
+        self.assertNotIn("emacs-mail", self.text())
+        # one that isn't there: exit 1; a name that is no profile's: exit 2, as add's; nothing touched
+        self.assertEqual(tc.wb("profiles", "remove", "mail"),
+                         (1, "", "wb: wb profiles remove: mail has no profile file (wb profiles lists them)\n"))
+        code, _, err = tc.wb("profiles", "remove", "../browse")
+        self.assertEqual(code, 2)
+        self.assertIn("is no profile name", err)
+        self.assertEqual(os.listdir(profiles.directory()), ["browse.json"])
+
+    def test_wb_profiles_remove_is_refused_for_an_agent_an_unattended_turn_and_a_delegates_token(self):
+        tc.wb("profiles", "add", "mail", "--server", "emacs-mail", "--model", "local")
+        path = profiles.directory() / "mail.json"
+        for env, said in ((dict(WB_TASK="t-1"), "wb: wb profiles remove: a sandbox profile is the user's to remove, never an agent's\n"),
+                          (dict(WB_SCHEDULE="nightly"), "wb: a scheduled run (nightly): nobody at the computer can say yes for "
+                           "the user here, so a sandbox profile is removed only on their own word, and nothing changed: the user "
+                           "decides, at the computer (wb profiles remove mail) or in the web app's Settings\n"),
+                          (dict(WB_HEADLESS="opencode:ses_1"), "wb: a headless conversation (opencode:ses_1): nobody at the "
+                           "computer can say yes for the user here, so a sandbox profile is removed only on their own word, and "
+                           "nothing changed: the user decides, at the computer (wb profiles remove mail) or in the web app's Settings\n"),
+                          # #1724: a delegate's token speaks for the user; a leaked one must not undo a sandbox
+                          (dict(WB_ACTOR="web:bot"), "wb: wb profiles remove: a sandbox profile is the user's alone, never a "
+                           "token's that speaks for them (bot): the user does it in Settings or in a terminal of their own\n")):
+            with self.subTest(env), mock.patch.dict(os.environ, env):
+                self.assertEqual(tc.wb("profiles", "remove", "mail"), (3, "", said))
+                self.assertTrue(path.exists())
+        # the user's own page is the user
+        with mock.patch.dict(os.environ, {"WB_ACTOR": "web"}):
+            self.assertEqual(tc.wb("profiles", "remove", "mail")[0], 0)
+        self.assertFalse(path.exists())
+
+    def test_wb_profiles_add_is_refused_for_a_delegates_token_and_done_for_the_users_page(self):
+        # #1724: Settings' Sandboxes writes through `wb profiles add … --force` as WB_ACTOR web; a
+        # delegate's (web:<name>) is refused, as the Console's Stop is
+        argv = ("profiles", "add", "mail", "--server", "emacs-mail", "--model", "local")
+        with mock.patch.dict(os.environ, {"WB_ACTOR": "web:bot"}):
+            self.assertEqual(tc.wb(*argv), (3, "", "wb: wb profiles add: a sandbox profile is the user's alone, never a "
+                                            "token's that speaks for them (bot): the user does it in Settings or in a "
+                                            "terminal of their own\n"))
+        self.assertFalse(profiles.directory().exists())
+        with mock.patch.dict(os.environ, {"WB_ACTOR": "web"}):
+            self.assertEqual(tc.wb(*argv)[0], 0)
+        self.assertRegex(self.bodies("profiles")[-1], r"by=web$")
 
     def add_plain(self) -> Path:
         self.assertEqual(tc.wb("profiles", "add", "plain", "--server", "plain", "--model", "any")[0], 0)
@@ -1035,7 +1117,7 @@ class Command(Profiles):
         path.write_text(json.dumps({**doc, "description": "Reads your mail."}))  # by hand, still one wb follows
         self.assertEqual(tc.wb("profiles"), (0, "mail: ok (its file changed since you confirmed it: wb profiles add mail "
                                                 "… again confirms it)\n  Reads your mail.\n", ""))
-        self.assertEqual(json.loads(tc.wb("profiles", "--json")[1]),  # the API's list keeps to its four keys
+        self.assertEqual(profiles.report(),  # the API's list keeps to its four keys, the mark none of them
                          [{"profile": "mail", "ok": True, "description": "Reads your mail."}])
         self.write("browse")  # one add never wrote
         out = tc.wb("profiles")[1].splitlines()

@@ -75,8 +75,11 @@ from . import __version__, chat, cli, console, context, driver, models, ocplugin
 # server"): the web app's server stopped, started, restarted, started at boot and updated, and the
 # log's level (console_rows). The page draws it first (settings.ts's SECTIONS); here it is last, where
 # the server's rows were, so the roles stay GROUPS' first three and `wb settings` opens with them
-GROUPS = (*routes.ROLES, "addrole", "setup", "shared", "gpu", "api", "asking", "media", "studio", "workflows",
-          "terminal", "experimental", "web", "console")
+# `hidden`, the user's hidden list, a card of Every subagent's beside `setup` (2026-12-07); `sandboxes`, this
+# machine's line on sandbox profiles, then a card per profile (its group PROFILE_GROUP + its name, sorted in
+# here), then `addprofile`, Add a profile's form behind the Sandboxes section's button
+GROUPS = (*routes.ROLES, "addrole", "setup", "hidden", "sandboxes", "addprofile", "shared", "gpu", "api", "asking",
+          "media", "studio", "workflows", "terminal", "experimental", "web", "console")
 # form: Add a role's fields, #1625; page, found, learned, choose: the studio's (studio_rows)
 # asking: Asking first's card (#1720), its topics' lines written through it
 KINDS = ("choice", "number", "info", "action", "note", "form", "page", "found", "learned", "choose", "asking")
@@ -381,7 +384,15 @@ LABELS = {"agents": "Every role on", "busy": "When the GPU is busy", "driver": "
           "tool-updates": "Keep tools up to date", "decide": "Decision model",
           "decide-via": "Decision model runs on",
           # the studio's settings (studio.py): the user's page, the paid limit and Asking first (#1720)
-          "studio.page": "How you work", "studio.limit": "Ask before paid media over", "studio.level": "Asking first"}
+          "studio.page": "How you work", "studio.limit": "Ask before paid media over", "studio.level": "Asking first",
+          # Sandboxes and the hidden list (2026-12-07): `hidden` is the list's key in settings-changes.jsonl
+          "add-profile": "Add a profile", "sandbox-net": "This machine", "sandbox-ready": "Opening one", "hidden": "Hidden from agents",
+          "hide-add": "Hide a path"}
+# a sandbox profile's rows, by their key's head (`pmodel-mail`), and the one key its change is logged under
+# (`profile-mail`, its state row's): the profile's name follows the head
+PROFILE_LABELS = {"profile": "Sandbox profile {}", "pabout": "{} description", "pmodel": "{} model",
+                  "pprivate": "{} holds your data", "prole": "{} role", "pcards": "{} cards", "pserver": "{} server",
+                  "premove": "Remove {}"}
 # Posting to GitHub's stops, upstream.STOPS' but Automatic's, which named a bare "orchestrator" and
 # `wb upstream` (the unslop judge, 2026-12-04): the driver by name, and the repos without the command
 UPSTREAM_AUTO = ("{who} posts issues, comments and pull requests to GitHub without asking, for Workbench and for "
@@ -419,6 +430,10 @@ def label_of(key: str) -> str:
         return next((lab for kind, lab, _ in MEDIA if kind == rest), key)
     if head == "ocskill":
         return f"Skill {rest}"
+    if head in PROFILE_LABELS and rest:
+        return PROFILE_LABELS[head].format(rest)
+    if head == "unhide" and rest:  # a hidden-list entry's row: the path, as the list has it
+        return rest
     if key.startswith(STUDIO_ASK):  # a topic's line in How you work's Asking section (#1720), by its words' head
         return f"Asking first: {_ask_about(key.removeprefix(STUDIO_ASK)).split(':')[0]}"
     if head == "mine" and rest.partition("-")[0] in ("card", "flow"):
@@ -1552,6 +1567,8 @@ def _build() -> dict:
             out.append(cap_row)
 
     out += setup_rows()
+    out += hidden_rows()
+    out += sandbox_rows({"r": r, "m": m, "roles": roles, "api_name": api_name, "api_prov": api_prov})
     out += asking_rows()
     out += studio_rows()
     out.append(_choice("theme", "web", LABELS["theme"], THEME, chat.theme()))
@@ -1577,7 +1594,9 @@ def _build() -> dict:
     # `addrole`'s place, never by a count of the roles: that held only while the roles were GROUPS'
     # first entries, and a group put ahead of them would have sorted it between two built-ins
     # (the Console's map, 2026-12-06)
-    out.sort(key=lambda x: order.get(x["group"], order["addrole"] - 0.5))  # stable: each group's rows keep their order
+    # a sandbox profile's card (2026-12-07) the same way, after `sandboxes`' line and before Add a profile
+    out.sort(key=lambda x: order.get(x["group"], order["addprofile" if x["group"].startswith(PROFILE_GROUP)
+                                                       else "addrole"] - 0.5))  # stable: each group's rows keep their order
     return {"at": time.monotonic(), "rows": out, "routes": r, "models": m}
 
 
@@ -1644,6 +1663,286 @@ def setup_rows() -> list[dict]:
             ("off", "Off", f"Subagents don't get {name}; your own OpenCode still does. For tasks started after this.")],
             "off" if name in off else "on"))
     return out
+
+
+# ---- Sandboxes and the hidden list (2026-12-07) --------------------------------------------------
+# The owner (2026-12-07): "we've done a lot of work to make it so that the dashboard reflects reality
+# always, so you can tweak any knob if I ask you or if you learn something about me, but I should also be
+# able to look at the dashboard and see reality regardless of what you have done for me." The sandbox
+# profiles (profiles.py), the door cards that ask them (cards.doors) and the user's hidden list (wb hide)
+# had no row: a profile on an API model and private, its role, the two hidden paths were seen only by
+# whoever ran `wb profiles` or `wb hide`. Read in this process (profiles.detail, the files and one ping
+# a profile, LIST_CACHE_SECS kept; the hidden list from commands.json), never a wb child. Each change is
+# ONE `wb profiles add <name> … --force` rebuilt from the profile's file as it is now with the one field
+# changed (_profile_argv: its socket kept when it isn't the default, its description kept), so it is
+# logged, gated and confirmed as the user's own command is; a removal `wb profiles remove`; the list `wb
+# hide`. Who may: the user's page and the user's word to a driver, never a delegate's token, an agent's
+# shell or a turn nobody watches (cli._no_delegate, user_decides): the commands refuse, the page shows it
+PROFILE_GROUP = "profile:"  # a profile's card's group, PROFILE_GROUP + its name: no role's name has a ':'
+PROFILE_MODELS = [("local", "On this machine only", "Its model is served on this machine: what its agent reads never "
+                   "leaves it."),
+                  ("any", "The role's model", "It runs on its role's model as that is set, an API model through "
+                   "Workbench's keyhole too.")]
+HOLDS_SAYS = "its answers to the orchestrator are ids, counts and dates only, and it runs only with its network closed whole"
+PROFILE_PRIVATE = [("yes", "Yes", f"Holds your data: {HOLDS_SAYS}."),
+                   ("no", "No", "Holds none of your data: its answers may carry words, and its network reaches its "
+                    "model's one port.")]
+# `fixed` with model local: context.profile_holds_data counts every "local" profile as holding data
+HOLDS_LOCAL = f"Holds your data: yes, as every profile on this machine's model does: {HOLDS_SAYS}."
+PROFILE_NONE = ("No sandbox profile yet. A profile is a sandboxed agent with exactly one MCP server (your mail in an "
+                "Emacs of its own, a browser), reached over a unix socket.")
+HIDDEN_ABOUT = ("Every subagent's lane hides these for reading and writing, beyond the credentials, mail and browser "
+                "files it hides by name. A change holds from each task's next round.")
+
+
+def _role_runs_said(name: str, row: dict, r: dict, m: dict | None, api_name: dict, api_prov: dict) -> str:
+    """Where role ``name`` runs now, in a sentence's middle ("runs on DeepSeek V4.1 Flash through Deep
+    Infra"): its GPU model or the router's pick, its API model and provider, or both, by its Runs on as
+    Every role on holds it (routes.role_runs, `use`); a role that makes media says so."""
+    if gen := routes.generator_of(name, {"roles": {name: row}}):
+        return f"makes {routes.MAKES[gen[0]]} with {gen[1]}, no subagent"
+    use = r.get("use")
+    runs = use if use in ("gpu", "api") else routes.role_runs({"busy": r.get("busy"), "roles": {name: row}}, name)
+    pin = row.get("gpu") or routes.AUTO
+    named = {g["id"]: g.get("label") or g["id"] for g in (m or {}).get("gpu") or [] if isinstance(g, dict) and g.get("id")}
+    gpu = "this machine's GPU, the router's pick" if pin == routes.AUTO else f"{named.get(pin, pin)}, on the GPU"
+    api = row.get("api")
+    on_api = f"{api_name.get(api) or api} through {api_prov.get(api) or api.split('/', 1)[0]}" if api else ""
+    if runs == "api":
+        return f"runs on {on_api}" if api else "runs on the API, with no API model yet"
+    if runs == "both" and api:
+        return f"runs on {gpu}, and on {on_api} while the GPU is busy"
+    return f"runs on {gpu}"
+
+
+def _profile_rows(d: dict, ctx: dict) -> list[dict]:
+    """A profile's card (`wb profiles --json`'s row ``d``): its state as `wb profiles` says it and its
+    description; its Model, Holds your data (fixed with model local) and Role, the role's model said; the
+    door cards that ask it; under More its server and socket, and Remove. A file wb can't follow: its
+    state and Remove alone."""
+    from . import profiles
+    name = d["profile"]
+    g = f"{PROFILE_GROUP}{name}"
+    state = "Ready: it can run now." if d.get("ok") else f"Can't run now: {d.get('why') or 'wb profiles says why'}."
+    out = [{**_info(f"profile-{name}", g, label_of(f"profile-{name}"), state), "card": name, "section": "sandboxes",
+            **({} if d.get("ok") else {"ask": True})}]
+    if "model" not in d:  # its file can't be followed: nothing of it to show or change
+        out.append(_remove_profile_row(name, g))
+        return out
+    if d.get("description"):
+        out.append(_info(f"pabout-{name}", g, label_of(f"pabout-{name}"), d["description"]))
+    local = d["model"] == "local"
+    out.append(_choice(f"pmodel-{name}", g, label_of(f"pmodel-{name}"), PROFILE_MODELS, d["model"], caption="Model"))
+    held = _choice(f"pprivate-{name}", g, label_of(f"pprivate-{name}"), PROFILE_PRIVATE,
+                   "yes" if local or d.get("private") else "no", caption="Holds your data")
+    if local:
+        held.update(fixed=True, says=HOLDS_LOCAL)
+    out.append(held)
+    role = d.get("role") or routes.ROLES[0]
+    r = ctx.get("r")
+    if r is None:  # the roles unreadable: the role said, nothing offered (roles-why says why)
+        out.append(_info(f"prole-{name}", g, label_of(f"prole-{name}"), f"Role: {routes.label(role)}."))
+    else:
+        stops = [(n, label, f"{label} {_role_runs_said(n, row, r, ctx['m'], ctx['api_name'], ctx['api_prov'])}.")
+                 for n, label, row in ctx["roles"] if not routes.generator_of(n, {"roles": {n: row}})]
+        if role not in [v for v, _, _ in stops]:
+            stops.append((role, f"{role} (not one of your roles)", f"{role} isn't one of your roles: pick one, or it can't run."))
+        out.append(_choice(f"prole-{name}", g, label_of(f"prole-{name}"), stops, role, caption="Role"))
+    doors = d.get("cards") or []
+    text = ("Cards that ask it: " + "; ".join(
+        f"{c['card']} ({', '.join(c['server_tools'])} alone)" if c.get("server_tools") else f"{c['card']} (every tool of its server)"
+        for c in doors) + "." if doors else "No door card asks it: only a conversation opened on it uses it.")
+    out.append(_info(f"pcards-{name}", g, label_of(f"pcards-{name}"), text))
+    sock = d.get("socket")
+    where = (f"at {sock}" + (" (the default, from its name)" if sock == str(profiles.default_socket(name)) else "")
+             if sock else "at the default socket, which this login can't place (no runtime directory)")
+    out.append({**_info(f"pserver-{name}", g, label_of(f"pserver-{name}"), f"Its server is {d['server']}, reached {where}."),
+                "more": True})
+    out.append(_remove_profile_row(name, g))
+    return out
+
+
+def _remove_profile_row(name: str, group: str) -> dict:
+    return {"key": f"premove-{name}", "group": group, "label": label_of(f"premove-{name}"), "kind": "action", "more": True,
+            "text": "Deletes this profile's file. Its server, its socket and the cards that name it are untouched.",
+            "choices": [{"value": "remove", "label": "Remove profile", "says": "Removes the profile."}]}
+
+
+def _net_row() -> dict:
+    """Whether this machine closes a sandboxed agent's network whole (profiles.net_line's rule, in the
+    page's words): a profile that holds the user's data runs only where it can."""
+    from . import lane
+    try:
+        if lane.kind() == "seatbelt":
+            return _info("sandbox-net", "sandboxes", LABELS["sandbox-net"], "This Mac closes a sandboxed agent's network "
+                         "whole: Seatbelt's sealed profile lets it reach its model alone.")
+        why = context.profile_net_why()
+    except (OSError, RuntimeError, ValueError) as e:
+        why = f"wb couldn't ask: {e}"
+    if not why:
+        return _info("sandbox-net", "sandboxes", LABELS["sandbox-net"], "This machine closes a sandboxed agent's "
+                     "network whole: a namespace of its own, nothing in it but its loopback and its model.")
+    return {**_info("sandbox-net", "sandboxes", LABELS["sandbox-net"], f"This machine can't close a sandboxed agent's "
+                    f"network whole: {why}. A profile that holds your data can't run here until it can; one that "
+                    "doesn't runs with its network limited to its model's port."), "ask": True}
+
+
+def _ready_row() -> dict:
+    """What a program opening a sandboxed conversation for the user needs first (the owner's first
+    /sandbox from the emacs-os commander, 2026-12-07: both stopped it before it worked): New chat on
+    (chat.new_chat, else 403 `new_chat_off`) and a delegate's token (`authority: "user"`, #1724).
+    Either missing is said with where to fix it; the switch and the tokens keep their own rows."""
+    from . import chat
+    delegates = sorted(n for n, r in chat.agent_tokens().items() if r.get("authority") == "user")
+    on = chat.new_chat_on()
+    said = [("New chat is on" if on else "New chat is off: turn it on under Web app, or no conversation opens on a "
+             "profile"),
+            (f"delegate token{'' if len(delegates) == 1 else 's'}: {', '.join(delegates)}" if delegates else
+             "no delegate token yet: a program that opens one for you (the emacs-os commander's /sandbox) needs one, "
+             "made on the Connect page")]
+    return {**_info("sandbox-ready", "sandboxes", LABELS["sandbox-ready"], "; ".join(said) + "."),
+            **({} if on and delegates else {"ask": True})}
+
+
+def _add_profile_row(ctx: dict) -> dict:
+    """Add a profile's form (Add a role's pattern, behind the Sandboxes section's button): name, server,
+    model, holds your data (model any alone: local always does), role, description and socket (optional)."""
+    from . import profiles
+    roles = [(n, label) for n, label, row in ctx.get("roles") or [] if not routes.generator_of(n, {"roles": {n: row}})] \
+        or [(n, routes.LABELS[n]) for n in routes.ROLES]
+    fields = [
+        {"name": "name", "label": "Name", "kind": "text", "max": profiles.NAME_MAX, "hint": "e.g. mail",
+         "pattern": f"^(?:{profiles.NAME_RE.pattern})$", "rule": profiles.NAME_SAID},
+        {"name": "server", "label": "Its MCP server", "kind": "text", "max": 64, "hint": "e.g. emacs-mail",
+         "pattern": "^[A-Za-z0-9-]{1,64}$", "rule": "1 to 64 letters, digits and hyphens"},
+        {"name": "model", "label": "Model", "kind": "choice", "value": "local",
+         "choices": [{"value": v, "label": lab, "says": says} for v, lab, says in PROFILE_MODELS]},
+        {"name": "private", "label": "Holds your data", "kind": "choice", "value": "yes", "when": {"model": ["any"]},
+         "choices": [{"value": v, "label": lab, "says": says} for v, lab, says in PROFILE_PRIVATE]},
+        {"name": "role", "label": "Role", "kind": "select", "optional": True, "value": routes.ROLES[0],
+         "choices": [{"value": n, "label": label} for n, label in roles]},
+        {"name": "description", "label": "Description", "kind": "text", "optional": True,
+         "max": profiles.DESCRIPTION_MAX, "hint": "one sentence"},
+        {"name": "socket", "label": "Socket", "kind": "text", "optional": True, "max": profiles.SOCKET_MAX,
+         "hint": "default: emacs-os-mcp's, from its name"}]
+    return {"key": "add-profile", "group": "addprofile", "label": LABELS["add-profile"], "kind": "form",
+            "text": "A sandboxed agent with exactly one MCP server, reached over a unix socket.",
+            "fields": fields, "choices": [{"value": "add", "label": "Add", "says": "Adds the profile."}]}
+
+
+def sandbox_rows(ctx: dict) -> list[dict]:
+    """The Sandboxes section: this machine's line, a card per profile (_profile_rows), Add a profile.
+    ``ctx``: _build's `r` (wb route --json, None unread), `m`, `roles`, `api_name`, `api_prov`."""
+    from . import profiles
+    out = [_net_row()]
+    try:
+        out.append(_ready_row())
+    except (OSError, ValueError) as e:
+        out.append(_note("sandbox-ready", "sandboxes", f"Whether New chat and a delegate token are in place can't be read: {e}"))
+    try:
+        found = profiles.detail()
+    except Exception as e:  # noqa: BLE001 — one part's read: the rest of Settings is drawn all the same
+        found = None
+        out.append(_note("sandbox-why", "sandboxes", f"The sandbox profiles can't be read: {type(e).__name__}: {e}"))
+    if found == []:
+        out.append(_info("sandbox-none", "sandboxes", "Sandbox profiles", PROFILE_NONE))
+    for d in found or []:
+        out.extend(_profile_rows(d, ctx))
+    out.append(_add_profile_row(ctx))
+    return out
+
+
+def hidden_rows() -> list[dict]:
+    """Hidden from agents, Every subagent's card: the list (commands.json `hidden`, `wb hide`), each
+    entry with what `wb hide` says of it and its Remove; where the list hides nothing here, why
+    (cli._hide_gap); the open tasks whose own lane is off; and a path to hide."""
+    try:
+        entries = [e for e in context.commands_conf().get("hidden") or [] if isinstance(e, str)]
+        unmet, breaking = dict(context.hidden_unmet()), dict(context.hidden_breaking())
+        gap = cli._hide_gap()
+        off = [] if gap else cli._lanes_off()
+    except (OSError, RuntimeError, ValueError) as e:
+        return [_note("hidden-why", "hidden", f"The hidden list can't be read: {e}")]
+    n = len(entries)
+    out = [{**_info("hidden", "hidden", LABELS["hidden"], HIDDEN_ABOUT), "brief": f"{n} path{'' if n == 1 else 's'}"}]
+    if gap:
+        out.append(_note("hidden-gap", "hidden", f"The list hides nothing on this machine now: {gap}."))
+    for e in entries:
+        place = context.hidden_place(e)[0]
+        state = (f"Not hidden: {unmet[e]}." if e in unmet else f"Breaks tasks: {breaking[e]}." if e in breaking
+                 else "Not there yet: kept for when it is." if place and not os.path.lexists(place)
+                 else "Hidden from every subagent.")
+        out.append({"key": f"unhide-{e}", "group": "hidden", "label": e, "kind": "action", "text": state,
+                    **({"ask": True} if e in unmet or e in breaking else {}),
+                    "choices": [{"value": "remove", "label": "Remove", "says": "Takes it off the list: every subagent "
+                                 "may read and write it again, from each task's next round."}]})
+    if off:
+        out.append(_info("hidden-off", "hidden", "Lanes off", f"Not hidden from {', '.join(off)}: its lane is off "
+                         "(a grant of every path)."))
+    out.append({"key": "hide-add", "group": "hidden", "label": LABELS["hide-add"], "kind": "form",
+                "text": "A file or directory no subagent then reads or writes, here or not yet.",
+                "fields": [{"name": "path", "label": "Path", "kind": "text", "hint": "e.g. ~/Mail"}],
+                "choices": [{"value": "hide", "label": "Hide", "says": "Adds it to the list."}]})
+    return out
+
+
+def _profile_argv(name: str, field: str, value: str) -> list[str]:
+    """One field of profile ``name`` changed (`model`, `private` yes|no, `role`): `wb profiles add <name>
+    … --force` rebuilt from its file as it is now (profiles.load), everything else as it says (its socket
+    when it isn't the default, its description, its role), each value as `--flag=value` (a description
+    that starts with "-" is no flag). ValueError for a file wb can't follow, or Holds your data on a local
+    profile (it always does)."""
+    from . import profiles
+    p = profiles.load(name)
+    if not p.ok:
+        raise ValueError(f"profile {name}'s file can't be followed, so none of it changes here: {p.why}")
+    if field == "private" and p.model != "any":
+        raise ValueError(f"profile {name} runs on this machine's model, so it always holds your data")
+    model = value if field == "model" else p.model
+    private = value == "yes" if field == "private" else p.private
+    role = value if field == "role" else p.role
+    sock = str(p.socket) if p.socket != Path("") and p.socket != profiles.default_socket(name) else None
+    return ["profiles", "add", name, f"--server={p.server}", f"--model={model}", *(["--private"] if private else []),
+            *([f"--role={role}"] if role else []), *([f"--socket={sock}"] if sock else []),
+            *([f"--description={p.description}"] if p.description else []), "--force"]
+
+
+def _add_profile_argv(got: dict) -> list[str]:
+    """Add a profile's wb call, its fields checked as `wb profiles add` checks them (ValueError says the
+    first wrong one): never --force, so a name that has a file is wb's refusal, never a replacement."""
+    from . import profiles
+    val = {k: got.get(k).strip() if isinstance(got.get(k), str) else "" for k in
+           ("name", "server", "model", "private", "role", "description", "socket")}
+    if not profiles.valid_name(val["name"]):
+        raise ValueError(profiles.NAME_SAID)
+    if why := profiles.server_why(val["server"]):
+        raise ValueError(why)
+    model = val["model"] or "local"
+    if model not in profiles.MODELS:
+        raise ValueError(f"its model is local or any, not {model!r}")
+    if val["role"] and not routes.CUSTOM_RE.match(val["role"]):
+        raise ValueError(f"{val['role']!r} is no role's name")
+    if val["socket"]:  # `~/…` as a shell would hand it over: the file keeps an absolute path
+        val["socket"] = os.path.expanduser(val["socket"])
+        if why := profiles.socket_why(val["socket"]):
+            raise ValueError(why)
+    if val["description"] and (why := profiles.description_why(val["description"])):
+        raise ValueError(why)
+    return ["profiles", "add", val["name"], f"--server={val['server']}", f"--model={model}",
+            *(["--private"] if model == "any" and val["private"] != "no" else []),
+            *([f"--role={val['role']}"] if val["role"] else []), *([f"--socket={val['socket']}"] if val["socket"] else []),
+            *([f"--description={val['description']}"] if val["description"] else [])]
+
+
+def _profile_said(name: str) -> str:
+    """Profile ``name`` in a line, for its logged change's from and to (current): "none" with no file,
+    "unreadable" for one wb can't follow, else what it says ("any, holds your data, role mail")."""
+    from . import profiles
+    p = profiles.load(name)
+    if not p.ok:
+        return "none" if "has no profile file" in p.why else "unreadable"
+    held = "holds your data" if context.profile_holds_data(p) else "holds none of your data"
+    return f"{p.model}, {held}, role {p.role or routes.ROLES[0]}"  # never its server's name (profiles' log rule)
 
 
 # The Studio view's rows (the UX panel's spec, 2026-12-02; studio.py has the three truths): How
@@ -1963,6 +2262,13 @@ def _argv(row: dict, value) -> list[str]:
         return _ask_argv(value)
     if kind == "form":  # Add a role (#1625), a role's Used for and skill upload (#1652): fields as one JSON string
         got = _form_value(key, value)
+        if key == "add-profile":  # Sandboxes (2026-12-07): its fields; a path to hide, the hidden list's
+            return _add_profile_argv(got)
+        if key == "hide-add":
+            path = got.get("path").strip() if isinstance(got.get("path"), str) else ""
+            if not path:
+                raise ValueError("a path to hide: a file or a directory")
+            return ["hide", "--", path]
         head, _, role = key.partition("-")
         if head == "usedfor":
             if why := routes.used_for_why(role, got.get("used_for")):
@@ -2081,6 +2387,12 @@ def _argv(row: dict, value) -> list[str]:
         return [next(cmd for kind, _, cmd in MEDIA if kind == rest), "--default", value]
     if head == "ocskill":
         return ["skill", "opencode", rest, value]
+    if head in ("pmodel", "pprivate", "prole"):  # a sandbox profile's field (2026-12-07): its file rebuilt
+        return _profile_argv(rest, {"pmodel": "model", "pprivate": "private", "prole": "role"}[head], value)
+    if head == "premove":
+        return ["profiles", "remove", rest]
+    if head == "unhide":  # a hidden-list entry's Remove, by the entry as the list has it
+        return ["hide", f"--remove={rest}"]
     raise KeyError(key)  # a row this table makes but writes nothing for: never shipped
 
 
@@ -2284,7 +2596,7 @@ def page_line(key: str, said: str, ok: bool = False) -> str:
                 "says." if "once Agents is Both" in said else "")
     if head == "role" and rest in routes.LABELS and "has no API model" in said:
         return f"Pick {routes.LABELS[rest]}'s API model first: tap API or Both and pick it in the list."
-    text = _page_words(_verb_words(said) if key in CONSOLE_KEYS else said)
+    text = _page_words(_verb_words(said) if key in CONSOLE_KEYS or _verb_key(key) else said)
     return f"{label_of(key)} wasn't changed: {text}." if text else f"{label_of(key)} wasn't changed."
 
 
@@ -2296,6 +2608,12 @@ def page_line(key: str, said: str, ok: bool = False) -> str:
 # the rest stays: "the web app on port 8090 was started by hand: restart it where it runs"
 _VERB_HEAD = re.compile(r"^(?:wb: )?wb [a-z]+(?: [a-z-]+)?: ")
 _VERB_ASIDE = re.compile(r" \(wb [a-z][^()]*\)")
+
+
+def _verb_key(key: str) -> bool:
+    """A Sandboxes or hidden-list row (2026-12-07), whose refusal is `wb profiles add: …` or `wb hide
+    --remove: …`: said as a Console row's is, without the command's name ahead of its reason."""
+    return key.partition("-")[0] in ("pmodel", "pprivate", "prole", "premove", "unhide") or key in ("add-profile", "hide-add")
 
 
 def _verb_words(said: str) -> str:
@@ -2423,7 +2741,8 @@ DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "sk
 # Console's Check and Update are buttons (NOT_RECORDED), and the hosts' weekly `wb update --check
 # --if-due` needn't import this module to log nothing; key_for reads its line all the same
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
-          "image", "audio", "video", "chat", "server", "skill", "upstream", "studio", "decide", "logs")  # the commands key_for reads: cli.main imports this module only for them
+          "image", "audio", "video", "chat", "server", "skill", "upstream", "studio", "decide", "logs",
+          "profiles", "hide")  # the commands key_for reads: cli.main imports this module only for them
 # the studio's settings (studio.py): How you work, written whole with its flags, the paid limit,
 # Asking first's level and a topic's line in How you work (`studio.ask-<topic>`, logged as its own
 # row: "Asking first: spend", default → never; #1720)
@@ -2465,6 +2784,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return None
     if a[:2] == ["route", "add"] and len(a) > 2 and "--dry-run" not in a and "--json" not in a:
         return "add-role", a[2]
+    if a[:1] in (["profiles"], ["hide"]):  # Sandboxes and the hidden list (2026-12-07)
+        return _sandbox_key(argv)
     # the Console's (2026-12-06): Update's two buttons, each its own line, and the log's level. A
     # check with --if-due is the hosts' weekly one, an update with --stop or bare the terminal's
     if a in (["update", "--check"], ["update", "--when-idle"]):
@@ -2547,6 +2868,41 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
     return None
 
 
+PROFILE_VALUED = ("--server", "--model", "--role", "--socket", "--description")  # wb profiles add's flags with a value
+
+
+def _sandbox_key(argv: list[str]) -> tuple[str, str] | None:
+    """key_for's `wb profiles add|remove` (`profile-<name>`, the profile's state row: one key for any
+    change of its file, its value the file in a line, _profile_said) and `wb hide <path>|--remove <path>`
+    (`hidden`, the list); None for a listing or anything else."""
+    a = [str(x) for x in argv]
+    if a[:2] == ["profiles", "remove"] and len(a) == 3 and not a[2].startswith("-"):
+        return f"profile-{a[2]}", "removed"
+    if a[:2] == ["profiles", "add"]:
+        names, i = [], 2
+        while i < len(a):
+            x = a[i]
+            if x == "--":
+                names += a[i + 1:]
+                break
+            if x in PROFILE_VALUED:
+                i += 2
+                continue
+            if not x.startswith("-"):
+                names.append(x)
+            i += 1
+        return (f"profile-{names[0]}", "saved") if len(names) == 1 else None
+    if a[:1] == ["hide"]:
+        rest = a[1:]
+        if len(rest) == 1 and rest[0].startswith("--remove="):
+            return "hidden", rest[0].split("=", 1)[1]
+        if len(rest) == 2 and rest[0] in ("--remove", "--"):
+            return "hidden", rest[1]
+        if len(rest) == 1 and not rest[0].startswith("-"):
+            return "hidden", rest[0]
+    return None
+
+
 def _runs_on(a: list[str]) -> tuple[str, str] | None:
     """key_for's Runs on: (`role-<role>`, gpu|api|both) for a `wb route <role>` with --busy, or a side
     with --api, --gpu or --busy; None for any other line (a row's own `--api X` alone is its API
@@ -2591,6 +2947,10 @@ def current(key: str):
             return studio.page_facts() if key == STUDIO_PAGE else studio.limit() if key == STUDIO_LIMIT \
                 else (studio.CUSTOM if studio.is_custom() else studio.ask_level()) if key == STUDIO_LEVEL \
                 else studio.updates_mode()
+        if head == "profile" and rest:  # a sandbox profile's file in a line (2026-12-07)
+            return _profile_said(rest)
+        if key == "hidden":  # the user's hidden list as it stands
+            return ", ".join(e for e in context.commands_conf().get("hidden") or [] if isinstance(e, str)) or "none"
         if key == "add-role":  # the user's own roles as they stand (#1625): an add moves it
             # the user's own (a deep workflow's with a model of its own isn't one, #1652)
             return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
