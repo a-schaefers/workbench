@@ -1,0 +1,222 @@
+{
+  "about": "Real JSON payloads from `wb studio asks --json`, `wb route --dry-run --json`, and `wb route --dry-run --json --start` (#1965), verified by tests/test_workbench.py and read by both hosts.",
+  "asks_normal_with_limit": {
+    "github": {
+      "ask": true,
+      "why": "normal level",
+      "how": "every",
+      "line": "default"
+    },
+    "spend": {
+      "ask": false,
+      "why": "normal level; your paid limit asks over $0.05 a request",
+      "how": "no",
+      "line": "default"
+    },
+    "roles": {
+      "ask": false,
+      "why": "normal level",
+      "how": "no",
+      "line": "default"
+    },
+    "installs": {
+      "ask": false,
+      "why": "normal level",
+      "how": "no",
+      "line": "default"
+    },
+    "settings": {
+      "ask": false,
+      "why": "normal level",
+      "how": "no",
+      "line": "default"
+    },
+    "gpu-time": {
+      "ask": false,
+      "why": "normal level",
+      "how": "no",
+      "line": "default"
+    },
+    "delete": {
+      "ask": true,
+      "why": "normal level: an erase that can't be undone",
+      "how": "every",
+      "line": "default"
+    },
+    "real-person": {
+      "ask": true,
+      "why": "normal level: once per person, the answer remembered",
+      "how": "once",
+      "line": "default"
+    },
+    "offers": {
+      "ask": false,
+      "why": "normal level: a one-line mention, never a question",
+      "how": "mention",
+      "line": "default"
+    },
+    "merge": {
+      "ask": true,
+      "why": "normal level: left on its branch with the merge command said",
+      "how": "branch",
+      "line": "default"
+    },
+    "media-picks": {
+      "ask": false,
+      "why": "normal level: picks itself and says which",
+      "how": "no",
+      "line": "default"
+    },
+    "coding": {
+      "ask": false,
+      "why": "normal level: decides",
+      "how": "no",
+      "line": "default"
+    },
+    "updates": {
+      "ask": false,
+      "why": "normal level: updates and says so",
+      "how": "no",
+      "line": "default"
+    }
+  },
+  "asks_careful": {
+    "github": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "spend": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "roles": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "installs": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "settings": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "gpu-time": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "delete": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "real-person": {
+      "ask": true,
+      "why": "careful level: once per person, the answer remembered",
+      "how": "once",
+      "line": "default"
+    },
+    "offers": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "merge": {
+      "ask": true,
+      "why": "careful level: left on its branch with the merge command said",
+      "how": "branch",
+      "line": "default"
+    },
+    "media-picks": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "coding": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    },
+    "updates": {
+      "ask": true,
+      "why": "careful level",
+      "how": "every",
+      "line": "default"
+    }
+  },
+  "route_normal_unasked": {
+    "change": "trivial: API deepseek/deepseek-flash → API deepseek/deepseek-v4-pro · your code goes to DeepSeek · thinking off · cap $5/day · learned: 4/4 · undo: wb route undo trivial",
+    "gate": false,
+    "ask": false,
+    "topics": [
+      "roles",
+      "spend"
+    ],
+    "asks": "roles: normal level; spend: normal level",
+    "why": "roles: normal level; spend: normal level"
+  },
+  "route_paid_limit_normal": {
+    "change": "trivial: API deepseek/deepseek-flash → API deepseek/deepseek-v4-pro · your code goes to DeepSeek · thinking off · cap $5/day · learned: 4/4 · undo: wb route undo trivial",
+    "gate": true,
+    "ask": true,
+    "topics": [
+      "roles",
+      "spend"
+    ],
+    "asks": "spend: over your paid limit, $0.05 a request",
+    "why": "spend: over your paid limit, $0.05 a request",
+    "approval": {
+      "argv": [
+        "route",
+        "trivial",
+        "deepseek/deepseek-v4-pro",
+        "--learned",
+        "4/4"
+      ],
+      "change": "trivial: API deepseek/deepseek-flash → API deepseek/deepseek-v4-pro · your code goes to DeepSeek · thinking off · cap $5/day · learned: 4/4 · undo: wb route undo trivial"
+    }
+  },
+  "start_normal": {
+    "change": "start fix on API deepseek/deepseek-flash (not a role's choice) · your code goes to DeepSeek · thinking off",
+    "gate": false,
+    "ask": false,
+    "topics": [
+      "spend"
+    ],
+    "asks": "spend: normal level",
+    "why": "spend: normal level"
+  },
+  "start_asked": {
+    "change": "start fix on API deepseek/deepseek-flash (not a role's choice) · your code goes to DeepSeek · thinking off",
+    "gate": true,
+    "ask": true,
+    "topics": [
+      "spend"
+    ],
+    "asks": "spend: careful level",
+    "why": "spend: careful level",
+    "approval": {
+      "start": {
+        "task": "fix",
+        "model": "deepseek/deepseek-flash"
+      },
+      "change": "start fix on API deepseek/deepseek-flash (not a role's choice) · your code goes to DeepSeek · thinking off"
+    }
+  }
+}

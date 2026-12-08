@@ -10091,14 +10091,18 @@ class Context(Base):
     DRIVER_SHELL = {"OPENCODE_SESSION_ID": "ses_driver1310", "OPENCODE": "1", "AGENT": "1",
                     "AI_AGENT": "claude-code_2-1_agent", "OPENCODE_TERMINAL": "1", "WB_DRIVER": "opencode",
                     "OPENCODE_CLIENT": "acp", "OPENCODE_PRINT_LOGS": "1",
-                    "OPENCODE_PASSWORD": "CANARY-1310-PW", "OPENCODE_SERVER_PASSWORD": "CANARY-1310-PW"}
+                    "OPENCODE_PASSWORD": "CANARY-1310-PW", "OPENCODE_SERVER_PASSWORD": "CANARY-1310-PW",
+                    # agy's shell's (#1972): its mark, conversation and language server's address
+                    "ANTIGRAVITY_AGENT": "1", "ANTIGRAVITY_CONVERSATION_ID": "conv-1972",
+                    "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:1972", "ANTIGRAVITY_SOURCE_METADATA": "{}"}
 
     def test_the_drivers_session_and_marks_reach_neither_the_agent_nor_its_tests(self):
         # #1310 (2026-11-25): a `wb start` from an OpenCode driver's shell handed every agent the
         # driver's OPENCODE_SESSION_ID and marks (env_kept keeps what isn't a credential); its own
         # OpenCode sets them again for its own session, AI_AGENT only when unset
         probe = ('test -z "$OPENCODE_SESSION_ID$OPENCODE$AGENT$AI_AGENT$OPENCODE_TERMINAL$WB_DRIVER'
-                 '$OPENCODE_PASSWORD$OPENCODE_SERVER_PASSWORD$OPENCODE_CLIENT$OPENCODE_PRINT_LOGS" && ' + TEST_CMD)
+                 '$OPENCODE_PASSWORD$OPENCODE_SERVER_PASSWORD$OPENCODE_CLIENT$OPENCODE_PRINT_LOGS'
+                 '$ANTIGRAVITY_AGENT$ANTIGRAVITY_CONVERSATION_ID$ANTIGRAVITY_LS_ADDRESS" && ' + TEST_CMD)
         with mock.patch.dict(os.environ, self.DRIVER_SHELL):
             self.start("t-drv", "ok", "--test", probe)
             st = wait_phase("t-drv", {"review", "stuck", "failed"})
@@ -46789,7 +46793,7 @@ class Routes(Base):
         os.environ["CLAUDECODE"] = "1"
         asked = self.dry("significant", "--gpu", "qwen")
         self.assertEqual(asked, {"change": "significant: GPU model the router's pick → ollama/qwen3.8-27b",
-                                 "gate": False})
+                                 "gate": False, "ask": False})
         code, out, _ = self.route("significant", "--gpu", "qwen")
         self.assertEqual((code, out), (0, "changed: significant: GPU model the router's pick → ollama/qwen3.8-27b\n"))
         self.assertEqual(self.doc()["roles"]["significant"]["gpu_by"], "claude")
@@ -46815,7 +46819,8 @@ class Routes(Base):
         # tasks already started too (#1213): the line says what the runner does
         self.assertEqual(self.dry("all", "gpu"), {"change": "Agents: Both → GPU (every role on the GPU; an API "
                                                             "task already started stops before its next round; "
-                                                            "each role's own choice is kept for Both)", "gate": False})
+                                                            "each role's own choice is kept for Both)", "gate": False,
+                                                  "ask": False})
         code, out, _ = self.route("all", "gpu")
         self.assertEqual((code, out), (0, "changed: Agents: Both → GPU (every role on the GPU; an API task "
                                           "already started stops before its next round; each role's own "
@@ -47012,8 +47017,9 @@ class Routes(Base):
         self.assertEqual(cli.start_line("t-api", m), line)
         approval = {"start": {"task": "t-api", "model": "acme/coder-flash"}, "change": line}
         q = self.dry("--start", "t-api", "--spec", str(self.spec), "--mod", "acme/coder-flash")
-        self.assertEqual((q.pop("topics"), q.pop("asks").startswith("spend: ")), (["spend"], True))  # #1720
-        self.assertEqual(q, {"change": line, "gate": True, "approval": approval})
+        self.assertEqual((q.pop("topics"), q.pop("asks").startswith("spend: "), q.pop("why").startswith("spend: ")),
+                         (["spend"], True, True))  # #1720, #1965
+        self.assertEqual(q, {"change": line, "gate": True, "ask": True, "approval": approval})
         for wrong in ({}, {"start": {"task": "t-other", "model": "acme/coder-flash"}, "change": line},
                       {**approval, "at": time.time() - routes.ROUTE_OK_SECS - 1}):
             with self.subTest(wrong=wrong):
@@ -47065,8 +47071,8 @@ class Routes(Base):
             self.addCleanup(patch.stop)
         # the provider's slots full only queue the start (#1322): the dialog line as ever
         q = self.dry("--start", *argv)
-        q.pop("topics"), q.pop("asks")
-        self.assertEqual(q, {"change": approval["change"], "gate": True, "approval": approval})
+        q.pop("topics"), q.pop("asks"), q.pop("why")
+        self.assertEqual(q, {"change": approval["change"], "gate": True, "ask": True, "approval": approval})
         self.assertTrue(self.ok.exists())
         self.assertFalse(store.Task("t-api").exists)
         code, out, err = start()                              # the start that runs takes the yes
@@ -60731,14 +60737,45 @@ class RolesGrow(Base):
             with self.subTest(level=level):
                 studio.set_ask_level(level)
                 q = json.loads(self.ok("route", "--dry-run", "--json", "trivial", self.PRO, "--learned", "x"))
-                self.assertTrue(q["gate"], q)
+                self.assertEqual((q["gate"], q["ask"]), (True, True), q)
                 self.assertIn("over your paid limit, $0.05", q["asks"])
+                self.assertEqual(q["why"], q["asks"])
         # a model with no known cost asks while a limit is set
         q = json.loads(self.ok("route", "--dry-run", "--json", "writing", self.PRO, "--learned", "x"))
-        self.assertTrue(q["gate"], q)
+        self.assertEqual((q["gate"], q["ask"]), (True, True), q)
         self.assertIn("its cost a task unknown, with your paid limit $0.05", q["asks"])
+        self.assertEqual(q["why"], q["asks"])
         studio.set_limit(None)
-        self.assertFalse(json.loads(self.ok("route", "--dry-run", "--json", "writing", self.PRO, "--learned", "x"))["gate"])
+        q = json.loads(self.ok("route", "--dry-run", "--json", "writing", self.PRO, "--learned", "x"))
+        self.assertEqual((q["gate"], q["ask"]), (False, False), q)
+
+    def test_dry_run_json_matches_the_shared_hosts_fixture(self):
+        # #1965: both hosts read `tests/fixtures/route_dry_run.json`; pin Python's real outputs so
+        # wire keys (`ask`/`gate`, `why`/`asks`, `topics`, `approval`) cannot drift again
+        fixture = json.loads((ROOT / "tests/fixtures/route_dry_run.json").read_text())
+        self.on_flash()
+        os.environ["CLAUDECODE"] = "1"
+        self.record("trivial", self.PRO, 3, 3, cost=0.10)
+        start_argv = ("route", "--dry-run", "--json", "--start", "fix", "--spec", str(self.spec),
+                      "--repo", str(self.repo), "--model", self.FLASH)
+        got = {
+            "route_normal_unasked": json.loads(self.ok("route", "--dry-run", "--json", "trivial", self.PRO, "--learned", "4/4")),
+            "start_normal": json.loads(self.ok(*start_argv)),
+        }
+        self.ok("studio", "limit", "0.05")
+        got["asks_normal_with_limit"] = json.loads(self.ok("studio", "asks", "--json"))
+        got["route_paid_limit_normal"] = json.loads(self.ok("route", "--dry-run", "--json", "trivial", self.PRO, "--learned", "4/4"))
+        self.ok("studio", "level", "careful")
+        got["asks_careful"] = json.loads(self.ok("studio", "asks", "--json"))
+        got["start_asked"] = json.loads(self.ok(*start_argv))
+        for k, v in got.items():
+            with self.subTest(case=k):
+                self.assertEqual(v, fixture[k])
+        mod_test = (ROOT / "mod/hooks/register.test.tsx").read_text()
+        m = re.search(r"/\* route_dry_run\.json:start \*/\s*(\{.*?\})\s*/\* route_dry_run\.json:end \*/",
+                      mod_test, re.DOTALL)
+        self.assertIsNotNone(m)
+        self.assertEqual(json.loads(m.group(1)), fixture)
 
     # --- learning ---
 
