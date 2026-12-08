@@ -782,7 +782,7 @@ long`):
 - `repo`: optional, the project, an absolute path (`~` allowed; a subdirectory names its
   repository), up to 4,096 characters: *Where a send goes*. Kept on the message as `repo` (its
   repository).
-- `thread`: optional, instead of `repo`, a conversation's id (`claude:…` or `opencode:…`, as `wb
+- `thread`: optional, instead of `repo`, a conversation's id (`claude:…`, `opencode:…` or `agy:<conversation_id>`, as `wb
   chat thread list` prints them): *Where a send goes*. Only that conversation's session gets the
   message, listening or not, and no other (*Rows: messages*, `thread`); the page sends one only
   while two or more conversations can take a message.
@@ -1600,7 +1600,7 @@ A **message** (`messages`, `replies`, `message`):
   answers it, and it gets no error row from the failed one.
 - `thread?` (workbench 2.6.3): the orchestrator conversation a driver's row, a notice or a receipt
   (`received.thread`) came from: `claude:<session id>` (a Claude Code process's conversation, its
-  first session's id) or `opencode:<root session id>`. Served only while two or more conversations
+  first session's id), `opencode:<root session id>`, or `agy:<conversation_id>`. Served only while two or more conversations
   can take a message; with one or none, every answer reads as before (the GPU-only guarantee).
   A row without it is the default conversation's. On a message to the driver it is its address
   (`POST /api/send`'s `thread`), always served: only that conversation's session takes it, and a

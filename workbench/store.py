@@ -514,7 +514,7 @@ def claude_sessions(pid, since: float = 0, start=None) -> list[str]:
 # orchestrator conversation (`open`, `alias`, `attach`, `standby`, `close`; `dispatch`: wb runs it again, #1748), which chat.threads
 # folds. Here only what a task's notice needs without importing the chat (Task.notify): the
 # thread a session belongs to.
-THREAD_RE = re.compile(r"(claude|opencode):[\w-]{1,128}")
+THREAD_RE = re.compile(r"(claude|opencode|agy):[\w-]{1,128}")
 THREAD_KINDS = ("open", "alias", "attach", "standby", "close", "dispatch")
 
 

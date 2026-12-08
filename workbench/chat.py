@@ -1518,8 +1518,8 @@ def caller_listens() -> bool:
     orchestrator may technically be anything"). A claim of another machine's is never this
     process's."""
     lst = listener() or {}
-    sid = store.opencode_session()
-    if lst and (sid or listener_driver(lst)["tool"] == "opencode"):
+    sid = store.opencode_session() or store.agy_session()
+    if lst and (sid or listener_driver(lst)["tool"] in ("opencode", "agy")):
         return _listens_across(lst, sid)
     parent, me = lst.get("parent"), os.environ.get("CLAUDE_PID", "")
     if not isinstance(parent, int) or isinstance(parent, bool) or not parent:
@@ -1546,8 +1546,8 @@ def _listens_across(lst: dict, sid: str) -> bool:
         return False
     if sid and lst.get("session") == sid:
         return True
-    if listener_driver(lst)["tool"] != "opencode":
-        return False  # an OpenCode session's call while Claude Code listens
+    if listener_driver(lst)["tool"] not in ("opencode", "agy"):
+        return False  # an OpenCode/Antigravity session's call while Claude Code listens
     mine = lst.get("session")
     if sid:
         return not (isinstance(mine, str) and mine) or mine == sid
@@ -1560,12 +1560,12 @@ def _hosts_own(lst: dict, extra: dict) -> bool:
     answer (`auto`, --turn-answer) and the consent-waiting line (`--to=user`) from its own
     process, which carries no CLAUDE_PID, so the stricter caller_listens (2026-12-02: "a workbench
     orchestrator may technically be anything") left both unstamped and any session's turn end
-    told the agent Claude was done (#1303's kind, the review, 2026-12-02). An OpenCode session is
+    told the agent Claude was done (#1303's kind, the review, 2026-12-02). An OpenCode/Antigravity session is
     never this: its plugin runs each call as its own session, which caller_listens matches, and a
     session that isn't the listener stamping the listener's key had its agent wait on another
     session's turn. Another driver's (AGENT_MARKS) isn't either, and a claim of another machine
     never is."""
-    if store.opencode_session() or store.agent_marked():
+    if store.opencode_session() or store.agy_session() or store.agent_marked():
         return False
     if isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine():
         return False
@@ -2584,7 +2584,7 @@ PAGE_RECENT = 86400
 # granted, on every prompt and every push (#1720, 2026-12-03: said once per device now, by the
 # page's hint and the state's `grant`, which the page shows once)
 WAITING = story.text("note.waiting", "claude-code")
-DRIVER_NAMES = {"opencode": "OpenCode"}
+DRIVER_NAMES = {"opencode": "OpenCode", "agy": "Antigravity"}
 
 
 def active(desk: bool = False) -> float:
@@ -2677,7 +2677,7 @@ ASK_OPTIONS_MAX = 16
 ASK_LABEL_MAX = 300
 ASK_ANSWER_MAX = 2000     # one answer's text (a typed-in one too)
 ASK_WAIT_S = 10           # one `wb chat ask --wait`: the mod's hook asks again, seeing its dialog settled between
-ASK_DRIVERS = {"opencode": "OpenCode", "claude": "Claude Code"}  # whose card, by the open row's `driver`
+ASK_DRIVERS = {"opencode": "OpenCode", "claude": "Claude Code", "agy": "Antigravity"}  # whose card, by the open row's `driver`
 ALWAYS_WITHHELD = ("Always isn't offered from the web: it saves a rule for the project. "
                    "Allow once here, or answer it in the terminal")
 # A permission whose text runs past ASK_TEXT (#1813, 2026-12-04): its card was cut there unmarked,
@@ -3532,7 +3532,7 @@ def listener() -> dict | None:
         return None
     if isinstance(st.get("machine"), str) and st["machine"] and st["machine"] != store.machine():
         return st
-    if st.get("tool") == "opencode":
+    if st.get("tool") in ("opencode", "agy"):
         try:
             at = (chat_dir() / "listener.json").stat().st_mtime
         except OSError:
@@ -3570,14 +3570,16 @@ def _server_listens(st: dict, at: float = 0.0) -> bool:
 
 
 def hold(session: str, pid: int, busy: bool = False, cwd: str | None = None,
-         waiting: dict | None = None) -> tuple[bool, dict | None]:
-    """The OpenCode server ``pid`` listens for its session ``session`` (`wb chat listener`): (True,
+         waiting: dict | None = None, tool: str = "opencode") -> tuple[bool, dict | None]:
+    """The OpenCode server or Antigravity host ``pid`` listens for its session ``session`` (`wb chat listener`): (True,
     the claim) when written, or kept as it was; (False, the claim that stands) when another
     listener's live claim does: another server's, or a Claude Code session's. The same server may
     move it to another of its sessions (the user typed there). Written only on a change: every
     write wakes the page's streams. ``waiting``: the dialog up in its terminal, the plugin's
     waitingFact `{kind, tool, since, what?}` (#1355, the page's state line); ValueError for one of
     another shape. (False, None) while the chat is switched off: nothing written (#1480)."""
+    if tool not in ("opencode", "agy"):
+        raise ValueError("tool must be opencode or agy")
     if not store.SESSION_RE.fullmatch(session or "") or not isinstance(pid, int) or pid <= 0:
         raise ValueError("a session id and a server pid")
     if waiting is not None and not (isinstance(waiting, dict) and waiting.get("kind") in WAIT_KINDS
@@ -3593,36 +3595,39 @@ def hold(session: str, pid: int, busy: bool = False, cwd: str | None = None,
         if not is_on():
             return False, None
         cur = listener()
-        if cur and not (cur.get("tool") == "opencode" and cur.get("pid") == pid
+        if cur and not (cur.get("tool") == tool and cur.get("pid") == pid
                         and cur.get("machine") in (None, store.machine())):
             return False, cur
         # since when it has been busy or idle (2026-12-05: GET /api/activity's `since`): kept from
         # the claim while the same server's session stays as it was, else now
         was = store.read_json(chat_dir() / "listener.json", None) or {}
-        same = isinstance(was, dict) and was.get("pid") == pid and was.get("session") == session \
-            and bool(was.get("busy")) == bool(busy) and isinstance(was.get("since"), (int, float))
-        body = {"session": session, "tool": "opencode", "driver": "opencode", "cwd": cwd or os.getcwd(), "pid": pid,
+        same = isinstance(was, dict) and was.get("tool") == tool and was.get("pid") == pid \
+            and was.get("session") == session and bool(was.get("busy")) == bool(busy) \
+            and isinstance(was.get("since"), (int, float))
+        body = {"session": session, "tool": tool, "driver": tool, "cwd": cwd or os.getcwd(), "pid": pid,
                 "start": _started(pid), "machine": store.machine(), "busy": bool(busy),
                 "since": was["since"] if same else round(store.now(), 3),
                 **({"waiting": {k: waiting[k] for k in ("kind", "tool", "since", "what") if k in waiting}}
                    if waiting else {})}
         if was != body:
             store.write_json(chat_dir() / "listener.json", body)
-            if not (isinstance(was, dict) and was.get("pid") == pid and was.get("session") == session):
+            if not (isinstance(was, dict) and was.get("tool") == tool and was.get("pid") == pid
+                    and was.get("session") == session):
                 # the claim taken or moved, never each turn's busy and idle (the plugin's every poll)
-                console.say(SRC, "listener claimed", tool="opencode", session=session, pid=pid)
+                console.say(SRC, "listener claimed", tool=tool, session=session, pid=pid)
         return True, body
 
 
-def drop(pid: int) -> bool:
-    """The OpenCode server ``pid`` stops listening (its plugin unloads): listener.json emptied
+def drop(pid: int, tool: str | None = None) -> bool:
+    """The OpenCode server or Antigravity host ``pid`` stops listening (its plugin unloads): listener.json emptied
     when the claim is that server's, as the mod's quit does. Whether it was."""
+    tools = ("opencode", "agy") if tool is None else (tool,)
     with store.locked(chat_dir() / "listener.lock"):
         cur = store.read_json(chat_dir() / "listener.json", None) or {}
-        if not (isinstance(cur, dict) and cur.get("tool") == "opencode" and cur.get("pid") == pid):
+        if not (isinstance(cur, dict) and cur.get("tool") in tools and cur.get("pid") == pid):
             return False
         store.write_json(chat_dir() / "listener.json", {})
-        console.say(SRC, "listener dropped", tool="opencode", session=cur.get("session"), pid=pid)
+        console.say(SRC, "listener dropped", tool=cur.get("tool"), session=cur.get("session"), pid=pid)
         return True
 
 
@@ -3666,12 +3671,12 @@ def back() -> None:
         store.write_json(chat_dir() / "away.json", {"at": 0})
 
 
-def owed(ids, session: str) -> list[str]:
-    """Which of the messages ``ids`` the OpenCode session ``session`` still owes a reply (#1340
-    F, the mod's `owedAtTurnEnd`): none of Claude's rows since the message was given (its newest
-    receipt) answers it, by `re`, or was this session's own (`opencode_session`, not the
-    plugin's `auto` post) to the message's sender (`to`, none: the user's). An agent's is
-    settled only by a row to it (#1273)."""
+def owed(ids, session: str, thread: str | None = None) -> list[str]:
+    """Which of the messages ``ids`` the OpenCode or Antigravity session ``session`` (or ``thread``)
+    still owes a reply (#1340 F, the mod's `owedAtTurnEnd`): none of Claude's rows since the
+    message was given (its newest receipt) answers it, by `re`, or was this session's own
+    (`opencode_session`, `agy_session`, or `thread`, not the plugin's `auto` post) to the
+    message's sender (`to`, none: the user's). An agent's is settled only by a row to it (#1273)."""
     rows = [r for r in store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES) if isinstance(r, dict)]
     msgs = {r.get("id"): r for r in rows if _inbound(r)}
     given = {r["id"]: r.get("ts", 0) for r in store.read_jsonl_tail(chat_dir() / "receipts.jsonl", THREAD_BYTES)
@@ -3685,7 +3690,9 @@ def owed(ids, session: str) -> list[str]:
         since = given.get(i, m.get("ts", 0))
         if not any(r.get("from") == "claude" and r.get("ts", 0) >= since and not retried(r) and (
                 i in (r.get("re") or [])
-                or (not r.get("auto") and r.get("opencode_session") == session
+                or (not r.get("auto")
+                    and ((bool(session) and (r.get("opencode_session") == session or r.get("agy_session") == session))
+                         or (bool(thread) and r.get("thread") == thread))
                     and sender in (r.get("to") or ["user"])))
                 for r in rows):
             out.append(i)
@@ -3934,9 +3941,9 @@ def threads(live: bool = True) -> list[dict]:
         t["ts"] = r.get("ts")
     out = list(recs.values())
     if live and out:
-        # the listener only for an OpenCode thread's sake: with no thread at all (every user
+        # the listener only for an OpenCode or Antigravity thread's sake: with no thread at all (every user
         # before 2.6.3, a session not in workbench mode) nothing more is read
-        lst = listener() if any(t["driver"] == "opencode" and t["state"] == "on" for t in out) else None
+        lst = listener() if any(t["driver"] in ("opencode", "agy") and t["state"] == "on" for t in out) else None
         for t in out:
             t["live"] = _thread_live(t, lst)
         # one Claude Code process runs one conversation: of two threads that name it (rows from
@@ -3971,6 +3978,8 @@ def _thread_live(t: dict, lst: dict | None) -> bool:
         return False
     if t["driver"] == "claude":
         return bool(t.get("events")) and _alive(t["events"], t.get("events_start"))
+    if t["driver"] == "agy":
+        return True
     return _opencode_shown(t, lst)
 
 
@@ -4064,8 +4073,8 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
 
 def _thread_register(driver: str, session: str, pid: int, events: int | None, cwd: str | None,
                      follows: str | None, title: str | None, headless: bool, by: str | None) -> tuple[str, str]:
-    if driver not in ("claude", "opencode"):
-        raise ValueError("the driver is claude or opencode")
+    if driver not in ("claude", "opencode", "agy"):
+        raise ValueError("the driver is claude, opencode or agy")
     if driver == "opencode":
         session = store.opencode_root(session) if store.SESSION_RE.fullmatch(session or "") else session
     if not store.SESSION_RE.fullmatch(session or "") or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
@@ -4194,12 +4203,12 @@ def row_thread(r: dict) -> str:
 def _listens_in(t: dict, lst: dict | None) -> bool:
     """Whether listener claim ``lst`` is thread ``t``'s: the Claude Code mod's names its process
     (`parent`) and its `wb events` child (`pid`), never the conversation (its session is the mod's
-    own key); OpenCode's names the server and the session."""
+    own key); OpenCode's and Antigravity's name the host pid and the session."""
     if not lst or t.get("machine") not in (None, store.machine()):
         return False
-    if t["driver"] == "opencode":
-        return lst.get("tool") == "opencode" and lst.get("pid") == t.get("pid") and lst.get("session") in t["sessions"]
-    return lst.get("tool") != "opencode" and (
+    if t["driver"] in ("opencode", "agy"):
+        return lst.get("tool") == t["driver"] and lst.get("pid") == t.get("pid") and lst.get("session") in t["sessions"]
+    return lst.get("tool") not in ("opencode", "agy") and (
         (isinstance(lst.get("parent"), int) and lst["parent"] == t.get("pid"))
         or (bool(t.get("events")) and lst.get("pid") == t.get("events")))
 
@@ -4286,10 +4295,13 @@ def mute(tid: str, muted: bool, by: str | None = None) -> bool:
 def writer_thread() -> str:
     """The thread of the conversation writing a row from this process (#1702): Claude Code's Bash
     by its CLAUDE_CODE_SESSION_ID (else any id its process's ledger holds), an OpenCode session's
-    by its root; "" for anyone else, or a conversation never registered."""
+    by its root, an Antigravity session's by its conversation id; "" for anyone else, or a
+    conversation never registered."""
     kind = store.caller_kind()
     if kind == "opencode":
         return store.thread_of(store.opencode_session())
+    if kind == "agy":
+        return store.thread_of(store.agy_session())
     if kind != "claude":
         return ""
     rows = store.thread_rows()
@@ -4384,13 +4396,16 @@ def _active_at(t: dict, idx: dict) -> tuple:
 
 def resume_command(t: dict | None) -> str | None:
     """The command that opens thread ``t`` in a terminal: `cd <its project> && claude --resume
-    <its newest session>`, or `opencode -s <its root session>`; None for none."""
+    <its newest session>`, `opencode -s <its root session>`, or `agy -r <its conversation>`;
+    None for none."""
     if not t or sandboxed(t):  # a terminal would run a sandboxed conversation unsandboxed (4.1, 2026-12-07)
         return None
     sid = t.get("session") if t["driver"] == "claude" else t["thread"].partition(":")[2]
     if not (isinstance(sid, str) and store.SESSION_RE.fullmatch(sid)):
         return None
-    cmd = f"opencode -s {sid}" if t["driver"] == "opencode" else f"claude --resume {sid}"
+    cmd = (f"opencode -s {sid}" if t["driver"] == "opencode"
+           else f"agy -r {sid}" if t["driver"] == "agy"
+           else f"claude --resume {sid}")
     where = _where(t)
     return f"cd {shlex.quote(where)} && {cmd}" if where else cmd
 
@@ -4856,7 +4871,7 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
         raise RouteRefused(400, "a send names repo or thread, not both")
     if thread is not None:
         if not (isinstance(thread, str) and store.THREAD_RE.fullmatch(thread)):
-            raise RouteRefused(400, "thread is a conversation's id (claude:… or opencode:…)")
+            raise RouteRefused(400, "thread is a conversation's id (claude:…, opencode:… or agy:…)")
         t = next((x for x in threads() if x["thread"] == thread), None)
         if t is None or not sandbox_may(t, *who, flag):  # a sandboxed one it may not reach: as none
             raise RouteRefused(404, f"no conversation {thread[:80]}")
@@ -5022,7 +5037,7 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
         raise RouteRefused(400, "an interrupt names repo or thread, not both")
     if thread is not None:
         if not (isinstance(thread, str) and store.THREAD_RE.fullmatch(thread)):
-            raise RouteRefused(400, "thread is a conversation's id (claude:… or opencode:…)")
+            raise RouteRefused(400, "thread is a conversation's id (claude:…, opencode:… or agy:…)")
         t = next((x for x in threads() if x["thread"] == thread), None)
         # a closed one, or one whose host is gone: no host would answer (its review: a 5 s wait,
         # then "no answer")
@@ -5169,7 +5184,7 @@ def _stop_turn(target: dict, by: str = "user", wait: float | None = None) -> dic
     # the process that hosts it: an older one that once registered the thread, or stood it by,
     # never acts (its second review: a resumed conversation's first process stopped its own turn)
     lst = listener() or {}
-    pid = (t or {}).get("pid") if tid else (lst.get("pid") if lst.get("tool") == "opencode" else lst.get("parent"))
+    pid = (t or {}).get("pid") if tid else (lst.get("pid") if lst.get("tool") in ("opencode", "agy") else lst.get("parent"))
     req = {"id": rid, "ts": store.now(), "thread": tid, "session": None if tid else session,
            "pid": pid if isinstance(pid, int) else None, "by": str(by)[:80]}
     _requests(lambda reqs: [*[r for r in reqs if not r.get("asked")], req])
@@ -5255,10 +5270,12 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
     # (its fifth review: a session-key stop matched none of the host's rows)
     pid = req.get("pid")
     oc = tid[len("opencode:"):] if (tid or "").startswith("opencode:") else (None if tid else req.get("session"))
+    ag = tid[len("agy:"):] if (tid or "").startswith("agy:") else (None if tid else req.get("session"))
     def mine(r: dict) -> bool:
         return not r.get("auto") and ((bool(tid) and r.get("thread") == tid)
                                       or (isinstance(pid, int) and r.get("claude_pid") == pid)
-                                      or (bool(oc) and r.get("opencode_session") == oc))
+                                      or (bool(oc) and r.get("opencode_session") == oc)
+                                      or (bool(ag) and r.get("agy_session") == ag))
     def sender(i: str) -> str:
         m = inbound_at(i) or {}
         return "user" if m.get("from") == "user" else str(m.get("from"))
@@ -6133,7 +6150,7 @@ def control_ask(target: dict, kind: str, by: str = "user", wait: float | None = 
     tid, session = target.get("thread"), target.get("session")
     t = thread_record(tid) if tid else None
     lst = listener() or {}
-    pid = (t or {}).get("pid") if tid else (lst.get("pid") if lst.get("tool") == "opencode" else lst.get("parent"))
+    pid = (t or {}).get("pid") if tid else (lst.get("pid") if lst.get("tool") in ("opencode", "agy") else lst.get("parent"))
     rid = secrets.token_hex(8)
     req = {"id": rid, "kind": kind, "ts": store.now(), "thread": tid, "session": None if tid else session,
            "pid": pid if isinstance(pid, int) else None, "by": str(by)[:80], **extra}
@@ -6288,7 +6305,7 @@ def route_view(msg: dict) -> dict:
 # The drivers a listener or a reply names (`driver.tool`, as task.json's `driver` and
 # store.caller_kind name them). Another agent hands work to whichever listens, and the API said
 # only Claude: the agents' skill told it "Claude" when OpenCode answered (#1366, 2026-11-25).
-DRIVER_TOOLS = ("claude", "opencode")
+DRIVER_TOOLS = ("claude", "opencode", "agy")
 
 
 def _driver_row(d: dict) -> dict:
@@ -6305,10 +6322,10 @@ def listener_driver(lst: dict) -> dict:
     `session` (with that session's model); else `claude`: before 2.2 only the Claude Code mod
     claimed, and its claim carries `parent`, its Claude Code's pid."""
     d, sid = lst.get("driver"), lst.get("session")
-    if lst.get("tool") == "opencode":  # the plugin's own claim (`hold`, #1319): its server's beat names the model
+    if lst.get("tool") in ("opencode", "agy"):  # the plugin's own claim (`hold`, #1319, #1978): its server's beat names the model
         beat = store.beat_of(lst.get("pid")) or {}
         row = beat.get("sessions", {}).get(sid) if isinstance(beat.get("sessions"), dict) else None
-        return _driver_row({"tool": "opencode", **(row if isinstance(row, dict) else {})})
+        return _driver_row({"tool": lst["tool"], **(row if isinstance(row, dict) else {})})
     if isinstance(d, str) and d in DRIVER_TOOLS:
         return {"tool": d}
     if isinstance(d, dict) and d.get("tool") in DRIVER_TOOLS:
@@ -6405,18 +6422,19 @@ def driver_state(lst: dict | None = _LIVE, rows: list[dict] | None = None) -> di
 
 def writer_driver() -> dict | None:
     """The driver writing one of Claude's rows from this process, {tool, model?}, stamped on the
-    row as `driver` (#1366): Claude Code's Bash (`claude`), or an OpenCode session (`opencode`,
-    with its model when its server's heartbeat lists it); None for anyone else (a terminal, an
-    agent's shell). A reply's `from` stays "claude" whichever driver writes it: the API's name."""
+    row as `driver` (#1366): Claude Code's Bash (`claude`), an OpenCode session (`opencode`,
+    with its model when its server's heartbeat lists it), or an Antigravity session (`agy`, #1978);
+    None for anyone else (a terminal, an agent's shell). A reply's `from` stays "claude" whichever
+    driver writes it: the API's name."""
     kind = store.caller_kind()
     if kind == "claude":
         return {"tool": "claude"}
-    if kind != "opencode":
+    if kind not in ("opencode", "agy"):
         return None
-    sid = store.opencode_session()
+    sid = store.opencode_session() if kind == "opencode" else store.agy_session()
     _, beat = store.driver_server(sid) if sid else ("unknown", None)
     row = (beat or {}).get("sessions", {}).get(sid) if beat else None
-    return _driver_row({"tool": "opencode", **(row if isinstance(row, dict) else {})})
+    return _driver_row({"tool": kind, **(row if isinstance(row, dict) else {})})
 
 
 IDLE_BUMP_S = 60  # without inotify, nothing changed: the streams wake this often all the same (#841)
@@ -6462,7 +6480,7 @@ def _claim_news(was: tuple | None, now: tuple | None) -> tuple[str, dict] | None
     if now == was:
         return None
     tool, session, pid = now or was
-    if tool == "opencode":
+    if tool in ("opencode", "agy"):
         return None
     return "listener claimed" if now else "listener dropped", {"tool": tool, "session": session, "pid": pid}
 
