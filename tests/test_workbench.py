@@ -7203,8 +7203,100 @@ class RepoMoved(Base):
         subs = json.loads((store.home() / "rules" / "t-subm" / gitops.SUBMODULES).read_text())
         self.assertEqual(subs[0]["src"], str(new / "vendor/lib"))
         self.assertIn("edits in submodule vendor/lib can't land: lib.c", self.fails("accept", "t-subm", "-m", "x"))
-        shutil.rmtree(new / "vendor/lib")                    # its checkout gone: said, not skipped
+        shutil.rmtree(new / "vendor/lib")                    # its checkout alone gone: still checked via .git/modules
+        self.assertIn("edits in submodule vendor/lib can't land: lib.c", self.fails("accept", "t-subm", "-m", "x"))
+        shutil.rmtree(new / ".git/modules/vendor/lib")       # its git dir gone too: said, not skipped
         self.assertIn("edits in submodule vendor/lib can't be checked", self.fails("accept", "t-subm", "-m", "x"))
+
+    def test_a_task_from_a_removed_linked_worktree_with_submodules_runs_next_detects_edits_and_accepts(self):
+        # #1903 (2026-12-08): submodule_check ran git in `sub["src"]` (the starting linked
+        # worktree's checkout); once `claude --worktree` removed that worktree, `wb next` and
+        # `wb accept` failed with "gone or unreadable", and git also removes
+        # `<common>/worktrees/<wt>/modules/...` on `git worktree remove`
+        tmp = Path(self.tmp.name)
+        commit = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm"]
+        file_ok = ["-c", "protocol.file.allow=always"]
+        inner, lib = tmp / "inner", tmp / "lib"
+        for d in (inner, lib):
+            self.git(tmp, "init", "-q", str(d))
+        (inner / "in.c").write_text("int y;\n")
+        self.git(inner, "add", ".")
+        self.git(inner, *commit, "inner")
+        (lib / "lib.c").write_text("int x;\n")
+        self.assertEqual(self.git(lib, *file_ok, "submodule", "add", "-q", str(inner), "deps/inner").returncode, 0)
+        self.git(lib, "add", ".")
+        self.git(lib, *commit, "lib")
+        self.assertEqual(self.git(self.repo, *file_ok, "submodule", "add", "-q", "--name", "my_lib",
+                                  str(lib), "vendor/lib").returncode, 0)
+        self.assertEqual(self.git(self.repo, *file_ok, "submodule", "update", "-q", "--init", "--recursive").returncode, 0)
+        self.git(self.repo, *commit, "submodules")
+        w1 = tmp / "w1-sub"
+        self.assertEqual(self.git(self.repo, "worktree", "add", "-q", "-b", "feat", str(w1)).returncode, 0)
+        self.assertEqual(self.git(w1, *file_ok, "submodule", "update", "-q", "--init", "--recursive").returncode, 0)
+        os.environ["FAKE_SCENARIO"] = "ok"
+        run_wb("start", "t-1903", "--spec", str(self.spec), "--repo", str(w1), "--model", "mimo",
+               "--test", TEST_CMD)
+        wait_phase("t-1903", {"review"})
+        # Removing the linked worktree deletes both w1 and .git/worktrees/w1-sub/modules/...
+        self.assertEqual(self.git(self.repo, "worktree", "remove", "--force", str(w1)).returncode, 0)
+        self.assertFalse(w1.exists())
+        with mock.patch("sys.stdin", io.StringIO("Keep going.\n")):
+            self.assertIn("step 1 of t-1903 committed",
+                          run_wb("next", "t-1903", "--spec", "-", "-m", "feat: step one"))
+        wait_phase("t-1903", {"review"})
+        wt = store.Task("t-1903").worktree
+        # An edit inside either the filled submodule or its nested submodule is still caught
+        for f, body in ((wt / "vendor/lib/lib.c", "int z;\n"),
+                        (wt / "vendor/lib/deps/inner/in.c", "int w;\n")):
+            f.unlink()
+            f.write_text(body)
+        with mock.patch("sys.stdin", io.StringIO("Again.\n")):
+            err = self.fails("next", "t-1903", "--spec", "-", "-m", "feat: step two")
+        self.assertIn("edits in submodule vendor/lib can't land: lib.c", err)
+        self.assertIn("edits in submodule vendor/lib/deps/inner can't land: in.c",
+                      self.fails("accept", "t-1903", "-m", "feat: done"))
+        # Even if the main checkout deinit'd vendor/lib (no .git in self.repo/vendor/lib),
+        # <git_common>/modules/<module> still resolves and catches edits
+        self.assertEqual(self.git(self.repo, "submodule", "deinit", "-q", "-f", "vendor/lib").returncode, 0)
+        self.assertFalse((self.repo / "vendor/lib/.git").exists())
+        self.assertEqual(len(gitops.submodule_edits(wt)), 2)
+        # Undone: wb accept lands cleanly
+        (wt / "vendor/lib/lib.c").write_text("int x;\n")
+        (wt / "vendor/lib/deps/inner/in.c").write_text("int y;\n")
+        self.assertEqual(gitops.submodule_edits(wt), [])
+        self.assertIn("accepted t-1903", run_wb("accept", "t-1903", "-m", "feat: done"))
+
+    def test_submodule_check_never_walks_up_to_superproject_when_starting_worktree_was_removed(self):
+        # #1903 (2026-12-08): when a repo's main checkout never initialized a submodule (an empty
+        # directory with no `.git` and no `<git_common>/modules/...`) and the linked worktree
+        # that initialized it was removed, `git -C <empty>` must never walk up to the
+        # superproject's `.git`
+        tmp = Path(self.tmp.name)
+        commit = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm"]
+        file_ok = ["-c", "protocol.file.allow=always"]
+        lib = tmp / "lib-uninit"
+        self.git(tmp, "init", "-q", str(lib))
+        (lib / "lib.c").write_text("int x;\n")
+        self.git(lib, "add", ".")
+        self.git(lib, *commit, "lib")
+        self.assertEqual(self.git(self.repo, *file_ok, "submodule", "add", "-q", str(lib), "vendor/lib").returncode, 0)
+        self.git(self.repo, *commit, "sub")
+        fresh = tmp / "fresh"
+        self.assertEqual(self.git(tmp, "clone", "-q", str(self.repo), str(fresh)).returncode, 0)
+        self.assertFalse((fresh / "vendor/lib/.git").exists())
+        self.assertFalse((fresh / ".git/modules").exists())
+        w2 = tmp / "w2-sub"
+        self.assertEqual(self.git(fresh, "worktree", "add", "-q", "-b", "feat", str(w2)).returncode, 0)
+        self.assertEqual(self.git(w2, *file_ok, "submodule", "update", "-q", "--init").returncode, 0)
+        os.environ["FAKE_SCENARIO"] = "ok"
+        run_wb("start", "t-1903-u", "--spec", str(self.spec), "--repo", str(w2), "--model", "mimo")
+        wait_phase("t-1903-u", {"review"})
+        self.assertEqual(self.git(fresh, "worktree", "remove", "--force", str(w2)).returncode, 0)
+        edits, notes = gitops.submodule_check(store.Task("t-1903-u").worktree)
+        self.assertEqual(notes, [])
+        self.assertEqual(len(edits), 1)
+        self.assertIn("edits in submodule vendor/lib can't be checked", edits[0])
+        self.assertIn("edits in submodule vendor/lib can't be checked", self.fails("accept", "t-1903-u", "-m", "x"))
 
 
 class WorktreeSetup(Base):

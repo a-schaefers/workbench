@@ -9319,15 +9319,21 @@ owner: "offer to set that up for the person"; the turn ends "install or change n
   and next stop in review (a gitlink to nowhere was committed).
 - **Edits in a filled submodule** (`gitops.submodule_edits`, `submodule_check`). Filled files are
   read-only, but `sed -i` replaces through the directory (#419). Each filled submodule, nested ones
-  too, is recorded in `rules/<task>/submodules.json` with a copy of its index taken after the fill,
-  kept with its time (`shutil.copy2`: a fresh mtime hid same-second rewrites, CI, 2026-11-21);
-  `diff-files` against the user's submodule checkout finds changes: a NOTE and `commit_all` refuses
-  ("not committed: edits in submodule <path> can't land: …"), reached even when they are a step's
-  only change past a wb next (`cli._to_commit`: there git status saw nothing, and next said "had
-  no changes" and accept removed the edit with the worktree, #1307). New files (`ls-files --others
-  --exclude-standard`) are only noted ("new files in submodule <path> won't be committed: …"; build
-  objects refused every accept, #889); an uncheckable one says "… can't be checked: … wb relocate"
-  (#682), never skipped. The directories stay writable: in-tree builds write there.
+  too, is recorded in `rules/<task>/submodules.json` (`path`, `src`, `sha`, `index`, `module`,
+  `gitdir`?) with a copy of its index taken after the fill, kept with its time (`shutil.copy2`: a
+  fresh mtime hid same-second rewrites, CI, 2026-11-21); `submodule_check` resolves the
+  submodule's own git dir (`gitops._submodule_gitdir`: recorded `gitdir`, `src` when `src/.git`
+  exists, another live checkout via `repo_of` and `git worktree list`, or `<git_common>/modules/<module>`)
+  and pins `GIT_DIR` and `GIT_WORK_TREE` so a task started from a removed linked worktree
+  (`claude --worktree`) still checks cleanly and an uninitialized directory never walks up to a
+  superproject's `.git` (#1903). `diff-files` against that git dir finds changes: a NOTE and
+  `commit_all` refuses ("not committed: edits in submodule <path> can't land: …"), reached even
+  when they are a step's only change past a wb next (`cli._to_commit`: there git status saw nothing,
+  and next said "had no changes" and accept removed the edit with the worktree, #1307). New files
+  (`ls-files --others --exclude-standard`) are only noted ("new files in submodule <path> won't be
+  committed: …"; build objects refused every accept, #889); an uncheckable one says "… can't be
+  checked: … wb relocate" (#682), never skipped. The directories stay writable: in-tree builds
+  write there.
 - **Commits are the user's** (`gitops.commit_all`: `add -A`, but for a run's caches nobody wrote,
   `gitops.run_caches`, #1580, excluded by `gitops.cache_specs` on stdin, #1593; refused with nothing staged, a nested repo, or, without
   `--include`, a file git ignores). `wb accept` commits under the user's identity,
@@ -9419,7 +9425,7 @@ owner: "offer to set that up for the person"; the turn ends "install or change n
   dir (`context.repo_conf`). `wb
   relocate` (`gitops.relocate`) checks the base is there, finds the worktree's admin dir (relative
   links too, #682), refuses a `.git` naming another existing git dir, runs `git worktree repair`, and
-  rewrites gitdir.json, task.json `repo`, `git_common`, `cwd` and `submodules.json`'s `src`.
+  rewrites gitdir.json, task.json `repo`, `git_common`, `cwd` and `submodules.json`'s `src` and `gitdir`.
 
   `wb discard` records status `tip` and deletes the branch (`delete_branch`, `(was <sha>)`) unless
   `--keep-branch`, the repo moved, or it has commits past the base (kept unless `--drop-steps`,
@@ -18242,7 +18248,7 @@ $WB_HOME (~/.local/state/workbench)
                                  imports/<n>/<name> (an import from outside the repo: context.import_files),
                                  checkout/<path> (an API task's instruction file only the checkout holds, or a task's whose checkout is Emacs's own directory: context._checkout_copies, #1091), bin/git (the shim), grants.json (what Claude allowed: {"allow", "paths", "ports", "test_tools"}),
                                  shell/<name> (OpenCode's $SHELL, named as the shell it runs: the user's XDG_DATA_HOME, XDG_STATE_HOME, OPENCODE_DB and SHELL back, then that shell: runner.write_shell_shim, #1010),
-                                 gitdir.json (the real git dir, the .git's text: {"gitdir", "dotgit"}), submodules.json ([{"path", "src" (the user's checkout), "sha", "index"}]), submodule-<n>.index,
+                                 gitdir.json (the real git dir, the .git's text: {"gitdir", "dotgit"}), submodules.json ([{"path", "src" (the user's checkout), "sha", "index", "module", "gitdir"?}]), submodule-<n>.index,
                                  catalog.json (an API task's own models.dev v2 catalog: runner.write_catalog, models.catalog_doc; OPENCODE_MODELS_PATH, #1015),
                                  schema.json (a report task's result schema, #1278: the runner's check, ask_mcp's submit_result inputSchema),
                                  claude-calls/<ms>-<tool_use_id>.json (the mod's, one of Claude's own calls in the worktree: {tool, at, end (epoch s; null while it runs),
