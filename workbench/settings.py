@@ -2079,7 +2079,7 @@ def _driver_key(looked: str | None = None) -> str:
     # nobody listening: the driver that last looked (found.json's `who`) wrote what the cards show,
     # so its name heads them; the install alone titled them OpenCode under "Written by Claude"
     # (2026-12-02, the integrated branch's own look)
-    if key := {"Claude": "claude-code", "OpenCode": "opencode"}.get(looked or ""):
+    if key := {"Claude": "claude-code", "OpenCode": "opencode", "Antigravity": "agy"}.get(looked or ""):
         return key
     oc, cc = _opencode_path(), cli.mod_listed()
     return "opencode" if oc and not cc else "claude-code" if cc and not oc else "any"

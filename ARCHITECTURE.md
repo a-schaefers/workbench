@@ -1377,8 +1377,9 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   skill's SKILL.md by path rather than `/workbench`, which can't be checked to expand under `-p`
   here, the batch (`<name>-YYYY-MM-DD[-N]`), the repo and the backlog's text. Its environment drops
   Claude Code's marks (`schedule.CLAUDE_MARKS`: under `CLAUDECODE` claude refuses to nest, and a
-  session id, Claude Code's or an OpenCode driver's `OPENCODE_SESSION_ID`, would make the night's
-  tasks the firing session's; and `store.AGENT_MARKS`, which headless Claude sets again for its own) and sets `WB_SCHEDULE`, under
+  session id, Claude Code's, an OpenCode driver's `OPENCODE_SESSION_ID` or Antigravity's
+  `store.ANTIGRAVITY_ENV`, would make the night's tasks the firing session's; and
+  `store.AGENT_MARKS`, which headless Claude sets again for its own) and sets `WB_SCHEDULE`, under
   which `wb accept --merge` is refused. One runs.jsonl row per fire: its tasks (task.json
   `backlog` = the batch) with their phases, the closed ones' API dollars (`savings.api_totals`),
   Claude's usage parsed as `wb bench self` parses it (`bench._self_result`, `_self_usage`), a Claude
@@ -5578,12 +5579,15 @@ root, `sessionRoots`), so the task its `wb start` records is the lead's to list,
 as the wakes already went to it (#1477), and
 `CLAUDECODE=1` outranks the session id, so Claude Code's path reads exactly what it read before 2.2.
 `store.caller_kind` ranks `WB_TASK` first of all: `agent`, a model's call at the gates whatever
-else its shell holds (#1310), then `claude`, `opencode`, `other`, `terminal`. `other` is another
+else its shell holds (#1310), then `claude`, `opencode`, `agy`, `other`, `terminal`. `agy` is
+Antigravity's CLI (`ANTIGRAVITY_CONVERSATION_ID` set or `ANTIGRAVITY_AGENT=1`, #1974;
+`store.agy_session` takes `ANTIGRAVITY_SOURCE_METADATA`'s `rootConversationId` when valid, matching
+`opencode_root`, else `ANTIGRAVITY_CONVERSATION_ID`, returning `""` under `WB_TASK`, `CLAUDECODE=1`
+or `OPENCODE_SESSION_ID`, or when malformed). `other` is another
 driver's shell (2026-12-02, the owner: "a workbench orchestrator may technically be anything"): a
 generic agent mark (`store.AGENT_MARKS`, `store.agent_marked`: `AI_AGENT` set, which Claude Code's
-Bash and OpenCode's shell tool set and other harnesses follow, `AGENT=1`, OpenCode's, or
-`ANTIGRAVITY_AGENT=1`, the only one Antigravity's CLI (agy 1.5.21) sets: #1972, 2026-12-08, its gated
-calls had run as the terminal's) and none of the others; before it such a driver was read as the user at a terminal, every gate open and its
+Bash and OpenCode's shell tool set and other harnesses follow, or `AGENT=1`, OpenCode's) and none of
+the others; before it such a driver was read as the user at a terminal, every gate open and its
 changes `by: terminal`. OpenCode's terminal pane (`Pty.create`: the server's environment, `TERM`,
 `OPENCODE_TERMINAL`) and its `!` set neither, so a wb typed there stays `terminal`; a harness that
 sets no mark at all is still read as the terminal. No flag
@@ -7697,7 +7701,8 @@ model that thinks.
 set, ranked first whatever else its shell holds: OpenCode sets `OPENCODE_SESSION_ID` and `OPENCODE=1` on the
 agent's own commands, and a task started from a terminal gave its agent no `CLAUDECODE`, so an unlaned agent's API
 role change was the user's own, #1310), Claude Code (`CLAUDECODE=1`), an OpenCode driver (`OPENCODE_SESSION_ID`,
-#1309; before it, an OpenCode driver was taken for the user at a terminal), or another driver (`other`: a generic
+#1309; before it, an OpenCode driver was taken for the user at a terminal), an Antigravity driver (`agy`:
+`ANTIGRAVITY_CONVERSATION_ID` or `ANTIGRAVITY_AGENT=1`, #1974), or another driver (`other`: a generic
 agent mark, `store.AGENT_MARKS`, 2026-12-02), a gated change whose topics Asking first asks about
 (`routes.asked(ch.topics)`: none at the default level, #1720; always for an agent's call; refused outright, any level, where nobody is at the computer, `store.unattended`'s `WB_HEADLESS`, `WB_SCHEDULE` or a driver session `headless.caller_thread` finds indexed, a turn on OpenCode's service: `cli.user_decides`, #1762, #1748) applies only when
 `routes.approved({argv, change})` holds; one it doesn't ask about applies at once, the driver saying it in one line: `$WB_HOME/route-ok.json` (`ROUTE_OK`), written by the mod's
@@ -7706,26 +7711,27 @@ dialog (*The consent gate*), fresh for `ROUTE_OK_SECS` 120, its `argv` the canon
 `--flag=value` is the same command) and its `change` the line computed now (a file that moved
 between the dialog and the call is caught). One call consumes it, matching or not
 (`store.take_approval`, shared with `patches._approved`: renamed away, then read). An OpenCode
-driver's call takes its session's own file instead, `route-ok.<OPENCODE_SESSION_ID>.json`
-(`store.approval_name`; none for an id `store.opencode_session` refuses), which the plugin's
-`workbench_route` tool writes on the form's yes (*The OpenCode plugin*), so neither driver's call
-spends the other's yes (#1363, *Both drivers on one machine*); another driver's call takes none
+or Antigravity driver's call takes its session's own file instead, `route-ok.<session>.json`
+(`store.approval_name`; none for an id `store.opencode_session` or `store.agy_session` refuses, or
+when `ANTIGRAVITY_AGENT=1` lacks a valid id), which OpenCode's plugin (`workbench_route`) or
+Antigravity's writes on the prompt's yes (*The OpenCode plugin*), so no driver's call
+spends another's yes (#1363, *Both drivers on one machine*); another driver's call takes none
 (`store.approval_name` None: no dialog of its host writes one, and the mod's file is Claude Code's). Else exit 3:
 `in Claude Code a role changes only through the workbench mod's dialog, and the user approved none
 for this change, so nothing changed (is the mod loaded? wb doctor says). Or the user runs it in a
 terminal of their own: wb route …` (`cli.gate_refusal`, then `cli.ask_off_hint`'s way to stop being asked); under an OpenCode driver `in OpenCode … only through the workbench plugin's
 form, … (the plugin's workbench_route tool asks them; is the plugin loaded?). Or the user runs it in OpenCode's
 terminal pane (ctrl+x t) or a terminal of their own: …` (`workbench_start` for an API start; the pane is a real
-terminal whose wb has no `OPENCODE_SESSION_ID`, so the user's: `patches.PANE_OR_TERMINAL`, #1321's finding 17); in an agent's shell `in an agent's shell … only on the user's yes in the
+terminal whose wb has no `OPENCODE_SESSION_ID`, so the user's: `patches.PANE_OR_TERMINAL`, #1321's finding 17); under Antigravity `in Antigravity CLI … only through the workbench plugin's prompt, … (the plugin's mcp_workbench_wb_route tool asks them; is the plugin installed? wb doctor says). Or the user runs it in a terminal of their own: …` (`mcp_workbench_wb_start` for `workbench_start`); in an agent's shell `in an agent's shell … only on the user's yes in the
 driver's dialog, … Ask the reviewer (ask_reviewer); or the user runs it in a terminal of their own: …`;
 from another driver's shell `from a model's shell … only on the user's yes, and no dialog asks for it here,
 so nothing changed: the user runs it in a terminal of their own: …`
 (`cli.gate_refusal`, by `store.caller_kind`). `by`: `dialog` (`pane` when the approval says so: the pane's own rows
 wrote it until #1283, #1023), `terminal` (outside a model), `web` (outside a model with
-`WB_ACTOR=web`: the web app's Settings, whose server runs wb with Claude's variables, an OpenCode driver's id and the
+`WB_ACTOR=web`: the web app's Settings, whose server runs wb with Claude's variables, an OpenCode driver's id, Antigravity's env and the
 generic agent marks scrubbed, `chat.CLAUDE_VARS` in `settings.child_env`, #1279); `gpu_by`: `terminal`, `web`, `claude` (a change under Claude Code
-that needs no dialog), `opencode` (an OpenCode driver's), `agent` (an agent's, #1310) or `other` (another driver's,
-2026-12-02; `routes.BY`), said `set by Claude`, `set by OpenCode`, `set by an agent` and `set by another driver` (`cli._by_word`).
+that needs no dialog), `opencode` (an OpenCode driver's), `agy` (an Antigravity driver's, #1974), `agent` (an agent's, #1310) or `other` (another driver's,
+2026-12-02; `routes.BY`), said `set by Claude`, `set by OpenCode`, `set by Antigravity`, `set by an agent` and `set by another driver` (`cli._by_word`).
 An agent's `WB_TASK`, `CLAUDECODE=1`, an OpenCode driver's id and a generic agent mark win over
 `WB_ACTOR`, so a model setting it changes nothing. `wb settings set`
 on a role's row (#1287) runs this same `wb route` with Claude's environment (`settings.child_env("claude")`), so it
@@ -9797,15 +9803,15 @@ the driver lives and a prompt it raises is answered there; most work can still r
 more so with permissions granted; the web app's Settings are the source of truth). They had
 drifted: the page said "Run Claude" to an OpenCode user, and the docs called the chat off by
 default after 2.0 turned it on.
-- **`workbench/story.py`**: `DRIVERS` (`claude-code`, `opencode`, `any`, no driver known, naming both:
+- **`workbench/story.py`**: `DRIVERS` (`claude-code`, `opencode`, `agy`, `any`, no driver known, naming both:
   `Claude or OpenCode`, `Claude Code or OpenCode`, #1339; each one's `who`, `app`,
   `listen`, `grant`, `reply`: how it answers in the chat, `prompts`: the prompts it raises,
   `orchestrator` and `orchestrator_intro`: the role's name in the tour, the program by name, `the
   orchestrator agent` when none is known, never a bare "Claude", the owner's rule of 2026-12-02), `TEXTS`
   (each sentence once, a template: `{field}` from the driver and the
   caller, `{Field}` capitalized), `ONLY` (the drivers a key is said for: `next.grant` names a
-  command only Claude Code and OpenCode have; a `refusal.*`, `skill.*`, `tasks.pickup` or `firstrun.note` is a host's, `HOSTS`, and
-  `refusal.plan` Claude Code's alone: OpenCode has no plan dialog), `PAGE` (the keys the web app
+  command only `HOSTS` have; a `refusal.*`, `skill.*`, `tasks.pickup`, `firstrun.note`, `solo.*` is a host's, `HOSTS` (`claude-code`, `opencode`, `agy`), and
+  `refusal.plan` Claude Code's alone: OpenCode and Antigravity have no plan dialog), `PAGE` (the keys the web app
   reads), `SERVED` (the keys the server sends the page filled, which it translates as they come) and `PROSE` (a
   driver's fields that are words, said in the page's language: *The page's language*), `HOST` (the keys the hosts' module carries), `DOCS` (the doc
   blocks). `text(key, driver, **fields)`, `fill(t, fields, partial)`, `driver_of(tool)`, `who(tool, other)`
@@ -9837,7 +9843,7 @@ default after 2.0 turned it on.
   `tour.studio`, `tour.connect`, `tour.settings`, `tour.done` (the web app's tour, a slide each, in `PAGE`: *The tour*).
 - **`scripts/gen_story.py`** writes `chat_static/src/story.ts` (`STORY_DRIVERS`, `STORY_TEXTS` for
   `PAGE`'s keys, `storyFill`, `storyText`; a plain script, loaded before app.js, built into
-  `story.js` by `scripts/web.py`), `mod/hooks/story.ts` (`CLAUDE_CODE` and `OPENCODE`, `as const`
+  `story.js` by `scripts/web.py`), `mod/hooks/story.ts` (`CLAUDE_CODE`, `OPENCODE` and `AGY`, `as const`
   tables of `HOST`'s keys filled for each host, pure data: `register.tsx` imports it as `SAY`,
   `opencode-plugin/chat.ts`, `skill.ts`, `upkeep.ts` and `pane.ts` as their own; in the plugin's shared files,
   `patches.PLUGIN_SHARED`, and the root package.json's `files`) and fills each doc block,
@@ -13131,7 +13137,7 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   server verb's name and a wb command in brackets (`_verb_words`), and `apply('console-update', 'update', by='claude')` is a `ValueError`, `an
   update outlasts wb settings set: run wb update --when-idle yourself` (*The Console*).
 - `child_env(by="web")`: `os.environ` minus `chat.CLAUDE_VARS` (`CLAUDECODE`, `CLAUDE_PID`,
-  `CLAUDE_CODE_SESSION_ID`, `OPENCODE_SESSION_ID`, `AI_AGENT`, `AGENT`: the one list `chat.start` scrubs too), plus `WB_ACTOR=web` (`ACTOR`);
+  `CLAUDE_CODE_SESSION_ID`, `OPENCODE_SESSION_ID`, `store.AGENT_MARKS`, `store.ANTIGRAVITY_ENV`: the one list `chat.start` scrubs too), plus `WB_ACTOR=web` (`ACTOR`);
   `by="claude"` (`wb settings set`, #1287): the caller's own, minus `WB_ACTOR`, so wb gates the
   child as it gates Claude.
 - `dry_run(key, value) -> (code, stdout, stderr)`: for a row whose call is a `wb route`, that
@@ -13167,7 +13173,7 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   (`cli._Said`, sys.stdout passed through); then, on exit 0, `logged(key, value, before, said)`:
   `record` with `label_of(key)` (`LABELS`, `ROLE_LABELS`, the rows' own labels), the value after (How you
   work's through `_page_logged`: line counts and its version, never the text),
-  `HELP`'s note for it, and `by` `actor()` (`store.caller_kind`: `agent`, `claude`, `opencode`, `other`; else
+  `HELP`'s note for it, and `by` `actor()` (`store.caller_kind`: `agent`, `claude`, `opencode`, `agy`, `other`; else
   `web` under `WB_ACTOR=web`, the web app's child, while Claude's own `WB_ACTOR=web` stays `claude`;
   else `terminal`). A refusal (a nonzero exit) or a no-op logs nothing. Before it only the web
   app's POST and `wb settings set` logged, so `wb coding ask` typed at a terminal changed the row
@@ -18256,8 +18262,8 @@ $WB_HOME (~/.local/state/workbench)
   send-ok.json                   {slug, title, body_file (absolute), body (its text), draft, anyway, at}: the mod's "Send it" to one wb patch send; patches._approved consumes it (renamed away, then read), fresh for SEND_OK_SECS 120
   route-ok.json                  {argv (the canonical wb route command) | start {task, model}, change (the line), at, by?}: the mod's "Allow" to one role change or API start; routes.approved consumes it (store.take_approval), fresh for ROUTE_OK_SECS 120
   uploads/<role>-<sha256[:12]>/SKILL.md   a SKILL.md uploaded in Settings for a role (#1652, settings._uploaded), the same text the same directory; wb route <role> --skill-from reads it into the library
-  route-ok.<session>.json,       the same, the OpenCode plugin's form's yes for one OpenCode session (consent.ts writeApproval): only that session's call
-  send-ok.<session>.json         takes it (store.approval_name, #1363), never Claude Code's, which takes route-ok.json and send-ok.json
+  route-ok.<session>.json,       the same, the OpenCode or Antigravity plugin's yes for one session (consent.ts writeApproval): only that session's call
+  send-ok.<session>.json         takes it (store.approval_name, #1363, #1974), never Claude Code's, which takes route-ok.json and send-ok.json
   upstream-ok[.<session>].json   {ids, at}: the daily dialog's (or form's) Send all to exactly those outbox posts, or ask mode's outbox dialog's
                                  yes to one (askOutbox, Upstream.outbox); upstream.may_send consumes it
                                  (store.take_approval, fresh for upstream.OK_SECS 120); both hosts deny any other writer (*Posting to GitHub*)
@@ -20431,7 +20437,8 @@ doc needs its own `!/` line).
   (`theme.hue.accent[400]`) → the colour #1312's modeline gives its row, the row the words fall into; **a mod file the
   plugin imports** (`../mod/hooks/…`) → the root `package.json`'s `files`, which OpenCode's Git install fetches and
   `ocplugin.shared_files` copies beside a clone's copy (#1333), with what that file imports in turn.
-- **A caller kind** (`store.caller_kind`: `agent`, `claude`, `opencode`, `other`, `terminal`; `other`, a generic
+- **A caller kind** (`store.caller_kind`: `agent`, `claude`, `opencode`, `agy`, `other`, `terminal`; `agy`,
+  Antigravity CLI's `ANTIGRAVITY_CONVERSATION_ID`/`ANTIGRAVITY_AGENT=1`, #1974; `other`, a generic
   agent mark, `store.AGENT_MARKS`, 2026-12-02) → `store.under_model` and `approval_name`, `cli.gate_refusal`,
   `cli._by_word`, `routes.BY`, the `next: wb wait` lines of `cli.cmd_start` and `_start_generator`, `patches._user_runs`
   and `driver_name`, and the web pages' `BY` (`settings.ts`, `studio.ts`); **a mark it reads** → every scrub that
@@ -20540,7 +20547,7 @@ doc needs its own `!/` line).
 - **A `claude-calls/` row** (the mod's `callRows`, `noteCall`; the OpenCode plugin's `calls.ts` `callRows`, `rowText`) → `runner.claude_calls`, `_claude_edited`,
   `_claude_built` (its keys, seconds not milliseconds, `end` null while it runs and `denied`, the edit tools' names `CLAUDE_EDIT_TOOLS`,
   the shell tools' `CLAUDE_SHELL_TOOLS`, a patch's `paths`), the tests' `claude_ran`, `calls.test.ts`.
-- **An approval file's name** (`store.approval_name`: `<stem>.<session>.json` for an OpenCode driver) ↔ the plugin's
+- **An approval file's name** (`store.approval_name`: `<stem>.<session>.json` for an OpenCode or Antigravity driver) ↔ the plugin's
   `writeApproval` and `gates.ts` `APPROVAL` (the files every agent's edit and write is denied); **its keys** ↔ the plugin's
   `workbench_route`/`workbench_start`/`workbench_settings_set` (the dry run's `approval`) and `workbench_patch_send` (`send-ok`'s).
 - **The web app's key** (#1707): `chat.token_path` and `chat.port` (the token's file, the port) ↔ the mod's `chatKey`
@@ -20648,8 +20655,10 @@ doc needs its own `!/` line).
   and what a driver process puts in `process.env` (`opencode acp`'s and Desktop's `OPENCODE_CLIENT`, `--print-logs`'s
   `OPENCODE_PRINT_LOGS`: dropped; Desktop's `OPENCODE_EXPERIMENTAL_ICON_DISCOVERY` and `_FILEWATCHER`: kept, read by
   nothing in 2.4.1) → the fake's `shell_marks` (tests/fake_opencode.py), `store.caller_kind` (WB_TASK first), and RealOpenCodeRun's
-  driver test (#1310): re-check on each OpenCode bump. And agy's (`runner.ANTIGRAVITY_ENV`: the ten `ANTIGRAVITY_*` agy 1.5.21
-  sets on every `run_command` shell, #1972) → `store.AGENT_MARKS`' `ANTIGRAVITY_AGENT`: re-check on each agy bump.
+  driver test (#1310): re-check on each OpenCode bump. And agy's (`store.ANTIGRAVITY_ENV`, re-exported as
+  `runner.ANTIGRAVITY_ENV`: the ten `ANTIGRAVITY_*` agy 1.5.21 sets on every `run_command` shell,
+  #1972/#1974) → `store.agy_session`, `store.caller_kind`, `chat.CLAUDE_VARS`, `schedule.CLAUDE_MARKS`, and
+  `store.AGENT_MARKS`' `ANTIGRAVITY_AGENT`: re-check on each agy bump.
 - **The user's MCP servers** (commands.json `mcp`, `context.mcp_refusal`, `mcp_servers`, `mcp_roots`, the `<name>_*`
   allow between `MCP_RULES` and `DENIED_TOOLS`) → `UsersMcpServers`, RealOpenCode's #1202 test (its `run_calls(…,
   reads=True)` keeps the lane's reads, as the runner's lane does; a server in its own venv, one that dies at its start; one in an API task's repo: no root, `wb start`'s and `wb doctor`'s note, none with no lane, `lane.abi` mocked either way so a Mac's CI runs both), the fake's MCP start (`FAKE_MCP_LOG`, its OpenCode log lines), `wb doctor`.

@@ -36,10 +36,10 @@ interface Latest {
 // The title names the driver (#1319): a reply's own `driver`, else the listener's (Claude Code's
 // before 2.2 named none), else Workbench: with no one listening it said Claude whoever drove (the
 // owner, 2026-12-02). OpenCode's user got pushes titled "Claude"
-const NAMES: Record<string, string> = { claude: 'Claude', opencode: 'OpenCode' }
+const NAMES: Record<string, string> = { claude: 'Claude', opencode: 'OpenCode', agy: 'Antigravity' }
 const named = (d?: { tool: string } | null) => (d && NAMES[d.tool]) || ''
 const driver = (s: Latest) => named(s.listener && s.listener.driver)
-  || (s.listener ? (s.listener.tool === 'opencode' ? 'OpenCode' : 'Claude') : 'Workbench')
+  || (s.listener ? (s.listener.tool && NAMES[s.listener.tool]) || 'Claude' : 'Workbench')
 
 // Where a click opens (#1703): the conversation a row came from (`#t/<id>`), which /api/latest
 // names only while the page lists two or more; else the chat, as before. Its own tag too, so one

@@ -152,9 +152,9 @@ THINKING = ("off", "on")
 REVIEW_ONLY = "thinking: review only"
 AUTO = "auto"  # the GPU model the router picks: today's behaviour, the default
 # who made a role's last change (`by`, `gpu_by`): `opencode`, an OpenCode driver's (#1309);
-# `agent`, an agent's own call on the dialog's yes (#1310); `other`, another driver's ungated
-# change (store.caller_kind, 2026-12-02)
-BY = ("dialog", "pane", "terminal", "claude", "web", "opencode", "agent", "other")
+# `agy`, an Antigravity driver's (#1974); `agent`, an agent's own call on the dialog's yes (#1310);
+# `other`, another driver's ungated change (store.caller_kind, 2026-12-02)
+BY = ("dialog", "pane", "terminal", "claude", "web", "opencode", "agy", "agent", "other")
 STAMPS = ("said", "by", "ts", "gpu_by", "gpu_ts")  # a role's record of its changes (stamp)
 CAP_OFF = "off"  # `wb route cap off`: no day cap, the user's choice at any time (#1023; #1624: routes.json
                  # `no_cap: true`, API tasks spend with no daily limit, metered and shown)

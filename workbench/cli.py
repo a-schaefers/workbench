@@ -2800,8 +2800,9 @@ def cmd_start(a):
     # Only a terminal caller is told to wait: under Claude Code the mod wakes Claude (#1322), and an
     # OpenCode driver's procedure is to end its turn for the plugin's wake, or with wakes off to wait
     # only on the user's ask; the line held a driver's turn in a wait (#1514, 2026-11-26). Another
-    # driver's (`other`) has no host part to wake it, so it is told as a terminal is (2026-12-02).
-    if store.caller_kind() in ("terminal", "other"):
+    # driver's (`other`) and Antigravity's (`agy`, #1974) direct shell calls have no wake, so they are
+    # told as a terminal is (2026-12-02).
+    if store.caller_kind() in ("terminal", "other", "agy"):
         print(f"next: wb wait {a.name}")
 
 
@@ -2935,7 +2936,7 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
     if at := getattr(a, "after", None):
         print(f"note: held until {runner.clock(at)} (--after)")
         console.say("wb", "queued: held until its --after time", task=a.name, at=runner.clock(at))
-    if store.caller_kind() in ("terminal", "other"):  # no host wakes either (_start's, 2026-12-02)
+    if store.caller_kind() in ("terminal", "other", "agy"):  # no host wakes either (_start's, 2026-12-02)
         print(f"next: wb wait {a.name}")
 
 
@@ -3967,7 +3968,8 @@ def _caller(a) -> tuple:
     (store.opencode_family, #1477). The third value is the driver (_scope's `kind`):
     `--session` given under an OpenCode driver is OpenCode's, else Claude Code's, as the mod's."""
     repo, sessions = getattr(a, "repo", None), getattr(a, "session", None)
-    kind = "opencode" if store.caller_kind() == "opencode" else "claude"
+    kind = store.caller_kind()
+    kind = kind if kind in ("opencode", "agy") else "claude"
     if repo or sessions or getattr(a, "all_sessions", False):
         return repo, sessions, kind
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
@@ -3976,7 +3978,13 @@ def _caller(a) -> tuple:
         if oc:
             console.detail("wb", "scope: the calling OpenCode session's tasks", session=oc,
                            cwd=console.where(os.getcwd()))
-        return (os.getcwd(), store.opencode_family(oc), "opencode") if oc else (None, None, None)
+            return os.getcwd(), store.opencode_family(oc), "opencode"
+        ag = store.agy_session()
+        if ag:
+            console.detail("wb", "scope: the calling Antigravity session's tasks", session=ag,
+                           cwd=console.where(os.getcwd()))
+            return os.getcwd(), [ag], "agy"
+        return None, None, None
     pid = os.environ.get("CLAUDE_PID", "")
     # this process's ids only: a dead one's under the same pid were taken for its own (#787)
     ids = list(dict.fromkeys([*(store.claude_sessions(pid, start=models._started(int(pid)))
@@ -5479,6 +5487,12 @@ def gate_refusal(what: str, command: str, tool: str = "workbench_route", topics=
         return (f"in OpenCode {what} only through the workbench plugin's form, and the user "
                 f"approved none for this change, so nothing changed (the plugin's {tool} tool asks "
                 f"them; is the plugin loaded?). Or the user runs it {patches.PANE_OR_TERMINAL}: {command}{again}")
+    if store.caller_kind() == "agy":
+        agy_tool = "mcp_workbench_wb_" + tool[len("workbench_"):] if tool.startswith("workbench_") else tool
+        return (f"in Antigravity CLI {what} only through the workbench plugin's prompt, and the user "
+                f"approved none for this change, so nothing changed (the plugin's {agy_tool} tool asks "
+                f"them; is the plugin installed? wb doctor says). Or the user runs it in a terminal of "
+                f"their own: {command}{again}")
     return (f"in Claude Code {what} only through the workbench mod's dialog, and the user approved "
             f"none for this change, so nothing changed (is the mod loaded? wb doctor says). Or the "
             f"user runs it in a terminal of their own: {command}{again}")
@@ -7252,7 +7266,8 @@ def cmd_takeover(a):
 
 # The hand-back each host's user runs, which an allowance records as their words: OpenCode's has
 # no "-claude", and every task recorded Claude Code's (the owner, 2026-12-02)
-HAND_BACK = {"claude": "/workbench-quit-and-hand-back-claude", "opencode": "/workbench-quit-and-hand-back"}
+HAND_BACK = {"claude": "/workbench-quit-and-hand-back-claude", "opencode": "/workbench-quit-and-hand-back",
+             "agy": "/workbench-quit-and-hand-back"}
 
 
 def _take_over(name: str, user: bool, hand_back: bool = False) -> tuple[store.Task, str]:
@@ -9211,9 +9226,9 @@ SCOUT_SPEND_DAYS = 7   # and the API spend
 
 def _by_word(by) -> str:
     """Who a role's `by`/`gpu_by` says set it: Claude, OpenCode (#1309; it read "the driver", as
-    if only OpenCode were one, 2026-12-03), an agent (#1310), another driver (`other`, 2026-12-02:
-    it read "you"), else you."""
-    return {"claude": "Claude", "opencode": "OpenCode", "agent": "an agent",
+    if only OpenCode were one, 2026-12-03), Antigravity (#1974), an agent (#1310), another driver
+    (`other`, 2026-12-02: it read "you"), else you."""
+    return {"claude": "Claude", "opencode": "OpenCode", "agy": "Antigravity", "agent": "an agent",
             "other": "another driver"}.get(by, "you")
 
 

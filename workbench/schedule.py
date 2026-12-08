@@ -68,9 +68,11 @@ DENIED = ("Bash(git push:*)", "Bash(gh:*)")
 # CLAUDECODE made claude refuse to start nested, and the session id would have made the night's
 # tasks that session's rather than headless Claude's; an OpenCode driver's session id the same
 # (#1309: headless Claude's CLAUDECODE outranks it, but bench and optimize drop it too); and the
-# generic agent marks (store.AGENT_MARKS, 2026-12-02), which headless Claude sets again for its own
-CLAUDE_MARKS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT",
-                "OPENCODE_SESSION_ID", *store.AGENT_MARKS)
+# generic agent marks and Antigravity's env (store.AGENT_MARKS, store.ANTIGRAVITY_ENV, #1974),
+# which headless Claude sets again for its own
+CLAUDE_MARKS = tuple(dict.fromkeys(("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID",
+                                    "CLAUDE_CODE_ENTRYPOINT", "OPENCODE_SESSION_ID",
+                                    *store.AGENT_MARKS, *store.ANTIGRAVITY_ENV)))
 PROMPT = """\
 A scheduled workbench run, `{name}`, with nobody at the terminal: Claude Code runs headless (claude -p).
 First read the /workbench skill, {skill}, and in its reference/driving.md the sections *Overnight:

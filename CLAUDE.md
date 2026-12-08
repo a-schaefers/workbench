@@ -177,16 +177,16 @@ Each step in full: ARCHITECTURE.md, *A task, start to finish*. What a change mus
 ## State and config
 Plain files under `$WB_HOME` (`~/.local/state/workbench`); config in `~/.config/workbench/` (its
 `AGENTS.md`: the user's instructions for every agent, copied to `rules/<task>/`); the
-skill library in `$WB_SKILLS` (`~/.local/share/workbench/skills`, its own git repo). Every file,
-key and format: ARCHITECTURE.md, *Files and formats*. commands.json `repos.<path>.local_only: true`
+skill library in `$WB_SKILLS` (`~/.local/share/workbench/skills`, its own git repo). Formats:
+ARCHITECTURE.md, *Files and formats*. commands.json `repos.<path>.local_only: true`
 keeps API models off a repo; only the user lifts it. Inside `$WB_HOME` the agent's lane
 writes only `tasks/<task>/worktree/`, `ask/` and `opencode/` (its OpenCode's own home; the rest of
 its lane: *What the agent knows*); `rules/<task>/` (with the shell shim, `shell/<name>`, and an
 API task's `catalog.json`, its `OPENCODE_MODELS_PATH`), `api/` (the provider slots) and
 `locks/` (`store.task_lock`) stay outside it. `wb patch` keeps `patches.json`, `send-ok.json` (the mod's yes to one send),
 `rescued/`, `upstream/` and `patches/` there; `route-ok.json` is the dialog's yes to one role change
-(`wb route`), or an API `--model` start. `~/.config/workbench/routes.json` (`$WB_ROUTES`) holds the roles: missing
-is all GPU, unreadable is an error (never read as all GPU). API spend: `spend-api.jsonl`
+(`wb route`), or API `--model` start. `~/.config/workbench/routes.json` (`$WB_ROUTES`) holds the roles: missing
+is all GPU, unreadable errors (never all GPU). API spend: `spend-api.jsonl`
 (`meter.py`), against routes.json's `day_usd`.
 
 OpenCode's config is written only through `models.own_config`: one unlayered file without
@@ -200,17 +200,11 @@ Environment (each in ARCHITECTURE.md): paths `WB_HOME`, `WB_MODELS`, `WB_SKILLS`
 `WB_AUDIO`, `WB_VIDEOS`, `WB_SERVICES`, `WB_COMMANDS`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG`, `WB_SAVINGS`, `WB_GPU_DIR`,
 `WB_OPENCODE_CONFIG`, `CLAUDE_CONFIG_DIR`, `WB_SOURCE` (`wb patch init`'s clone, else
 `~/.local/share/workbench/source`), `WB_ROUTES` (the roles; `wb start`'s local-only check reads it), `WB_AGENTS_MD`
-(the user's file for agents; the tests' own), `WB_FLOWS`, `WB_ROLES` (the user's flows and role cards), `WB_STUDIO` (How you work, the paid limit) (relative or `~` allowed: a new
-one joins `store.PATH_VARS`); the mod's `WB_BIN`, `WB_COMPACT_AT` (the OpenCode plugin's too); `WB_ACTOR` (the chat server's wb
-children only: `web` stamps a role change `by: "web"`, `web:<name>` a delegate's, #1724); the agent's `WB_TASK` (ranked first: a call with it
+(user agents file; tests' own), `WB_FLOWS`, `WB_ROLES` (user flows and role cards), `WB_STUDIO` (How you work, the paid limit) (`~`/relative ok; new ones join `store.PATH_VARS`); the mod's `WB_BIN`, `WB_COMPACT_AT` (the OpenCode plugin's too); `WB_ACTOR` (chat server's wb children: `web` or `web:<name>`, #1724); the agent's `WB_TASK` (ranked first: a call with it
 is the agent's, `store.caller_kind`, #1310), `WB_RUN`,
-`WB_USER_PYTHONPATH`; a scheduled fire's `WB_SCHEDULE` (its driver's `wb accept` never merges; a headless thread's `WB_HEADLESS` too: `store.unattended`); `wb shot`'s `WB_SHOT_OUT`, `WB_SHOT_VIEWPORT`; Claude Code's
-`CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID` (whose task it is), OpenCode's `OPENCODE_SESSION_ID` (an OpenCode
-driver's, under `WB_TASK` never: `store.opencode_session`, gated as `CLAUDECODE` is: `store.under_model`), `CLAUDECODE` (under it `wb patch send`
-sends and `wb route` changes the API side only on the mod's dialog's yes: `send-ok.json`,
-`route-ok.json`; `wb start --model` on an API model the same, `cli.start_gate`; an agent's call too:
-`store.under_model`); `AI_AGENT`, `AGENT=1` or `ANTIGRAVITY_AGENT=1` with none of those: another driver's (`other`, gated, no dialog;
-scrubbed from the web's and schedule's children). A driver's `OPENCODE_SESSION_ID`, `OPENCODE`, `AGENT`, `AI_AGENT`, `OPENCODE_TERMINAL`,
+`WB_USER_PYTHONPATH`; a scheduled fire's `WB_SCHEDULE` (`wb accept` never merges; `WB_HEADLESS` too: `store.unattended`); `wb shot`'s `WB_SHOT_OUT`, `WB_SHOT_VIEWPORT`; Claude Code's
+`CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID` (whose task it is), OpenCode's `OPENCODE_SESSION_ID` (under `WB_TASK` never: `store.opencode_session`, gated as `CLAUDECODE`: `store.under_model`), `CLAUDECODE` (gates `wb patch send`, `wb route` API, `wb start --model` API via `send-ok.json`/`route-ok.json`, `cli.start_gate`; `WB_TASK` too: `store.under_model`); Antigravity's `ANTIGRAVITY_CONVERSATION_ID`, `ANTIGRAVITY_SOURCE_METADATA` (`rootConversationId`) or `ANTIGRAVITY_AGENT=1` (`agy`: `store.agy_session`, `route-ok.<session>.json`); `AI_AGENT` or `AGENT=1` with none of those: another driver's (`other`, gated, no dialog;
+scrubbed from web/schedule children). A driver's `OPENCODE_SESSION_ID`, `OPENCODE`, `AGENT`, `AI_AGENT`, `OPENCODE_TERMINAL`,
 `WB_DRIVER`, `OPENCODE_CLIENT`, `OPENCODE_PRINT_LOGS` and `ANTIGRAVITY_*` never reach an agent (`runner.DRIVER_ENV`). Tests only: `WB_OPENCODE_BIN`,
 `WB_FAKE_MODELS`, `WB_FAKE_GPU_GB`, `WB_FAKE_CATALOG` (the fake's OpenCode catalog), `WB_FAKE_API`
 (an API model's state in the fake: `nokey`, `auth`, `quota`, `ratelimit`, `down`), `WB_TEST_SHARD`,

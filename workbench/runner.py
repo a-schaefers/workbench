@@ -974,10 +974,7 @@ CLAUDE_CODE_OFF = ("OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_CLAUDE_CODE
 # Antigravity's CLI (agy 1.5.21) sets ten on every run_command shell (#1972, 2026-12-08): its mark,
 # its conversation and trajectory, and its language server's address, which an agent could reach on
 # loopback (its CSRF token SECRET_ENV already drops by name, and it is listed here all the same).
-ANTIGRAVITY_ENV = ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_APP_DATA_DIR",
-                   "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS",
-                   "ANTIGRAVITY_LS_VERSION", "ANTIGRAVITY_PROJECT_ID", "ANTIGRAVITY_SOURCE_METADATA",
-                   "ANTIGRAVITY_TRAJECTORY_ID")
+ANTIGRAVITY_ENV = store.ANTIGRAVITY_ENV
 DRIVER_ENV = ("OPENCODE_SESSION_ID", "OPENCODE", "AGENT", "AI_AGENT", "OPENCODE_TERMINAL", "WB_DRIVER",
               "OPENCODE_CLIENT", "OPENCODE_PRINT_LOGS", *ANTIGRAVITY_ENV)
 

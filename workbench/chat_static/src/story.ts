@@ -26,6 +26,18 @@ const STORY_DRIVERS: Record<string, Record<string, string>> = {
     "orchestrator": "OpenCode",
     "orchestrator_intro": "OpenCode, the orchestrator agent in your terminal,"
   },
+  "agy": {
+    "who": "Antigravity",
+    "app": "Antigravity CLI",
+    "listen": "and run /workbench",
+    "grant": "agy --mode auto",
+    "reply": "the mcp_workbench_wb_chat_reply tool",
+    "prompts": "a permission, an ask_question question",
+    "answered": "in the terminal",
+    "raised": "here",
+    "orchestrator": "Antigravity CLI",
+    "orchestrator_intro": "Antigravity CLI, the orchestrator agent in your terminal,"
+  },
   "any": {
     "who": "Claude or OpenCode",
     "app": "Claude Code or OpenCode",

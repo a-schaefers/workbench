@@ -370,20 +370,21 @@ def index_put(t: dict | None) -> None:
 
 def caller_thread(environ=None) -> dict | None:
     """The headless conversation wb runs that the caller is a turn of, else None: WB_HEADLESS (wb's
-    own turn), else the caller's driver session (CLAUDE_CODE_SESSION_ID, else OPENCODE_SESSION_ID;
-    never an agent's, under WB_TASK) found in index.json for a thread wb hosts (chat.dispatched),
-    so a turn on OpenCode's service, where WB_HEADLESS can't reach, is known too."""
+    own turn), else the caller's driver session (CLAUDE_CODE_SESSION_ID, else OPENCODE_SESSION_ID,
+    else agy_session; never an agent's, under WB_TASK) found in index.json for a thread wb hosts
+    (chat.dispatched), so a turn on OpenCode's service, where WB_HEADLESS can't reach, is known too."""
     env = os.environ if environ is None else environ
     if env.get("WB_TASK"):
         return None
     if tid := env.get(ENV):
         return chat.thread_record(tid) or {"thread": tid}
-    sid = env.get("CLAUDE_CODE_SESSION_ID") or env.get("OPENCODE_SESSION_ID") or ""
+    sid = env.get("CLAUDE_CODE_SESSION_ID") or env.get("OPENCODE_SESSION_ID") or store.agy_session(env)
     if not sid:
         return None
     row = store.read_json(chat.chat_dir() / DIR / INDEX, {})
     hit = row.get(sid) if isinstance(row, dict) else None
-    if not isinstance(hit, dict) and isinstance(row, dict) and row and not env.get("CLAUDE_CODE_SESSION_ID"):
+    if (not isinstance(hit, dict) and isinstance(row, dict) and row
+            and not env.get("CLAUDE_CODE_SESSION_ID") and env.get("OPENCODE_SESSION_ID")):
         # a subagent's shell (OpenCode's task tool) names its own session, never the turn's: its
         # root by the beats is (store.opencode_root, #1477), so the turn's subagent is the turn (#1810)
         hit = row.get(store.opencode_root(sid))

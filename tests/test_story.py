@@ -112,7 +112,7 @@ class Story(unittest.TestCase):
                     said = story.text(key, driver, **fields)
                     self.assertNotIn("{", said)
                     self.assertTrue(said and said[0] == said[0].upper() or key.startswith("wait."), said)
-                    if driver == "opencode":
+                    if driver in ("opencode", "agy"):
                         self.assertNotIn("Claude", said)
 
     def test_unknown_keys_drivers_and_fields_raise(self):
@@ -124,6 +124,7 @@ class Story(unittest.TestCase):
             story.text("state.idle", "claude-code")  # {where} unfilled
         self.assertEqual(story.driver_of("claude"), "claude-code")
         self.assertEqual(story.driver_of("opencode"), "opencode")
+        self.assertEqual(story.driver_of("agy"), "agy")
         self.assertEqual(story.driver_of(None), "any")
 
     def test_the_waiting_rows_keep_the_bytes_the_mod_the_pushes_and_the_tests_know(self):
@@ -131,6 +132,7 @@ class Story(unittest.TestCase):
         # #1720: the way out (permissions granted) is the page's hint, once a device, never every row's
         self.assertFalse(hasattr(chat, "WAITING_GRANT"))
         self.assertEqual(story.text("note.waiting", "opencode"), "OpenCode is waiting for you in the terminal.")
+        self.assertEqual(story.text("note.waiting", "agy"), "Antigravity is waiting for you in the terminal.")
 
     def test_the_hosts_module_says_the_refusals_each_host_said_before_it_byte_for_byte(self):
         # #1355: the mod's AWAY_QUESTION, AWAY_PLAN and CONSENT_WAITING and the plugin's
@@ -148,6 +150,11 @@ class Story(unittest.TestCase):
                          "The user is away: ask in the web chat (the workbench_chat_reply tool) and end your turn.")
         with self.assertRaises(ValueError):  # OpenCode has no plan dialog: Plan is an agent
             story.text("refusal.plan", "opencode")
+        self.assertEqual(story.text("refusal.question", "agy"),
+                         "The user is away: ask in the web chat (the mcp_workbench_wb_chat_reply tool) and end your turn.")
+        with self.assertRaises(ValueError):
+            story.text("refusal.plan", "agy")
+        self.assertIn("export const AGY = {", gen_story.host_ts())
         reg = (ROOT / "mod" / "hooks" / "register.tsx").read_text()
         for name, key in (("AWAY_QUESTION", "refusal.question"), ("AWAY_PLAN", "refusal.plan"),
                           ("CONSENT_WAITING", "refusal.consent")):

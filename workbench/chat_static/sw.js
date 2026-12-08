@@ -29,10 +29,10 @@ const cut = (t, n) => t.length > n ? t.slice(0, n - 1) + '…' : t;
 // The title names the driver (#1319): a reply's own `driver`, else the listener's (Claude Code's
 // before 2.2 named none), else Workbench: with no one listening it said Claude whoever drove (the
 // owner, 2026-12-02). OpenCode's user got pushes titled "Claude"
-const NAMES = { claude: 'Claude', opencode: 'OpenCode' };
+const NAMES = { claude: 'Claude', opencode: 'OpenCode', agy: 'Antigravity' };
 const named = (d) => (d && NAMES[d.tool]) || '';
 const driver = (s) => named(s.listener && s.listener.driver)
-    || (s.listener ? (s.listener.tool === 'opencode' ? 'OpenCode' : 'Claude') : 'Workbench');
+    || (s.listener ? (s.listener.tool && NAMES[s.listener.tool]) || 'Claude' : 'Workbench');
 async function what() {
     const proof = await key();
     await words();

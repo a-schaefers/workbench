@@ -605,27 +605,55 @@ def opencode_family(sid: str) -> list[str]:
     return [root, *sorted(s for s in parents if s != root and opencode_root(s, parents) == root)]
 
 
+def agy_session(environ=None) -> str:
+    """The Antigravity driver conversation this `wb` runs for: ANTIGRAVITY_SOURCE_METADATA's
+    `rootConversationId` (a subagent's run_command shell attributes to its root conversation,
+    matching opencode_root, #1477), else ANTIGRAVITY_CONVERSATION_ID, unless WB_TASK,
+    CLAUDECODE=1 or OPENCODE_SESSION_ID outranks it. "" for none or a malformed id."""
+    env = os.environ if environ is None else environ
+    if env.get("WB_TASK") or env.get("CLAUDECODE") == "1" or env.get("OPENCODE_SESSION_ID"):
+        return ""
+    meta = env.get("ANTIGRAVITY_SOURCE_METADATA", "")
+    if meta:
+        try:
+            doc = json.loads(meta)
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict):
+            root = doc.get("rootConversationId")
+            if isinstance(root, str) and SESSION_RE.fullmatch(root):
+                return root
+    sid = env.get("ANTIGRAVITY_CONVERSATION_ID", "")
+    return sid if SESSION_RE.fullmatch(sid) else ""
+
+
 def under_model() -> bool:
     """Whether a model's shell runs this `wb`, so a gated change (an API role, an API `--model`,
     `wb patch send`) needs the user's yes from the host's dialog: an agent's (WB_TASK, #1310),
-    Claude Code's Bash (CLAUDECODE=1), an OpenCode driver's (OPENCODE_SESSION_ID), or another
-    driver's (`other`: a generic agent mark, AGENT_MARKS). Before #1309 only CLAUDECODE counted, so
+    Claude Code's Bash (CLAUDECODE=1), an OpenCode driver's (OPENCODE_SESSION_ID), an Antigravity
+    driver's (ANTIGRAVITY_CONVERSATION_ID or ANTIGRAVITY_AGENT=1, #1974), or another driver's
+    (`other`: a generic agent mark, AGENT_MARKS). Before #1309 only CLAUDECODE counted, so
     an OpenCode driver's `wb route … --api` was taken for the user at a terminal: no dialog, `by:
     terminal`. Any id at all counts here, a malformed one too: the gate fails closed."""
     return caller_kind() != "terminal"
 
 
-# A driver that is neither Claude Code nor OpenCode (the owner, 2026-12-02: "opencode is first
-# class and a workbench orchestrator may technically be anything"): read as the user at a
+# A driver that is neither Claude Code, OpenCode nor Antigravity (the owner, 2026-12-02: "opencode is
+# first class and a workbench orchestrator may technically be anything"): read as the user at a
 # terminal, every gate opened for it and its role changes were stamped `by: terminal`, "you". The
 # generic marks a model's shell carries say it: OpenCode's shell tool sets AGENT=1 and AI_AGENT
 # (core/src/tool/plugin/shell.ts), Claude Code's Bash AI_AGENT, and other harnesses follow the
 # AI_AGENT convention. OpenCode's terminal pane (Pty.create: process.env, TERM, OPENCODE_TERMINAL)
 # and its `!` set neither, so a wb typed there stays the user's (patches.PANE_OR_TERMINAL); a
 # harness that sets none is still read as the terminal: nothing else tells it apart. Antigravity's
-# CLI (agy 1.5.21) sets neither, only ANTIGRAVITY_AGENT=1 on every run_command shell (#1972,
-# 2026-12-08, found in #1971's research): an agy session's `wb route`, `--day-usd`, `wb patch send`
-# ran as the user's own, every gate open.
+# CLI (agy 1.5.21) sets ten ANTIGRAVITY_* variables on every run_command shell (#1972, #1974,
+# 2026-12-08): its mark (ANTIGRAVITY_AGENT=1), its conversation and trajectory, and its language
+# server's address, which an agent could reach on loopback (its CSRF token SECRET_ENV already
+# drops by name).
+ANTIGRAVITY_ENV = ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_APP_DATA_DIR",
+                   "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS",
+                   "ANTIGRAVITY_LS_VERSION", "ANTIGRAVITY_PROJECT_ID", "ANTIGRAVITY_SOURCE_METADATA",
+                   "ANTIGRAVITY_TRAJECTORY_ID")
 AGENT_MARKS = ("AI_AGENT", "AGENT", "ANTIGRAVITY_AGENT")
 
 
@@ -659,14 +687,17 @@ def agent_marked() -> bool:
 def caller_kind() -> str:
     """Who runs this `wb`, for the gates (under_model), their wording and a role's `by`/`gpu_by`:
     `agent` (WB_TASK set, whatever else is: ranked first), `claude` (CLAUDECODE=1), `opencode`
-    (an OpenCode driver: OPENCODE_SESSION_ID set), `other` (another driver's shell: a generic agent
-    mark, agent_marked, and none of those), or `terminal`."""
+    (an OpenCode driver: OPENCODE_SESSION_ID set), `agy` (an Antigravity driver:
+    ANTIGRAVITY_CONVERSATION_ID set or ANTIGRAVITY_AGENT=1, #1974), `other` (another driver's
+    shell: a generic agent mark, agent_marked, and none of those), or `terminal`."""
     if os.environ.get("WB_TASK"):
         return "agent"
     if os.environ.get("CLAUDECODE") == "1":
         return "claude"
     if os.environ.get("OPENCODE_SESSION_ID"):
         return "opencode"
+    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("ANTIGRAVITY_AGENT") == "1":
+        return "agy"
     return "other" if agent_marked() else "terminal"
 
 
@@ -692,7 +723,8 @@ def unattended() -> str:
     if name := os.environ.get("WB_SCHEDULE"):
         return f"a scheduled run ({name})"
     if os.environ.get("WB_TASK") or not (os.environ.get("CLAUDE_CODE_SESSION_ID")
-                                         or os.environ.get("OPENCODE_SESSION_ID")):
+                                         or os.environ.get("OPENCODE_SESSION_ID")
+                                         or agy_session()):
         return ""
     index = home() / "chat" / "headless" / "index.json"
     if not index.exists():  # no headless conversation was ever opened here: nothing to look up
@@ -703,7 +735,8 @@ def unattended() -> str:
     except Exception as e:  # a lookup that fails fails closed while the session is indexed at all
         _console().detail("store", "headless lookup failed: read from its index", err=_console().err(e))
         row = read_json(index, {})
-        sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("OPENCODE_SESSION_ID")
+        sid = (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("OPENCODE_SESSION_ID")
+               or agy_session())
         hit = row.get(sid) if isinstance(row, dict) else None
         t = {"thread": hit.get("thread") or "?"} if isinstance(hit, dict) else None
     return f"a headless conversation ({t['thread']})" if t else ""
@@ -1302,18 +1335,18 @@ def edit_config(path: Path, read, change: str = "", what: str = ""):
 def approval_name(name: str) -> str | None:
     """The file of the host's one-shot yes this caller takes (take_approval): ``name`` itself
     (route-ok.json, send-ok.json: the Claude Code mod's, as before 2.2) for every caller but an
-    OpenCode driver, whose plugin writes `<stem>.<session>.json` for the session its form asked
-    in (route-ok.ses_x.json). With one shared file a gated call of either driver renamed the
-    other's yes away, unused, within seconds (#1363's matrix, 2026-11-25): one driver's yes
-    spent by the other's call. None for an OpenCode caller with no well-formed id, and for another
-    driver (`other`), whose host has no dialog: no file is its yes (fail closed; one would be the
-    Claude Code mod's yes, spent, 2026-12-02)."""
+    OpenCode or Antigravity driver, whose host writes `<stem>.<session>.json` for the session
+    its prompt asked in (route-ok.ses_x.json). With one shared file a gated call of either driver
+    renamed the other's yes away, unused, within seconds (#1363's matrix, 2026-11-25): one
+    driver's yes spent by the other's call. None for an OpenCode or Antigravity caller with no
+    well-formed id, and for another driver (`other`), whose host has no dialog: no file is its
+    yes (fail closed; one would be the Claude Code mod's yes, spent, 2026-12-02)."""
     kind = caller_kind()
     if kind == "other":
         return None
-    if kind != "opencode":
+    if kind not in ("opencode", "agy"):
         return name
-    sid = opencode_session()
+    sid = opencode_session() if kind == "opencode" else agy_session()
     if not sid:
         return None
     stem, _, ext = name.rpartition(".")

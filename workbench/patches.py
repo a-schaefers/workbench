@@ -1194,15 +1194,16 @@ def _user_runs(cmd, how="the user runs", sep=": ") -> str:
         return f"{how}, {PANE_OR_TERMINAL}: {cmd}"
     if kind == "claude":
         return f"{how}{sep}! {cmd}"
-    return f"{how}, in a terminal{' of their own' if kind == 'other' else ''}: {cmd}"
+    return f"{how}, in a terminal{' of their own' if kind in ('other', 'agy') else ''}: {cmd}"
 
 
 def driver_name() -> str:
     """The model driving wb, as a hint names it (it asks the user first, never handles a token,
     fixes a crash as a patch): Claude under Claude Code, OpenCode's from an OpenCode driver
-    (#1321, finding 27), else the orchestrator agent: a terminal's caller or another driver was
-    told "Claude" (2026-12-02)."""
-    return {"claude": "Claude", "opencode": "OpenCode's model"}.get(store.caller_kind(), "the orchestrator agent")
+    (#1321, finding 27), Antigravity from an agy driver (#1974), else the orchestrator agent:
+    a terminal's caller or another driver was told "Claude" (2026-12-02)."""
+    return {"claude": "Claude", "opencode": "OpenCode's model",
+            "agy": "Antigravity"}.get(store.caller_kind(), "the orchestrator agent")
 
 
 def install_hint() -> list[str]:
@@ -1462,7 +1463,7 @@ def gh_line(st) -> str:
 # refusal (the user decides at the send).
 EVIDENCE = "Tests run by wb:"
 DRIVER_TRAILER = "Workbench-Driver"
-TOOL_NAMES = {"claude": "claude-code", "opencode": "opencode", "agent": "agent", "terminal": "terminal"}
+TOOL_NAMES = {"claude": "claude-code", "opencode": "opencode", "agy": "agy", "agent": "agent", "terminal": "terminal"}
 
 
 def _claude_model(session) -> str:
@@ -1980,6 +1981,12 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
                              "and the user approved none for this send, so nothing was sent (the plugin's "
                              "workbench_patch_send tool asks them; is the plugin installed and loaded?). Or the "
                              f"user runs it {PANE_OR_TERMINAL}: {again}")
+        if store.caller_kind() == "agy":
+            raise PatchError("in Antigravity CLI wb patch send goes only through the workbench plugin's "
+                             "prompt, and the user approved none for this send, so nothing was sent "
+                             "(the plugin's mcp_workbench_wb_patch_send tool asks them; is the plugin "
+                             "installed and loaded?). Or the user runs it in a terminal of their own: "
+                             f"{again}")
         if store.caller_kind() == "other":  # a driver wb has no dialog in (2026-12-03, the any-driver audit)
             raise PatchError("from a model's shell wb patch send goes only on the user's yes, and no dialog "
                              "asks for it here, so nothing was sent: the user runs it in a terminal of their "
