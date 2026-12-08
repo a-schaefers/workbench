@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "wb": {
+      "command": "/bin/sh",
+      "args": ["${PLUGIN_ROOT}/bin/run", "mcp"],
+      "tools": {
+        "start": { "eager": true },
+        "status": { "eager": true },
+        "diff": { "eager": true },
+        "feedback": { "eager": true },
+        "accept": { "eager": true },
+        "discard": { "eager": true },
+        "wait": { "eager": true },
+        "route": { "eager": true },
+        "settings_set": { "eager": true },
+        "patch_send": { "eager": true },
+        "upstream": { "eager": true }
+      }
+    }
+  }
+}

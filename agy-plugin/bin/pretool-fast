@@ -1,0 +1,76 @@
+#!/bin/sh
+set -eu
+SELF="$0"
+while [ -L "$SELF" ]; do
+  TARGET="$(readlink "$SELF" 2>/dev/null || true)"
+  [ -n "$TARGET" ] || break
+  case "$TARGET" in
+    /*) SELF="$TARGET" ;;
+    *) SELF="$(dirname "$SELF")/$TARGET" ;;
+  esac
+done
+DIR="$(CDPATH= cd -- "$(dirname "$SELF")/.." && pwd)"
+EVENT="${1:-PreToolUse}"
+INPUT="$(cat)"
+
+forward() {
+  printf '%s\n' "$INPUT" | "$DIR/bin/run" hook "$EVENT"
+  exit $?
+}
+
+if [ "$EVENT" = "PostToolUse" ]; then
+  case "$INPUT" in
+    *mcp_workbench_wb_*|*call_mcp_tool*|*/tasks/*|*worktree*|*coding*)
+      forward
+      ;;
+    *)
+      printf '{}\n'
+      exit 0
+      ;;
+  esac
+fi
+
+case "$INPUT" in
+  *mcp_workbench_wb_*|*call_mcp_tool*|*github*|*GitHub*|*GITHUB*|*ask_question*|\
+  *routes.json*|*-ok*|*upstream*|*commands.json*|*local_only*|*chat-token*|*WB_CHAT_TOKEN*|\
+  *workbench-tokens*|*WORKBENCH_TOKEN*|*CLAUDE_WB_TOKEN*|*chat-agents*|*wbu-*|*WORKBENCH_URL*|\
+  */tasks/*|*worktree*|*gate.sock*|*gate-*|*agy-gate*|*WB_AGY_GATE_DIR*|*plugin_data*|*plugin-data*|*agy-plugin*|*.gemini/config/plugins*|\
+  *bin/run*|*pretool-fast*|*cli.ts*)
+    forward
+    ;;
+esac
+
+for _v in "${PLUGIN_DATA:-}" "${WB_AGY_GATE_DIR:-}" "${PLUGIN_ROOT:-}" "${WB_HOME:-}" "${WB_ROUTES:-}" "${WB_COMMANDS:-}" "${WB_CHAT_TOKEN:-}"; do
+  if [ -n "$_v" ]; then
+    case "$INPUT" in
+      *"$_v"*) forward ;;
+    esac
+  fi
+done
+
+case "$INPUT" in
+  *run_command*)
+    case "$INPUT" in
+      *bearer*|*Bearer*|*:8090*|*127.0.0.1*|*localhost*|*'>'*|*'\u003e'*|*'\u003E'*)
+        forward
+        ;;
+    esac
+    for _tok in wb workbench gh git bash sh zsh dash ksh ash fish eval curl wget nc socat tee cp mv rm unlink shred truncate dd install ln rsync; do
+      case "$INPUT" in
+        *[!a-zA-Z0-9_]"$_tok"[!a-zA-Z0-9_]*|*\\n"$_tok"[!a-zA-Z0-9_]*|*\\t"$_tok"[!a-zA-Z0-9_]*|*\\r"$_tok"[!a-zA-Z0-9_]*)
+          forward
+          ;;
+      esac
+    done
+    for _interp in python node bun deno perl ruby php; do
+      case "$INPUT" in
+        *[!a-zA-Z0-9_]"$_interp"[!a-zA-Z_]*|*\\n"$_interp"[!a-zA-Z_]*|*\\t"$_interp"[!a-zA-Z_]*|*\\r"$_interp"[!a-zA-Z_]*)
+          forward
+          ;;
+      esac
+    done
+    ;;
+esac
+
+printf '{"decision":"allow"}\n'
+exit 0

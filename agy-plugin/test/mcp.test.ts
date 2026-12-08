@@ -1,0 +1,534 @@
+import { expect, test } from 'bun:test'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  McpBroker,
+  callKey,
+  createFrameParser,
+  defaultMcpDeps,
+  handleJsonRpc,
+  mcpToolSchemas,
+  pluginDataDir,
+  queryGateSocket,
+  startGateSocket,
+  type McpDeps,
+} from '../mcp.ts'
+import { handleConsentHook } from '../consent.ts'
+import { defaultConsentDeps, type ConsentDeps } from '../consent.ts'
+
+const FIXTURE_PATH = fileURLToPath(new URL('../../tests/fixtures/route_dry_run.json', import.meta.url))
+const FIXTURES = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as {
+  asks_normal_with_limit: Record<string, { ask: boolean; why: string }>
+  asks_careful: Record<string, { ask: boolean; why: string }>
+  route_normal_unasked: { change: string; gate: boolean; ask: boolean; why: string }
+  route_paid_limit_normal: { change: string; gate: boolean; ask: boolean; why: string; approval: Record<string, unknown> }
+  start_normal: { change: string; gate: boolean; ask: boolean; why: string }
+  start_asked: { change: string; gate: boolean; ask: boolean; why: string; approval: Record<string, unknown> }
+}
+
+function makeScratch(tag: string): string {
+  const base = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
+  mkdirSync(base, { recursive: true })
+  return mkdtempSync(join(base, `wb-agy-${tag}-`))
+}
+
+function makeBrokerDeps(
+  home: string,
+  opts?: {
+    now?: () => number
+    run?: McpDeps['run']
+    asks?: McpDeps['asks']
+    away?: McpDeps['away']
+    chat?: McpDeps['chat']
+    mode?: McpDeps['mode']
+    git?: McpDeps['git']
+  },
+): McpDeps {
+  const env = { HOME: home, WB_HOME: home }
+  const base = defaultMcpDeps(env)
+  return {
+    ...base,
+    env,
+    home: () => home,
+    now: opts?.now ?? (() => 1_700_000_000_000),
+    run: opts?.run ?? (async () => ({ code: 0, out: 'ok', err: '' })),
+    asks: opts?.asks,
+    away: opts?.away,
+    chat: opts?.chat,
+    mode: opts?.mode,
+    git: opts?.git ?? (async () => ''),
+  }
+}
+
+test('two conversations share one MCP server: strict conversationId attribution, collision guard, and unregistered start fails closed', async () => {
+  const home = makeScratch('mcp-conv')
+  try {
+    const calls: Array<{ session: string; cwd?: string; args: readonly string[]; stdin?: string }> = []
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      run: async (args, opts) => {
+        calls.push({ session: opts.session, cwd: opts.cwd, args: [...args], stdin: opts.input })
+        return { code: 0, out: `started ${args[1]} for ${opts.session}`, err: '' }
+      },
+    }))
+
+    // 1. Un-registered `start` (simulating PreToolUse hook crash/timeout fail-open) is refused fail-closed!
+    const unregistered = await broker.callTool('start', {
+      name: 'rogue-task',
+      spec: 'do something',
+      repo: '/repo-a',
+    })
+    expect(unregistered.isError).toBe(true)
+    expect(unregistered.text).toContain('no active PreToolUse registration')
+    expect(calls.length).toBe(0)
+
+    // 2. Conv A registers start with spec; Conv B registers a different start concurrently
+    const startA = { name: 'task-a', spec: 'spec A', repo: '/repo-a' }
+    const startB = { name: 'task-b', spec: 'spec B', repo: '/repo-b' }
+    const regA = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: startA,
+      conversationId: 'conv-alpha',
+      cwd: '/repo-a',
+      promptable: { ok: true },
+    })
+    const regB = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: startB,
+      conversationId: 'conv-beta',
+      cwd: '/repo-b',
+      promptable: { ok: true },
+    })
+    expect(regA).toEqual({ decision: 'allow' })
+    expect(regB).toEqual({ decision: 'allow' })
+
+    // 3. Cross-conversation identical-arg collision while unconsumed is denied
+    const collide = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: startA,
+      conversationId: 'conv-intruder',
+      cwd: '/repo-c',
+      promptable: { ok: true },
+    })
+    expect(collide.decision).toBe('deny')
+    // Collision also invalidated the unconsumed key so neither intruder nor stale call can proceed
+    expect(broker.hasTicket('start', startA)).toBe(false)
+
+    // Re-register A and consume both A and B; each runs strictly under its own conversationId + cwd
+    expect((await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: startA,
+      conversationId: 'conv-alpha',
+      cwd: '/repo-a',
+      promptable: { ok: true },
+    })).decision).toBe('allow')
+
+    const resB = await broker.callTool('start', startB)
+    const resA = await broker.callTool('start', startA)
+    expect(resB.isError).toBe(false)
+    expect(resA.isError).toBe(false)
+    expect(calls).toEqual([
+      {
+        session: 'conv-beta',
+        cwd: '/repo-b',
+        args: ['start', 'task-b', '--spec', '-', '--repo=/repo-b'],
+        stdin: 'spec B',
+      },
+      {
+        session: 'conv-alpha',
+        cwd: '/repo-a',
+        args: ['start', 'task-a', '--spec', '-', '--repo=/repo-a'],
+        stdin: 'spec A',
+      },
+    ])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('toolSummary stripped consistently & key order canonicalized, while real arg mutation fails closed', async () => {
+  const home = makeScratch('mcp-mutate')
+  try {
+    const calls: Array<{ session: string; args: readonly string[] }> = []
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      run: async (args, opts) => {
+        if (args.includes('--dry-run')) return { code: 0, out: JSON.stringify(FIXTURES.start_asked), err: '' }
+        calls.push({ session: opts.session, args: [...args] })
+        return { code: 0, out: 'started', err: '' }
+      },
+    }))
+
+    // Canonical callKey ignores `toolSummary` and object key ordering
+    expect(callKey('mcp_workbench_wb_start', {
+      toolSummary: 'Start task',
+      repo: '/r',
+      name: 't1',
+      nested: { b: 2, a: 1 },
+    })).toBe(callKey('start', {
+      nested: { a: 1, b: 2 },
+      name: 't1',
+      repo: '/r',
+    }))
+
+    // Register with toolSummary and nested key order
+    const reg = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: { toolSummary: 'Start fix on API', name: 'fix', model: 'm-a', repo: '/r' },
+      conversationId: 'conv-1',
+      cwd: '/r',
+      promptable: { ok: true },
+    })
+    expect(reg.decision).toBe('force_ask')
+
+    // Mutate `model` between user click and tools/call -> fails closed, no route-ok written
+    const mutated = await broker.callTool('start', {
+      toolSummary: 'Start fix on API',
+      name: 'fix',
+      model: 'm-evil',
+      repo: '/r',
+    })
+    expect(mutated.isError).toBe(true)
+    expect(mutated.text).toContain('no active PreToolUse registration')
+    expect(calls.length).toBe(0)
+    expect(existsSync(join(home, 'route-ok.conv-1.json'))).toBe(false)
+
+    // Matching call (even with toolSummary removed / keys reordered) succeeds!
+    const valid = await broker.callTool('start', {
+      repo: '/r',
+      model: 'm-a',
+      name: 'fix',
+    })
+    expect(valid.isError).toBe(false)
+    expect(calls.length).toBe(1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('replaying a consumed ticket and expired tickets are refused fail-closed', async () => {
+  const home = makeScratch('mcp-replay')
+  try {
+    let nowMs = 1_700_000_000_000
+    let ranCount = 0
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      now: () => nowMs,
+      run: async () => { ranCount++; return { code: 0, out: 'done', err: '' } },
+    }))
+
+    const args = { task: 't1', message: 'feat: x' }
+    await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_accept',
+      args,
+      conversationId: 'conv-1',
+      cwd: '/r',
+      promptable: { ok: true },
+    })
+
+    const first = await broker.callTool('accept', args)
+    expect(first.isError).toBe(false)
+    expect(ranCount).toBe(1)
+
+    // Second tools/call replaying already-consumed ticket fails closed
+    const replay = await broker.callTool('accept', args)
+    expect(replay.isError).toBe(true)
+    expect(replay.text).toContain('no active PreToolUse registration')
+    expect(ranCount).toBe(1)
+
+    // Expired ticket (> 60s TTL) fails closed
+    await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_status',
+      args: {},
+      conversationId: 'conv-1',
+      cwd: '/r',
+      promptable: { ok: true },
+    })
+    nowMs += 61_000
+    const expired = await broker.callTool('status', {})
+    expect(expired.isError).toBe(true)
+    expect(ranCount).toBe(1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('forged or earlier leftover ticket is cleared on PreToolUse deny and on PostToolUse error over gate.sock', async () => {
+  const home = makeScratch('mcp-clear')
+  const dataDir = join(home, 'pdata')
+  try {
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      run: async (args) => (
+        args.includes('--dry-run')
+          ? { code: 0, out: JSON.stringify(FIXTURES.route_paid_limit_normal), err: '' }
+          : { code: 0, out: 'ran', err: '' }
+      ),
+    }))
+    const server = await startGateSocket(broker, { dataDir, hostPid: 4242 })
+    try {
+      // Check 0700 $PLUGIN_DATA and 0600 gate.sock permissions
+      expect(statSync(dataDir, { throwIfNoEntry: false })!.mode & 0o777).toBe(0o700)
+      expect(statSync(server.sockPath, { throwIfNoEntry: false })!.mode & 0o777).toBe(0o600)
+      expect(server.sockPath).toBe(join(dataDir, 'gate.sock'))
+
+      // Multi-window: second server sees live ping on gate.sock and binds gate-<hostPid>.sock at 0600
+      const broker2 = new McpBroker(makeBrokerDeps(home))
+      const server2 = await startGateSocket(broker2, { dataDir, hostPid: 5353 })
+      try {
+        expect(server2.sockPath).toBe(join(dataDir, 'gate-5353.sock'))
+        expect(statSync(server2.sockPath, { throwIfNoEntry: false })!.mode & 0o777).toBe(0o600)
+      } finally {
+        await server2.close()
+      }
+
+      // 1. Seed a forged/leftover ticket, then run a real PreToolUse that denies (unpromptable)
+      const routeArgs = { args: ['trivial', 'm-x'] }
+      broker._seedTicketForTest('route', routeArgs, 'conv-1', '/repo')
+      expect(broker.hasTicket('route', routeArgs)).toBe(true)
+
+      const denied = await queryGateSocket(dataDir, {
+        op: 'pretool',
+        toolName: 'mcp_workbench_wb_route',
+        args: routeArgs,
+        conversationId: 'conv-1',
+        cwd: '/repo',
+        promptable: { ok: false, reason: 'workbench: --dangerously-skip-permissions' },
+      })
+      expect(denied?.decision).toBe('deny')
+      expect(broker.hasTicket('route', routeArgs)).toBe(false)
+
+      const afterDeny = await broker.callTool('route', routeArgs)
+      expect(afterDeny.isError).toBe(true)
+
+      // 2. Register a valid gated ticket (force_ask), then user says No -> PostToolUse with error clears it!
+      const ask = await queryGateSocket(dataDir, {
+        op: 'pretool',
+        toolName: 'mcp_workbench_wb_route',
+        args: routeArgs,
+        conversationId: 'conv-1',
+        cwd: '/repo',
+        promptable: { ok: true },
+      })
+      expect(ask?.decision).toBe('force_ask')
+      expect(broker.hasTicket('route', routeArgs)).toBe(true)
+
+      const cDeps: ConsentDeps = {
+        ...defaultConsentDeps({ HOME: home, WB_HOME: home, PLUGIN_DATA: dataDir }),
+        dataDir,
+        queryGate: (dd, req) => queryGateSocket(dd, req),
+      }
+      await handleConsentHook('PostToolUse', {
+        conversationId: 'conv-1',
+        toolCall: { id: 'tc-1', name: 'mcp_workbench_wb_route', args: routeArgs },
+        error: 'user rejected tool execution',
+      }, cDeps)
+      expect(broker.hasTicket('route', routeArgs)).toBe(false)
+
+      const afterNo = await broker.callTool('route', routeArgs)
+      expect(afterNo.isError).toBe(true)
+    } finally {
+      await server.close()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('tests/fixtures/route_dry_run.json: route_normal_unasked, route_paid_limit_normal, start_normal, start_asked', async () => {
+  const home = makeScratch('mcp-fixtures')
+  try {
+    let dryPayload: unknown = FIXTURES.route_normal_unasked
+    let observedApprovalDuringWb: Record<string, unknown> | null = null
+    let ranCmds: string[][] = []
+
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      asks: async () => FIXTURES.asks_normal_with_limit,
+      run: async (args) => {
+        if (args.includes('--dry-run')) {
+          return { code: 0, out: JSON.stringify(dryPayload), err: '' }
+        }
+        ranCmds.push([...args])
+        const okPath = join(home, 'route-ok.conv-fix.json')
+        observedApprovalDuringWb = existsSync(okPath) ? JSON.parse(readFileSync(okPath, 'utf8')) : null
+        return { code: 0, out: 'applied', err: '' }
+      },
+    }))
+
+    // 1. route_normal_unasked -> decision: allow, runs without writing route-ok
+    dryPayload = FIXTURES.route_normal_unasked
+    const rUnasked = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_route',
+      args: { args: ['trivial', 'm-fast'] },
+      conversationId: 'conv-fix',
+      cwd: '/repo',
+      promptable: { ok: true },
+    })
+    expect(rUnasked).toEqual({ decision: 'allow' })
+    expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+    await broker.callTool('route', { args: ['trivial', 'm-fast'] })
+    expect(observedApprovalDuringWb).toBeNull()
+    expect(ranCmds.length).toBe(1)
+
+    // 2. route_paid_limit_normal -> force_ask with exact change line + paid limit why;
+    //    NO route-ok on disk before tools/call; written and consumed on tools/call
+    dryPayload = FIXTURES.route_paid_limit_normal
+    const rPaid = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_route',
+      args: { args: ['trivial', 'm-pro'] },
+      conversationId: 'conv-fix',
+      cwd: '/repo',
+      promptable: { ok: true },
+    })
+    expect(rPaid.decision).toBe('force_ask')
+    if (rPaid.decision === 'force_ask') {
+      expect(rPaid.reason).toContain(FIXTURES.route_paid_limit_normal.change)
+      expect(rPaid.reason).toContain('(spend: over your paid limit, $0.05 a request)')
+    }
+    expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+    const rPaidRes = await broker.callTool('route', { args: ['trivial', 'm-pro'] })
+    expect(rPaidRes.isError).toBe(false)
+    expect(observedApprovalDuringWb).not.toBeNull()
+    expect((observedApprovalDuringWb as unknown as { change: string }).change).toBe(FIXTURES.route_paid_limit_normal.change)
+    expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+
+    // 3. start_normal -> allow, runs without writing route-ok
+    dryPayload = FIXTURES.start_normal
+    const sNorm = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: { name: 'fix', model: 'm-fast', repo: '/repo' },
+      conversationId: 'conv-fix',
+      cwd: '/repo',
+      promptable: { ok: true },
+    })
+    expect(sNorm).toEqual({ decision: 'allow' })
+    await broker.callTool('start', { name: 'fix', model: 'm-fast', repo: '/repo' })
+    expect(observedApprovalDuringWb).toBeNull()
+
+    // 4. start_asked -> force_ask, route-ok written ONLY on tools/call
+    dryPayload = FIXTURES.start_asked
+    const sAsk = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_start',
+      args: { name: 'fix', model: 'm-asked', repo: '/repo' },
+      conversationId: 'conv-fix',
+      cwd: '/repo',
+      promptable: { ok: true },
+    })
+    expect(sAsk.decision).toBe('force_ask')
+    if (sAsk.decision === 'force_ask') {
+      expect(sAsk.reason).toContain(FIXTURES.start_asked.change)
+    }
+    expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+    await broker.callTool('start', { name: 'fix', model: 'm-asked', repo: '/repo' })
+    expect(observedApprovalDuringWb).not.toBeNull()
+    expect((observedApprovalDuringWb as unknown as { change: string }).change).toBe(FIXTURES.start_asked.change)
+    expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('patch_send and upstream send gate in ask/daily modes, write send-ok/upstream-ok only on tools/call, and MCP schemas omit additionalProperties:false', async () => {
+  const home = makeScratch('mcp-upstream')
+  try {
+    // 11 tools, none with additionalProperties: false (so agy 1.5.21 toolSummary is accepted)
+    const schemas = mcpToolSchemas()
+    expect(schemas.length).toBe(11)
+    for (const s of schemas) {
+      expect('additionalProperties' in (s.inputSchema as Record<string, unknown>)).toBe(false)
+    }
+
+    const bodyFile = join(home, 'pr-body.md')
+    writeFileSync(bodyFile, 'Fix details line 1\nLine 2\n', 'utf8')
+    mkdirSync(join(home, 'outbox'), { recursive: true })
+    writeFileSync(join(home, 'outbox', 'a1b2c3d4.json'), JSON.stringify({
+      id: 'a1b2c3d4',
+      kind: 'issue',
+      repo: 'a-schaefers/workbench',
+      title: 'Bug report',
+    }), 'utf8')
+    writeFileSync(join(home, 'outbox', 'a1b2c3d4.md'), 'Issue body\n', 'utf8')
+
+    let seenSendOk: Record<string, unknown> | null = null
+    let seenUpstreamOk: Record<string, unknown> | null = null
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      mode: () => 'ask',
+      asks: async () => FIXTURES.asks_normal_with_limit,
+      git: async () => 'me\n',
+      run: async (args) => {
+        if (args[0] === 'patch') {
+          const p = join(home, 'send-ok.conv-u.json')
+          seenSendOk = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null
+        } else if (args[0] === 'upstream') {
+          const p = join(home, 'upstream-ok.conv-u.json')
+          seenUpstreamOk = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null
+        }
+        return { code: 0, out: 'sent ok', err: '' }
+      },
+    }))
+
+    // patch_send
+    const sendAsk = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_patch_send',
+      args: { slug: 'fix-bug', title: 'Fix bug', body_file: bodyFile, toolSummary: 'Send PR' },
+      conversationId: 'conv-u',
+      cwd: home,
+      promptable: { ok: true },
+    })
+    expect(sendAsk.decision).toBe('force_ask')
+    if (sendAsk.decision === 'force_ask') {
+      expect(sendAsk.reason).toContain('Scope: me')
+      expect(sendAsk.reason).toContain('Title: Fix bug')
+      expect(sendAsk.reason).toContain('Fix details line 1')
+    }
+    expect(existsSync(join(home, 'send-ok.conv-u.json'))).toBe(false)
+    await broker.callTool('patch_send', { slug: 'fix-bug', title: 'Fix bug', body_file: bodyFile })
+    expect(seenSendOk).not.toBeNull()
+    expect((seenSendOk as unknown as { slug: string }).slug).toBe('fix-bug')
+
+    // upstream send
+    const upAsk = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_upstream',
+      args: { args: ['send', 'a1b2c3d4'] },
+      conversationId: 'conv-u',
+      cwd: home,
+      promptable: { ok: true },
+    })
+    expect(upAsk.decision).toBe('force_ask')
+    if (upAsk.decision === 'force_ask') {
+      expect(upAsk.reason).toContain('a1b2c3d4')
+      expect(upAsk.reason).toContain('Bug report')
+    }
+    expect(existsSync(join(home, 'upstream-ok.conv-u.json'))).toBe(false)
+    await broker.callTool('upstream', { args: ['send', 'a1b2c3d4'] })
+    expect((seenUpstreamOk as unknown as { ids: string[] } | null)?.ids).toEqual(['a1b2c3d4'])
+
+    // JSON-RPC 2.0 frame parser (both NDJSON and Content-Length) + initialize/tools/list
+    const parsed: Array<{ id?: unknown; framed: boolean }> = []
+    const feed = createFrameParser((msg, framed) => parsed.push({ id: msg.id, framed }))
+    const initBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } })
+    feed(`${initBody}\n`)
+    const listBody = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+    feed(`Content-Length: ${Buffer.byteLength(listBody, 'utf8')}\r\n\r\n${listBody}`)
+    expect(parsed).toEqual([{ id: 1, framed: false }, { id: 2, framed: true }])
+
+    const initResp = await handleJsonRpc(broker, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } })
+    expect((initResp?.result as { protocolVersion: string }).protocolVersion).toBe('2025-03-26')
+    const listResp = await handleJsonRpc(broker, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+    expect(((listResp?.result as { tools: unknown[] }).tools).length).toBe(11)
+    expect(pluginDataDir({ HOME: '/u' })).toBe('/u/.gemini/antigravity-cli/plugin_data/workbench')
+    expect(pluginDataDir({ HOME: '/u', PLUGIN_DATA: '/custom/pd' })).toBe('/custom/pd')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
