@@ -10114,7 +10114,8 @@ name) and, machine-readable, in `docs/chat-api.yaml` (OpenAPI 3.1, #1138: below)
 `scripts/ask_workbench.py`, standard library only) the user points another agent at. The page is one
 client; the server needs no browser.
 - **Either driver** (#1366, for 2.2). The agent hands work to whichever driver listens, Claude
-  Code or OpenCode, over the same API, and the skill, the doc and the API say which: the skill
+  Code, OpenCode or Antigravity, over the same API, and the skill, the doc and the API say
+  which: the skill
   was `claude-workbench` with `ask_claude.py`, its every line "Claude". It is `ask-workbench`
   now (SKILL.md `name`), with `ask_workbench.py`, the MCP tool `ask_workbench` and the variables
   `WORKBENCH_URL`/`WORKBENCH_TOKEN` (`URL_VARS`, `TOKEN_VARS`: `CLAUDE_WB_URL`/`CLAUDE_WB_TOKEN`
@@ -10130,7 +10131,7 @@ client; the server needs no browser.
   user-tier token's `list_requests` its own rows by `via`, from `/api/health`'s `caller`); `skill/agents/claude-workbench/` stays as a pointer (a SKILL.md saying
   it moved, and `ask_claude.py` and `mcp_server.py` that `runpy` the new scripts by path, so an
   install or MCP config made before 2.2 still runs; `ask_claude` still reaches `ask_workbench`,
-  `ALIASES`, unlisted). The driver is `{tool: "claude"|"opencode", model?}` (`chat.DRIVER_TOOLS`,
+  `ALIASES`, unlisted). The driver is `{tool: "claude"|"opencode"|"agy", model?}` (`chat.DRIVER_TOOLS`,
   the tools of task.json's `driver` and `store.caller_kind`): `chat.listener_driver` reads a
   claim's (its own `driver`, a name or that object; else `opencode` when a live heartbeat,
   `store.heartbeats`, lists its `session`, with that session's model; else `claude`, as only the
@@ -10141,8 +10142,9 @@ client; the server needs no browser.
   writer, `driver` (`chat.writer_driver`: `claude` under `CLAUDECODE`, `opencode` with
   `OPENCODE_SESSION_ID` and its session's model from the live beat, `store.driver_server`; none for
   a terminal or an agent's shell); `from` stays `"claude"` (the API's name, any driver's).
-  `ask_workbench.py` prints `[answered by Claude Code]` or `[answered by OpenCode (<model>)]` on
-  stderr as a reply comes (`who`: the reply's `driver`, else the listener's), once and again on a
+  `ask_workbench.py` prints `[answered by Claude Code]`, `[answered by OpenCode (<model>)]` or
+  `[answered by Antigravity (<model>)]` on stderr as a reply comes (`who`: the reply's `driver`,
+  else the listener's), once and again on a
   change; the MCP server says the listener in `ask_workbench`'s answer (`driver`), and
   `get_reply` names who answered (`answered by …`, `driver` on the result and each reply).
   `ask_workbench.py --driver [--repo R|--thread T]` shows the model and effort the conversation's

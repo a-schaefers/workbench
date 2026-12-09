@@ -4,6 +4,7 @@ integrations other than his own must find how to set them): ask_workbench.py's `
 /api/driver that answers in the shapes docs/chat-api.md gives and records what each client sent.
 The routes themselves, on the real server, are chat.py's tests'."""
 import ast
+import importlib.util
 import json
 import os
 import subprocess
@@ -292,11 +293,11 @@ class DocsSayIt(Base):
 
 class WaitStub:
     """GET /api/wait (and /api/v1/wait) answering from ``script``: the `after` id to its answer
-    (a list: one each wait, the last kept); /api/state and /api/health answer empty. ``seen``: each
-    wait's query."""
+    (a list: one each wait, the last kept); /api/state and /api/health answer empty, listening
+    unless ``listening`` is false. ``seen``: each wait's query."""
 
-    def __init__(self, test: unittest.TestCase, script: dict):
-        self.seen = []
+    def __init__(self, test: unittest.TestCase, script: dict, listening: bool = True):
+        self.seen, self.listening = [], listening
         stub = self
 
         class H(BaseHTTPRequestHandler):
@@ -308,7 +309,7 @@ class WaitStub:
                     body = script.get(query.get("after"), {"replies": [], "done": False, "listener": {}})
                     body = (body.pop(0) if len(body) > 1 else body[0]) if isinstance(body, list) else body
                 else:
-                    body = {"messages": [], "listening": True}
+                    body = {"messages": [], "listening": stub.listening}
                 data = json.dumps(body).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -343,6 +344,70 @@ FAILED_AUTO = {"m1": {"replies": [error_row("auto")], "done": True, "listener": 
                "e1": {"replies": [{"id": "r2", "from": "claude", "re": ["m1"], "text": "Fixed it."}],
                       "done": False, "listener": {}},
                "r2": {"replies": [], "done": True, "listener": {}}}
+
+
+class AskWorkbenchAgyDriver(Base):
+    """Antigravity's CLI is a driver too (#2043, 2026-12-09): the two clients and the API named
+    only Claude Code and OpenCode, so a user-tier ask with driver `agy` was refused by the schema,
+    a reply from it read as no driver at all (`ask_workbench.who`'s ""), and a client built from
+    docs/chat-api.yaml refused its `Driver`."""
+    ROOT = Path(__file__).resolve().parent.parent
+    ask = AskDriver.ask
+    server = McpSetDriver.server
+
+    def setUp(self):
+        super().setUp()
+        from workbench import headless
+        self.headless = headless
+        # both scripts loaded by path, as the MCP server loads ask_workbench.py: a module of that
+        # name elsewhere on sys.path would not be the one shipped
+        for name in ("ask_workbench", "mcp_server"):
+            spec = importlib.util.spec_from_file_location(f"issue2043_{name}", ASK / f"{name}.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            setattr(self, name, mod)
+
+    def test_both_clients_name_antigravity_beside_the_chat_s_own_drivers(self):
+        self.assertEqual(self.headless.DRIVERS, ("claude", "opencode", "agy"))
+        self.assertEqual(tuple(self.mcp_server.USER_SCHEMA["ask_workbench"][0]["driver"]["enum"]),
+                         self.headless.DRIVERS)
+        self.assertEqual(set(self.ask_workbench.DRIVERS), set(self.headless.DRIVERS))
+        self.assertEqual(self.ask_workbench.DRIVERS["agy"], "Antigravity")
+        self.assertIn("a Claude Code, OpenCode or Antigravity session", self.mcp_server.TOOLS[0]["description"])
+
+    def test_ask_workbench_names_an_antigravity_reply_and_says_which_three_sessions_it_wants(self):
+        self.assertEqual(self.ask_workbench.who({"tool": "agy", "model": "gemini-4"}), "Antigravity (gemini-4)")
+        self.assertEqual(self.ask_workbench.who({"tool": "agy"}), "Antigravity")
+        self.assertEqual(self.ask_workbench.who({"tool": "opencode", "model": "p/m"}), "OpenCode (p/m)")
+        self.assertEqual(self.ask_workbench.who({"tool": "nobody"}), "")
+        # with nobody listening a new request is refused, exit 2, naming every driver; its opening
+        # stays as tests/test_chat_route.py's Clients matches it
+        p = self.ask(WaitStub(self, {}, listening=False), "fix it", "--timeout", "1")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("no driver is listening (no Claude Code, OpenCode or Antigravity session in workbench mode "
+                      "with the web chat on)", p.stderr)
+
+    def test_the_user_tiers_ask_workbench_lists_antigravity_and_the_agent_tiers_does_not(self):
+        stub = Stub(self)
+        tool = next(t for t in self.server(stub, "wbu-x")("tools/list", {})["tools"] if t["name"] == "ask_workbench")
+        self.assertEqual(tool["inputSchema"]["properties"]["driver"]["enum"], ["claude", "opencode", "agy"])
+        tool = next(t for t in self.server(stub, "wba-x")("tools/list", {})["tools"] if t["name"] == "ask_workbench")
+        self.assertNotIn("driver", tool["inputSchema"]["properties"])  # `new` is a user-tier token's alone
+
+    def test_every_driver_enum_the_api_docs_give_is_the_one_the_chat_serves(self):
+        from tests.test_docs import read_yaml  # the stdlib reader test_docs holds docs/chat-api.yaml to
+        spec = read_yaml((self.ROOT / "docs/chat-api.yaml").read_text())
+        served = list(self.headless.DRIVERS)
+        answer = spec["paths"]["/api/v1/thread/new"]["get"]["responses"]["200"]["content"][
+            "application/json"]["schema"]["properties"]
+        self.assertEqual(answer["drivers"]["items"]["properties"]["driver"]["enum"], served)
+        asked = spec["paths"]["/api/v1/thread/new"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        self.assertEqual(asked["properties"]["driver"]["enum"], served)
+        schemas = spec["components"]["schemas"]
+        for schema in ("Driver", "DriverNow"):
+            self.assertEqual(schemas[schema]["properties"]["tool"]["enum"], served, schema)
+        self.assertIn("agy is Antigravity", schemas["Driver"]["properties"]["tool"]["description"])
+        self.assertEqual(schemas["Thread"]["properties"]["driver"]["enum"], served)
 
 
 class FailedTurn(Base):

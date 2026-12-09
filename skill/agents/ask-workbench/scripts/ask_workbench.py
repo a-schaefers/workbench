@@ -73,7 +73,7 @@ URL_VARS, TOKEN_VARS = ("WORKBENCH_URL", "CLAUDE_WB_URL"), ("WORKBENCH_TOKEN", "
 # the token read from a file instead (#1724): a config can name the file, never hold the secret
 TOKEN_FILE_VAR = "WORKBENCH_TOKEN_FILE"
 # the chat's driver names (a reply's `driver.tool`, the listener's `driver`), as a person reads them
-DRIVERS = {"claude": "Claude Code", "opencode": "OpenCode"}
+DRIVERS = {"claude": "Claude Code", "opencode": "OpenCode", "agy": "Antigravity"}
 RETRY_FIRST, RETRY_MOST = 1.0, 15.0
 OUTAGE_MOST = 120.0
 # With no driver listening the chat answers a wait at once, so the client looks again every
@@ -613,8 +613,8 @@ def main(argv=None) -> int:
             return follow(a.after, "reply", deadline, *_req_info(a.after))
         _, health = call("GET", "/api/health")
         if not health.get("listening") and not place:  # only a new request needs a session to read it
-            return _say("no driver is listening (no Claude Code or OpenCode session in workbench "
-                        "mode with the web chat on): do it yourself, or try later", 2)
+            return _say("no driver is listening (no Claude Code, OpenCode or Antigravity session "
+                        "in workbench mode with the web chat on): do it yourself, or try later", 2)
         key = a.key or str(uuid.uuid4())
         sent = send(a.request, [upload(Path(f), key) for f in a.file], key, place)
         mid = sent["message"]["id"]
