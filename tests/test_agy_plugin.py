@@ -1172,5 +1172,78 @@ class TestNoNodeRuntime(unittest.TestCase):
         self.assertIn("no bun or opencode found on PATH", other.stderr)
 
 
+class TestPruneCopiesLiveCwd(unittest.TestCase):
+    """#2016: an update pruned the snapshot an open `agy` session and its stdio MCP server sat in; a
+    copy directory some live process's `/proc/*/cwd` still points into is kept until it exits."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=_scratch_base())
+        self.home = Path(self.tmp.name) / "home"
+        self.home.mkdir()
+        self.env = mock.patch.dict(os.environ, {**os.environ, "HOME": str(self.home),
+                                                "WB_HOME": str(Path(self.tmp.name) / "wb-home"),
+                                                "XDG_DATA_HOME": str(self.home / ".local/share")})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def _copies(self) -> tuple[Path, Path, Path]:
+        """Three valid copies under `copies_dir()`, as `make_copy` leaves them."""
+        made = []
+        for name in ("copy_a", "copy_b", "copy_c"):
+            d = agyplugin.copies_dir() / name
+            (d / "agy-plugin").mkdir(parents=True)
+            (d / agyplugin.COPY_NOTE).write_text(json.dumps({"key": name}))
+            (d / "agy-plugin" / "package.json").write_text(json.dumps({"name": agyplugin.PACKAGE}))
+            self.assertIsNotNone(agyplugin.copy_info(d / "agy-plugin"))
+            made.append(d)
+        return made[0], made[1], made[2]
+
+    @unittest.skipUnless(Path("/proc/self/cwd").exists(), "needs procfs")
+    @unittest.skipUnless(shutil.which("sleep"), "needs sleep")
+    def test_a_live_process_cwd_in_a_copy_keeps_it_until_it_exits(self):
+        copy_a, copy_b, copy_c = self._copies()
+        proc = subprocess.Popen(["sleep", "60"], cwd=str(copy_a / "agy-plugin"))
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+
+        agyplugin._prune_copies({copy_c})
+        self.assertTrue(copy_c.is_dir(), "the copy in keep")
+        self.assertTrue(copy_a.is_dir(), "kept while the sleep's /proc/<pid>/cwd is inside it")
+        self.assertFalse(copy_b.exists(), "unreferenced copies still pruned")
+
+        proc.terminate()
+        proc.wait(timeout=30)
+        agyplugin._prune_copies({copy_c})
+        self.assertFalse(copy_a.exists(), "pruned once no /proc/*/cwd points into it")
+        self.assertTrue(copy_c.is_dir())
+
+    def test_proc_cwds_is_empty_without_a_proc_root(self):
+        self.assertEqual(agyplugin._proc_cwds(Path("/nonexistent-proc")), [])
+
+    def test_proc_cwds_reads_pids_and_skips_deleted_or_unreadable_links(self):
+        # The logic is exercised even where /proc is absent (macOS): a fake procfs with one pid
+        # whose cwd holds a `(deleted)` suffix (a pruned copy) and one with no readable cwd.
+        root = Path(self.tmp.name) / "proc"
+        real = Path(self.tmp.name) / "real"
+        real.mkdir()
+        (root / "4241").mkdir(parents=True)
+        (root / "4242").mkdir()
+        (root / "4243").mkdir()
+        os.symlink(str(real), root / "4241" / "cwd")
+        os.symlink(f"{real} (deleted)", root / "4242" / "cwd")
+        (root / "not-a-pid").mkdir()
+        self.assertEqual(agyplugin._proc_cwds(root), [real.resolve()])
+
+    def test_a_nested_cwd_protects_its_top_copy_directory(self):
+        copy_a, copy_b, copy_c = self._copies()
+        with mock.patch.object(agyplugin, "_proc_cwds",
+                               return_value=[copy_a / "agy-plugin" / "bin", copy_b, Path("/tmp")]):
+            agyplugin._prune_copies({copy_c})
+        self.assertTrue(copy_a.is_dir(), "a cwd in a subdirectory protects the whole copy")
+        self.assertTrue(copy_b.is_dir(), "a cwd on a copy directory itself protects it")
+        self.assertTrue(copy_c.is_dir())
+
+
 if __name__ == "__main__":
     unittest.main()
