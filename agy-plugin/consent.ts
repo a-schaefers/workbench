@@ -28,8 +28,8 @@ import {
 } from '../opencode-plugin/gates.ts'
 import { simpleWords } from '../opencode-plugin/words.ts'
 import {
-  HOOK_DRY_MS, canonicalize, ensurePluginDataDir, findHostAgy, gateDir, mcpWbRunner, pluginDataDir,
-  queryGateSocket, stripToolSummary,
+  FORCE_ASK_TTL_MS, HOOK_DRY_MS, canonicalize, ensurePluginDataDir, findHostAgy, gateDir, mcpWbRunner,
+  pluginDataDir, queryGateSocket, stripToolSummary,
   type GateDecision, type GateReq, type Promptable, type Ran, type RunWb,
 } from './mcp.ts'
 import { WAITER_FUTURE_SKEW_S, WAITER_STALE_S, waiterFilePath } from './notices.ts'
@@ -1087,7 +1087,8 @@ export async function handlePreToolUse(
                 cwd,
                 abs,
                 expectedSha,
-                expiresAt: d.now() + 60_000,
+                // the user's own prompt: reading it may take minutes (#2021)
+                expiresAt: d.now() + FORCE_ASK_TTL_MS,
               }))
               recordCallBegun(d, p, callId, conversationId, [task], {
                 tool: toolName === 'write_file' ? 'write' : 'edit',
