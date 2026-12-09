@@ -13021,8 +13021,11 @@ def cmd_setup(a):
               f"directory when it updates, and its plugin runs the wb it brings as it is. For wb in "
               f"your own terminal, a clone: git clone https://github.com/{ocplugin.REPO}, then bin/wb "
               f"setup {flag} there")
+        # computed before it is named: first_run takes ~5s (versions, probes, the catalog), and a
+        # bare "first run:" stalled that long on the terminal (#2003)
+        checks = first_run(host=host)
         print("first run:")
-        for line in first_run(host=host):
+        for line in checks:
             print(line)
         print("next: wb doctor")
         sys.exit(0)
@@ -13126,8 +13129,9 @@ def cmd_setup(a):
     except (RuntimeError, OSError) as e:
         console.detail("wb", "setup: wb optimize did not start", err=console.err(e))
     host = "agy" if agy else "opencode" if opencode else "claude-code"
+    checks = first_run(host=host)  # computed first: ~5s, never a bare "first run:" stall (#2003)
     print("first run:")  # what a working setup still needs, each with its fix (#111)
-    for line in first_run(host=host):
+    for line in checks:
         print(line)
     if chat.is_on():  # where the web app is: setup printed no word of it (#1355)
         print("--  " + story.text("link.where", host))
