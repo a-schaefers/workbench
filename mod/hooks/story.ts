@@ -39,3 +39,8 @@ export const AGY = {
   "solo.back": "Subagents are back (Agents left Orchestrator only): hand each request's coding to subagents with wb again, as the delegation procedure says. A task the pause stopped goes on with `wb resume --all`, a run with `wb run resume <run>`.",
   "modeline": "Workbench"
 } as const
+export const DRIVER_WHO = {
+  "claude": "Claude",
+  "opencode": "OpenCode",
+  "agy": "Antigravity"
+} as const

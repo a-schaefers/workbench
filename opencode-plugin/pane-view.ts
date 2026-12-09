@@ -201,7 +201,7 @@ export function sidebar(tasks: readonly PaneTask[], cols: number, now: number, s
   const counts = openCounts(open).counts
   const said = counts.length ? clip(` (${counts.map(c => `${c.n} ${c.phase}`).join(', ')})`, Math.max(0, cols - NAME.length)) : ''
   const head: Run[] = [{ text: NAME, bold: true }, ...(said ? [{ text: said, fg: 'muted' as const }] : [])]
-  const rows = taskLines([...tasks], { cols: Math.max(30, cols), now, spin, followed, compact: true, who: WHO })
+  const rows = taskLines([...tasks], { cols: Math.max(30, cols), now, spin, followed, compact: true, who: WHO, self: 'opencode' })
     .map(l => ({ runs: l.parts.map(runOf), task: l.first ? l.task : '' }))
   return { head, rows }
 }
@@ -217,7 +217,7 @@ export function panelRows(tasks: readonly PaneTask[], cols: number, rows: number
   { runs: Run[]; task: string; first: boolean }[] {
   const open = tasks.filter(t => !CLOSED.has(t.phase))
   const headers = new Set(open.map(t => t.group).filter(g => g && open.filter(t => t.group === g).length >= 2)).size
-  return taskLines([...tasks], { cols: Math.max(30, cols), now, spin: spinAt(now), followed, who: WHO,
+  return taskLines([...tasks], { cols: Math.max(30, cols), now, spin: spinAt(now), followed, who: WHO, self: 'opencode',
     compact: compactWanted(open.length, headers, rows) })
     .map(l => ({ runs: l.parts.length ? l.parts.map(runOf) : [{ text: ' ' }], task: l.task, first: l.first }))
 }

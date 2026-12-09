@@ -9853,7 +9853,8 @@ default after 2.0 turned it on.
 - **`scripts/gen_story.py`** writes `chat_static/src/story.ts` (`STORY_DRIVERS`, `STORY_TEXTS` for
   `PAGE`'s keys, `storyFill`, `storyText`; a plain script, loaded before app.js, built into
   `story.js` by `scripts/web.py`), `mod/hooks/story.ts` (`CLAUDE_CODE`, `OPENCODE` and `AGY`, `as const`
-  tables of `HOST`'s keys filled for each host, pure data: `register.tsx` imports it as `SAY`,
+  tables of `HOST`'s keys filled for each host, and `DRIVER_WHO`, each driver's `who` keyed as
+  `store.driver_of` names it, for the panes' `ownerWho`, #2004; pure data: `register.tsx` imports it as `SAY`,
   `opencode-plugin/chat.ts`, `skill.ts`, `upkeep.ts` and `pane.ts` as their own; in the plugin's shared files,
   `patches.PLUGIN_SHARED`, and the root package.json's `files`) and fills each doc block,
   `<!-- story:KEY[:driver] -->` … `<!-- /story -->` (SKILL.md's `skill.rule`, reference/driving.md's
@@ -14520,7 +14521,10 @@ unless scrolled up; the stage (the apprentice as pixels at 20 rows by 40 columns
 one-line face; text wrapped by `wrapWords`, as Text's own wrapping beside the raster drew empty
 rows); the modeline. The modeline and the strip (`AbovePrompt`): *Seeing what the agent does*. The apprentice (`apprentice.ts`): 16×12 pixel art in half blocks into a
 `Raster` (cells as little-endian u32 triplets, base64), a pose per state (rest, blink, think, work,
-swing, tada, ask, slump, sleep), FACE the one-line faces; the bubble is tasks.ts's `speechOf` (shared with the OpenCode panel, #1312).
+swing, tada, ask, slump, sleep), FACE the one-line faces; the bubble is tasks.ts's `speechOf` (shared with the OpenCode panel, #1312). The pane follows every session's
+tasks, so the one who reviews, answers or steers is the task's own driver (`ownerWho`: the task's `driver` from
+task.json, named by `DRIVER_WHO`; this host's own name for its own tasks or none): an agy task reads
+`Antigravity reviews next.` in either pane (#2004).
 
 **The Tasks view** (#1048; the owner, web chat 2026-11-23: "progress bar indicators or something,
 some type of indications showing me everything that's going on while it happens"). `hooks/tasks.ts`
@@ -15656,7 +15660,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     the theme's: `claude` → `accent`, `suggestion` → `info`, `subtle` → `muted`, `inactive` →
     `faint`, `permission` → `interactive`). `NAME` and `WHO`, `Workbench`: the panel's title and the
     one who acts next (`… · Workbench steers it next`, `Workbench reviews next.`: tasks.ts's `who`,
-    Claude in Claude Code). `hereOf(sessionID, dir, home, paths)`: resolves `dir` and `$HOME` with
+    Claude in Claude Code) for OpenCode's own tasks (`self: 'opencode'`); another host's names its driver (`ownerWho`, #2004). `hereOf(sessionID, dir, home, paths)`: resolves `dir` and `$HOME` with
     `realpath` and probes case-folding through `paths.ts` (`createPathResolver`), cached per
     resolved directory. `mine(task, here)`: the kernel's `owns` with `host: "opencode"`, the
     session's id and directory; `scoped`: every open task while the session is on the Workbench
