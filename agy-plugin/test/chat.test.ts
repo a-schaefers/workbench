@@ -722,6 +722,82 @@ test('an abnormal Stop through real bin/wb settles the sender wait, and the next
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
+}, 120_000)  // six real `bin/wb`/`cli.ts` spawns: > 5 s with 2+ panes running, and far more on a loaded host (Bun's default per-test limit)
+
+test('the page names an Antigravity conversation its own driver: a UUID receipt reads Antigravity, and its open thread names the strip and the box (#2029)', () => {
+  // the built page's own code, not a copy of it: DRIVER_NAMES to readBy, and driverKind, sliced out of
+  // workbench/chat_static/app.js as web.py builds it and run on stubs of what they read
+  const page = readFileSync(join(PLUGIN_ROOT, '..', 'workbench/chat_static/app.js'), 'utf8')
+  const from = page.indexOf('const DRIVER_NAMES ='), to = page.indexOf('function metaFor(')
+  expect(from).toBeGreaterThan(0)
+  expect(to).toBeGreaterThan(from)
+  const kindFrom = page.indexOf('function driverKind()'), kindTo = page.indexOf('function storyInto(')
+  expect(kindFrom).toBeGreaterThan(0)
+  expect(kindTo).toBeGreaterThan(kindFrom)
+  const uuid = 'e9ea867b-6bdf-4ffc-aaf3-8da4aef2d7a8', AGY = 'agy:' + uuid, PL = 'claude:cc-1'
+  const threads = [
+    { thread: PL, title: 'cc-wb', repo: '/home/u/wb', driver: 'claude' },
+    { thread: AGY, title: 'workbench · e9ea86', repo: '/home/u/wb', driver: 'agy' },
+  ]
+  const make = (open: string) => {
+    const state = { messages: [], listener: { session: 'cc-1', tool: 'claude', cwd: '/home/u/other', driver: { tool: 'claude' } },
+      threads, driver: { driver: 'claude-code', state: 'idle' } }
+    const threadOf = (id: string) => threads.find(t => t.thread === id) || null
+    const openThread = () => (open && threadOf(open) ? open : '')
+    const STORY_DRIVERS = { 'claude-code': { who: 'Claude' }, opencode: { who: 'OpenCode' }, agy: { who: 'Antigravity' }, any: { who: 'Claude or OpenCode' } }
+    const fn = new Function('state', 'threadOf', 'openThread', 'STORY_DRIVERS', 't',
+      page.slice(from, to) + '\n' + page.slice(kindFrom, kindTo)
+      + '\nreturn { threadDriverName, driverName, readBy, driverKind }')
+    return fn(state, threadOf, openThread, STORY_DRIVERS, (s: string) => s) as {
+      threadDriverName(id?: string): string; driverName(): string; readBy(m: unknown): string; driverKind(): string }
+  }
+  const receipt = (thread: string | undefined, by: string) => ({ from: 'user', ts: 1, received: { by, how: 'now', ts: 1, ...(thread ? { thread } : {}) }, ...(thread ? { thread } : {}) })
+  // the conversation shown names the strip, the box and the story, whatever listens elsewhere
+  const all = make('')
+  expect(all.driverName()).toBe('Claude')
+  expect(all.driverKind()).toBe('claude-code')
+  const onAgy = make(AGY)
+  expect(onAgy.driverName()).toBe('Antigravity')
+  expect(onAgy.driverKind()).toBe('agy')
+  expect(onAgy.threadDriverName(AGY)).toBe('Antigravity')
+  expect(make(PL).driverName()).toBe('Claude')
+  expect(make(PL).driverKind()).toBe('claude-code')
+  // Read by: readBy's receipt, by its conversation; a bare UUID by its `agy:<id>` in the list; a
+  // legacy one with no conversation by Claude Code's UUID; OpenCode's `ses_…`
+  expect(all.readBy(receipt(AGY, uuid))).toBe('Antigravity')
+  expect(onAgy.readBy(receipt(AGY, uuid))).toBe('Antigravity')
+  expect(all.readBy(receipt(undefined, uuid))).toBe('Antigravity')
+  expect(make('claude:other').readBy(receipt(undefined, '8c2f5f4e-0000-4000-8000-000000000000'))).toBe('Claude')
+  expect(all.readBy(receipt('opencode:ses_1', 'ses_1'))).toBe('OpenCode')
+  expect(all.readBy(receipt(undefined, 'ses_1'))).toBe('OpenCode')
+  expect(all.readBy(receipt(PL, 'cc-1'))).toBe('Claude')
+  // drawOpenDependent must not suppress drawStory when the state's driver first arrives with no
+  // conversation open: at boot render() draws the story's `any` ("Message Claude or OpenCode"), then
+  // apply()'s first state names Claude, and the box must change (#2029, the review)
+  const depFrom = page.indexOf('let openDrawn ='), depTo = page.indexOf('const threadsOn =')
+  expect(depFrom).toBeGreaterThan(0)
+  expect(depTo).toBeGreaterThan(depFrom)
+  const boot = (() => {
+    const state = { messages: [] as unknown[], listener: { session: 'cc-1', tool: 'claude', cwd: '/home/u/other', driver: { tool: 'claude' } },
+      threads, driver: null as { driver: string } | null }
+    const threadOf = (id: string) => threads.find(t => t.thread === id) || null
+    const openThread = () => ''
+    const STORY_DRIVERS = { 'claude-code': { who: 'Claude' }, opencode: { who: 'OpenCode' }, agy: { who: 'Antigravity' }, any: { who: 'Claude or OpenCode' } }
+    const draws: string[] = []
+    const fn = new Function('state', 'threadOf', 'openThread', 'STORY_DRIVERS', 'drawTasks', 'drawStory',
+      page.slice(from, to) + '\n' + page.slice(kindFrom, kindTo) + '\n' + page.slice(depFrom, depTo)
+      + '\nreturn { driverKind, drawOpenDependent }')
+    return { state, draws, r: fn(state, threadOf, openThread, STORY_DRIVERS, () => draws.push('tasks'), () => draws.push('story')) as {
+      driverKind(): string; drawOpenDependent(): void } }
+  })()
+  boot.r.drawOpenDependent()  // boot: nothing known yet, the story's `any`
+  expect(boot.draws).toEqual(['tasks', 'story'])
+  expect(boot.r.driverKind()).toBe('any')
+  boot.state.driver = { driver: 'claude-code' }  // the first state, still no conversation open
+  boot.draws.length = 0
+  boot.r.drawOpenDependent()
+  expect(boot.draws).toEqual(['tasks', 'story'])  // the box says Claude now, not Claude or OpenCode
+  expect(boot.r.driverKind()).toBe('claude-code')
 })
 
 test('wb-agy-wait passes --chat by default for bare wait and omits --chat for --backlog or named task', async () => {

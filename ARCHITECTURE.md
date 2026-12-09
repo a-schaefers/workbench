@@ -9808,7 +9808,9 @@ first message is sent from it (`send`; #1339: what the chat is for is known by t
 each open); it hides while the state line shows (`drawHint`: the two said the same) and under
 `body.kb-open` (#1339). Both are the story's `purpose` (*The story*), naming the driver that listens (else the
 last that wrote, else both, "Claude or OpenCode": the story's `any`, never "your driver" beside the
-box's "Message Claude", #1339), and the box's placeholder says the same name (`Message <who>`, `drawStory`).
+box's "Message Claude", #1339), and the box's placeholder says the same name (`Message <who>`, `drawStory`;
+the story's driver, `driverKind`: the conversation shown's own — `agy` → `agy`, `claude` → `claude-code` —
+else the listener's, #2029).
 
 ### The story
 
@@ -11001,13 +11003,18 @@ localStorage. The page's own build is the
 its first state reload it too. While the stream fails past its first two tries (the banner's `Can't reach
 the computer`) or the page is offline, the header says `Can't reach the computer: messages wait` with a grey dot
 (`reachable`, set again by the next state), never the last listener's green `listening` (#1415). The page names
-the driver (#1319, `driverName`, `DRIVER_NAMES` in `app.ts`: `Claude` or `OpenCode`): a reply's meta by its row's
+the driver (#1319, `driverName`, `DRIVER_NAMES` in `app.ts`: `Claude` or `OpenCode`, `Antigravity`): a reply's meta by its row's
 `driver` (`writerOf`; none: `Claude` for Claude Code's row before 2.2, its `claude_pid` or `session`, else
-`The driver`), a receipt (`Read by`, `Queued for`) by its `by` (`readBy`: OpenCode's `ses_…` session
-ids, else Claude Code's), and the header (`OpenCode is listening in …`; with none, `No session is listening: messages wait`, story.py's `state.none`), `Expired before <driver> read it`, `Waiting for a Claude
-session`/`an OpenCode session` and `… is on it` by the listener's `driver` (an
+`The driver`), a receipt (`Read by`, `Queued for`) by its conversation's `driver` (`readBy`, `threadDriverName`:
+the row's or receipt's `thread`, `agy:<uuid>`; else its `by` — its own `<kind>:<id>` in the list, OpenCode's
+`ses_…`, else Claude Code's UUID — #2029: Antigravity's conversation ids are UUIDs too, so its receipts read
+`Claude`), and the header (`OpenCode is listening in …`; with none, `No session is listening: messages wait`, story.py's `state.none`), `Expired before <driver> read it`, `Waiting for a Claude
+session`/`an OpenCode session` and `… is on it` by the conversation shown's own `driver` (`threadDriverName`),
+then by the listener's `driver` (an
 OpenCode claim's `tool`), with none listening by the newest reply or waiting line that names one, else the story's `any`
-(`Claude or OpenCode`; it was `Claude`, 2026-12-03); `sw.ts` titles a push by the row's `driver`, else
+(`Claude or OpenCode`; it was `Claude`, 2026-12-03), which the open-tasks strip's `waiting on <who>`/`need <who>`
+says too (#2029: a Claude session in another repository named an `agy:` conversation's strip and box `Claude`;
+both are drawn again when the conversation shown changes, `drawOpenDependent`); `sw.ts` titles a push by the row's `driver`, else
 `/api/latest`'s `listener`, else `Workbench`. The thread follows the newest line (`follow`) until a wheel, a finger or a scroll up
 releases it, and `#jump` brings it back, smoothly unless the reader prefers less motion (`reduced`: at once,
 #1339, the one motion the stylesheet's reduce block can't reach); a scroll that came with the thread's height changing is the layout's (`lastHeight`: images loading

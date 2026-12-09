@@ -2315,6 +2315,60 @@ async function run(engine: string, device?: string) {
       for (const want of ['/api/state?profiles=1', '/api/stream?profiles=1']) if (!gets.includes(want)) throw new Error('asked: ' + [...new Set(gets)].join())
     } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
   })
+  await check('an Antigravity conversation names its own driver in its receipts, the strip and the box, though a Claude session in another repository listens (#2029)', async () => {
+    // the server's side stubbed, as the sandboxed one's: a UUID conversation id (Antigravity's), a
+    // Claude listener elsewhere, and one task waiting in the review of the Antigravity conversation
+    const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+    const AGY = 'agy:e9ea867b-6bdf-4ffc-aaf3-8da4aef2d7a8', CC = 'claude:cc-1', uuid = 'e9ea867b-6bdf-4ffc-aaf3-8da4aef2d7a8'
+    const at = Date.now() / 1000, repo = '/home/u/wb'
+    const snap = { now: at, push: {}, listener: { session: 'cc-1', cwd: '/home/u/other', tool: 'claude', driver: { tool: 'claude' } },
+      driver: { driver: 'claude-code', state: 'idle', line: 'Claude is listening in ~/other.', who: 'Claude', next: 'Send a message.', where: '/home/u/other' },
+      tasks: [{ name: 'darwin-argv-2018', phase: 'review', via: 'gpu', model: 'qwen-x', repo, thread: AGY }],
+      messages: [
+        { id: 'e2e-cc1', ts: at - 60, from: 'claude', text: 'Claude here.', thread: CC, driver: { tool: 'claude-code' } },
+        { id: 'e2e-cc2', ts: at - 50, from: 'user', text: 'Ping Claude.', thread: CC,
+          received: { by: '8c2f5f4e-0000-4000-8000-000000000000', how: 'now', ts: at - 50, thread: CC } },
+        { id: 'e2e-agy1', ts: at - 10, from: 'user', text: 'Check the argv.', thread: AGY,
+          received: { by: uuid, how: 'now', ts: at - 10, thread: AGY } }],
+      threads: [
+        { thread: CC, title: 'cc-work', repo, driver: 'claude', status: 'you', live: true },
+        { thread: AGY, title: 'workbench · e9ea86', repo, driver: 'agy', status: 'you', live: true }] }
+    await c.route((u: URL) => /^\/api\/(state|stream)$/.test(u.pathname), async (r: any) => {
+      const u = new URL(r.request().url())
+      if (u.pathname === '/api/state') return r.fulfill({ contentType: 'application/json', body: JSON.stringify(snap) })
+      return r.abort()
+    })
+    const p = await c.newPage()
+    const meta = (text: string) => p.$$eval('#thread .row .meta', (es: HTMLElement[], want: string) =>
+      (es.find(e => (e.parentElement as HTMLElement).textContent!.includes(want)) || { textContent: '' }).textContent || '', text)
+    const strip = async (open: string) => {
+      await p.click(`#th-list .th[data-thread="${open}"]`)
+      await until(async () => (await p.evaluate(() => location.hash)) === '#t/' + open)
+    }
+    try {
+      await p.goto(base + '?token=' + token)
+      await until(async () => (await meta('Check the argv.')).startsWith('Read by'))
+        .catch(async () => { throw new Error('All: ' + await meta('Check the argv.')) })
+      // its receipt, named its own conversation's, never the listening Claude's; the box is All's
+      if (!(await meta('Check the argv.')).startsWith('Read by Antigravity')) throw new Error('All: ' + await meta('Check the argv.'))
+      if (!(await meta('Ping Claude.')).startsWith('Read by Claude')) throw new Error('All cc: ' + await meta('Ping Claude.'))
+      await until(async () => (await p.getAttribute('#input', 'placeholder')) === 'Message Claude')
+      // the conversation shown: its strip, its box, its story
+      await strip(AGY)
+      await until(async () => (await p.getAttribute('#input', 'placeholder')) === 'Message Antigravity')
+        .catch(async () => { throw new Error('agy box: ' + await p.getAttribute('#input', 'placeholder')) })
+      const text = await p.textContent('#tasks') || ''
+      if (!text.includes(desktop ? 'waiting on Antigravity' : 'need Antigravity') || text.includes('Claude')) throw new Error('agy strip: ' + text)
+      if (!(await meta('Check the argv.')).startsWith('Read by Antigravity')) throw new Error('agy: ' + await meta('Check the argv.'))
+      // back to Claude's: its own again
+      await strip(CC)
+      await until(async () => (await p.getAttribute('#input', 'placeholder')) === 'Message Claude')
+        .catch(async () => { throw new Error('cc box: ' + await p.getAttribute('#input', 'placeholder')) })
+      const back = await p.textContent('#tasks') || ''
+      if (!back.includes('Claude') || back.includes('Antigravity')) throw new Error('cc strip: ' + back)
+      if (!(await meta('Ping Claude.')).startsWith('Read by Claude')) throw new Error('cc: ' + await meta('Ping Claude.'))
+    } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
+  })
   await check('one normal conversation beside a sandboxed one keeps its threads, task stamps and row/receipt stamps across POST /api/send and /api/withdraw (#1958)', async () => {
     const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
     const chatDir = join(home, 'state/chat'), threadsFile = join(chatDir, 'threads.jsonl')

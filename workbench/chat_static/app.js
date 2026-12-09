@@ -564,10 +564,42 @@
     // named by its own row's `driver`, the rest by the listener's; with none listening, by the
     // driver that wrote last (a row's or a waiting line's `driver`), else the story's `any`, both
     // named: it fell back to Claude (the owner, 2026-12-02: "the orchestrator may be anything").
-    // OpenCode's user read "Waiting for a Claude session" and "Read by Claude" of their own driver
-    const DRIVER_NAMES = { claude: 'Claude', opencode: 'OpenCode', agy: 'Antigravity' };
+    // OpenCode's user read "Waiting for a Claude session" and "Read by Claude" of their own driver.
+    // A conversation the page shows (#2029) is named by its own driver first: Antigravity's are UUIDs,
+    // so a receipt's `by` read "Claude", and a Claude session listening in another repository named
+    // the strip and the box of an Antigravity conversation
+    const DRIVER_NAMES = { claude: 'Claude', 'claude-code': 'Claude', opencode: 'OpenCode', agy: 'Antigravity' };
     const nameOf = (d) => (d && DRIVER_NAMES[d.tool]) || '';
+    // the story's kind for a conversation's driver: `state.threads` says `claude`, the story `claude-code`
+    const STORY_KIND = { claude: 'claude-code', 'claude-code': 'claude-code', opencode: 'opencode', agy: 'agy' };
+    // whose a conversation is: its own row's `driver`, else its id's kind (`agy:<uuid>`)
+    function threadDriverName(id) {
+        if (!id)
+            return '';
+        const th = threadOf(id);
+        if (th?.driver && DRIVER_NAMES[th.driver])
+            return DRIVER_NAMES[th.driver];
+        const prefix = id.split(':')[0] || '';
+        return DRIVER_NAMES[prefix] || '';
+    }
+    // whose a session id is, when the row or its conversation names neither: its own `<kind>:<id>`
+    // in the list (`agy:<conversationId>`, `claude:<session>`), else `by` itself a conversation or
+    // an `agy:<uuid>`
+    function byDriver(by) {
+        if (!by)
+            return '';
+        const th = (state.threads || []).find(x => x.thread.endsWith(':' + by));
+        if (th?.driver && DRIVER_NAMES[th.driver])
+            return DRIVER_NAMES[th.driver];
+        return threadDriverName(by) || (by.startsWith('ses_') ? DRIVER_NAMES['opencode'] : '');
+    }
     function driverName() {
+        const open = openThread(); // the conversation shown, over any other session listening
+        if (open) {
+            const w = threadDriverName(open);
+            if (w)
+                return w;
+        }
         const l = state.listener;
         if (l)
             return nameOf(l.driver) || (l.tool && DRIVER_NAMES[l.tool]) || 'Claude';
@@ -583,10 +615,27 @@
     const writerOf = (m) => nameOf(m.driver) || (m.claude_pid || m.session ? 'Claude' : t('The driver'));
     // English's article by the name's sound: one sentence each, so a translation has its own
     const waitingFor = (n) => /^[AEIOU]/.test(n) ? t('Waiting for an {who} session', { who: n }) : t('Waiting for a {who} session', { who: n });
-    // who read it: the receipt's `by`, a session id, OpenCode's `ses_…` (its identifier's prefix) or
-    // Claude Code's UUID; so yesterday's receipt from Claude Code never reads as today's listener's
-    const readBy = (m) => typeof m.received?.by === 'string' && m.received.by
-        ? (m.received.by.startsWith('ses_') ? 'OpenCode' : 'Claude') : driverName();
+    // who read it (#2029): its conversation's driver first, then the conversation shown's, then the
+    // receipt's `by` — its own conversation in the list, or OpenCode's `ses_…`, else Claude Code's
+    // UUID; so an Antigravity receipt (a UUID too) never reads "Claude", and yesterday's receipt
+    // from Claude Code never reads as today's listener's
+    function readBy(m) {
+        const mine = threadDriverName(m.received?.thread || m.thread);
+        if (mine)
+            return mine;
+        const by = typeof m.received?.by === 'string' ? m.received.by : '';
+        if (by) {
+            const whose = byDriver(by);
+            if (whose)
+                return whose;
+            // a bare UUID in the conversation shown as Antigravity's: its receipt is Antigravity's
+            // (Antigravity's conversation ids are UUIDs, Claude Code's session ids too); else Claude's
+            if (threadOf(openThread())?.driver === 'agy')
+                return DRIVER_NAMES['agy'];
+            return 'Claude';
+        }
+        return driverName();
+    }
     function metaFor(m) {
         const meta = document.createElement('div');
         meta.className = 'meta';
@@ -1155,6 +1204,20 @@
     // Unread is this device's `seen` (the rows drawn here), so opening one conversation marks only
     // its own rows seen; Mute is the computer's (POST /api/thread): no push for its news.
     let thView = ''; // the conversation the address names ('' for All)
+    // The open conversation as drawn in the tasks strip and the story (#2029): All, a conversation,
+    // or one the server no longer lists, and whom it is (the listener's word changes the story with
+    // no conversation open, as a first state or a new listener does); a change redraws both, whichever
+    // drew it (a tap, a push's address, or the list collapsing back to none)
+    let openDrawn = '\u0000';
+    const openNow = () => JSON.stringify([openThread(), driverKind(), driverName()]);
+    function drawOpenDependent() {
+        const k = openNow();
+        if (k === openDrawn)
+            return;
+        openDrawn = k;
+        drawTasks();
+        drawStory();
+    }
     const threadsOn = () => Array.isArray(state.threads) && state.threads.length > 0;
     const threadOf = (id) => (state.threads || []).find(t => t.thread === id) || null;
     const openThread = () => thView && threadsOn() && threadOf(thView) ? thView : '';
@@ -1304,6 +1367,7 @@
             if (location.hash.startsWith('#t/'))
                 history.replaceState(null, '', '#chat');
         }
+        drawOpenDependent(); // the strip and the story before the early returns below too (#2029)
         if (live)
             trayTo(); // the draft's files: a conversation's only while it can take a message (#1793)
         if (!on && !thNav)
@@ -1311,7 +1375,7 @@
         if (!thNav)
             threadsDom();
         const open = openThread(), all = state.threads || [];
-        const key = JSON.stringify([on, open, all, all.map(t => unreadIn(t.thread))]);
+        const key = JSON.stringify([on, thView, all, all.map(t => unreadIn(t.thread))]);
         drawReadOnly();
         if (key === thKey)
             return;
@@ -1537,6 +1601,7 @@
         }
     }
     function render() {
+        drawOpenDependent(); // All, a conversation, or one gone from the list (#2029)
         const all = items(), list = inView(all);
         // a first visit with conversations: the backlog is seen, every conversation's, not only the shown one's (#1703)
         if (firstVisit && threadsOn()) {
@@ -1985,7 +2050,15 @@
     // The story's sentences on the page (#1355, story.ts, generated from workbench/story.py): each
     // element with `data-story="<key>"` says that sentence for the driver listening (else the last
     // that wrote, else any driver), its `code` spans as code
-    const driverKind = () => (state.driver && state.driver.driver) || 'any';
+    function driverKind() {
+        const open = openThread(); // the conversation shown: its story, not another session's
+        if (open) {
+            const raw = threadOf(open)?.driver || open.split(':')[0] || '';
+            if (STORY_KIND[raw])
+                return STORY_KIND[raw];
+        }
+        return (state.driver && (STORY_KIND[state.driver.driver] || state.driver.driver)) || 'any';
+    }
     function storyInto(el, text) {
         el.replaceChildren(...text.split('`').map((part, i) => {
             if (i % 2 === 0)
@@ -2104,6 +2177,7 @@
         drawMic();
         drawStory();
         drawNewChat();
+        openDrawn = openNow(); // drawn above with this state: the story's kind is the listener's now (#2029)
         drawShown();
         if (state.push.key && !pushSynced) {
             pushSynced = true;
