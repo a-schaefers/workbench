@@ -4402,10 +4402,7 @@ class GpuLease:
                 st = os.fstat(fd)
                 if st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) & LEASE_MODE != LEASE_MODE:
                     os.fchmod(fd, stat.S_IMODE(st.st_mode) | LEASE_MODE)  # only its owner may
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # none else is (ns, pid): renewed rounds
-        except BlockingIOError:
-            os.close(fd)  # a stale read of ours: fail rather than write an entry nothing vouches for
-            raise RuntimeError(f"the lease's hold {name} is locked by another process") from None
+            fcntl.flock(fd, fcntl.LOCK_EX)  # blocks only across a reader's momentary LOCK_SH probe
         except BaseException:
             os.close(fd)
             raise
