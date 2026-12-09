@@ -473,7 +473,8 @@ def spawn_runner(task: store.Task) -> int:
         # 2026-11-16 audit); a flag, not PYTHONUTF8, so the agent and its tests keep their own
         proc = detach([sys.executable, "-X", "utf8", "-m", "workbench.runner", task.name],
                       awake=f"task {task.name}", cwd=PKG_ROOT, env=env, stdout=log, stderr=log)
-    task.set_status(pid=proc.pid, machine=store.machine(), host=store.host())  # whose pid (#849)
+    task.set_status(pid=proc.pid, machine=store.machine(), host=store.host(),  # whose pid (#849, #2017)
+                    **({"pidns": ns} if (ns := store.pidns()) else {}))
     _log_spawned(task, proc.pid)
     return proc.pid
 
@@ -1263,8 +1264,10 @@ def _gpu_holders(me: str | None = None, of: models.Model | None = None) -> dict:
     own = not models.lease_shared()
     for t in store.all_tasks():
         m = found.get(t.spec.get("model") or "")
+        # another machine's task is on that machine's GPU (#895); another PID namespace's on this
+        # one's still uses this GPU, so only the machine decides here (#2017)
         if t.name not in named and t.name != me and m and models.pool(m) == pool \
-                and not (own and store.elsewhere(t.status)) \
+                and not (own and t.status.get("machine") not in (None, store.machine())) \
                 and t.status.get("phase") in store.ACTIVE and runner_alive(t) \
                 and t.status.get("leased") != t.status.get("pid") \
                 and runner.held_until(t) is None:  # held by --after: nothing until then (#1204)
@@ -2283,8 +2286,10 @@ def _owner_keys() -> dict:
         **({"session": sid} if (sid := os.environ.get("CLAUDE_CODE_SESSION_ID")) else {}),
         # and its machine: on a state directory two machines share, the other's pid means
         # nothing there, and each machine's mod adopted the other's live session's tasks (#922)
+        # (as its PID namespace's, #2017)
         **({"claude_pid": int(pid), "claude_start": models._started(int(pid)),
-            "claude_machine": store.machine()}
+            "claude_machine": store.machine(),
+            **({"claude_pidns": ns} if (ns := store.pidns()) else {})}
            if (pid := os.environ.get("CLAUDE_PID", "")).isdigit() else {}),
         # or the OpenCode driver session whose tool or shell ran it (#1309): its id, never a pid
         # (shells run in OpenCode's long-lived service), and `driver` saying whose it is
@@ -2582,7 +2587,8 @@ def cmd_start(a):
     store.write_json(task.dir / STARTING, {"repo": str(repo), "worktree": str(wt),
                                            "pid": os.getpid(), "at": store.now(),
                                            "start": models._started(os.getpid()),
-                                           "machine": store.machine()})  # whose pid (#876)
+                                           "machine": store.machine(),  # whose pid (#876, #2017)
+                                           **({"pidns": ns} if (ns := store.pidns()) else {})})
     subs = gitops.fill_submodules(repo, base, wt, dry=True)
     # a card's own question budget (0 for a report card) unless --ask-budget says (#1278)
     budget = a.ask_budget if a.ask_budget is not None else card.ask if card and card.ask is not None else ASK_DEFAULT
@@ -2909,7 +2915,8 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
     wt = task.dir / "worktree"
     store.write_json(task.dir / STARTING, {"repo": str(repo), "worktree": str(wt), "pid": os.getpid(),
                                            "at": store.now(), "start": models._started(os.getpid()),
-                                           "machine": store.machine()})
+                                           "machine": store.machine(),
+                                           **({"pidns": ns} if (ns := store.pidns()) else {})})
     (task.dir / BRIEF).write_text(brief, encoding="utf-8")
     store.write_json(task.dir / "task.json", {
         "name": a.name, "repo": str(repo), "cwd": os.getcwd(), "base": base, "base_ref": a.base,
@@ -3588,7 +3595,8 @@ def cmd_ack(a):
 
 def cmd_adopt(a):
     """The mod's claim of a task whose Claude Code process is gone (#687): under the task's command
-    lock, task.json's `session`, `claude_pid`, `claude_start` and `claude_machine` (#922) become
+    lock, task.json's `session`, `claude_pid`, `claude_start`, `claude_machine` and `claude_pidns`
+    (#922, #2017) become
     the claimer's, so the first
     session to claim it owns it and the others drop it. Nothing recorded it: once the process that
     ran `wb start` ended, every live session near the task, and the one resumed with `claude
@@ -3619,13 +3627,15 @@ def cmd_adopt(a):
                 who = "OpenCode" if drv == "opencode" else "Antigravity"
                 die(f"{a.name} belongs to an {who} session ({spec['session']}) not known to be gone")
             spec.pop("driver")
-        elif not _gone(old, spec.get("claude_start"), spec.get("claude_machine")):
+        elif not _gone(old, spec.get("claude_start"), spec.get("claude_machine"), spec.get("claude_pidns")):
             die(f"{a.name} belongs to a live Claude Code session (pid {old}"
                 + (" on another machine" if store.elsewhere({"machine": spec.get("claude_machine")})
-                   else "") + ")")
+                   else " in another PID namespace"
+                   if store.other_pidns({"pidns": spec.get("claude_pidns")}) else "") + ")")
         if spec.get("session") not in a.session:
             spec["session"] = a.session[0]
-        spec.update(claude_pid=pid, claude_start=start, claude_machine=store.machine())
+        spec.update(claude_pid=pid, claude_start=start, claude_machine=store.machine(),
+                    **({"claude_pidns": ns} if (ns := store.pidns()) else {}))
         store.write_json(task.dir / "task.json", spec)
     # only here, once the task really moved: the mod asks again and again, and "already" is no news
     console.say("wb", "adopted: the task is this session's now", task=a.name, driver="claude",
@@ -3664,7 +3674,7 @@ def _adopt_opencode(a):
             pid = spec.get("claude_pid")  # none recorded: unknown, not gone, as _gone says
             die(f"{a.name} belongs to a Claude Code session not known to be gone (no pid recorded)"
                 if pid is None else f"{a.name} belongs to a live Claude Code session (pid {pid})")
-        for k in ("claude_pid", "claude_start", "claude_machine"):
+        for k in ("claude_pid", "claude_start", "claude_machine", "claude_pidns"):
             spec.pop(k, None)
         drv = store.driver_record(sid, tool="agy" if kind == "agy" else "opencode")
         spec.update(session=sid, driver=drv)
@@ -3928,16 +3938,19 @@ def cmd_watch(a):
         sys.stdout = open(os.devnull, "w")
 
 
-def _gone(pid, start=None, machine=None) -> bool:
+def _gone(pid, start=None, machine=None, pidns=None) -> bool:
     """Whether the Claude Code process a task recorded (task.json `claude_pid`) has exited. One we
     can't signal isn't it either: it ran as this user. Nor is one that started at another time
     than `claude_start` says: the pid was recycled, and a new `claude` in the project never
     adopted the task (#532). Unknown (no pid) is not gone, nor is one of another machine
-    (`claude_machine`): its pid means nothing here, and on a shared state directory each
-    machine's session adopted the other's tasks, back and forth (#922, as store.elsewhere, #849)."""
+    (`claude_machine`) or PID namespace (`claude_pidns`, #2017): its pid means nothing here, and
+    on a shared state directory each machine's session adopted the other's tasks, back and forth
+    (#922, as store.elsewhere, #849)."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
     if isinstance(machine, str) and machine and machine != store.machine():
+        return False
+    if store.other_pidns({"pidns": pidns}):
         return False
     return not models._alive(pid, start if isinstance(start, str) else None)
 
@@ -3953,10 +3966,12 @@ def _owner_gone(spec: dict) -> bool:
     if (drv := store.driver_of(spec)) in ("opencode", "agy"):  # against the store/host it recorded, never another's
         d = spec.get("driver")
         fire = d.get("headless") if isinstance(d, dict) else None
-        if isinstance(fire, dict) and _gone(fire.get("pid"), fire.get("start"), d.get("machine")):
+        if isinstance(fire, dict) and _gone(fire.get("pid"), fire.get("start"), d.get("machine"),
+                                            d.get("pidns")):
             return True
         return store.driver_state(spec.get("session"), d) == "gone"
-    return _gone(spec.get("claude_pid"), spec.get("claude_start"), spec.get("claude_machine"))
+    return _gone(spec.get("claude_pid"), spec.get("claude_start"), spec.get("claude_machine"),
+                 spec.get("claude_pidns"))
 
 
 def _scope(tasks, where, sessions=None, kind=None):
@@ -4193,7 +4208,8 @@ def cmd_status(a):
         if phase in store.ACTIVE and not runner_alive(t) and phase != "asking":
             phase += "?"  # the runner died seconds ago (reap waits REAP_GRACE)
         via, short = status_model(sp)
-        on = f"on {where}: " if st.get("pid") and (where := store.elsewhere(st)) else ""  # #849
+        on = f"on {where}: " if st.get("pid") and (where := store.elsewhere(st)) \
+            and st.get("machine") not in (None, store.machine()) else ""  # #849
         print(f"{t.name:22} {phase:9} {st.get('round', 1):>3} {via:3} {short:24} "
               f"{ago(sp.get('created_at')):>5} {ago(st.get('updated_at')):>5}  "
               f"{(on + (st.get('last') or ''))[:70]}")
@@ -8119,8 +8135,10 @@ def _dead_start(task: store.Task) -> dict | None:
     if task.exists or not task.dir.is_dir():
         return None
     info = store.read_json(task.dir / STARTING)
-    if isinstance(info, dict) and info.get("machine") not in (None, store.machine()):
-        # another machine's start, on a shared state directory: its pid means nothing here, and
+    if isinstance(info, dict) and (info.get("machine") not in (None, store.machine())
+                                   or store.other_pidns(info)):
+        # another machine's start, on a shared state directory, or one another PID namespace's
+        # (#2017): its pid means nothing here, and
         # gc took a start under way there for a dead one (#876); none outlives RULES_GRACE
         at = info.get("at")
         return None if not isinstance(at, (int, float)) or time.time() - at < RULES_GRACE else info
@@ -11187,7 +11205,8 @@ def cmd_events(a):
     # of another machine's is never read as gone here (#922)
     print(json.dumps({"hello": os.getpid(), "start": models._started(os.getpid()),
                       "parent": parent, "parent_start": models._started(parent),
-                      "machine": store.machine()}), flush=True)
+                      "machine": store.machine(),
+                      **({"pidns": ns} if (ns := store.pidns()) else {})}), flush=True)
     # accepted and discarded are final and names aren't reused; tasks/ itself stays watched, so a
     # new task is picked up, and one that closes while this runs simply stays watched
     closed = tuple(f"tasks/{t.name}" for t in store.all_tasks() if t.status.get("phase") in store.CLOSED)
@@ -11260,7 +11279,9 @@ def _chat_writer() -> dict:
         return {"agy_session": ag}
     out = {"session": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}
     if (pid := os.environ.get("CLAUDE_PID", "")).isdigit():
-        out.update(claude_pid=int(pid), claude_start=models._started(int(pid)), claude_machine=store.machine())
+        out.update(claude_pid=int(pid), claude_start=models._started(int(pid)),
+                   claude_machine=store.machine(),
+                   **({"claude_pidns": ns} if (ns := store.pidns()) else {}))
     return {k: v for k, v in out.items() if v}
 
 
