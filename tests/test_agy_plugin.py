@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import posixpath
@@ -20,7 +21,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import agyplugin, chat, cli, runner, store  # noqa: E402
+from workbench import agyplugin, chat, cli, models, runner, store  # noqa: E402
 
 
 def _scratch_base() -> Path:
@@ -817,7 +818,7 @@ class TestPidNamespace(unittest.TestCase):
     def _foreign_ns(self) -> str:
         """A PID namespace name other than this process's own, to read a record written here as
         another namespace's would be, without `unshare` (the unit tests run where it is denied)."""
-        return "pid:[0]" if self.host_ns != "pid:[0]" else "pid:[1]"
+        return next(ns for ns in ("pid:[0]", "pid:[1]") if ns != self.host_ns and ns != store.pidns())
 
     def _task(self, updated: float, home: Path | None = None) -> store.Task:
         """A running task of this machine as its runner leaves it: a live host pid, a status write
@@ -1053,6 +1054,126 @@ class TestPidNamespace(unittest.TestCase):
             self.assertFalse(runs.driver_alive(runs.Run("r1")))
             self.assertTrue(runs.reap(runs.Run("r1"), quiet=True))
             self.assertEqual(runs.Run("r1").status.get("phase"), "stopped")
+
+    def test_gpu_lease_holders_preserve_foreign_pidns_entries(self):
+        """#2038: a gpu.json entry is another PID namespace's when its `pidns` says so, and is no
+        more dead here than another machine's holder is: its pid only means nothing here, so its
+        `hold` file's flock says whether its holder lives, a sandbox that exited without releasing
+        being dead at once. The lease writes its own namespace's, holds its `hold` while its entry
+        stands, and never takes an entry whose pid collides with its own for its own."""
+        import select
+        host_ns = self.host_ns or "pid:[host]"
+        foreign = self._foreign_ns()
+        lease = models.GpuLease(None, "t-pidns")
+        with mock.patch.object(store, "pidns", return_value=host_ns):
+            self.assertEqual(lease._entry()["pidns"], host_ns, "the lease's own PID namespace")
+        with mock.patch.object(store, "pidns", return_value=None):  # macOS: no namespace to record
+            self.assertNotIn("pidns", lease._entry())
+        # The lease never takes an entry another namespace wrote, even at its own pid, for its own
+        with mock.patch.object(store, "pidns", return_value=foreign):
+            self.assertEqual(lease._entry()["pidns"], foreign, "written in the foreign one")
+            self.assertTrue(lease._is_me(lease.me, lease._entry()), "its own, in its own namespace")
+        with mock.patch.object(store, "pidns", return_value=host_ns), \
+                mock.patch.object(models, "lease_shared", return_value=True), \
+                mock.patch.object(models, "LEASE_MODE", 0o660):
+            self.assertFalse(lease._is_me(lease.me, {**lease._entry(), "pidns": foreign}),
+                             "written in the foreign one, its pid here is another holder's")
+        path = models.lease_dir() / "gpu.json"
+        me_pid = int(lease.me)
+        hold = models._hold_name("gpu", foreign, "4343")
+        models.lease_dir().mkdir(parents=True, exist_ok=True)
+        (models.lease_dir() / hold).write_bytes(b"")
+        parts = lambda pid, ns, task, **kw: {"model": None, "task": task, "pidns": ns, **kw}  # noqa: E731
+        store.write_json(path, {lease.me: parts(me_pid, foreign, "t-ours", hold=hold),  # colliding pid, foreign pidns
+                                "4242": parts(4242, host_ns, "t-host-2"),
+                                "4343": parts(4343, foreign, "t-foreign-dead", hold=hold)})
+        judged = lambda: sorted(h["task"] for h in models.holders().values())  # noqa: E731
+        # Read as the host's: another namespace's entries are judged by their hold's flock, never
+        # by a pid of ours, even one whose pid collides with lease.me; this namespace's dead one
+        # (4242) is dropped, and so is an empty hold no live holder flocked (level 72398)
+        with mock.patch.object(store, "pidns", return_value=host_ns), \
+                mock.patch.object(models, "_alive", side_effect=lambda p, *a: p == me_pid):
+            self.assertEqual(judged(), [], "no hold flocked here, and dead pids dropped")
+            # a live sandbox holds its hold LOCK_EX: kept here, and lease._leave pops none of it
+            child = subprocess.Popen([sys.executable, "-I", "-c",
+                                      "import fcntl, os, sys\n"
+                                      "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CLOEXEC)\n"
+                                      "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+                                      "sys.stdout.write('held\\n')\n"
+                                      "sys.stdout.flush()\n"
+                                      "sys.stdin.buffer.read()\n",
+                                      str(models.lease_dir() / hold)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            self.assertEqual(select.select([child.stdout], [], [], 60)[0], [child.stdout],
+                             "the child flocked its hold")
+            self.assertTrue(child.stdout.readline())
+            self.assertEqual(judged(), ["t-foreign-dead", "t-ours"],
+                             "held exclusively across namespaces, live here")
+            lease.fh = os.fdopen(models._lease_fd(models.lease_dir() / "gpu.lock"), "r+")
+            lease._leave()
+            self.assertEqual(sorted(store.read_json(path)), sorted([lease.me, "4343"]),
+                             "leaving pops no live foreign namespace's entry, even at lease.me, "
+                             "while pruning dead host 4242")
+            child.stdin.close()
+            child.wait(timeout=60)
+            self.assertEqual(judged(), [], "its holder exited: dead at once, its entry kept by no pid")
+        # Restore 4242 for the foreign-namespace read: in foreign, 4242 (host_ns) is dead by its
+        # pid alone and 4343 (foreign) is dead too, its hold still unlocked
+        store.write_json(path, {lease.me: parts(me_pid, foreign, "t-ours"),
+                                "4242": parts(4242, host_ns, "t-host-2"),
+                                "4343": parts(4343, foreign, "t-foreign-dead", hold=hold)})
+        self.assertTrue((models.lease_dir() / hold).exists(), "an unlocked hold file is left in place")
+        with mock.patch.object(store, "pidns", return_value=foreign), \
+                mock.patch.object(models, "_alive", return_value=False):
+            self.assertEqual(judged(), [], "every pid of ours is no process here, no hold flocked")
+        # An entry with no hold at all (another wb's, from before #2038) is dead as a missing one
+        store.write_json(path, {"4343": parts(4343, foreign, "t-foreign-dead")})
+        with mock.patch.object(store, "pidns", return_value=host_ns), \
+                mock.patch.object(models, "_alive", return_value=False):
+            self.assertEqual(models.holders(), {}, "a foreign entry with no hold is dead")
+        store.write_json(path, {lease.me: parts(me_pid, foreign, "t-ours")})
+        with mock.patch.object(store, "pidns", return_value=None), \
+                mock.patch.object(models, "_alive", side_effect=lambda p, *a: p == me_pid):  # macOS: no namespace to compare
+            self.assertEqual(judged(), ["t-ours"], "every entry read by its pid, as before")
+        # A dead foreign waiter, the oldest of all, is no place in the queue: a local waiter is first
+        local = models.GpuLease(None, "t-pidns-local")
+        store.write_json(path, {"4343": parts(4343, foreign, "t-stale-wait", hold=hold, waiting=True,
+                                              since=1.0),
+                                local.me: parts(int(local.me), host_ns, "t-local", waiting=True,
+                                                since=100.0)})
+        with mock.patch.object(store, "pidns", return_value=host_ns):
+            self.assertTrue(local._first(), "a dead foreign waiter doesn't hold the queue")
+        # No own entry here, as in _admit before it writes one: `me` alone is not an entry
+        store.write_json(path, {str(me_pid + 1): parts(me_pid + 1, host_ns, "t-early", waiting=True,
+                                                       since=1.0)})
+        with mock.patch.object(store, "pidns", return_value=host_ns), \
+                mock.patch.object(models, "_alive", return_value=True):
+            self.assertTrue(local._first(), "a lease with no entry here is first, by no other's ordering")
+        path.unlink(missing_ok=True)
+        # The lease's own hold: LOCK_EX from before its entry stands, its entry carries it, and both
+        # go on leaving (level 72398)
+        if store.pidns() is None:
+            self.skipTest("no PID namespace to hold a lease file in (macOS)")
+        with models.GpuLease(None, "t-hold-life") as g:
+            self.assertTrue(g.hold_name, "a lease of a PID namespace's holds a file")
+            self.assertTrue(g.hold_name.startswith("gpu.hold."), "in the pool's names")
+            self.assertEqual(store.read_json(g.home / "gpu.json")[g.me]["hold"], g.hold_name,
+                             "its entry names the file it holds")
+            try:
+                fd = os.open(g.home / g.hold_name, os.O_RDONLY | os.O_CLOEXEC)
+            except OSError:
+                self.fail("the lease's hold file is created")
+            try:
+                with self.assertRaises(BlockingIOError, msg="LOCK_EX for the lease's life"):
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+            held_file = g.home / g.hold_name
+        self.assertNotIn(g.me, store.read_json(g.home / "gpu.json"), "its entry is gone on exit")
+        self.assertFalse(held_file.exists(), "and its hold file unlinked")
 
 
 class TestNoNodeRuntime(unittest.TestCase):
