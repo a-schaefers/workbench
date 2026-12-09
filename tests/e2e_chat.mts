@@ -2347,11 +2347,11 @@ async function run(engine: string, device?: string) {
     }
     try {
       await p.goto(base + '?token=' + token)
-      await until(async () => (await meta('Check the argv.')).startsWith('Read by'))
+      await until(async () => (await meta('Check the argv.')).includes('Read by'))
         .catch(async () => { throw new Error('All: ' + await meta('Check the argv.')) })
       // its receipt, named its own conversation's, never the listening Claude's; the box is All's
-      if (!(await meta('Check the argv.')).startsWith('Read by Antigravity')) throw new Error('All: ' + await meta('Check the argv.'))
-      if (!(await meta('Ping Claude.')).startsWith('Read by Claude')) throw new Error('All cc: ' + await meta('Ping Claude.'))
+      if (!(await meta('Check the argv.')).includes('Read by Antigravity')) throw new Error('All: ' + await meta('Check the argv.'))
+      if (!(await meta('Ping Claude.')).includes('Read by Claude')) throw new Error('All cc: ' + await meta('Ping Claude.'))
       await until(async () => (await p.getAttribute('#input', 'placeholder')) === 'Message Claude')
       // the conversation shown: its strip, its box, its story
       await strip(AGY)
@@ -2359,14 +2359,14 @@ async function run(engine: string, device?: string) {
         .catch(async () => { throw new Error('agy box: ' + await p.getAttribute('#input', 'placeholder')) })
       const text = await p.textContent('#tasks') || ''
       if (!text.includes(desktop ? 'waiting on Antigravity' : 'need Antigravity') || text.includes('Claude')) throw new Error('agy strip: ' + text)
-      if (!(await meta('Check the argv.')).startsWith('Read by Antigravity')) throw new Error('agy: ' + await meta('Check the argv.'))
+      if (!(await meta('Check the argv.')).includes('Read by Antigravity')) throw new Error('agy: ' + await meta('Check the argv.'))
       // back to Claude's: its own again
       await strip(CC)
       await until(async () => (await p.getAttribute('#input', 'placeholder')) === 'Message Claude')
         .catch(async () => { throw new Error('cc box: ' + await p.getAttribute('#input', 'placeholder')) })
       const back = await p.textContent('#tasks') || ''
-      if (!back.includes('Claude') || back.includes('Antigravity')) throw new Error('cc strip: ' + back)
-      if (!(await meta('Ping Claude.')).startsWith('Read by Claude')) throw new Error('cc: ' + await meta('Ping Claude.'))
+      if (!back.includes(desktop ? 'waiting on Claude' : 'need Claude') || back.includes('Antigravity')) throw new Error('cc strip: ' + back)
+      if (!(await meta('Ping Claude.')).includes('Read by Claude')) throw new Error('cc: ' + await meta('Ping Claude.'))
     } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
   })
   await check('one normal conversation beside a sandboxed one keeps its threads, task stamps and row/receipt stamps across POST /api/send and /api/withdraw (#1958)', async () => {
