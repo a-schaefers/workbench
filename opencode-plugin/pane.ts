@@ -22,7 +22,7 @@ import { join } from 'node:path'
 import type { Registration, RpcDefinition, RpcHandlers } from './host.d.ts'
 import { applyPin, wbRunner, type DriverHost, type Run } from './driver.ts'
 import { wbEnv, wbHome, type Options } from './wb.ts'
-import { apiWorking, isEst, UNWRITTEN, viewFacts, type TaskFacts } from '../mod/hooks/tasks.ts'
+import { apiWorking, isEst, printable, UNWRITTEN, viewFacts, type TaskFacts } from '../mod/hooks/tasks.ts'
 import { LINK_STATES, linkDown, soloOf, type Link } from '../mod/hooks/modeline.ts'
 import { ACTIVE, CLOSED, freshInstall, NEEDS, PARKS } from '../mod/hooks/core.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
@@ -137,7 +137,7 @@ export function scanTasks(home: string, now: number, gone: Set<string>, files: F
       label: String(sp.model_label ?? ''), via: sp.via === 'api' ? 'api' : 'gpu', role: String(sp.role ?? ''),
       provider: String(sp.provider_name ?? sp.provider ?? ''),
       tests: st.tests ? (st.tests.ok ? 'pass' : 'fail') : null,
-      last: String(st.last ?? ''), createdAt: Number(sp.created_at ?? 0) * 1000, updatedAt, recent: [],
+      last: printable(String(st.last ?? '')), createdAt: Number(sp.created_at ?? 0) * 1000, updatedAt, recent: [],
       parked: PARKS.has(phase) && !!st.parked, // as store.parked (#698)
       session: String(sp.session ?? ''), driver: driverOf(sp), cwd: String(sp.cwd ?? ''),
       repo: String(sp.repo ?? ''), subdir: String(sp.subdir ?? ''),

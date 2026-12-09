@@ -72,6 +72,14 @@ export const ago = (ms: number) => {
   return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`
 }
 
+// Text an agent or a tool wrote, made safe to draw: its terminal escapes (CSI, OSC, the rest) dropped
+// and any other control character a space. Claude Code's pane refuses a whole tree when one text
+// holds an escape, so one agent printing color codes (a task building a terminal UI) blanked the
+// pane for every task (2026-12-08); in agy's status line or OpenCode's panel they would reach the terminal.
+const ESCAPES = /\x1b(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])|\x9b[0-?]*[ -\/]*[@-~]/g
+export const printable = (text: string): string =>
+  text.replace(ESCAPES, '').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' ')
+
 export const clip = (text: string, n: number) => (text.length <= n ? text : text.slice(0, Math.max(0, n - 1)) + '…')
 
 const BLOCKS = '▏▎▍▌▋▊▉█'
