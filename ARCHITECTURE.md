@@ -10200,7 +10200,10 @@ client; the server needs no browser.
   before 2.2 with `claude_pid` or `session`, else `the driver`).
   Claude's reply to agents alone (`to` without `"user"`) is no news for the user on the page either:
   its meta says `Claude to <name>` (`forUser`, as `chat._for_user`; `.row.claude.to-agent`), and it
-  never counts in the tab's unread (it read as a reply to the user, counted, #1128). A turn's
+  never counts in the tab's unread (it read as a reply to the user, counted, #1128). Both are folded
+  under a line of their own (`foldedAgent`, `details.agent-fold`, shut: `Agent · <name>` or `<who> → <name>`
+  as a pill and the first line as a peek, #2030: they stood as tall as a reply to the user and crowded the
+  chat); its meta row stays the row's, the receipt and copy with it, and a tap opens it. A turn's
   mirrored answer (`mirror`, #1706: *Threads*, *The mirror*) is folded under `In the terminal` and
   its first line (`folded`, `.row.claude.mirrored`, `details.mirror`), seen at once: never paced,
   read out or counted unread. The
@@ -10844,10 +10847,15 @@ the rename takes too.
   On a phone and below 500 px of height (`narrow`, `(max-width: 600px), (max-height: 500px)`) and
   under `body.kb-open` it is one line instead (`tasksShort`, `.tasks.short`: the counts and the
   names, `4 need Claude: fix-parser, add-login, rename-flag +1`, the models left to the sheet, its
-  ▾ outside the ellipsis): three lines left the thread 26 to 34% of a portrait phone, and none in
-  landscape with the keyboard up (#1339); the
-  stream sends it when the hub wakes it: a chat file, or a task's own status or spec (`TASK_NEWS`:
-  `status.json`, `task.json`, or a task's directory made or gone; never `events.jsonl`, written on each
+  ▾ outside the ellipsis, a count of one `1 needs Claude`, `tn`'s plural, #2030): three lines left
+  the thread 26 to 34% of a portrait phone, and none in landscape with the keyboard up (#1339).
+  With conversations (#1703) the strip — and the sheet's list — shows the conversation shown's
+  tasks alone (`tasksInView`: the ones whose `thread` is it; All, or the page with one conversation
+  or none, every one, #2030), so Beta's view wears none of Alpha's; a task opened by name from Stats
+  (`openTask`) stays open though the view lists none. The whole line, never the short one's cut
+  words, is the strip's `aria-label` (`Background tasks: {text}`); the text the strip shows is the
+  line above. The stream sends it when the hub wakes it: a chat file, or a task's own status or spec
+  (`TASK_NEWS`: `status.json`, `task.json`, or a task's directory made or gone; never `events.jsonl`, written on each
   step), else at the hub's idle bump (`IDLE_BUMP_S`, 60 s, counted from the last wake) (#1559: a
   task's phase reached the page up to 60 s late); each row's `updated_at` (its status's last write)
   is the page's mark to fetch an open task's Log again; a tap on the strip opens the task sheet,
@@ -11824,7 +11832,9 @@ command that opens it in a terminal; a terminal one's, a scheduled run's, none, 
 resumed a headless one while wb's turns went on made two writers of one conversation (two processes
 resuming one Claude session lose messages, Claude Code's docs). Now every thread names it (`resume`,
 `chat.resume_command`): `wb chat thread list`, the state's `threads` (the API's list), and the page's
-thread view (`#th-resume`, under its head, with Copy). `wb chat thread attach <thread> [--wait S]`
+thread view (`#th-resume`, under its head, its Copy command). On a phone a conversation's command waits behind the head's
+Terminal (`#th-resume-toggle`, `aria-expanded`, shut on another conversation, #2030): the line took the thread's screen, and
+the command is read at most once a visit; a desktop's window shows it as it always did. `wb chat thread attach <thread> [--wait S]`
 (`cli.chat_attach`) takes one over: a headless one wb runs (or ran) is stood by first under its
 `turn.lock` (`headless.stop`: a `standby` row, so `chat.dispatched` is false, no turn starts after
 it, and what waits goes to open.json, `headless._hand_off`; a driver between turns hands the rest
@@ -12270,20 +12280,26 @@ a first visit sees the whole backlog; the tab's title adds every unmuted thread'
 list goes (one thread left) the title drops that count and the address's thread goes too (`#chat`,
 `history.replaceState`), so a second live thread later finds the page on All, not filtered behind
 the user's back. The page
-reports seen (`POST /api/seen`) only the rows of the view shown. **Mute** (`POST /api/thread`
+reports seen (`POST /api/seen`) only the rows of the view shown. **Mute alerts** (its button's words, #2030: `Mute` alone
+read as cutting the conversation; `POST /api/thread`
 `{thread, muted}`, `chat.mute`, the user's token only) appends to `chat/mutes.jsonl` through
 `store.append_jsonl` (a thread's newest row stands, `chat.muted_threads`): its news goes to no push
 (`chat.news`) and isn't what a push says (`chat.latest`), only while the list shows; then, too, a
 push says the newest news row no page showed (not in seen.jsonl's every-device set), else the
 newest, since a page reports seen only the shown thread's rows. A push names its
 thread: the worker opens `/#t/<id>` under its own tag (`wb-chat-<id>`), so one thread's notification
-never replaces another's. The task strip names each task's thread (the whole line only), the
-task sheet its repository and thread (`repo`, `thread` on `tasks` and `/api/task`).
+never replaces another's. Each conversation's chip carries a dot before its title (`.th-dot`, `aria-hidden`):
+lit green while its conversation can take a message (`th-live`, the list's `live`, even waiting for the user,
+never the listener's own), accent while it works (`st-working`), amber while it waits for the GPU, an API slot
+or the terminal, grey once gone (#2030: the sub-line's words were the only sign, under a line cut on a phone). The task strip
+names each task's thread (the whole line only) — and shows the conversation shown's tasks alone
+(`tasksInView`, #2030) — and the task sheet lists those, with each one's
+repository and thread (`repo`, `thread` on `tasks` and `/api/task`).
 A sandboxed conversation (*Sandboxed conversations*, 2026-12-07) is listed to the page because
 every GET of the page's that returns threads or their text says `profiles=1`: `/api/state`,
 `/api/stream` and `/api/thread/new` (`PROFILES` in app.ts); a page from before it is shown none. Its
 chip and head say `sandbox: <profile>` before its status, and it shows no way back in a terminal
-(`#th-resume` stays hidden even if a `resume` came). Every row of it is plain text: `body()` sets
+(`#th-resume` and its Terminal toggle stay hidden even if a `resume` came). Every row of it is plain text: `body()` sets
 `textContent` instead of `rich()`, keyed on the row's thread (`plainRow`), never on the row's kind, so
 a note or a mirror is plain too, and the paced reveal's last step (`finishFlow`) keeps it plain; a row
 drawn before the list said whose it was is made again (`row.dataset.plain`, checked in `render`). A
@@ -18898,7 +18914,7 @@ $WB_HOME (~/.local/state/workbench)
                                  headless/index.json, index.json.lock ({<session>: {thread, repo, by, title, created?}}: every session wb runs, headless.caller_thread, #1748; the plugin's hint and re-registration read it)
                                  headless/service.lock (one start of OpenCode's background service at a time, headless.service_up, #1748)
                                  offsets.json ({key, at, threads: {<thread>: [offsets]}, ids: {<id>: offset}, active: {<thread>: offset}}: messages.jsonl's per-thread index, a cache; #1702)
-                                 mutes.jsonl ({thread, muted, ts}: the page's Mute, POST /api/thread; a thread's newest row stands; #1703)
+                                 mutes.jsonl ({thread, muted, ts}: the page's Mute alerts, POST /api/thread; a thread's newest row stands; #1703)
                                  asks.jsonl asks.jsonl.lock (the prompts the web may answer, #1708, #1712: {kind: open, id, ask: permission|question, tool, text, cut?: true (text past chat.ASK_TEXT, cut there ending …, #1813: no Allow once from the web), questions?, session, pid, start, machine, driver?: claude, thread?, ts} the plugin's card, or the mod's (`driver: claude`, `pid` its Claude Code), wb chat ask; {kind: answer, id, reply: once|reject|answer, answers?, by: web, via?: <a delegate's name, #1724>, sig, ts} the page's (`sig`: chat.answer_sig; every reader folds only signed rows, chat._asks, #1776), POST /api/ask, the first a card's under the lock; {kind: settled, id, how: web|terminal|cancelled|refused|gone|unanswered, reply?, ts}, the first stands; an open row's headless: true and closes: a headless turn's ask, #1710, its Claude Code card a question too; an answer's sig covers a question's answers)
                                  idempotency.json idempotency.lock (POST /api/send's Idempotency-Key: caller and key's sha256 → {ts, req, id}; #1138)
                                  settings-rev.json ({ts, key, label, to, by, said?}: the newest Settings change, settings.record's stamp, the state's `settings`; #1355;
@@ -20062,7 +20078,7 @@ once, `cli.init_repo` refusing the home and a directory inside another repo); `t
 turn's answer posted into its own conversation for both drivers' calls, never an agent's; never twice: the turn's
 `wb chat reply`, the host's `--turn-answer`, a retry; another conversation's reply meanwhile doesn't keep it out;
 anything key-shaped replaced while a commit hash stays, cut at `TURN_ANSWER_MAX`; no push, no wait's reply, in no
-agent's view, nor what a headless turn owes); `test_chat_answers.py` (#1708, OpenCode's prompts answered from the web: off by default with no `asks` in the state and nothing written; `wb server answers` keeping chat.json's other keys; the first answer wins and `always` is 400; a terminal's settling refuses the web's; a question's answers' shape; gone with its server, a settled card leaving after `ASK_SHOWN_FOR`; `wb chat ask` never an agent's, with its own server's pid; a card's thread and directory; POST `/api/ask` the user's, an agent's 403 with no `asks` in its state, a delegate's answering as the user with `via` on the card (#1724); the Settings row read back from its command line, shown on either driver's path; #1712's `ClaudeCard`: a Claude Code card named so, a permission only, the web's signed answer read by `wb chat ask --wait`, an answer row without the server's mark no answer (`waiting`), `waiting` after its wait and `settled` once settled; #1776's `Forged`: a row appended by hand, unsigned or with a wrong mark, `none` to `--answer-of`, the card open and the user's own answer still first, a question's signed answers, `settled`, no card or an agent's call exit 1; #1813's `Cut`: a card past `ASK_TEXT` ending `…` and `cut`, Allow once 409 `too_long` with nothing written and Reject taken, one that fits as before, a headless turn's its own words, 2,000 emoji and a `curl … | sh` cut and never Allow once (both hosts' `firstChars`), and the plugin's `TEXT_SENT`, the mod's `ASK_SENT`, `permit.describe` and the waiting line handing on more than the card shows); `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `Addressed` (#1704: the plan's acceptance, two sessions answered in reverse order, each answer once in its own session and each reply in its own thread, for Claude/Claude, OpenCode/OpenCode on one server and Claude/OpenCode, with `Host`, a fake of both hosts' delivery through `wb`; `wb chat claim`'s fence, an older host's included; withdrawn, on its way, expired; #1914's `turn_by` on a non-listening session's `--to` reply; #1934's standby Claude session `turn_by` and `taken_in` for unthreaded `answersTo` messages; #1937's threaded wait isolation and `--to` adoption; #1950's mid-turn request on a live terminal thread and `ask_workbench.py`'s `follow`; #1951's Path A unthreaded request and Path B unstamped `--to` reply inferring thread from `re`); `Owed` (#1705: an agent's message delivered `into` a busy turn owed until a reply to it, across a resume; nothing owed adds nothing to `wb status`, and the user's own message owed only while away; a task started for a message records it (`chat`, `asked_by`) and owes it past a compaction's and a /clear's first block and its review notice until an answer after the work ends; an adopter owes what the gone session's task recorded, never that session's own); `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
+agent's view, nor what a headless turn owes); `test_chat_answers.py` (#1708, OpenCode's prompts answered from the web: off by default with no `asks` in the state and nothing written; `wb server answers` keeping chat.json's other keys; the first answer wins and `always` is 400; a terminal's settling refuses the web's; a question's answers' shape; gone with its server, a settled card leaving after `ASK_SHOWN_FOR`; `wb chat ask` never an agent's, with its own server's pid; a card's thread and directory; POST `/api/ask` the user's, an agent's 403 with no `asks` in its state, a delegate's answering as the user with `via` on the card (#1724); the Settings row read back from its command line, shown on either driver's path; #1712's `ClaudeCard`: a Claude Code card named so, a permission only, the web's signed answer read by `wb chat ask --wait`, an answer row without the server's mark no answer (`waiting`), `waiting` after its wait and `settled` once settled; #1776's `Forged`: a row appended by hand, unsigned or with a wrong mark, `none` to `--answer-of`, the card open and the user's own answer still first, a question's signed answers, `settled`, no card or an agent's call exit 1; #1813's `Cut`: a card past `ASK_TEXT` ending `…` and `cut`, Allow once 409 `too_long` with nothing written and Reject taken, one that fits as before, a headless turn's its own words, 2,000 emoji and a `curl … | sh` cut and never Allow once (both hosts' `firstChars`), and the plugin's `TEXT_SENT`, the mod's `ASK_SENT`, `permit.describe` and the waiting line handing on more than the card shows); `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (Mute alerts, never an agent's); the offsets index past the tail; `Addressed` (#1704: the plan's acceptance, two sessions answered in reverse order, each answer once in its own session and each reply in its own thread, for Claude/Claude, OpenCode/OpenCode on one server and Claude/OpenCode, with `Host`, a fake of both hosts' delivery through `wb`; `wb chat claim`'s fence, an older host's included; withdrawn, on its way, expired; #1914's `turn_by` on a non-listening session's `--to` reply; #1934's standby Claude session `turn_by` and `taken_in` for unthreaded `answersTo` messages; #1937's threaded wait isolation and `--to` adoption; #1950's mid-turn request on a live terminal thread and `ask_workbench.py`'s `follow`; #1951's Path A unthreaded request and Path B unstamped `--to` reply inferring thread from `re`); `Owed` (#1705: an agent's message delivered `into` a busy turn owed until a reply to it, across a resume; nothing owed adds nothing to `wb status`, and the user's own message owed only while away; a task started for a message records it (`chat`, `asked_by`) and owes it past a compaction's and a /clear's first block and its review notice until an answer after the work ends; an adopter owes what the gone session's task recorded, never that session's own); `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
 `test_chat_a2a.py` (#1724's A2A door: the card with no token, both versions and bearer auth, the
 Host check; SendMessage once per messageId and GetTask to its reply and artifact; CancelTask never an
 agent's, a delegate's withdraw; another token's task not found; text parts only, ListTasks
@@ -20590,8 +20606,12 @@ env's `WB_GPU_DIR`, `WB_FAKE_MODELS`, `WB_OPENCODE_CONFIG` and `WB_MODELS` too, 
 unloads the user's models); two threads (#1703: `sleep`s as each one's Claude Code and `wb events`, its rows
 written to threads.jsonl): with one, no list and nothing of it in the page; with two, All and each thread's chip,
 each thread's rows alone, read only where it doesn't listen and the box back where it does, a reply unread on its
-own chip and in the title while another is shown, `#t/<id>` as a push opens it, Mute through the server, the task
-strip's thread and the sheet's repository and thread, then one again and the page as before; and `sw.js` in a node
+own chip and in the title while another is shown, `#t/<id>` as a push opens it, Mute's alerts through the server,
+the strip's and the sheet's tasks the conversation shown's alone, the task sheet's repository and thread,
+then one again and the page as before; a stubbed state of two conversations (#2030: their tasks, an
+agent's message and the driver's reply to it alone) for the command behind Terminal on a phone and the
+thread's half of its screen, each chip's live dot (`th-live` against `st-gone`), `Mute alerts` and
+`Copy command`, the strip's own task, and the folded agent rows opened; and `sw.js` in a node
 `vm` (`swSays`) for a push's text, and for a notification's click (to the chat; a thread's `#t/<id>` and its own
 tag). Each wait is `until` on its condition
 (20 s by default), never a fixed sleep: a sleep is only a claim that something does not happen or a span the
@@ -21650,7 +21670,8 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   `--after` is messages.jsonl's size at the turn's start (`chatTurnSize`, `Turn.size`) ↔ `chat.mirror`'s read from that
   byte; a row's `mirror` ↔ `chat._for_user`, `chat.addressed`, `headless._owed`, the mod's `answersTo`, wire.d.ts
   `ChatMsg.mirror`, app.ts's `folded`, `news` and `unreadIn`, docs/chat-api.md; a row's `note` ↔ the same readers and
-  app.ts's `news` (`ChatMsg.note`).
+  app.ts's `news` (`ChatMsg.note`). A row's `role: "agent"` (its `from` the agent's name) and a reply's `to` without
+  `"user"` ↔ app.ts's `foldedAgent` (`details.agent-fold`) and `agentMeta`/`forUser`.
 - **Addressed delivery** (#1704): a message's `thread` (`POST /api/send`, `chat.route`; `ChatMsg.thread`, `Outgoing.thread`)
   ↔ `mod/hooks/deliver.ts`'s `addressedTo` (the thread id's shape ↔ `store.THREAD_RE`) ↔ the mod's `listen` and the plugin's
   `ChatLane.addressed`, each claiming with `--thread` ↔ `chat.claim`'s fence and `ClaimRefused`'s lines (a host from before

@@ -962,7 +962,7 @@ async function run(engine: string, device?: string) {
         const text = await page.textContent('#tasks')
         if (!text.endsWith('; +22 more') || text.includes('old-parked') || !text.includes('; backlog-step-05 (asking) · '))
           throw new Error('the strip says: ' + text)
-      } else await until(async () => (await page.textContent('#tasks')) === '2 running, 1 need Claude, 22 queued: backlog-step-03, backlog-step-04, backlog-step-05 +22')
+      } else await until(async () => (await page.textContent('#tasks')) === '2 running, 1 needs Claude, 22 queued: backlog-step-03, backlog-step-04, backlog-step-05 +22')
       const got = await page.evaluate(() => ({ strip: document.getElementById('tasks')!.getBoundingClientRect().height,
         thread: document.getElementById('scroll')!.getBoundingClientRect().height, height: innerHeight, line: parseFloat(getComputedStyle(document.getElementById('tasks')!).lineHeight) || 18 }))
       if (got.strip > got.line * (desktop ? 3 : 1) + 16) throw new Error(`the strip is ${got.strip} px tall`)
@@ -2161,10 +2161,21 @@ async function run(engine: string, device?: string) {
       await page.click('#th-list .th[data-thread="claude:e2e-alpha"]')
       await until(async () => (await said()).join() === 'Alpha says one.' && (await page.evaluate(() => location.hash)) === '#t/claude:e2e-alpha')
       await until(async () => await page.locator('#composer').isVisible() && await page.locator('#th-ro').isHidden())
-      // its way back in a terminal under the head (#1711), every conversation's command
-      await until(async () => await page.locator('#th-resume').isVisible()
-        && (await page.textContent('#th-resume code')) === `cd ${repo} && claude --resume e2e-alpha`)
-        .catch(async () => { throw new Error('resume: ' + await page.textContent('#th-resume')) })
+      // its way back in a terminal under the head (#1711), every conversation's command; on a phone
+      // it waits behind Terminal (#2030), the thread's screen its own
+      if (desktop) {
+        await until(async () => await page.locator('#th-resume').isVisible()
+          && await page.locator('#th-resume-toggle').isHidden()
+          && (await page.textContent('#th-resume code')) === `cd ${repo} && claude --resume e2e-alpha`)
+          .catch(async () => { throw new Error('resume: ' + await page.textContent('#th-resume')) })
+      } else {
+        await until(async () => await page.locator('#th-resume').isHidden() && await page.locator('#th-resume-toggle').isVisible()
+          && (await page.textContent('#th-resume code')) === `cd ${repo} && claude --resume e2e-alpha`)
+          .catch(async () => { throw new Error('resume: ' + await page.textContent('#th-resume')) })
+        await page.click('#th-resume-toggle')
+        await until(async () => await page.locator('#th-resume').isVisible()
+          && (await page.getAttribute('#th-resume-toggle', 'aria-expanded')) === 'true')
+      }
       if (await page.locator('#thread .row.user').count()) throw new Error("the user's messages no conversation read, in Alpha's")
       // Beta speaks while Alpha is shown: unread on Beta's chip and in the tab's title, Alpha's none
       wb('chat', 'reply', '--text', 'Beta says two.', '--thread', 'claude:e2e-beta')
@@ -2188,17 +2199,36 @@ async function run(engine: string, device?: string) {
       // Mute: the computer's, for pushes
       await page.click('#th-mute')
       await until(async () => existsSync(mutes) && readFileSync(mutes, 'utf8').includes('"thread": "claude:e2e-alpha", "muted": true'))
-      await until(async () => (await page.textContent('#th-mute')) === 'Unmute' && (await page.getAttribute('#th-mute', 'aria-pressed')) === 'true')
-      // a task of Beta's names its conversation on the strip (a desktop's whole line) and its repository and conversation on the sheet
+      await until(async () => (await page.textContent('#th-mute')) === 'Unmute alerts' && (await page.getAttribute('#th-mute', 'aria-pressed')) === 'true')
+      // the strip and the sheet show the conversation shown's tasks alone (#2030): fix-beta is Beta's,
+      // and Alpha's view has none of it
       mkdirSync(t, { recursive: true })
       writeFileSync(join(t, 'task.json'), JSON.stringify({ name: 'fix-beta', model: 'qwen-x', session: 'e2e-beta', repo, created_at: Date.now() / 1000 }))
       writeFileSync(join(t, 'status.json'), JSON.stringify({ phase: 'running', round: 1, updated_at: Date.now() / 1000 }))
       wb('chat', 'reply', '--text', 'Beta started fix-beta.', '--thread', 'claude:e2e-beta')
-      await until(async () => (await page.textContent('#tasks')) === (desktop ? 'Running: fix-beta · Beta work · GPU qwen-x' : '1 running: fix-beta'))
       await until(async () => (await page.textContent('#th-list .th[data-thread="claude:e2e-beta"] .th-sub')).startsWith('working · '))
+      await until(async () => await page.locator('#tasks').isHidden())
+      // Beta's: the strip, and the sheet's list, name it
+      await page.click('#th-list .th[data-thread="claude:e2e-beta"]')
+      await until(async () => (await page.textContent('#tasks')) === (desktop ? 'Running: fix-beta · Beta work · GPU qwen-x' : '1 running: fix-beta'))
       await page.click('#tasks')
       await until(async () => (await page.textContent('#ts-list .ts-row small')) === 'GPU qwen-x · in threads-repo · from Beta work')
       await page.click('#tasks')
+      // All's: every conversation's task
+      await page.click('#th-list .th-every')
+      await until(async () => (await page.textContent('#tasks')) === (desktop ? 'Running: fix-beta · Beta work · GPU qwen-x' : '1 running: fix-beta'))
+      await page.click('#tasks')
+      await until(async () => (await page.textContent('#ts-list .ts-row b')) === 'fix-beta')
+      await page.click('#tasks')
+      // a task from Stats' is opened whatever the conversation shown lists (#2030): Alpha's, holding no task
+      await page.click('#th-list .th[data-thread="claude:e2e-alpha"]')
+      await until(async () => await page.locator('#tasks').isHidden())
+      await page.evaluate(() => dispatchEvent(new CustomEvent('wb:open-task', { detail: { task: 'fix-beta' } })))
+      await until(async () => await page.locator('#task-sheet').isVisible() && (await page.textContent('#ts-name')) === 'fix-beta')
+      await page.click('#ts-back')
+      await page.keyboard.press('Escape')
+      await page.click('#th-list .th[data-thread="claude:e2e-alpha"]')
+      await until(async () => (await page.evaluate(() => location.hash)) === '#t/claude:e2e-alpha')
       // one that can take a message again (Beta's Claude Code and its child ended; the listener
       // let go, a write the streams wake on): no list, no read-only line, every row, as before
       for (const p of procs.splice(2)) p.kill()
@@ -2285,9 +2315,18 @@ async function run(engine: string, device?: string) {
       // its head says it, and no way into it in a terminal; the other's way in still shows
       await p.click(`#th-list .th[data-thread="${SB}"]`)
       await until(async () => (await p.textContent('#th-head .th-head-text') || '').startsWith('sandbox: browse · '))
-      if (await p.locator('#th-resume').isVisible()) throw new Error('resume: ' + await p.textContent('#th-resume'))
+      // neither the command nor its toggle, on a phone or a desktop (#2030)
+      if (await p.locator('#th-resume').isVisible() || await p.locator('#th-resume-toggle').isVisible())
+        throw new Error('resume: ' + await p.textContent('#th-resume'))
       await p.click(`#th-list .th[data-thread="${PL}"]`)
-      await until(async () => await p.locator('#th-resume').isVisible() && (await p.textContent('#th-resume code')) === plainTh.resume)
+      if (desktop) {
+        await until(async () => await p.locator('#th-resume').isVisible() && await p.locator('#th-resume-toggle').isHidden()
+          && (await p.textContent('#th-resume code')) === plainTh.resume)
+      } else {
+        await until(async () => await p.locator('#th-resume').isHidden() && await p.locator('#th-resume-toggle').isVisible())
+        await p.click('#th-resume-toggle')
+        await until(async () => await p.locator('#th-resume').isVisible() && (await p.textContent('#th-resume code')) === plainTh.resume)
+      }
       await p.click(`#th-list .th[data-thread="${SB}"]`)
       await until(async () => (await p.evaluate(() => location.hash)) === '#t/' + SB)
       // a new reply flows in, then stays plain text
@@ -2315,15 +2354,99 @@ async function run(engine: string, device?: string) {
       for (const want of ['/api/state?profiles=1', '/api/stream?profiles=1']) if (!gets.includes(want)) throw new Error('asked: ' + [...new Set(gets)].join())
     } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
   })
+  await check('a phone keeps its thread: the terminal command behind Terminal, its own live dot on each conversation, Mute alerts and Copy command, and agent-to-agent rows folded (#2030)', async () => {
+    // the page's own state, as the sandboxed check's: two live conversations (neither working nor
+    // listening here), a way back into each, two tasks, an agent's message and the driver's reply to
+    // it alone. In a context wide enough to be a phone's the chips, the head and the strip still
+    // take a share of the screen, and the thread kept more than half of it
+    const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+    const A = 'claude:e2e-2030-a', B = 'claude:e2e-2030-b', repo = '/home/u/wb', at = Date.now() / 1000
+    // an agent's row as chat.py writes it: its name in `from`, its role `agent`
+    const snap = { now: at, push: {}, listener: null,
+      tasks: [{ name: 'a-task-2030', phase: 'running', via: 'gpu', model: 'qwen-x', repo, thread: A },
+        { name: 'b-task-2030', phase: 'queued', via: 'gpu', model: 'qwen-y', repo, thread: B }],
+      messages: [
+        { id: 'e2e-2030-a1', ts: at - 40, from: 'claude', text: 'Alpha has the thread.', thread: A },
+        { id: 'e2e-2030-a2', ts: at - 30, from: 'scout', role: 'agent', text: '**Found** the parser.\nline two', thread: A },
+        { id: 'e2e-2030-a3', ts: at - 20, from: 'claude', text: 'Reviewed: two nits.', thread: A, to: ['scout'], driver: { tool: 'claude-code' } },
+        { id: 'e2e-2030-b1', ts: at - 10, from: 'claude', text: 'Beta waits.', thread: B }],
+      threads: [
+        { thread: A, title: 'Alpha work', repo, driver: 'claude', status: 'you', live: true, resume: `cd ${repo} && claude --resume e2e-2030-a` },
+        { thread: B, title: 'Beta work', repo, driver: 'claude', status: 'gone', live: false, resume: `cd ${repo} && claude --resume e2e-2030-b` }] }
+    await c.route((u: URL) => /^\/api\/(state|stream)$/.test(u.pathname), async (r: any) => {
+      const u = new URL(r.request().url())
+      if (u.pathname === '/api/state') return r.fulfill({ contentType: 'application/json', body: JSON.stringify(snap) })
+      return r.abort()
+    })
+    const p = await c.newPage()
+    try {
+      await p.goto(base + '?token=' + token)
+      const chipClass = (id: string) => p.getAttribute(`#th-list .th[data-thread="${id}"]`, 'class')
+      await until(async () => await p.locator('#th-list .th').count() === 3 && (await chipClass(A) || '').includes('th-live')
+        && !(await chipClass(B) || '').includes('th-live') && (await chipClass(B) || '').includes('st-gone'))
+        .catch(async () => { throw new Error('chips: ' + JSON.stringify([await chipClass(A), await chipClass(B)])) })
+      // Alpha's dot says it can take a message though it waits for the user (never listener.json's),
+      // and is drawn green; Beta's, gone, is the faint one; All has none
+      const dots = await p.evaluate(([a, b, all]: string[]) => [a, b, all].map(id => {
+        const chip = document.querySelector(`#th-list .th[data-thread="${id}"]`)!
+        const dot = chip.querySelector('.th-dot') as HTMLElement | null
+        return dot ? `${dot.getBoundingClientRect().width}|${getComputedStyle(dot).backgroundColor}` : 'none'
+      }), [A, B, ''])
+      if (!dots[0]!.startsWith('7|') || !dots[1]!.startsWith('7|') || dots[0] === dots[1] || dots[2] !== 'none') throw new Error('dots: ' + JSON.stringify(dots))
+      // a conversation's: its command behind Terminal (on a phone, shut first; a desktop's as it was),
+      // Mute alerts, and Copy command
+      await p.click(`#th-list .th[data-thread="${A}"]`)
+      await until(async () => await p.locator('#th-resume-toggle').isVisible() === !desktop && await p.locator('#th-resume').isVisible() === desktop)
+        .catch(async () => { throw new Error(`toggle: ${await p.locator('#th-resume-toggle').isVisible()}, command: ${await p.locator('#th-resume').isVisible()}`) })
+      if (!desktop) await p.click('#th-resume-toggle')
+      await until(async () => await p.locator('#th-resume').isVisible() && (await p.textContent('#th-resume code')) === `cd ${repo} && claude --resume e2e-2030-a`)
+      if ((await p.textContent('#th-resume .th-copy')) !== 'Copy command') throw new Error('copy: ' + await p.textContent('#th-resume .th-copy'))
+      if ((await p.textContent('#th-mute')) !== 'Mute alerts') throw new Error('mute: ' + await p.textContent('#th-mute'))
+      // the strip and its sheet: Alpha's task alone
+      await until(async () => (await p.getAttribute('#tasks', 'aria-label') || '').includes('a-task-2030'))
+      const strip = await p.getAttribute('#tasks', 'aria-label') || ''
+      if (strip.includes('b-task-2030')) throw new Error('strip: ' + strip)
+      await p.click('#tasks')
+      await until(async () => (await p.textContent('#ts-list')) === 'a-task-2030 · runningGPU qwen-x · in wb · from Alpha work')
+        .catch(async () => { throw new Error('sheet: ' + await p.textContent('#ts-list')) })
+      await p.keyboard.press('Escape')
+      // agent-to-agent rows folded: the agent's message under its name, the reply under its addressee
+      const fold = await p.$$eval('#thread details.agent-fold', (ds: HTMLDetailsElement[]) => ds.map(d => [d.open ? 'open' : 'shut',
+        d.querySelector('summary .agent-tag')!.textContent, d.querySelector('summary .agent-peek')!.textContent]))
+      if (JSON.stringify(fold) !== JSON.stringify([['shut', 'Agent · scout', 'Found the parser.'], ['shut', 'Claude → scout', 'Reviewed: two nits.']]))
+        throw new Error('folds: ' + JSON.stringify(fold))
+      const agent = p.locator('#thread .row.agent details.agent-fold').last()
+      if (await agent.locator('.bubble').isVisible()) throw new Error("the agent's words show folded")
+      if ((await p.textContent('#thread .row.agent .meta .agent-name')) !== 'scout') throw new Error('the agent is unnamed')
+      await agent.locator('summary').click()
+      await until(async () => await agent.locator('.bubble').isVisible() && (await agent.locator('.bubble').textContent() || '').includes('line two'))
+      // the thread's share of a phone's screen, with the command shut again
+      if (!desktop) {
+        await p.click('#th-resume-toggle')
+        await until(async () => await p.locator('#th-resume').isHidden())
+        const share = await p.evaluate(() => document.getElementById('scroll')!.getBoundingClientRect().height / innerHeight)
+        if (share < 0.5) throw new Error(`the thread has ${Math.round(share * 100)}% of the screen`)
+        // opening the command on Alpha and switching to Beta shuts it again (#2030)
+        await p.click('#th-resume-toggle')
+        await until(async () => await p.locator('#th-resume').isVisible())
+      }
+      // Beta's: its task alone, never Alpha's
+      await p.click(`#th-list .th[data-thread="${B}"]`)
+      if (!desktop) await until(async () => await p.locator('#th-resume').isHidden() && await p.locator('#th-resume-toggle').isVisible())
+      await until(async () => (await p.getAttribute('#tasks', 'aria-label') || '').includes('b-task-2030'))
+      if ((await p.getAttribute('#tasks', 'aria-label') || '').includes('a-task-2030')) throw new Error("Beta's strip: " + await p.getAttribute('#tasks', 'aria-label'))
+    } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
+  })
   await check('an Antigravity conversation names its own driver in its receipts, the strip and the box, though a Claude session in another repository listens (#2029)', async () => {
     // the server's side stubbed, as the sandboxed one's: a UUID conversation id (Antigravity's), a
-    // Claude listener elsewhere, and one task waiting in the review of the Antigravity conversation
+    // Claude listener elsewhere, and one task waiting in the review of each conversation (#2030)
     const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
     const AGY = 'agy:e9ea867b-6bdf-4ffc-aaf3-8da4aef2d7a8', CC = 'claude:cc-1', uuid = 'e9ea867b-6bdf-4ffc-aaf3-8da4aef2d7a8'
     const at = Date.now() / 1000, repo = '/home/u/wb'
     const snap = { now: at, push: {}, listener: { session: 'cc-1', cwd: '/home/u/other', tool: 'claude', driver: { tool: 'claude' } },
       driver: { driver: 'claude-code', state: 'idle', line: 'Claude is listening in ~/other.', who: 'Claude', next: 'Send a message.', where: '/home/u/other' },
-      tasks: [{ name: 'darwin-argv-2018', phase: 'review', via: 'gpu', model: 'qwen-x', repo, thread: AGY }],
+      tasks: [{ name: 'darwin-argv-2018', phase: 'review', via: 'gpu', model: 'qwen-x', repo, thread: AGY },
+        { name: 'cc-review-task', phase: 'review', via: 'gpu', model: 'qwen-x', repo, thread: CC }],
       messages: [
         { id: 'e2e-cc1', ts: at - 60, from: 'claude', text: 'Claude here.', thread: CC, driver: { tool: 'claude-code' } },
         { id: 'e2e-cc2', ts: at - 50, from: 'user', text: 'Ping Claude.', thread: CC,
@@ -2358,14 +2481,16 @@ async function run(engine: string, device?: string) {
       await until(async () => (await p.getAttribute('#input', 'placeholder')) === 'Message Antigravity')
         .catch(async () => { throw new Error('agy box: ' + await p.getAttribute('#input', 'placeholder')) })
       const text = await p.textContent('#tasks') || ''
-      if (!text.includes(desktop ? 'waiting on Antigravity' : 'need Antigravity') || text.includes('Claude')) throw new Error('agy strip: ' + text)
+      if (!text.includes('darwin-argv-2018') || text.includes('cc-review-task')
+        || !text.includes(desktop ? 'waiting on Antigravity' : 'needs Antigravity') || text.includes('Claude')) throw new Error('agy strip: ' + text)
       if (!(await meta('Check the argv.')).includes('Read by Antigravity')) throw new Error('agy: ' + await meta('Check the argv.'))
-      // back to Claude's: its own again
+      // back to Claude's: its own again, its task alone
       await strip(CC)
       await until(async () => (await p.getAttribute('#input', 'placeholder')) === 'Message Claude')
         .catch(async () => { throw new Error('cc box: ' + await p.getAttribute('#input', 'placeholder')) })
       const back = await p.textContent('#tasks') || ''
-      if (!back.includes(desktop ? 'waiting on Claude' : 'need Claude') || back.includes('Antigravity')) throw new Error('cc strip: ' + back)
+      if (!back.includes('cc-review-task') || back.includes('darwin-argv-2018')
+        || !back.includes(desktop ? 'waiting on Claude' : 'needs Claude') || back.includes('Antigravity')) throw new Error('cc strip: ' + back)
       if (!(await meta('Ping Claude.')).includes('Read by Claude')) throw new Error('cc: ' + await meta('Ping Claude.'))
     } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
   })

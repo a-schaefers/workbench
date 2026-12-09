@@ -644,20 +644,32 @@
   // sheet. Three lines of it left the thread 26 to 34% of a portrait phone, and none in landscape
   // with the keyboard up (#1339, 2026-11-26)
   const narrow = matchMedia('(max-width: 600px), (max-height: 500px)')
+  // The strip and the sheet's list show the conversation shown's tasks alone (#2030): with Beta's
+  // view open, Alpha's tasks sat over its thread and in its sheet. All (or one conversation alone,
+  // which the page draws as it always did) shows every one
+  function tasksInView(tasks?: OpenTask[]): OpenTask[] {
+    const all = Array.isArray(tasks) ? tasks : []
+    const open = openThread()
+    return open ? all.filter(x => x.thread === open) : all
+  }
   function tasksShort(tasks?: OpenTask[]) {
     const all = ranked(tasks)
     if (!all.length) return ''
     const n = (r: number) => all.filter(x => rank(x) === r).length
-    const head = [n(0) ? t('{n} running', { n: n(0) }) : '', n(1) ? t('{n} need {who}', { n: n(1), who: driverName() }) : '',
+    const head = [n(0) ? t('{n} running', { n: n(0) }) : '', n(1) ? tn('{count} needs {who}|{count} need {who}', n(1), { who: driverName() }) : '',
       n(2) ? t('{n} queued', { n: n(2) }) : ''].filter(Boolean).join(', ')
     return `${head}: ${all.slice(0, TASKS_SHOWN).map(x => x.name).join(', ')}${all.length > TASKS_SHOWN ? ` +${all.length - TASKS_SHOWN}` : ''}`
   }
   function drawTasks() {
-    const el = $('tasks'), short = narrow.matches || kbOpen, text = short ? tasksShort(state.tasks) : tasksLine(state.tasks)
+    const el = $('tasks'), view = tasksInView(state.tasks), short = narrow.matches || kbOpen,
+      text = short ? tasksShort(view) : tasksLine(view)
     el.classList.toggle('short', short)
     if (el.textContent !== text) el.replaceChildren(span('tasks-text', text))
+    // the whole line waits off screen for a screen reader: the short one is cut to the thread's width
+    if (text) el.setAttribute('aria-label', t('Background tasks: {text}', { text: tasksLine(view) }))
     el.hidden = !text
-    if (!text) showTaskSheet(false)
+    // a task opened from Stats' sheet stays open though the conversation shown lists none of its own
+    if (!text && !tsTask) showTaskSheet(false)
     sheetNews()
   }
 
@@ -702,6 +714,9 @@
   // textContent alone, never as markup: this page holds the user's key and changes their
   // Settings, so markup an agent wrote would be a way to both. Steering is Claude's: "Reply about this task" tags the
   // next message with the task (`about: {task}`), and Claude decides on wb steer.
+  // a phone turned to a desktop's window or back: the terminal's fold drawn again (#2030), then
+  // the strip stays whole (tasksLine) or short (tasksShort) as this says
+  narrow.addEventListener('change', () => { thKey = ''; drawThreads() })
   narrow.addEventListener('change', drawTasks)
   const strip = $('tasks'), tsheet = $('task-sheet'), tsBody = $('ts-body')
   let tsTask: string | null = null, tsPart = 'summary', tsDiff: { path: string } | null = null, tsSeen = '', tsAsked = 0  // tsDiff: null (the stat) or {path}
@@ -738,7 +753,7 @@
   // review, 2026-11-26)
   const rowKey = (t: OpenTask) => tsTask && tsPart === 'log' ? t : { ...t, updated_at: undefined }
   const sheetKey = () => {
-    if (!tsTask) return JSON.stringify((state.tasks || []).map(rowKey))
+    if (!tsTask) return JSON.stringify(tasksInView(state.tasks).map(rowKey))
     const t = (state.tasks || []).find(x => x.name === tsTask)
     return JSON.stringify(t ? rowKey(t) : null)
   }
@@ -755,7 +770,7 @@
     $('ts-list').hidden = !!tsTask; $('ts-one').hidden = !tsTask
     if (tsTask) return loadPart({ quiet })
     const list = $('ts-list'), had = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.task : null
-    const rows = ranked(state.tasks).map(t => {
+    const rows = ranked(tasksInView(state.tasks)).map(t => {
       const row = btn('ts-row', null, () => { tsTask = t.name; tsPart = 'summary'; tsDiff = null; drawTaskSheet(); $('ts-back').focus() })
       row.dataset.task = t.name
       row.append(mk('b', '', t.name), mk('span', 'ts-phase', ' · ' + phaseWord(t.phase)), mk('small', '', taskNote(t) + taskWhere(t)))
@@ -1016,6 +1031,8 @@
   }
   const askGone = () => { const b = document.getElementById('th-pick'); if (b && !threadsOn()) { b.hidden = true; b.replaceChildren() } }
   let thNav: HTMLElement | null = null, thKey = '', roOn = false
+  // a phone's terminal command open (#2030): shut on another conversation or one with none
+  let resumeOpen = false, resumeFor = ''
   function threadsDom() {  // made the first time two conversations can take a message, never before
     thNav = mk('nav', 'threads'); thNav.id = 'threads'; thNav.setAttribute('aria-label', t('Conversations'))
     const list = mk('div', 'th-list'); list.id = 'th-list'; list.setAttribute('role', 'tablist')
@@ -1025,7 +1042,7 @@
       if (document.activeElement !== was && chips.includes(document.activeElement as HTMLElement)) (document.activeElement as HTMLElement).click()
     })
     const head = mk('div', 'th-head'); head.id = 'th-head'
-    const mute = btn('th-mute', t('Mute'), () => {
+    const mute = btn('th-mute', t('Mute alerts'), () => {
       const th = threadOf(openThread())
       if (!th) return
       const to = !th.muted
@@ -1034,13 +1051,21 @@
         .catch(() => { const now = threadOf(th.thread); if (now) { now.muted = !to; thKey = ''; drawThreads() } toast(t("Not changed: the computer didn't take it."), { error: true }) })
     })
     mute.id = 'th-mute'
-    head.append(mk('span', 'th-head-text'), mute)
-    // the way back into it in a terminal (#1711): every conversation's command, copied by a tap
+    // the way back into it in a terminal (#1711): every conversation's command, copied by a tap. On a
+    // phone the command waits behind this toggle (#2030): the line under the head took the thread's
+    // screen. Hidden even so where there is no command (no conversation, or a sandboxed one)
+    const term = btn('th-term', t('Terminal'), () => {
+      resumeOpen = !resumeOpen; thKey = ''; drawThreads()
+    })
+    term.id = 'th-resume-toggle'; term.hidden = true
+    term.setAttribute('aria-controls', 'th-resume'); term.setAttribute('aria-expanded', 'false')
+    term.setAttribute('aria-label', t('Show or hide the terminal resume command'))
+    head.append(mk('span', 'th-head-text'), mute, term)
     const back = mk('div', 'th-resume'); back.id = 'th-resume'; back.hidden = true
-    const copy = btn('th-copy', t('Copy'), async () => {
+    const copy = btn('th-copy', t('Copy command'), async () => {
       const cmd = back.querySelector('code')!.textContent || ''
       copy.textContent = await copyText(cmd) ? t('Copied') : t('Copy failed')
-      setTimeout(() => { copy.textContent = t('Copy') }, 1500)
+      setTimeout(() => { copy.textContent = t('Copy command') }, 1500)
     })
     copy.setAttribute('aria-label', t('Copy the command that continues this conversation in a terminal'))
     back.append(mk('span', 'th-resume-text', t('In a terminal:')), mk('code', 'th-cmd'), copy)
@@ -1075,6 +1100,9 @@
       b.dataset.thread = id; b.setAttribute('role', 'tab')
       b.setAttribute('aria-selected', String(id === open)); b.tabIndex = id === open ? 0 : -1
       b.setAttribute('aria-label', aria)
+      // a conversation's dot, beside its title (#2030): drawn and lit by drawThreads, never heard
+      // (the chip's label says its state); All has none
+      if (id) { const d = mk('span', 'th-dot'); d.setAttribute('aria-hidden', 'true'); b.append(d) }
       b.append(mk('span', 'th-title', label), ...parts)
       return b
     }
@@ -1090,24 +1118,30 @@
       const c = chip(th.thread, th.title, parts, `${th.title}${box && box !== th.title ? ', ' + box : ''}, ${TH_STATUS[th.status] || th.status}, ${driver}${th.repo ? ' ' + t('in {repo}', { repo: repoName(th.repo) }) : ''}`
         + `${n && !th.muted ? ', ' + t('{n} unread', { n }) : ''}${th.muted ? ', ' + t('muted') : ''}`)
       c.classList.add('st-' + th.status)
+      if (th.live) c.classList.add('th-live')
       if (th.profile) { c.classList.add('sandboxed'); c.dataset.profile = th.profile }
       chips.push(c)
     }
     list.replaceChildren(...chips)
     if (had != null) chips.find(c => c.dataset.thread === had)?.focus()
-    const head = $('th-head'), th = threadOf(open), back = $('th-resume')
+    const head = $('th-head'), th = threadOf(open), back = $('th-resume'), term = $<HTMLButtonElement>('th-resume-toggle')
     head.hidden = !th
     // a sandboxed one never has a way into it in a terminal (the server sends it no `resume`; the
     // page shows none even so: sandbox phase 4, 2026-12-07)
     const back_ = th && !th.profile ? th.resume || '' : ''
-    back.hidden = !back_
+    // on a phone the command waits behind Terminal (#2030), shut on another conversation; a desktop's
+    // window shows it as it always did
+    if (open !== resumeFor || !back_) { resumeOpen = false; resumeFor = open }
+    term.hidden = !back_ || !narrow.matches
+    term.setAttribute('aria-expanded', String(resumeOpen))
+    back.hidden = !back_ || (narrow.matches && !resumeOpen)
     back.querySelector('code')!.textContent = back_
     if (th) {
       head.querySelector('.th-head-text')!.textContent = [th.profile ? t('sandbox: {profile}', { profile: th.profile }) : '',
         th.repo.replace(/^\/home\/[^/]+/, '~'), DRIVER_NAMES[th.driver] || th.driver,
         TH_STATUS[th.status] || th.status].filter(Boolean).join(' · ')
       const m = $('th-mute')
-      m.textContent = th.muted ? t('Unmute') : t('Mute'); m.setAttribute('aria-pressed', String(!!th.muted))
+      m.textContent = th.muted ? t('Unmute alerts') : t('Mute alerts'); m.setAttribute('aria-pressed', String(!!th.muted))
       m.setAttribute('aria-label', th.muted ? t('Unmute {title}: its news is pushed again', { title: th.title })
         : t('Mute {title}: no notifications for its news', { title: th.title }))
     }
@@ -1451,12 +1485,27 @@
   // A mirrored answer (#1706) folded under its first line: the conversation is all here, and what
   // the driver sent the chat stands out from what it said in the terminal
   const MIRROR_PEEK = 90
+  // the first line of a row's text as a peek: its markdown's punctuation off, cut at MIRROR_PEEK
+  const peek = (text: string) => {
+    const first = (text.split('\n').find(l => l.trim()) || '').replace(/[*`#>_]/g, '').trim()
+    return first.length > MIRROR_PEEK ? first.slice(0, MIRROR_PEEK - 1).trimEnd() + '…' : first
+  }
   function folded(m: Msg, b: HTMLElement) {
     const d = document.createElement('details'); d.className = 'mirror'
-    const first = (m.text.split('\n').find(l => l.trim()) || '').replace(/[*`#>_]/g, '').trim()
     const sum = document.createElement('summary')
-    sum.append(span('mirror-tag', t('In the terminal')),
-      span('mirror-peek', first.length > MIRROR_PEEK ? first.slice(0, MIRROR_PEEK - 1).trimEnd() + '…' : first))
+    sum.append(span('mirror-tag', t('In the terminal')), span('mirror-peek', peek(m.text)))
+    d.append(sum, b)
+    return d
+  }
+  // Agent-to-agent traffic folded under its own line (#2030): another agent's message, and the
+  // driver's reply to it alone, stood as tall as a reply to the reader and crowded the thread. Its
+  // meta row stays the row's (render draws it), so a reply's receipt and copy are where they were
+  function foldedAgent(m: Msg, b: HTMLElement) {
+    const d = document.createElement('details'); d.className = 'agent-fold'
+    const sum = document.createElement('summary')
+    const tag = m.role === 'agent' ? t('Agent · {name}', { name: m.from })
+      : (m.to || []).length ? t('{who} → {to}', { who: writerOf(m), to: m.to!.join(', ') }) : t('Agent reply')
+    sum.append(span('agent-tag', tag), span('agent-peek', peek(m.text || '')))
     d.append(sum, b)
     return d
   }
@@ -1491,6 +1540,8 @@
       if (!flowTimer) flowTimer = setInterval(flowTick, FLOW_MS)
     }
     if (m.mirror) row.append(folded(m, b))
+    else if (m.role === 'agent' && m.text) row.append(foldedAgent(m, b))
+    else if (m.from === 'claude' && !forUser(m) && !m.mirror && !m.note) row.append(foldedAgent(m, b))
     else if ((m.from !== 'user' && m.role !== 'agent') || m.text) row.append(b)
     if (m.shots) row.append(makeShots(m.shots))
     if (m.audio) row.append(makeListen(m.audio))
