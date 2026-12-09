@@ -38,6 +38,12 @@ the workbench repository, and `docs/chat-api.yaml` beside it is the same as Open
   Workbench (its shell, or an MCP server in its own config) the client refuses it and sends nothing:
   the driver would answer its own asks; use an agent's token there. The rest of this skill describes
   an agent's token; with this one, "what you can see" is everything the user sees.
+- **Inside a session that drives Workbench, use an agent's token (`wba-…`) through an MCP server, not
+  the shell.** The Workbench plugin's shell gate (`chatKeyUse`) refuses any shell line that names
+  `~/.workbench-tokens` or `WORKBENCH_TOKEN_FILE`, because it can't tell your agent token from a
+  `wbu-` one. Reach the chat API by running `scripts/mcp_server.py` as an MCP server in the host's own
+  MCP config (such as `~/.gemini/config/mcp_config.json` in `agy`), with `WORKBENCH_TOKEN_FILE` in that
+  server's `env`; its stdio calls never pass the shell. Never run `ask_workbench.py` in that shell.
 
 ## When to hand work over
 - Large or cross-cutting changes: many files, a refactor, a new feature end to end.
@@ -140,7 +146,8 @@ OpenCode's `opencode.json`:
 "mcp": {"servers": {"ask-workbench": {"type": "local", "command": ["python3", "/path/to/scripts/mcp_server.py"], "environment": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/<your name>"}, "codemode": false}}}
 ```
 
-For a client that reads an `mcpServers` map (Cursor, Gemini CLI):
+For a client that reads an `mcpServers` map (Cursor, Gemini CLI, Antigravity CLI in
+`~/.gemini/config/mcp_config.json`):
 
 ```json
 "mcpServers": {"ask-workbench": {"command": "python3", "args": ["/path/to/scripts/mcp_server.py"], "env": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/<your name>"}}}
