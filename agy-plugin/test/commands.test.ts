@@ -589,7 +589,100 @@ test('flow slash commands inject FLOW_NOTE when matched in mode, ignore non-flow
   }
 })
 
+// A turn's calls as `agy` makes them (#2035): the same `lastUserInput`, `invocationNum` 0 then 1
+// then 2, `initialNumSteps` unchanged across them
+const turnCalls = (convId: string, input: string, repo: string, steps: number, snake = false) =>
+  Array.from({ length: steps }, (_, invocationNum) => ({
+    conversationId: convId,
+    lastUserInput: input,
+    cwd: repo,
+    stepIdx: invocationNum,
+    ...(snake ? { invocation_num: invocationNum, initial_num_steps: 10 } : { invocationNum, initialNumSteps: 10 }),
+  }))
+
+test('#2035: each built-in command runs its wb call and injects its note once per turn, never on its later invocations', async () => {
+  const home = makeScratch()
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const calls: Array<{ conv: string; args: string[] }> = []
+    const deps = makeDeps(home, {
+      cwd: repo,
+      hostPid: 4200,
+      run: async (args, opts) => {
+        calls.push({ conv: opts.session ?? '', args: [...args] })
+        return { ok: true, out: args[0] === 'status' ? 'no open tasks\n' : `${args[0]} ok` }
+      },
+    })
+    for (const [i, cmd] of ['/workbench-models', `/${UPDATE}`, `/${STATUS}`, '/workbench-quit', `/${HAND_BACK}`].entries()) {
+      const conv = `conv-turn-${i}`
+      if (cmd !== '/workbench-models') seedActiveMode(home, conv, repo, 4200)
+      calls.length = 0
+      let s0: Awaited<ReturnType<typeof handleHook>> = {}
+      let later: Awaited<ReturnType<typeof handleHook>>[] = []
+      for (const [j, p] of turnCalls(conv, cmd, repo, 3).entries()) {
+        const r = await handleHook('PreInvocation', p, deps)
+        if (j === 0) s0 = r
+        else later.push(r)
+      }
+      expect([cmd, textsOf(s0).length > 0]).toEqual([cmd, true])
+      for (const r of later) expect(r).toEqual({})
+      // exactly one wb call per command (`wb update` runs nothing in the hook, the models stamp no
+      // `wb` either; quit and hand-back stop or take over once); the chat registration and the driver
+      // heartbeat run on every invocation by design, and are no command's (#2035)
+      const commands = calls.filter((c) => c.conv === conv && c.args[0] !== 'chat'
+        && !(c.args[0] === 'driver' && c.args[1] === 'beat')).map((c) => c.args.join(' '))
+      if (cmd === '/workbench-models') expect(commands).toEqual([])
+      if (cmd === `/${UPDATE}`) expect(commands).toEqual([])
+      if (cmd === `/${STATUS}`) expect(commands).toEqual(['status'])
+      if (cmd === '/workbench-quit') expect(commands).toEqual(['stop --all --park-waiting'])
+      if (cmd === `/${HAND_BACK}`) expect(commands).toEqual(['takeover --all --user'])
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#2035: a flow command runs wb run flows and injects FLOW_NOTE once per turn, and none on its later invocations', async () => {
+  const home = makeScratch()
+  try {
+    const repo = join(home, 'repo')
+    seedActiveMode(home, 'conv-flow-turn', repo, 6101)
+    const flowsJson = JSON.stringify([
+      { name: 'audit', where: 'yours', description: 'Audit changes', command: 'audit-pr', params: { target: { type: 'text', description: 'branch or PR' } } },
+    ])
+    const flowCalls: string[][] = []
+    const deps = makeDeps(home, {
+      cwd: repo,
+      hostPid: 6101,
+      run: async (args) => {
+        if (args[0] === 'run' && args[1] === 'flows') {
+          flowCalls.push([...args])
+          return { ok: true, out: flowsJson }
+        }
+        return { ok: true, out: 'ok' }
+      },
+    })
+    const s0 = await handleHook('PreInvocation', {
+      conversationId: 'conv-flow-turn', lastUserInput: '/audit-pr main', cwd: repo, stepIdx: 0, invocationNum: 0, initialNumSteps: 10,
+    }, deps)
+    expect(textsOf(s0)).toHaveLength(2)
+    expect(textsOf(s0)[1]).toContain('/audit-pr')
+    for (const invocationNum of [1, 2]) {
+      expect(await handleHook('PreInvocation', {
+        conversationId: 'conv-flow-turn', lastUserInput: '/audit-pr main', cwd: repo, stepIdx: invocationNum, invocationNum, initialNumSteps: 10,
+      }, deps)).toEqual({})
+    }
+    expect(flowCalls).toEqual([['run', 'flows', '--json']])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('subagent metadata (#1325) and synthetic [agent]/[workbench] wakes ignore all commands', async () => {
+
   const home = makeScratch()
   try {
     const repo = join(home, 'repo')

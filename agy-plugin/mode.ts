@@ -45,6 +45,12 @@ export interface HookPayload {
   readonly transcript_path?: string
   readonly stepIdx?: number
   readonly step_idx?: number
+  /** which LLM invocation of the turn this is (`0, 1, 2, …`; proto3 `omitempty` omits `0`): `PreInvocation` fires before each (#2035) */
+  readonly invocationNum?: number
+  readonly invocation_num?: number
+  /** the trajectory's step count at the turn's start: the same for every invocation of one turn (#2035) */
+  readonly initialNumSteps?: number
+  readonly initial_num_steps?: number
   readonly cwd?: string
   readonly workspacePath?: string
   readonly modelName?: string
@@ -144,6 +150,8 @@ export const TASKS_NOTE = (status: string): string =>
 interface ConvState {
   lastCheckpointStep: number
   lastStepIdx: number
+  /** the last `initialNumSteps` seen: unchanged across a turn's invocations, so on its own it marks a mid-turn call (#2035) */
+  lastInitialNumSteps?: number
   resumed?: boolean
   said: Said
   routesRaw?: string
@@ -354,6 +362,7 @@ function readModesFile(deps: ModeDeps, path: string): ModesFile {
       conversations[k] = {
         lastCheckpointStep: typeof c.lastCheckpointStep === 'number' ? c.lastCheckpointStep : -1,
         lastStepIdx: typeof c.lastStepIdx === 'number' ? c.lastStepIdx : -1,
+        ...(typeof c.lastInitialNumSteps === 'number' ? { lastInitialNumSteps: c.lastInitialNumSteps } : {}),
         resumed: c.resumed === true,
         said: {
           notes: typeof s.notes === 'string' ? s.notes : '',
@@ -548,12 +557,29 @@ export async function handleHook(
   const transcriptPath = String(payload.transcriptPath ?? payload.transcript_path ?? '')
   const rawStepIdx = payload.stepIdx ?? payload.step_idx
   const stepIdx = typeof rawStepIdx === 'number' ? rawStepIdx : undefined
+  const rawInvocationNum = payload.invocationNum ?? payload.invocation_num
+  const invocationNum = typeof rawInvocationNum === 'number' ? rawInvocationNum : undefined
+  const rawInitialNumSteps = payload.initialNumSteps ?? payload.initial_num_steps
+  const initialNumSteps = typeof rawInitialNumSteps === 'number' ? rawInitialNumSteps : undefined
+  // `lastUserInput` stays the same for every invocation of a turn, so what acts on it once (a slash
+  // command, `/workbench` entry, its keywords, the chat turn's start) asks whether this call opens
+  // the turn: `invocationNum > 0` is a later one, and so is an unchanged `initialNumSteps` with no
+  // `/compact` or step regression between them (#2035). A payload carrying neither (older agy, the
+  // tests) opens a turn on every call, as before.
+  const checkpointStep = latestCheckpointStep(transcriptPath ? deps.read(transcriptPath) : undefined)
+  const regression = checkpointStep > prev.lastCheckpointStep
+    || (stepIdx !== undefined && prev.lastStepIdx >= 0 && stepIdx < prev.lastStepIdx)
+  const newTurn = (invocationNum === undefined || invocationNum === 0)
+    && (initialNumSteps === undefined || prev.lastInitialNumSteps === undefined
+      || initialNumSteps !== prev.lastInitialNumSteps || regression)
 
-  const cmdOut = await handleBuiltinCommand(
-    lastUserInput,
-    { isSubagent: subagent, isSyntheticWake: synthetic },
-    { home, cwd, conversationId, env: deps.env, now: deps.now, read: deps.read, writeAtomic: deps.writeAtomic, run: deps.run },
-  )
+  const cmdOut = newTurn
+    ? await handleBuiltinCommand(
+        lastUserInput,
+        { isSubagent: subagent, isSyntheticWake: synthetic },
+        { home, cwd, conversationId, env: deps.env, now: deps.now, read: deps.read, writeAtomic: deps.writeAtomic, run: deps.run },
+      )
+    : { handled: false, leaveMode: false, notes: [] as readonly string[] }
   if (cmdOut.handled) {
     if (cmdOut.command === QUIT || cmdOut.command === HAND_BACK) {
       if (cmdOut.leaveMode) {
@@ -577,7 +603,7 @@ export async function handleHook(
     }
   }
 
-  const deepCmdOut = !cmdOut.handled
+  const deepCmdOut = newTurn && !cmdOut.handled
     ? await handleDeepCommand(lastUserInput, {
         conversationId,
         cwd,
@@ -592,8 +618,8 @@ export async function handleHook(
       : {}
   }
 
-  const activatedNow = !subagent && !synthetic && !cmdOut.handled && !deepCmdOut.handled && WORKBENCH_CMD.test(lastUserInput)
-  const promptUserWords = subagent || synthetic || cmdOut.handled || deepCmdOut.handled
+  const activatedNow = newTurn && !subagent && !synthetic && !cmdOut.handled && !deepCmdOut.handled && WORKBENCH_CMD.test(lastUserInput)
+  const promptUserWords = !newTurn || subagent || synthetic || cmdOut.handled || deepCmdOut.handled
     ? ''
     : activatedNow
       ? lastUserInput.replace(/^\/(?:workbench:)?workbench(?:\s+|$)/, '')
@@ -619,29 +645,28 @@ export async function handleHook(
   const driverDeps = makeDriverDeps(deps, home)
   await recordDriverBeat({ conversationId, modelName, cwd, effort }, driverDeps).catch(() => false)
 
-  const checkpointStep = latestCheckpointStep(transcriptPath ? deps.read(transcriptPath) : undefined)
   const isFirstActivation = activatedNow && !wasInMode
-  const isPostCompact = !isFirstActivation && (
-    checkpointStep > prev.lastCheckpointStep
-    || (stepIdx !== undefined && prev.lastStepIdx >= 0 && stepIdx < prev.lastStepIdx)
-  )
+  const isPostCompact = !isFirstActivation && regression
   const isResumed = !isFirstActivation && !!prev.resumed
 
   // Deliver inbound web chat and evaluate deepmode/deepcode keywords BEFORE reading workflows.json
   // so tellPlan observes any `deepmode on|off` change in the same turn without conflicting.
   const chatDeps = makeChatDeps(deps, home, cwd)
   await syncHostRegistration(conversationId, true, chatDeps)
-  recordTurnBoundary(conversationId, transcriptPath || undefined, chatDeps)
+  // a turn's start, never a later invocation's: a mid-turn `[workbench]` row a step replied from is
+  // not past `messagesSize`, so `Stop`'s mirror never posts that reply again (#2035)
+  if (newTurn) recordTurnBoundary(conversationId, transcriptPath || undefined, chatDeps)
   const inbound = await deliverInboundChat(
     conversationId,
-    { howDefault: 'into', hasUserInput: !!lastUserInput && !activatedNow, transcriptPath: transcriptPath || undefined },
+    { howDefault: 'into', hasUserInput: newTurn && !!lastUserInput && !activatedNow, transcriptPath: transcriptPath || undefined },
     chatDeps,
   )
+  // a later invocation of a `/compact` turn in mode re-sends the context it just showed (#2035)
   const deepKwOut = await handleDeepKeywords(
     [promptUserWords, ...(subagent ? [] : inbound.userTexts)],
     { conversationId, cwd, inMode: true, isSubagent: subagent, run: deps.run },
   )
-  const flowNote = wasInMode && !cmdOut.handled && !deepCmdOut.handled && !activatedNow
+  const flowNote = newTurn && wasInMode && !cmdOut.handled && !deepCmdOut.handled && !activatedNow
     ? await handleFlowCommand(lastUserInput, {
         conversationId,
         cwd,
@@ -675,7 +700,7 @@ export async function handleHook(
   const blocks: string[] = []
   let nextSaid: Said
 
-  if (isFirstActivation || isPostCompact || isResumed || activatedNow) {
+  if (isFirstActivation || isPostCompact || isResumed || (activatedNow && newTurn)) {
     const plan = tellPlan({ first: true, want, was: want, known: false, any: true, delegating: true, away })
     nextSaid = plan.said
     for (const say of plan.say) {
@@ -762,22 +787,30 @@ export async function handleHook(
 
   const nextCheckpoint = Math.max(prev.lastCheckpointStep, checkpointStep)
   const nextStepIdx = stepIdx ?? prev.lastStepIdx
+  // a turn's budget is kept on every invocation that carries it, so a payload without
+  // `invocationNum` can tell a turn's next call (the same budget) from a new turn's (another)
+  const nextInitialNumSteps = initialNumSteps ?? prev.lastInitialNumSteps
   const nextRoutesRaw = routesRead.raw
+  // a conversation never in mode keeps its state from opening a turn on, never from a later step
+  // (#2035); the routes' raw text changes only when `wb route` answered and it differs
+  const routesChanged = nextRoutesRaw !== undefined && nextRoutesRaw !== prev.routesRaw
   const stateChanged =
-    !wasInMode
+    (newTurn && !wasInMode)
     || injectSteps.length > 0
     || nextCheckpoint !== prev.lastCheckpointStep
     || nextStepIdx !== prev.lastStepIdx
+    || nextInitialNumSteps !== prev.lastInitialNumSteps
     || !!prev.resumed
     || away !== prev.away
     || tasksSig !== prev.tasksSig
-    || nextRoutesRaw !== prev.routesRaw
+    || routesChanged
 
   if (stateChanged) {
     const nextModes = modesPlan(file.modes, [conversationId], now, true).modes
     file.conversations[conversationId] = {
       lastCheckpointStep: nextCheckpoint,
       lastStepIdx: nextStepIdx,
+      ...(nextInitialNumSteps !== undefined ? { lastInitialNumSteps: nextInitialNumSteps } : {}),
       said: nextSaid,
       tasksSig,
       away,
