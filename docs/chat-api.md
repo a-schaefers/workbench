@@ -4,10 +4,10 @@
 it serves (`workbench/chat_static/`) is one client of it; another agent with a token of its own is
 another. No browser is needed: the server runs headless, and everything below works with curl.
 
-What reads and answers the messages is **the driver**: the Claude Code or OpenCode session in
-workbench mode that listens on the chat (Claude's Workbench, or OpenCode Workbench with any model
-OpenCode runs). The API is the same for both, and says which one listens and which one wrote each
-reply (`driver`, *The driver*).
+What reads and answers the messages is **the driver**: the Claude Code, OpenCode or Antigravity
+session in workbench mode that listens on the chat (Claude's Workbench, OpenCode Workbench with any
+model OpenCode runs, or Antigravity's CLI). The API is the same for all of them, and says which one
+listens and which one wrote each reply (`driver`, *The driver*).
 
 This page is the reference for both. The same API, machine-readable, is `docs/chat-api.yaml`
 beside it (OpenAPI 3.1: the `/api/v1/` paths, bearer auth, the one error schema, the
@@ -43,8 +43,9 @@ runs the new scripts.
   (in `/api/state`, `/api/wait` and `/api/send`) carries the same `driver`: `{"tool": "claude"}`
   for Claude Code (with the `model` and `effort` that answered once a turn has run a step),
   `{"tool": "opencode", "model": "<provider>/<id>"}` for OpenCode (the model of that session, when
-  its server says); `model` and `effort` are what its next turn runs on, a
-  setting (`POST /api/driver`) over what its host reports, `effort` OpenCode's variant.
+  its server says), or `{"tool": "agy", "model"?}` for Antigravity (its CLI, #1971); `model` and
+  `effort` are what its next turn runs on, a setting (`POST /api/driver`) over what its host
+  reports, `effort` OpenCode's variant.
 - **Which driver answered:** each reply carries `driver`, its writer, in the same shape. Show it
   as the answer's author; the client script prints `[answered by …]`, and the web page names the
   driver the same way: a reply by its `driver`, a receipt by its `by` (OpenCode's session ids
@@ -301,7 +302,7 @@ landed. Send it again with the same key and the driver is never asked twice:
 export WORKBENCH_URL=http://localhost:8090 WORKBENCH_TOKEN=wba-…   # from wb server token add my-agent
 auth=(-H "Authorization: Bearer $WORKBENCH_TOKEN")
 
-# 1. Is a driver (Claude Code or OpenCode in workbench mode) listening? If not: do it yourself, or try later.
+# 1. Is a driver (Claude Code, OpenCode or Antigravity in workbench mode) listening? If not: do it yourself, or try later.
 curl -s "${auth[@]}" "$WORKBENCH_URL/api/health"
 # {"api": 1, "listening": true, "driver": {"tool": "opencode", "model": "deepinfra/…"}}
 
@@ -609,10 +610,10 @@ private runs either way.
 Every `/api/` path below needs the bearer token. *User only* means an agent token gets 403.
 
 ### `GET /api/health`
-`{"api": 1, "listening": bool, "driver"?: {"tool": "claude"|"opencode", "model"?, "effort"?}}`. `listening`
-is true while a driver (a Claude Code or OpenCode session in workbench mode, with the web chat
-on; OpenCode's while a terminal shows that session) is listening, and `driver` says which, only
-then (*The driver*). `caller` says who calls: `{"tier": "user"}` for the user's token or the
+`{"api": 1, "listening": bool, "driver"?: {"tool": "claude"|"opencode"|"agy", "model"?, "effort"?}}`. `listening`
+is true while a driver (a Claude Code, OpenCode or Antigravity session in workbench mode, with the
+web chat on; OpenCode's while a terminal shows that session) is listening, and `driver` says which,
+only then (*The driver*). `caller` says who calls: `{"tier": "user"}` for the user's token or the
 page, `{"tier": "user", "name": <delegate>}` for a delegate's, `{"tier": "agent", "name"}` for an
 agent's. To a user-tier caller on this machine, while a driver listens here, `caller.driver_pids`
 lists that driver's processes: a client that finds one among its own ancestors runs inside the
@@ -685,7 +686,7 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
 - `expire`: seconds a message waits before it is never passed on (21600).
 - `threads?` (workbench 2.6.3): the orchestrator conversations, only while two or more can take a
   message, or one wb runs headless, or a sandboxed conversation this caller sees has a row in
-  `messages` (absent with one, or none, that isn't): `[{thread, title, repo, driver: "claude"|"opencode", status,
+  `messages` (absent with one, or none, that isn't): `[{thread, title, repo, driver: "claude"|"opencode"|"agy", status,
   live, listens?, muted?, resume?, headless?, spend_usd?, profile?}]`, the live ones first, then by when each opened; one that can't take a
   message now is listed only while a row of its own is in `messages`. `title` is its own, else
   OpenCode's session title, else the repository's name and a short id; `status` what it waits on:
@@ -1273,7 +1274,7 @@ agent_forbidden`. A delegate's answers as the user, its answer recorded `via: "<
 
 ### `GET /api/thread/new` (user only)
 What the page's New chat offers (workbench 2.6.3, #1713) → `{on, projects: [{repo, name}], drivers:
-[{driver: "claude"|"opencode", ok, why?}], driver, profiles: [{profile, ok, why?, code?,
+[{driver: "claude"|"opencode"|"agy", ok, why?}], driver, profiles: [{profile, ok, why?, code?,
 description?}]}`. `on`: Settings' New chat. `projects`: the ones
 Workbench knows, the most recently used first (the live conversations', the tasks' of the last 30
 days, then commands.json's `repos`; each an existing directory, its repository; at most 50).

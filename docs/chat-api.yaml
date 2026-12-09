@@ -1622,7 +1622,7 @@ paths:
                       properties:
                         driver:
                           type: string
-                          enum: [claude, opencode]
+                          enum: [claude, opencode, agy]
                         ok:
                           type: boolean
                         why:
@@ -1668,7 +1668,7 @@ paths:
                   description: a project GET /api/thread/new lists (a subdirectory names its repository)
                 driver:
                   type: string
-                  enum: [claude, opencode]
+                  enum: [claude, opencode, agy]
                 text:
                   type: string
                   maxLength: 8000
@@ -2159,8 +2159,8 @@ components:
       properties:
         tool:
           type: string
-          enum: [claude, opencode]
-          description: claude is Claude Code, opencode is OpenCode
+          enum: [claude, opencode, agy]
+          description: claude is Claude Code, opencode is OpenCode, agy is Antigravity
         model:
           type: string
           description: >-
@@ -2248,7 +2248,7 @@ components:
       properties:
         tool:
           type: string
-          enum: [claude, opencode]
+          enum: [claude, opencode, agy]
         model:
           type: [string, "null"]
         effort:
@@ -2596,7 +2596,7 @@ components:
           description: the repository its session runs in, "" for none
         driver:
           type: string
-          enum: [claude, opencode]
+          enum: [claude, opencode, agy]
         status:
           type: string
           enum: [terminal, working, gpu, api, you, gone]

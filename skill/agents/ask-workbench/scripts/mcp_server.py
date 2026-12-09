@@ -79,8 +79,9 @@ CLIP = 120  # list_requests: characters of each request's text
 TOOLS = [
     {"name": "ask_workbench",
      "description": (
-         "Hand ONE request to the user's lead, Workbench's driver (a Claude Code or OpenCode "
-         "session in workbench mode on this machine), and get its request id at once. For large "
+         "Hand ONE request to the user's lead, Workbench's driver (a Claude Code, OpenCode or "
+         "Antigravity session in workbench mode on this machine), and get its request id at "
+         "once. For large "
          "or cross-cutting changes, design and review, or work that needs several agents; do "
          "small edits yourself. Name the repository's path (as `repo`, and in the text), the goal "
          "and what done means. Then "
@@ -174,7 +175,7 @@ USER_SCHEMA = {"ask_workbench": ({
     "new": {"type": "boolean", "description": (
         "true: start a new conversation in `repo` (a project Workbench knows) with this request as "
         "its first message, run headless, as the web app's New chat")},
-    "driver": {"type": "string", "enum": ["claude", "opencode"], "description": (
+    "driver": {"type": "string", "enum": ["claude", "opencode", "agy"], "description": (
         "with new: which driver runs it (default: the one New chat picks first)")}},
     " With new: true and repo, it starts a new conversation there instead, as the user's New chat.")}
 # The chat routes each tool calls: a test checks each is one chat.py serves and that its tier may;
@@ -298,7 +299,7 @@ def ask(text: str, key: str = "", repo: str = "", thread: str = "") -> dict:
     if code != 200:
         raise Refusal(f"the chat answered {_error(health, code)}")
     if not health.get("listening") and not place:
-        raise Refusal("no driver is listening (no Claude Code or OpenCode session in workbench "
+        raise Refusal("no driver is listening (no Claude Code, OpenCode or Antigravity session in workbench "
                       "mode with the web chat on): nothing was sent. Do it yourself, or try later")
     why = ""
     for n in range(SEND_TRIES):
