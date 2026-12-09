@@ -16883,7 +16883,9 @@ with zero npm dependencies and strict ES2023 types checked via
     `expectedSha` and `FORCE_ASK_TTL_MS` expiry (30 min, #2021: the user's prompt awaits their read),
     swept on every `PreToolUse`, and `PostToolUse` runs
     `wb coding allow` only when `!error`, binding/expiry match, and the file's on-disk SHA-256
-    matches `expectedSha`), `ask_question` while away, `call_mcp_tool` targeting `wb`,
+    matches `expectedSha`), `ask_question` while away, `call_mcp_tool` targeting `wb`
+    (its `agy 1.5.21` schema's PascalCase `ServerName`/`ToolName`/`Arguments` read first, `Arguments`
+    an object or a JSON string parsed for the GitHub gate's input, #2037),
     and raw outward `gh`/`git push`/`wb upstream send --now`/GitHub MCP writes (`shell.ts`,
     `gates.ts`); records `rules/<task>/claude-calls/` rows on `PreToolUse`/`PostToolUse`.
   - **Trust boundary**: a model with an unsandboxed shell that both forges a hook request to

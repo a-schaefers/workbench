@@ -13,7 +13,7 @@ import {
   type ConsentDeps,
 } from '../consent.ts'
 import type { GateDecision } from '../mcp.ts'
-import { APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, UPSTREAM_OWN } from '../../opencode-plugin/gates.ts'
+import { APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, UPSTREAM_AWAY, UPSTREAM_NEVER, UPSTREAM_OWN } from '../../opencode-plugin/gates.ts'
 import { AGY as SAY } from '../../mod/hooks/story.ts'
 
 function runHookCmd(
@@ -972,6 +972,109 @@ test('verifyPromptable reads exact Darwin argv and refuses gated calls when only
     expect(verifyPromptable({ ...baseOpts, readHostAgy: () => null }).reason)
       .toContain('host agy process argv could not be read')
     expect(verifyPromptable({ ...baseOpts, readHostArgv: () => ['agy', '--mode', 'auto'] })).toEqual({ ok: true })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// agy 1.5.21 sends `call_mcp_tool` with PascalCase `ServerName`, `ToolName` and `Arguments` (an object
+// or a JSON string); the camelCase/snake_case reads it used before left both gates open (#2037). These
+// payloads never carry a camelCase key, so reading any of the three loses every test here.
+function makeMcpScratch(tag: string): { home: string; ws: string; transcript: string } {
+  const home = makeScratch(tag)
+  const ws = join(home, 'repo')
+  mkdirSync(ws, { recursive: true })
+  mkdirSync(join(home, '.config', 'workbench'), { recursive: true })
+  const transcript = join(home, 'transcript.jsonl')
+  writeFileSync(transcript, '{"step_index":0,"source":"USER","content":"/workbench"}\n', 'utf8')
+  return { home, ws, transcript }
+}
+
+function setPosting(home: string, mode: string): void {
+  writeFileSync(join(home, '.config', 'workbench', 'upstream.json'), JSON.stringify({ mode }), 'utf8')
+}
+
+test('PascalCase call_mcp_tool targeting workbench_wb is denied with the typed MCP tool redirect', async () => {
+  const { home, ws, transcript } = makeMcpScratch('consent-mcp-pascal-wb')
+  try {
+    const deps = makeDeps(home)
+    const res = await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'pwb', name: 'call_mcp_tool', args: { ServerName: 'workbench_wb', ToolName: 'start', Arguments: {} } },
+    }, deps)
+    expect(res).toEqual({
+      decision: 'deny',
+      reason: 'workbench: call the typed `mcp_workbench_wb_<tool>` tool directly instead of `call_mcp_tool`.',
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('PascalCase call_mcp_tool to an external GitHub server is gated by Posting to GitHub (never, daily, ask away, ask promptable)', async () => {
+  const { home, ws, transcript } = makeMcpScratch('consent-mcp-pascal-github')
+  try {
+    const args = { ServerName: 'github', ToolName: 'create_issue', Arguments: { owner: 'a-schaefers', repo: 'workbench', title: 'hi' } }
+    const call = (deps: ConsentDeps) => handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'pgh', name: 'call_mcp_tool', args },
+    }, deps)
+
+    setPosting(home, 'never')
+    const never = await call(makeDeps(home))
+    expect(never).toEqual({ decision: 'deny', reason: UPSTREAM_NEVER })
+
+    setPosting(home, 'daily')
+    const daily = await call(makeDeps(home))
+    expect((daily as { decision?: string }).decision).toBe('deny')
+    expect((daily as { reason?: string }).reason).toContain('Posting to GitHub is once a day')
+
+    setPosting(home, 'ask')
+    const away = await call(makeDeps(home, { away: async () => true }))
+    expect(away).toEqual({ decision: 'deny', reason: UPSTREAM_AWAY })
+
+    const asked = await call(makeDeps(home))
+    expect((asked as { decision?: string }).decision).toBe('force_ask')
+    expect((asked as { reason?: string }).reason).toContain('a-schaefers/workbench')
+    expect((asked as { reason?: string }).reason).toContain('create_issue')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('PascalCase call_mcp_tool with Arguments as a JSON string reaches the GitHub gate the same way', async () => {
+  const { home, ws, transcript } = makeMcpScratch('consent-mcp-pascal-json')
+  try {
+    const args = {
+      ServerName: 'github',
+      ToolName: 'create_issue',
+      Arguments: JSON.stringify({ owner: 'a-schaefers', repo: 'workbench', title: 'hi' }),
+    }
+    const call = (deps: ConsentDeps) => handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'pjson', name: 'call_mcp_tool', args },
+    }, deps)
+
+    setPosting(home, 'never')
+    expect(await call(makeDeps(home))).toEqual({ decision: 'deny', reason: UPSTREAM_NEVER })
+
+    setPosting(home, 'daily')
+    const daily = await call(makeDeps(home))
+    expect((daily as { decision?: string }).decision).toBe('deny')
+    expect((daily as { reason?: string }).reason).toContain('Posting to GitHub is once a day')
+
+    setPosting(home, 'ask')
+    expect(await call(makeDeps(home, { away: async () => true }))).toEqual({ decision: 'deny', reason: UPSTREAM_AWAY })
+
+    const asked = await call(makeDeps(home))
+    expect((asked as { decision?: string }).decision).toBe('force_ask')
+    expect((asked as { reason?: string }).reason).toContain('a-schaefers/workbench')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
