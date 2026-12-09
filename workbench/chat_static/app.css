@@ -334,6 +334,8 @@ body.kb-open #tabbar, body.kb-open .purpose { display: none; }
 @media (max-width: 600px) {
   body.threaded .top { padding-top: calc(6px + env(safe-area-inset-top)); padding-bottom: 6px; gap: 8px; }
   body.threaded .mark { width: 28px; height: 28px; padding: 5px; border-radius: 8px; }
+  /* with 2+ conversations open on a phone, skip the first-visit hint so the thread keeps >50% of the screen (#2030) */
+  body.threaded .purpose { display: none; }
   .th-list { padding: 4px max(10px, env(safe-area-inset-right)) 4px max(10px, env(safe-area-inset-left)); }
   .th { min-height: 38px; padding: 3px 9px; }
   .th-head { padding: 0 12px 5px; gap: 6px; }

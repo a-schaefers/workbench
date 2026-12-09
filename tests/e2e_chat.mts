@@ -2376,7 +2376,7 @@ async function run(engine: string, device?: string) {
     await c.route((u: URL) => /^\/api\/(state|stream)$/.test(u.pathname), async (r: any) => {
       const u = new URL(r.request().url())
       if (u.pathname === '/api/state') return r.fulfill({ contentType: 'application/json', body: JSON.stringify(snap) })
-      return r.abort()
+      return r.fulfill({ contentType: 'text/event-stream', body: `event: state\ndata: ${JSON.stringify(snap)}\n\n` })
     })
     const p = await c.newPage()
     try {
@@ -2423,7 +2423,7 @@ async function run(engine: string, device?: string) {
       // the thread's share of a phone's screen, with the command shut again
       if (!desktop) {
         await p.click('#th-resume-toggle')
-        await until(async () => await p.locator('#th-resume').isHidden())
+        await until(async () => await p.locator('#th-resume').isHidden() && await p.locator('#net').isHidden())
         const share = await p.evaluate(() => document.getElementById('scroll')!.getBoundingClientRect().height / innerHeight)
         if (share < 0.5) throw new Error(`the thread has ${Math.round(share * 100)}% of the screen`)
         // opening the command on Alpha and switching to Beta shuts it again (#2030)
