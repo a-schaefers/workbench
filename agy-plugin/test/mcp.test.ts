@@ -17,7 +17,9 @@ import {
   parseKernProcargs2,
   pluginDataDir,
   queryGateSocket,
+  readDarwinProcArgs,
   startGateSocket,
+  type DarwinSysctl,
   type McpDeps,
 } from '../mcp.ts'
 import { handleConsentHook } from '../consent.ts'
@@ -749,6 +751,108 @@ test('parseKernProcargs2 returns null for truncated, zero-argc and negative-argc
     new DataView(buf.buffer).setInt32(0, argc, true)
     expect(parseKernProcargs2(buf)).toBeNull()
   }
+})
+
+// A stand-in for libSystem's `sysctl`: the size when asked with no buffer, else the pid's bytes
+// (#2018). It records what it was offered, before it writes what it wrote.
+function fakeSysctl(procargs: Record<number, Uint8Array>, calls: Array<{
+  mib: number[]
+  oldp: Uint8Array | null
+  offered: number
+}>): DarwinSysctl {
+  return (mib, oldp, oldlenp) => {
+    calls.push({ mib: [...mib], oldp, offered: Number(oldlenp[0]) })
+    const encoded = procargs[mib[2]!]
+    if (!encoded) return 1
+    oldlenp[0] = BigInt(encoded.byteLength)
+    if (!oldp) return 0
+    if (encoded.byteLength > oldp.byteLength) return 1
+    oldp.set(encoded, 0)
+    return 0
+  }
+}
+
+test('readDarwinProcArgs asks sysctl for the size, then the KERN_PROCARGS2 bytes, and decodes argv (#2018)', () => {
+  const argv = ['/usr/bin/agy', 'explain -- flags', '--dangerously-skip-permissions']
+  const encoded = encodeKernProcargs2('/usr/bin/agy', argv)
+  const calls: Parameters<typeof fakeSysctl>[1] = []
+  expect(readDarwinProcArgs(400, fakeSysctl({ 400: encoded }, calls))).toEqual(argv)
+
+  expect(calls).toHaveLength(2)
+  expect(calls[0]!.mib).toEqual([1, 49, 400])
+  expect(calls[0]!.oldp).toBeNull()
+  // The size the kernel named is what the caller offered the second call, below.
+  expect(calls[1]!.mib).toEqual([1, 49, 400])
+  expect(calls[1]!.oldp instanceof Uint8Array).toBe(true)
+  expect(calls[1]!.oldp!.byteLength).toBe(encoded.byteLength + 4096)
+  expect(calls[1]!.offered).toBe(encoded.byteLength + 4096)
+  expect(calls[1]!.oldp!.subarray(0, encoded.byteLength)).toEqual(encoded)
+})
+
+test('readDarwinProcArgs returns null without a sysctl, for a bad pid, or when a sysctl read fails or lies about its size (#2018)', () => {
+  const encoded = encodeKernProcargs2('/usr/bin/agy', ['/usr/bin/agy', '--mode', 'auto'])
+  const anySize = (): DarwinSysctl => (_mib, oldp, size) => {
+    if (!oldp) size[0] = BigInt(encoded.byteLength)
+    return 0
+  }
+  // No in-process sysctl at all: never a python3 fallback.
+  expect(readDarwinProcArgs(400, null)).toBeNull()
+  for (const pid of [0, 1, -3, 1.5]) expect(readDarwinProcArgs(pid, anySize())).toBeNull()
+  expect(readDarwinProcArgs(400, anySize())).toBeNull() // the bytes were never copied in
+
+  // A non-zero answer from either call.
+  expect(readDarwinProcArgs(400, () => 1)).toBeNull()
+  expect(readDarwinProcArgs(400, (_mib, oldp, size) => {
+    size[0] = BigInt(encoded.byteLength)
+    if (oldp) { oldp.set(encoded, 0); return 1 }
+    return 0
+  })).toBeNull()
+
+  // A size sysctl would never give: too small for argc and a path, or past the cap. No second call.
+  for (const need of [0, 4, 4 * 1024 * 1024 + 1]) {
+    let calls = 0
+    expect(readDarwinProcArgs(400, (_mib, _oldp, size) => {
+      calls++
+      size[0] = BigInt(need)
+      return 0
+    })).toBeNull()
+    expect(calls).toBe(1)
+  }
+
+  // The second call says it wrote more than the buffer holds, or too little to be argv.
+  for (const got of [0, 4, encoded.byteLength + 4096 + 1]) {
+    expect(readDarwinProcArgs(400, (_mib, oldp, size) => {
+      if (!oldp) { size[0] = BigInt(encoded.byteLength); return 0 }
+      size[0] = BigInt(got)
+      return 0
+    })).toBeNull()
+  }
+})
+
+test('findHostAgy on Darwin with no in-process sysctl spawns only ps: no python3, and the ps split is inexact (#2018)', () => {
+  const psLines = new Map<number, string>([
+    [500, '1 /bin/bash mcp'],
+    [400, '500 /usr/bin/agy /usr/bin/agy explain -- flags --dangerously-skip-permissions'],
+  ])
+  const spawned: string[] = []
+  const runPs = (pid: number): string => {
+    spawned.push(`ps ${PS_ARGS_DARWIN.join(' ')} ${pid}`)
+    const out = psLines.get(pid)
+    if (out === undefined) throw new Error(`ps: ${pid} not found`)
+    return `${out}\n`
+  }
+  expect(findHostAgy(400, undefined, runPs, (pid) => readDarwinProcArgs(pid, null))).toEqual({
+    pid: 400,
+    argv: ['/usr/bin/agy', 'explain', '--', 'flags', '--dangerously-skip-permissions'],
+    argvExact: false,
+  })
+  expect(spawned.length).toBeGreaterThan(0)
+  for (const cmd of spawned) expect(cmd.startsWith('ps ')).toBe(true)
+
+  // The source has no interpreter to spawn either: KERN_PROCARGS2 is read in-process (#2018).
+  const source = readFileSync(fileURLToPath(new URL('../mcp.ts', import.meta.url)), 'utf8')
+    .replace(/\/\/.*$/gm, '')
+  expect(source).not.toContain('python3')
 })
 
 test('findHostAgy on Darwin trusts KERN_PROCARGS2 argv, else says the ps split is not exact, and ps asks -ww', () => {

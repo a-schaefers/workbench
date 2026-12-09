@@ -16847,8 +16847,11 @@ with zero npm dependencies and strict ES2023 types checked via
     (`mcp.ts`), walking ancestors for a process whose binary or `comm` is `agy`/`antigravity[-cli]`:
     Linux reads `/proc/<pid>/cmdline` (only the final NUL dropped, empty arguments kept), while macOS
     walks `ps -ww -o ppid=,comm=,args=` for the PIDs and then reads the exact NUL-delimited argv from the
-    kernel with `KERN_PROCARGS2` (`parseKernProcargs2`, via `python3` + `ctypes`, the layout
-    `workbench/runner.py`'s sweep uses). `ps` flattens argv on spaces, so a `--settings` JSON or a path
+    kernel with `KERN_PROCARGS2` (`parseKernProcargs2`, read in-process via `bun:ffi`
+    (`dlopen('/usr/lib/libSystem.B.dylib')`'s `sysctl`), the layout `workbench/runner.py`'s sweep
+    uses; never a spawned, unpinned `python3`, whose `/usr/bin/python3` stub on macOS without
+    Xcode's Command Line Tools pops Apple's "install developer tools" dialog on every gated call).
+    `ps` flattens argv on spaces, so a `--settings` JSON or a path
     with spaces, a prompt holding `-p`, or a prompt holding ` -- ` before a real flag would be misread
     (#2018): when that exact read fails, `findHostAgy` still answers a PID-only caller with the
     whitespace split but marks it `argvExact: false`, and `verifyPromptable` then fails closed
