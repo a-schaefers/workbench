@@ -16754,7 +16754,10 @@ with zero npm dependencies and strict ES2023 types checked via
   summary spawns `wb route` only when `routes.json`'s text changed on disk (kept per conversation as
   `routesRaw`), on `/workbench`, `/compact`, a resume or after solo: an unchanged file reuses
   `said.routes`, and a `wb route` that fails keeps the prior summary (never the fallback string) so
-  a transient failure causes no `routesChanged` injection and no ping-pong (#2003).
+  a transient failure causes no `routesChanged` injection and no ping-pong (#2003). A session-less
+  task's directory ownership (`openTasks`, `owns`) resolves agy's `cwd` and `$HOME` and probes
+  their case-folding through `opencode-plugin/paths.ts` (`defaultPaths.scope`), once, on the first
+  session-less task (#2020).
 
 - **Slash commands, deepmode/keywords, and flow commands** (`commands.ts`, `deep.ts`, `flows.ts`, `mode.ts`, #1981):
   - **Built-in slash commands** (`commands.ts`): `/workbench-quit`, `/workbench-quit-and-hand-back`,
@@ -16898,7 +16901,9 @@ with zero npm dependencies and strict ES2023 types checked via
     conversations (`chat/headless/index.json`, #2022). Matches tasks (`driver.tool === 'agy'` and
     `session === conversationId`, else no-session directory ownership via `owns`) and runs
     (`run.json` `session_kind === 'agy'` and `session === conversationId`, else directory via
-    `owns`), evaluates due notices (`noticesDue`, `noticePlan`, `runNoticesDue`, `runNoticePlan`,
+    `owns`); that directory fallback resolves `$HOME` with `deps.real` and takes `fold` from an
+    explicit `deps.fold` override, else probes the directory with `opencode-plugin/paths.ts`'s
+    `defaultPaths.fold` (macOS APFS, WSL2's `/mnt/c`, never ext4), #2020. It evaluates due notices (`noticesDue`, `noticePlan`, `runNoticesDue`, `runNoticePlan`,
     `rewakePlan`), and executes `wb ack <name> <ts>` (or `wb ack <run> <ts> --run`) **before**
     returning `{"decision": "continue", "reason": ...}` (appending `AGY_AWAY_TAIL` when
     `wb chat away` is `away`). Any non-zero `wb ack` exit (including `3` when already claimed by
@@ -16963,7 +16968,9 @@ with zero npm dependencies and strict ES2023 types checked via
     avoiding any Bun/OpenCode startup; otherwise pipes stdin to `bin/run statusline` (always exiting `0`).
   - **Multi-line ANSI renderer** (`statusline.ts` `renderStatusLine`): parses `agy` `statusLine` stdin JSON
     (`conversation_id`, `conversation_title`, `cwd`, `model`, `terminal_width`), scans `$WB_HOME/tasks` via
-    `scanTasks` + `owns` (using pure-FS `findGitRoot`), updates `recordDriverBeat` (`effort` + `conversation_title`)
+    `scanTasks` + `owns` (using pure-FS `findGitRoot`, and, only when a session-less task needs the check,
+    `opencode-plugin/paths.ts`'s `defaultPaths.real`/`scope` to resolve the cwd and `$HOME` and probe
+    case-folding, #2020), updates `recordDriverBeat` (`effort` + `conversation_title`)
     when `hostPid` is known, caches `wb chat url --json` (`LINK_CACHE_MS = 15_000`) and `wb route --json`
     (`CAP_CACHE_MS = 10_000`, only while `apiWorking` or cached `spent > 0`) in `$WB_HOME/agy-statusline.json`,
     and emits ANSI lines fitted to `terminal_width` reusing `mod/hooks/modeline.ts` (`modeline`, `soloOf`),

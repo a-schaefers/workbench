@@ -14,6 +14,7 @@ import {
   type NoticesDeps,
 } from '../notices.ts'
 import { McpBroker, defaultMcpDeps, type McpDeps } from '../mcp.ts'
+import { createPathResolver, type PathFs } from '../../opencode-plugin/paths.ts'
 
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 const WAIT_BIN = join(PLUGIN_ROOT, 'bin', 'wb-agy-wait')
@@ -32,6 +33,7 @@ function makeNoticesDeps(
     env?: Record<string, string | undefined>
     run?: NoticesDeps['run']
     runJobs?: boolean
+    paths?: NoticesDeps['paths']
   },
 ): NoticesDeps {
   const cwd = opts?.cwd ?? join(home, 'repo')
@@ -50,6 +52,7 @@ function makeNoticesDeps(
     routes: env.WB_ROUTES,
     userHome: home,
     fold: false,
+    paths: opts?.paths ?? base.paths,
     now: opts?.now ?? (() => 1_700_000_000_000),
     run: opts?.run ?? (async () => ({ code: 0, out: 'acknowledged', err: '' })),
     runJobs: opts?.runJobs ?? false,
@@ -747,5 +750,105 @@ test('runIdleJobsIfDue runs throttled idle background jobs when no task is activ
     expect(jobCalls2).toEqual([])
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// A case-folding mount as WSL2's /mnt/c drvfs or macOS APFS: a path's ASCII letters' case swapped
+// stats to the same inode (one inode each here, or distinct `inos` for ext4)
+function foldFs(inos: Readonly<Record<string, number>>): PathFs {
+  return {
+    real: (p: string) => p,
+    stat: (p: string) => {
+      const ino = inos[p.toLowerCase()]
+      return ino === undefined ? undefined : { dev: 7, ino }
+    },
+  }
+}
+
+test('#2020: a Stop near a case-folding mount or through a symlinked $HOME wakes a session-less task and run once, and never claims $HOME itself', async () => {
+  const scratch = makeScratch('notices-fold')
+  try {
+    const home = join(scratch, 'home')
+    mkdirSync(home, { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const ts = Math.floor(nowMs / 1000) - 5
+    // agy's cwd resolves to /mnt/c/Users/Alice (the mount is its home too), while the tasks live under it
+    const realHome = join(scratch, 'real', 'home', 'alice')
+    mkdirSync(realHome, { recursive: true })
+    const linkHome = '/home/alice-link'
+    const taskDir = join(home, 'tasks', 't-wsl')
+    mkdirSync(taskDir, { recursive: true })
+    writeFileSync(join(taskDir, 'task.json'), JSON.stringify({
+      name: 't-wsl', session: '', repo: '/mnt/c/Users/Alice/MyRepo', cwd: '/mnt/c/Users/Alice/MyRepo',
+    }), 'utf8')
+    writeFileSync(join(taskDir, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+    const runDir = join(home, 'runs', 'r-wsl')
+    mkdirSync(runDir, { recursive: true })
+    writeFileSync(join(runDir, 'run.json'), JSON.stringify({
+      name: 'r-wsl', session: '', repo: '/mnt/c/Users/Alice/MyRepo', cwd: '/mnt/c/Users/Alice/MyRepo',
+    }), 'utf8')
+    writeFileSync(join(runDir, 'status.json'), JSON.stringify({ phase: 'done' }), 'utf8')
+    const notify = [
+      JSON.stringify({ task: 't-wsl', kind: 'review', ts, text: 'the case-folding diff' }),
+      JSON.stringify({ run: 'r-wsl', kind: 'run_done', phase: 'done', ts, text: '[workbench] run r-wsl finished all items.' }),
+    ].join('\n') + '\n'
+    writeFileSync(join(home, 'notify.jsonl'), notify, 'utf8')
+    // the home task: started at the mount's physical home while $HOME is the symlink linkHome
+    const homeTask = join(home, 'tasks', 't-home')
+    mkdirSync(homeTask, { recursive: true })
+    writeFileSync(join(homeTask, 'task.json'), JSON.stringify({
+      name: 't-home', session: '', repo: '', cwd: '/mnt/c/Users/Alice',
+    }), 'utf8')
+    writeFileSync(join(homeTask, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+
+    const folding = foldFs({
+      '/mnt/c/Users/Alice/MyRepo': 99, '/mnt/c/Users/Alice': 98, '/mnt/c/Users': 97, '/mnt/c': 96,
+      '/mnt/c/Users/Alice/Home-Proj': 95,
+    })
+    const paths = createPathResolver({ real: (p: string) => (p === linkHome ? realpathSync(realHome) : p), stat: folding.stat })
+    const deps = (extra: Partial<NoticesDeps> = {}): NoticesDeps => ({
+      ...makeNoticesDeps(home, { now: () => nowMs, paths }),
+      userHome: linkHome,
+      fold: undefined,
+      ...extra,
+    })
+    const stop = async (cwd: string): Promise<string> => {
+      const acks: string[] = []
+      const res = await handleStopHook(
+        { conversationId: 'conv-1', cwd, terminationReason: 'NO_TOOL_CALL' },
+        deps({ run: async (args) => { if (args[0] === 'ack') acks.push(args[1]!); return { code: 0, out: 'acknowledged', err: '' } } }),
+      )
+      return acks.join(',') + '\n' + ((res as { reason?: string }).reason ?? '')
+    }
+
+    // The mount folds case: `myrepo` matches the recorded `MyRepo`, the task and the run both wake
+    const folded = await stop('/mnt/c/Users/Alice/myrepo')
+    expect(folded).toContain('t-wsl')
+    expect(folded).toContain('r-wsl')
+    expect(folded).toContain('the case-folding diff')
+
+    // ext4: each spelling is an entry of its own, with a distinct inode, so the differing case matches nothing
+    const ext4 = createPathResolver({
+      real: (p: string) => p,
+      stat: (p: string) => {
+        const ino = ({ '/mnt/c/Users/Alice/MyRepo': 99, '/mnt/c/Users/Alice/myrepo': 100,
+          '/mnt/c/Users/Alice': 98, '/mnt/c/users/alice': 48,
+          '/mnt/c/Users': 97, '/mnt/c/users': 47, '/mnt/c': 96 } as Record<string, number>)[p]
+        return ino === undefined ? undefined : { dev: 7, ino }
+      },
+    })
+    expect(await handleStopHook(
+      { conversationId: 'conv-1', cwd: '/mnt/c/Users/Alice/myrepo', terminationReason: 'NO_TOOL_CALL' },
+      deps({ paths: ext4 }),
+    )).toEqual({})
+
+    // $HOME itself, seen through its symlink: resolved to the mount's home, broad: a task at $HOME is no one's
+    writeFileSync(join(home, 'notify.jsonl'), JSON.stringify({ task: 't-home', kind: 'review', ts, text: 'home diff' }) + '\n', 'utf8')
+    expect(await handleStopHook(
+      { conversationId: 'conv-1', cwd: '/mnt/c/Users/Alice', terminationReason: 'NO_TOOL_CALL' },
+      deps({ paths: createPathResolver({ real: (p: string) => (p === linkHome ? '/mnt/c/Users/Alice' : p), stat: folding.stat }) }),
+    )).toEqual({})
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
   }
 })

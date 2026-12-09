@@ -13,6 +13,7 @@ import { ACTIVE, NEEDS, freshInstall, modesPlan, owns, tellPlan, type Said } fro
 import { soloNote, soloOf, type Solo } from '../mod/hooks/modeline.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
 import type { StatusFile, TaskFile } from '../mod/types/wire.d.ts'
+import { defaultPaths, type PathResolver, type ScopePaths } from '../opencode-plugin/paths.ts'
 import {
   deliverInboundChat, quitHostChat, recordTurnBoundary, syncHostRegistration,
   type ChatDeps, type ChatRun,
@@ -75,6 +76,8 @@ export interface ModeDeps {
   readonly hostPid?: () => number | undefined
   /** tmux, as `/workbench` opens `wb pane` in a split and `/workbench-quit` closes it (#2002) */
   readonly tmux?: (args: readonly string[]) => Promise<{ code: number; out: string }>
+  /** symlink resolution and case-folding for directory ownership (#2020) */
+  readonly paths?: PathResolver
 }
 
 export const WORKBENCH_CMD = /^\/(?:workbench:)?workbench(?:\s|$)/
@@ -183,6 +186,7 @@ export function defaultDeps(env: Record<string, string | undefined> = process.en
     run: sessionRunner({}, env),
     hostPid: () => findHostAgy()?.pid,
     tmux: tmuxRunner(env),
+    paths: defaultPaths,
   }
 }
 
@@ -405,13 +409,17 @@ function openTasks(
 ): { name: string; phase: string; parked: boolean }[] {
   const tasksDir = join(home, 'tasks')
   const out: { name: string; phase: string; parked: boolean }[] = []
+  // `wb start` records realpath'd `cwd`/`repo` (#2020): agy's own directory and `$HOME` are resolved
+  // once, on the first session-less task, and the mount's case-folding probed with them
+  let scoped: ScopePaths | undefined
   for (const name of deps.list(tasksDir)) {
     const st = json<StatusFile>(deps.read(join(tasksDir, name, 'status.json')))
     const phase = String(st.phase ?? '')
     if (!ACTIVE.has(phase) && !NEEDS.has(phase)) continue
     const sp = json<TaskFile>(deps.read(join(tasksDir, name, 'task.json')))
     if (!sp.name || sp.bench) continue
-    const nearby = !sp.session && !!(sp.cwd || sp.repo) && owns({
+    if (!sp.session && (sp.cwd || sp.repo) && !scoped) scoped = (deps.paths ?? defaultPaths).scope(dir, deps.env.HOME ?? '')
+    const nearby = !sp.session && !!(sp.cwd || sp.repo) && !!scoped && owns({
       session: '',
       ids: [],
       driver: '',
@@ -420,9 +428,9 @@ function openTasks(
       cwd: String(sp.cwd ?? ''),
       repo: String(sp.repo ?? ''),
       subdir: String(sp.subdir ?? ''),
-      here: dir,
-      home: deps.env.HOME ?? '',
-      fold: false,
+      here: scoped.dir,
+      home: scoped.home,
+      fold: scoped.fold,
       taskThread: typeof sp.headless_thread === 'string' ? sp.headless_thread : '',
       sessionThread: '',
       headless: false,
