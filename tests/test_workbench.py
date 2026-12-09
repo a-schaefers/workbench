@@ -47796,6 +47796,7 @@ class OpenCodeDriver(Base):
         from workbench import models
         pid = pid or os.getpid()
         return {"tool": "opencode", "machine": store.machine(), "pid": pid, "start": models._started(pid),
+                **({"pidns": ns} if (ns := store.pidns()) else {}),
                 "store": self.db, "seen": time.time() - 60}
 
     def opencode_task(self, name, session, server=None, **kw):
@@ -48407,6 +48408,7 @@ class OpenCodeDriver(Base):
         self.assertEqual(self.beat_in(doc), (0, "", ""))
         got = store.read_json(store.beat_path(os.getpid()))
         self.assertEqual(got, {"tool": "opencode", "pid": os.getpid(), "machine": store.machine(),
+                               **({"pidns": ns} if (ns := store.pidns()) else {}),
                                "store": self.db, "ts": now, "sessions": {
                                    "ses_a": {"model": "ollama/qwen3.8-27b", "variant": "high",
                                              "dir": self.here, "used": now},
