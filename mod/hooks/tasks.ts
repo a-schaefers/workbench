@@ -16,6 +16,7 @@ import type { WbTask } from '../types'
 import type { StatusFile, TaskFile } from '../types/wire.js'
 import type { Pose } from './apprentice'
 import { ACTIVE, CLOSED, NEEDS, openCounts, phaseOf } from './core'
+import { DRIVER_WHO } from './story'
 
 /** A task's phase while its status.json has none yet (the mod's scan and OpenCode's panel). */
 export const UNWRITTEN = 'queued'
@@ -38,6 +39,9 @@ export type TaskFacts = Pick<WbTask, 'name' | 'phase' | 'round' | 'model' | 'lab
    * length at least progress.FLOOR_MIN), 0 for none: a task is late only from there */
   lateMin: number
   spend: number | 'plan' | 'none' | null   // null: no api record (a GPU task, or an older wb)
+  /** task.json's driver as store.driver_of names it (`claude`, `opencode`, `agy`): who steers and
+   * reviews another host's task (`ownerWho`, #2004); the hosts' scans set it */
+  driver?: string
   /** the spend is at the catalog's prices, an estimate: drawn `≈` (status `api.prices`, #1135) */
   est?: boolean
 }
@@ -461,9 +465,10 @@ function closedLine(tasks: TaskFacts[], cols: number, now: number): Part[] {
 /** Every row of the task list, at most `cols` columns each: a block a request (its header, then
  * each task's line 1 and, unless compact, line 2), the block's closed tasks folded to one dim line,
  * an empty row between blocks. `usd`: how spend is written (the pane passes wave 2's usd()); `who`:
- * the one that steers a stopped task (Claude Code's Claude, the default; OpenCode's Workbench, #1312). */
+ * the one that steers a stopped task (Claude Code's Claude, the default; OpenCode's Workbench, #1312)
+ * of this host (`self`, `claude` by default); another host's task names its own driver (#2004). */
 export function taskRows(list: TaskFacts[], o: { cols: number; now: number; spin: string;
-  followed: string; compact: boolean; usd?: (x: number) => string; who?: string }): Part[][] {
+  followed: string; compact: boolean; usd?: (x: number) => string; who?: string; self?: string }): Part[][] {
   return taskLines(list, o).map(l => l.parts)
 }
 
@@ -471,7 +476,7 @@ export function taskRows(list: TaskFacts[], o: { cols: number; now: number; spin
  * whether it is that task's first line: the pane presses a task's first line to follow it, and
  * draws its other lines after its last one. */
 export function taskLines(list: TaskFacts[], o: { cols: number; now: number; spin: string;
-  followed: string; compact: boolean; usd?: (x: number) => string; who?: string }): { parts: Part[]; task: string; first: boolean }[] {
+  followed: string; compact: boolean; usd?: (x: number) => string; who?: string; self?: string }): { parts: Part[]; task: string; first: boolean }[] {
   const usd = o.usd ?? plainUsd
   const out: { parts: Part[]; task: string; first: boolean }[] = []
   const add = (parts: Part[], task = '', first = false) => out.push({ parts, task, first })
@@ -483,7 +488,7 @@ export function taskLines(list: TaskFacts[], o: { cols: number; now: number; spi
     if (!o.compact && out.length) add([{ text: '' }])
     if (grouped) add(header(b.group, b.tasks, o.cols, o.compact, usd))
     if (open.length) {
-      const rows = open.map(t => rowOf(t, o.now, o.spin, o.followed, grouped, usd, o.who ?? 'Claude'))
+      const rows = open.map(t => rowOf(t, o.now, o.spin, o.followed, grouped, usd, ownerWho(t.driver, o.self ?? 'claude', o.who ?? 'Claude')))
       const L = layout(rows, o.cols, grouped)
       rows.forEach((r, i) => {
         const last = i === rows.length - 1
@@ -569,11 +574,18 @@ export function focusOf<T extends Focusable>(list: T[], followed: string, picked
 }
 
 export type Speech = { pose: Pose; say: string; more: string; color: string }
+/** Who reviews and answers a task: this host's own name (`who`) for its own driver or none, else
+ * the task's driver's, as story.DRIVERS names it (#2004) */
+export const ownerWho = (driver: string | undefined, self: string, who: string): string =>
+  driver && driver !== self && Object.hasOwn(DRIVER_WHO, driver) ? DRIVER_WHO[driver as keyof typeof DRIVER_WHO] : who
 /** The apprentice at the foot of the pane: how it stands and what it says of the followed task.
  * `who`: the one that reviews and answers, as each host names it (Claude Code's Claude; OpenCode's
- * Workbench agent, #1312). */
-export function speechOf(focus: Pick<TaskFacts, 'name' | 'phase' | 'tests' | 'last'> | undefined, doing: string,
-  list: readonly unknown[], on: boolean, who = 'Claude'): Speech {
+ * Workbench agent, #1312), for a task of this host (`self`, as store.driver_of names drivers).
+ * The pane follows every session's tasks, so another host's task names its own driver (story's
+ * `who`): an agy task read "Claude reviews next" in Claude Code's pane (#2004). */
+export function speechOf(focus: (Pick<TaskFacts, 'name' | 'phase' | 'tests' | 'last'> & { driver?: string }) | undefined,
+  doing: string, list: readonly unknown[], on: boolean, who = 'Claude', self = 'claude'): Speech {
+  who = ownerWho(focus?.driver, self, who)
   if (!focus) {
     const more = on ? `Ask ${who} for anything: the coding comes to me.` : '/workbench turns workbench mode on.'
     if (list.length) return { pose: 'rest', say: 'All caught up.', more, color: 'inactive' }
