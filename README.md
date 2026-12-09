@@ -126,6 +126,20 @@ the followed task's transcript or diff, and the apprentice robot. When you run `
 `/workbench` opens it in a right-hand split for you, without moving the keyboard from `agy`'s prompt
 (`/workbench-quit` closes it again). Outside `tmux`, run `wb pane` in a second terminal.
 
+Recommended `~/.tmux.conf` settings for `agy` and `wb pane`:
+
+```tmux
+set -g mouse on                          # click a pane to focus it, drag a border, wheel to scroll
+set -g history-limit 50000               # scrollback for long conversations
+set -sg escape-time 10                   # Esc reaches agy at once
+set -as terminal-features ',xterm*:RGB'  # 24-bit colour for the splash and the robot
+```
+
+- `tmux source-file ~/.tmux.conf` applies it to a running server.
+- With the mouse on, Shift+drag uses the terminal's own selection (copy to the clipboard as usual).
+- The wheel over `agy`'s side enters `tmux`'s copy mode; `q` leaves it.
+- Start `agy` in `tmux` with `tmux new -s agy 'agy …'`, then `/workbench`.
+
 Optional: to let Workbench's non-gated MCP tool calls run without a confirmation prompt each time, add
 `"mcp(workbench_wb/*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (gated
 changes still ask first).
