@@ -3111,7 +3111,7 @@ def driver_alive(run: Run) -> bool:
     if store.other_pidns(st):
         from . import cli
         beat = max(_file_mtime(store.task_lock(run.name, "drive")), _file_mtime(run.dir / "status.json"))
-        return bool(beat) and (time.time() - beat) < cli.PIDNS_BEAT_DEAD
+        return bool(beat) and (time.time() - beat) < cli.BEAT_DEAD
     return models._alive(pid, st.get("start")) and models.runs(pid, "-m", "workbench.runs", "drive", run.name)
 
 

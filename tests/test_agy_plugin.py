@@ -978,7 +978,7 @@ class TestPidNamespace(unittest.TestCase):
     def test_foreign_pidns_run_beats_on_drive_lock_and_reaps_when_stale(self):
         """A workflow run whose `status.json` carries another PID namespace's `pidns` stays live
         while `locks/<run>.drive.lock` beats and is reaped once it stops beating past
-        `PIDNS_BEAT_DEAD` (#2017)."""
+        `BEAT_DEAD` (#2017)."""
         from workbench import runs
         host_ns = self.host_ns or "pid:[host]"
         foreign = "pid:[0]" if host_ns != "pid:[0]" else "pid:[1]"
@@ -998,7 +998,7 @@ class TestPidNamespace(unittest.TestCase):
             self.assertTrue(runs.driver_alive(r))
             self.assertFalse(runs.reap(r))
             self.assertEqual(runs.Run("r1").status.get("phase"), "running")
-            stale = now - cli.PIDNS_BEAT_DEAD - 15
+            stale = now - cli.BEAT_DEAD - 60
             os.utime(lock, (stale, stale))
             os.utime(r.dir / "status.json", (stale, stale))
             self.assertFalse(runs.driver_alive(runs.Run("r1")))

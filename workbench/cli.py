@@ -731,23 +731,19 @@ def runner_alive(task: store.Task) -> bool:
 # long: one killed with its machine kept its task live for good (#872). Generous, for clock skew
 # between machines and a machine asleep, whose runner finds its task failed when it wakes.
 BEAT_DEAD = 30 * 60
-# Another PID namespace on *this* machine has no clock skew: three 60 s beats (`runner.BEAT_SECS`)
-# suffice to reap a dead runner or run driver (#2017).
-PIDNS_BEAT_DEAD = 3 * 60
 
 
 def _beats(task: store.Task) -> bool:
-    """Whether another machine's (or PID namespace's) runner still beats (BEAT_DEAD; PIDNS_BEAT_DEAD
-    on this machine, #2017). A runner from before the beat (no status `beat`) is trusted, as before."""
+    """Whether another machine's (or PID namespace's, #2017) runner still beats (BEAT_DEAD: covers
+    laptop suspend before the runner's next 60 s beat). A runner from before the beat (no status
+    `beat`) is trusted, as before."""
     if not task.status.get("beat"):
         return True
     try:
         at = runner.lock_file(task.name, "runner").stat().st_mtime
     except OSError:
         return False
-    st = task.status
-    limit = PIDNS_BEAT_DEAD if (st.get("machine") in (None, store.machine()) and store.other_pidns(st)) else BEAT_DEAD
-    return time.time() - at < limit
+    return time.time() - at < BEAT_DEAD
 
 
 # A live task whose runner is gone without a word (SIGKILL, out of memory, a reboot) would sit
