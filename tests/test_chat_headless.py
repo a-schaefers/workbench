@@ -1437,7 +1437,14 @@ class AgyAttach(FakeDrivers):
     `wb chat thread attach` resume that one, never the placeholder; a thread whose first turn
     recorded none is refused and handed back to wb. The fake `agy` is FakeDrivers'."""
 
+    def setUp(self):
+        self._cwd = os.getcwd()
+        super().setUp()
+
     def tearDown(self):
+        # cmd_attach calls os.chdir(cwd) before os.execvp; restore cwd before tmp cleanup
+        with contextlib.suppress(OSError):
+            os.chdir(self._cwd)
         # a turn handed back or started in the test waits on the gate: opened, it ends at once, and
         # the next test never inherits FAKE_AGY_GATE
         with contextlib.suppress(OSError):
