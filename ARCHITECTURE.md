@@ -16967,7 +16967,13 @@ with zero npm dependencies and strict ES2023 types checked via
     reason it never shows the web app's link there. `renderPaneFrame` passes every piece of task text (transcript and diff
     lines, `meta`/`routed`/`activity`/`clock`, `why`, and the task list's fields) through `tasks.ts`'s `printable` (#2012)
     before its own styling, so an agent's escape sequences — `wb watch --json` keeps raw `\x1b`, `wb diff` raw bytes —
-    never reach the user's terminal. Subagent visibility otherwise: the status line's rows above,
+    never reach the user's terminal. The bubble is `speechOf`'s, said as `DRIVER_WHO.agy` ("Antigravity", #2001), so an
+    idle one asks the user for work; whether it is in Workbench mode is `agyModeOn`'s read of `agy-modes.json` (`kernel`'s
+    `modesPlan`, the named session or, with none, any conversation), so `wb pane` in a second terminal never says it is on
+    after `/workbench-quit` (#2002). Each bubble row — its top, its text and its `╰` — is `cols` wide exactly: the text is
+    cut and padded plain (`fit` counts code points, so an escape put through it was sliced and printed as text) and only
+    then wrapped in its colour, and the bubble rises from the jaw (`MOUTH - 1`, down to row 0) so its bottom is never the
+    row past the last. Subagent visibility otherwise: the status line's rows above,
     `/workbench-status` in the conversation, and the web app's link on line 1.
 - **Install, update, doctor & agent isolation** (`workbench/agyplugin.py`, `wb setup --agy [--uninstall]`, #1979, #1983):
   - `agyplugin.make_copy` exports committed `HEAD:agy-plugin` (excluding `test/`, preserving `0o755` on
