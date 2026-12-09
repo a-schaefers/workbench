@@ -1183,13 +1183,14 @@ class SharedLease(Base):
         self.assertEqual([p.name for p in models.unshared_lease_files()], ["gpu.load"])
         old = os.umask(0o077)
         try:
-            with models.GpuLease(None, "an-image", say=lambda *_: None):
+            with models.GpuLease(None, "an-image", say=lambda *_: None) as lease:
                 with models._lease_lock(shared / "gpu.load"):
                     pass
                 modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in shared.glob("gpu*")}
+                hold = lease.hold_name
         finally:
             os.umask(old)
-        self.assertEqual(set(modes), {"gpu.lock", "gpu.admit", "gpu.load", "gpu.json"})
+        self.assertEqual(set(modes), {"gpu.lock", "gpu.admit", "gpu.load", "gpu.json", *([hold] if hold else [])})
         for name, mode in modes.items():
             self.assertEqual(mode & 0o044, 0o044, f"{name} is {mode:o}")
         self.assertEqual(models.unshared_lease_files(), [])
