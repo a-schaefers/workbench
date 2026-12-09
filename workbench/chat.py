@@ -4114,8 +4114,7 @@ def _thread_register(driver: str, session: str, pid: int, events: int | None, cw
     # ran unsandboxed; one following it (`/new` there) would read as its successor
     if sandboxed(t) or (follows and sandboxed(recs.get(store.thread_of(follows, rows)))):
         raise ValueError("a sandboxed conversation runs only in its sandbox: no terminal registers or follows it")
-    same = t is not None and t.get("pid") == pid and t.get("start") == start and t.get("machine") == store.machine() \
-        and not store.other_pidns(t)
+    same = t is not None and t.get("pid") == pid and t.get("start") == start and t.get("machine") == store.machine()
     if t is None:
         # an earlier session of this process's (its ledger) is a thread this process runs: /clear.
         # The newest first: after a /resume inside the process its current thread is the resumed
@@ -4123,8 +4122,7 @@ def _thread_register(driver: str, session: str, pid: int, events: int | None, cw
         own = None
         for s in reversed(mine):
             o = recs.get(store.thread_of(s, rows))
-            if s != session and o and o["driver"] == driver and o.get("pid") == pid and o.get("start") == start \
-                    and not store.other_pidns(o):
+            if s != session and o and o["driver"] == driver and o.get("pid") == pid and o.get("start") == start:
                 if o.get("dispatch"):
                     # a conversation wb opened for a token, taken over here (wb attach): the
                     # user's /clear or in-process /resume after it is the user's own, never the
