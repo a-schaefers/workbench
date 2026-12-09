@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Play } from '../../opencode-plugin/spans.ts'
 import { panelRows, target } from '../../opencode-plugin/pane-view.ts'
@@ -431,32 +430,58 @@ test('agyModeOn reads agy-modes.json: the session when named, any conversation o
   expect(agyModeOn(HOME, '', NOW, read(JSON.stringify({ modes: {} })))).toBe(false)
 })
 
+// `agy-modes.json` as injected: no filesystem, and nothing else read (the task list is empty)
+const filesWithMode = (modesJson?: string): Files => ({
+  dirs: () => [],
+  read: path => (path === `${HOME}/agy-modes.json` ? modesJson : undefined),
+})
+
 test('wb pane --once says Workbench mode only while agy-modes.json keeps a conversation in it (#2002)', async () => {
-  const scratchBase = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
-  mkdirSync(scratchBase, { recursive: true })
-  const home = mkdtempSync(join(scratchBase, 'wb-pane-mode-'))
-  try {
-    const once = async (session: string) => {
-      let out = ''
-      const code = await runPane(['--once', '--cols', '70', '--rows', '24', ...(session ? ['--session', session] : [])], {
-        env: { HOME: home, WB_HOME: home }, home, now: () => NOW,
-        run: async (args: readonly string[]) => args[0] === 'watch' ? { code: 0, stdout: '', stderr: '' } : { code: 1, stdout: '', stderr: '' },
-        write: s => { out += s }, isTTY: () => false, stderr: () => {},
-      })
-      expect(code).toBe(0)
-      return plain(out.replace(/\n$/, '').split('\n')).join('\n')
-    }
-    // no agy-modes.json, as after /workbench-quit: the sleeping apprentice asks for work
-    const off = await once('')
-    expect(off).toContain('No delegated tasks.')
-    expect(off).toContain('/workbench turns workbench mode on.')
-    expect(off).not.toContain('Workbench mode is on.')
-    // a conversation turned it on: the second terminal says so
-    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({ modes: { 'conv-1': NOW } }), 'utf8')
-    expect(await once('')).toContain('Workbench mode is on.')
-    expect(await once('conv-1')).toContain('Workbench mode is on.')
-    expect(await once('conv-2')).not.toContain('Workbench mode is on.')
-  } finally {
-    rmSync(home, { recursive: true, force: true })
+  const once = async (modesJson: string | undefined): Promise<string> => {
+    let out = ''
+    const code = await runPane(['--once', '--session', 'c1', '--cols', '70', '--rows', '30'], {
+      env: { HOME: HOME, WB_HOME: HOME }, home: HOME, now: () => NOW,
+      run: async (args: readonly string[]) => args[0] === 'watch' ? { code: 0, stdout: '', stderr: '' } : { code: 1, stdout: '', stderr: '' },
+      files: filesWithMode(modesJson),
+      write: s => { out += s }, isTTY: () => false, stderr: () => {},
+    })
+    expect(code).toBe(0)
+    return plain(out.replace(/\n$/, '').split('\n')).join('\n')
   }
+  // a conversation turned it on: the second terminal says so
+  const on = await once(JSON.stringify({ modes: { c1: NOW } }))
+  expect(on).toContain('Ask Antigravity')
+  expect(on).toContain('Workbench mode is on.')
+  // no agy-modes.json, as after /workbench-quit: the sleeping apprentice asks for work
+  const off = await once(undefined)
+  expect(off).toContain('/workbench turns workbench mode on.')
+  expect(off).toContain('No delegated tasks.')
+  expect(off).not.toContain('Workbench mode is on.')
+  expect(off).not.toContain('Ask Antigravity')
+})
+
+test('wb pane\'s interactive page says Workbench mode as --once does, drawn by draw() with agy-modes.json (#2002)', async () => {
+  // one interactive run: send `q` as soon as the first frame (`\x1b[H`) is written (event-driven, no timer race)
+  const pane = async (modesJson: string | undefined): Promise<string> => {
+    let out = ''
+    let send: ((chunk: string) => void) | undefined
+    const code = await runPane(['--no-splash', '--session', 'c1', '--cols', '70', '--rows', '30'], {
+      env: { HOME: HOME, WB_HOME: HOME }, home: HOME, now: () => NOW,
+      run: async (args: readonly string[]) => args[0] === 'watch' ? { code: 0, stdout: '', stderr: '' } : { code: 1, stdout: '', stderr: '' },
+      files: filesWithMode(modesJson),
+      write: s => { out += s; if (s.includes('\x1b[H')) send?.('q') }, isTTY: () => true, stderr: () => {},
+      rawMode: () => {}, onResize: () => {}, onSignal: () => {}, splash: () => false,
+      input: listener => { send = listener },
+    })
+    expect(code).toBe(0)
+    return strip(out)
+  }
+  const on = await pane(JSON.stringify({ modes: { c1: NOW } }))
+  expect(on).toContain('Ask Antigravity')
+  expect(on).toContain('Workbench mode is on.')
+  const off = await pane(undefined)
+  expect(off).toContain('/workbench turns workbench mode on.')
+  expect(off).toContain('No delegated tasks.')
+  expect(off).not.toContain('Workbench mode is on.')
+  expect(off).not.toContain('Ask Antigravity')
 })
