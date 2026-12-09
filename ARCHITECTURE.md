@@ -6664,12 +6664,14 @@ every kept model loaded just before and every `keep_loaded` one still there, `m`
 gone before the load was keep-alive, not eviction); else it warns "ollama could not fit … waiting for
 the GPU to itself", unloads its own model (unless a holder runs it), waits and loads alone.
 
-`gpu.json`: `{"<pid>": {model, task, since, start, uid, user, pidns?, waiting?, waiting_since?, tests?,
+`gpu.json`: `{"<pid>": {model, task, since, start, uid, user, pidns?, hold?, waiting?, waiting_since?, tests?,
 cards?}}` (`tests`: `--unload-for-tests` tests, `model` null; `cards`: a pinned media engine; `pidns`:
-`store.pidns()`, the writer's Linux PID namespace, absent where there is none, #2038). Live holders
-are those `_alive` judges, and every entry another PID namespace wrote: its pid means nothing here,
-so `models.holders` keeps it live (`store.other_pidns`, as tasks and driver beats are, #2017), and
-`GpuLease._is_me` tells its own entry from one whose pid merely collides with its own (#2038). A
+`store.pidns()`, the writer's Linux PID namespace, absent where there is none; `hold`:
+`<pool>.hold.<pidns>.<pid>`, locked `LOCK_EX` for the lease's life and unlinked on release, #2038).
+Live holders are those `_alive` judges in this namespace, and entries of another PID namespace whose
+`hold` file still refuses a shared `flock` probe (`models._hold_live`, `store.other_pidns`: a killed
+ephemeral sandbox's entry is dead at once), while `GpuLease._is_me` tells its own entry from one whose
+pid merely collides with its own (#2038). A
 lease with no model is alone unless pinned (`GpuLease(None, …, cards=)`: shared when every holder is
 an Ollama task known on none of its cards, `apart_cards`, or an engine on others; #752). `wb image`
 / `wb audio` take `GpuLease(None, "wb image"/"wb audio", wait=…)`: with `--wait` they queue and hold
@@ -19339,11 +19341,11 @@ on an API model `kind: "api"` and `paid {cost, source}` (`bench.paid`, from `res
 - `speed-api.json`: `{"<API model id>": {"write": [tok/s…], "ttft": [s…]}}`, last 60 each; in `$WB_HOME`, not `machine_dir`.
 - `stats.json`: `{live, every, ts}`; `every` 1, 2 or 5 s; bad or missing key: `stats.DEFAULTS` (on, 2); an old `recording` key ignored (#1322); `set_setting` changes
   one key under `stats.lock` (#564).
-- `gpu.json`: `{"<pid>": {model, task, since, start, uid, user, pidns?, waiting?, waiting_since?, tests?}}` (`uid`, `user`: for a lease accounts share; `tests`: unload-for-
+- `gpu.json`: `{"<pid>": {model, task, since, start, uid, user, pidns?, hold?, waiting?, waiting_since?, tests?}}` (`uid`, `user`: for a lease accounts share; `tests`: unload-for-
   tests holds the GPU, `model` null; `since`: queue place, the task's `created_at`; `waiting_since`: kept across rewrites until admitted, `wb top`'s
   `waited_s`; `start`: `/proc/<pid>/stat` field 22, else
-  `ps -o lstart=` in UTC, against a recycled pid; `pidns`: `store.pidns()`); `models.holders` reads another
-  PID namespace's entry as live, as tasks' and driver beats' are (#2017), its pid saying nothing here (#2038).
+  `ps -o lstart=` in UTC, against a recycled pid; `pidns`: `store.pidns()`; `hold`: `<pool>.hold.<pidns>.<pid>`, `LOCK_EX` for the lease's life and unlinked on release); `models.holders` judges another
+  PID namespace's entry by probing its `hold` flock (`LOCK_SH|LOCK_NB`, `models._hold_live`), so an ephemeral sandbox that exited without releasing is dead at once (#2038).
 - `scout.json`: `{done_at, notes, offered_at}` (`offered_at`: the mod's context line or `/workbench-models`, the OpenCode
   plugin's `/workbench-models` too, and `wb scout --if-due`); `settings-offered.json`: `{ts}` (`settings.OFFERED`); `watch.json`: `[{ts, text}]`; `update.json`: `{checked_at, behind,
   kind}` (`marketplace`|`clone`; `checked_at` written before the fetch, so a failed check waits a week too);

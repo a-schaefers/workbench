@@ -4252,18 +4252,51 @@ def driver_holders(m: Model | None) -> dict:
     return out
 
 
+def _hold_name(pool: str, pidns: str, pid: str) -> str:
+    """The lease file a holder of ``pidns`` and ``pid`` flocks for its entry's life
+    (`<pool>.hold.<pidns>.<pid>`), its namespace in file-name characters."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", pidns).strip("_") or "ns"
+    return f"{pool}.hold.{safe}.{pid}"
+
+
+def _hold_live(home: Path, pool: str, h: dict) -> bool:
+    """Whether an entry another PID namespace wrote still holds its `hold` file exclusively: its
+    pid means nothing here, but its flock reaches across namespaces (#2038). Unlocked (its holder
+    died), missing, or no `hold` at all (another wb's, from before #2038): dead."""
+    hold = h.get("hold")
+    if not (isinstance(hold, str) and hold and hold.startswith(f"{pool}.hold.")
+            and "/" not in hold and "\\" not in hold and ".." not in hold):
+        return False
+    try:
+        fd = os.open(home / hold, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        try:  # shared, as _slots probes a slot: two readers never read each other as holders
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def holders(home: Path | None = None, pool: str | None = "gpu") -> dict:
     """gpu.json's live entries (a remote server's: ``pool`` gpu-<host>): pid → {model, task,
-    start, uid, user, pidns?, waiting?, tests? (tests that use the GPU hold it: GpuLease.step_aside)}.
+    start, uid, user, pidns?, hold?, waiting?, tests? (tests that use the GPU hold it: GpuLease.step_aside)}.
     ``home``: the lease's directory (lease_dir). ``pool`` None (an API model's, #1015): none,
     rather than a `None.json` read (the review of #1015, 2026-11-23). An entry another PID
-    namespace wrote is live here whatever its pid: that pid means nothing in this one (#2038)."""
+    namespace wrote is live here by its `hold` file's flock, never by its pid, which means nothing
+    in this one: a sandbox that exited without releasing is dead at once (#2038)."""
     if pool is None:
         return {}
-    held = store.read_json((home or lease_dir()) / f"{pool}.json", {}) or {}
+    d = home or lease_dir()
+    held = store.read_json(d / f"{pool}.json", {}) or {}
     return {p: h for p, h in held.items()
             if p.isdigit() and isinstance(h, dict)
-            and (store.other_pidns(h) or _alive(int(p), h.get("start"), h.get("uid")))}
+            and (_hold_live(d, pool, h) if store.other_pidns(h)
+                 else _alive(int(p), h.get("start"), h.get("uid")))}
 
 
 def _fits_beside(m: Model, keep: set, before=None, kept=()) -> bool:
@@ -4308,6 +4341,10 @@ class GpuLease:
         self.home = lease_dir()
         self.pool = pool(m or on)  # ``on``: whose server a lease with no model takes (wb optimize)
         self.fh = None
+        # this lease's own flock, whose LOCK_EX for its entry's life says another PID namespace's
+        # entry is live here: its pid can't (#2038)
+        self.hold_fd: int | None = None
+        self.hold_name: str | None = None
         self.aside = False  # stepped out of gpu.json for the tests or a server's wait (#257)
         self.loaded = False  # its model loaded once: a remote box's since unloaded is named (#812)
         self.me = str(os.getpid())
@@ -4347,8 +4384,32 @@ class GpuLease:
         return {"model": self.m.id if self.m else None, "task": self.task, "since": self.since,
                 "start": _started(os.getpid()), "uid": os.getuid(), "user": _user(),
                 **({"pidns": ns} if (ns := store.pidns()) else {}),
+                **({"hold": self.hold_name} if self.hold_name else {}),
                 **({"cards": sorted(self.cards)} if self.cards else {}),
                 **({"waiting": True, "waiting_since": self.waiting_since} if waiting else {})}
+
+    def _ensure_hold(self) -> None:
+        """Take this lease's `hold` file, LOCK_EX until it leaves: every entry it writes carries the
+        name, so a wb in another PID namespace reads it live without its pid (#2038)."""
+        if self.hold_fd is not None or not (ns := store.pidns()):
+            return  # no namespace to be another's (macOS): the pid is judged as before
+        name = _hold_name(self.pool, ns, self.me)
+        self.home.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.home / name, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC,
+                     LEASE_MODE if lease_shared() else 0o600)
+        try:
+            if lease_shared():
+                st = os.fstat(fd)
+                if st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) & LEASE_MODE != LEASE_MODE:
+                    os.fchmod(fd, stat.S_IMODE(st.st_mode) | LEASE_MODE)  # only its owner may
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # none else is (ns, pid): renewed rounds
+        except BlockingIOError:
+            os.close(fd)  # a stale read of ours: fail rather than write an entry nothing vouches for
+            raise RuntimeError(f"the lease's hold {name} is locked by another process") from None
+        except BaseException:
+            os.close(fd)
+            raise
+        self.hold_fd, self.hold_name = fd, name
 
     def _is_me(self, p: str, h: dict) -> bool:
         """Whether ``p``'s entry is this lease's own: a pid of another PID namespace that collides
@@ -4369,6 +4430,7 @@ class GpuLease:
         writable = fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDWR
         self.fh = os.fdopen(fd, "r+" if writable else "r")  # the mode the fd has (#892)
         try:
+            self._ensure_hold()  # before any entry, waiting's too: it is what says ours is live
             self._admit()
             return self
         except BaseException:
@@ -4568,7 +4630,8 @@ class GpuLease:
         waiting = {p: h for p, h in self._holders().items() if h.get("waiting")}
         order = sorted(waiting, key=lambda p: (waiting[p].get("since") or 0,
                                                waiting[p].get("task") or ""))
-        return not order or order[0] == self.me or self.me not in waiting
+        return not order or self._is_me(order[0], waiting[order[0]]) \
+            or not any(self._is_me(p, h) for p, h in waiting.items())
 
     def load(self) -> float:
         """Make the model resident, leaving the other holders' models loaded. Loads take turns
@@ -4630,12 +4693,25 @@ class GpuLease:
         finally:
             self.fh.close()  # releases gpu.lock
             self.fh = None
+            self._close_hold()
             # held, or given up while it waited (a stop): one line; none for a lease that held
             # nothing (refused, which said so, or stepped aside for its tests, which said so too)
             if self.took:
                 self._said("lease left the queue" if self.took == "waiting" else "lease released",
                            held=self.took if self.took != "waiting" else None)
             self.took = ""
+
+    def _close_hold(self) -> None:
+        """Give up the `hold` file once this lease's entry is gone: unlinked before its lock is
+        released, so a reader never sees a re-created file it didn't lock (#2038)."""
+        if self.hold_fd is None:
+            return
+        try:
+            if self.hold_name:
+                (self.home / self.hold_name).unlink(missing_ok=True)
+        finally:
+            os.close(self.hold_fd)
+            self.hold_fd, self.hold_name = None, None
 
     def __exit__(self, *exc):
         self._leave()
