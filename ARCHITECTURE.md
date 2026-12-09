@@ -17043,6 +17043,8 @@ with zero npm dependencies and strict ES2023 types checked via
     (the copy's and `installed.json`'s `runtime`) into `<key>` so different `WB_HOME` installs, or a moved runtime, never
     clobber one another. `bin/run` tries `$WB_AGY_RUNTIME` first (`BUN_BE_BUN=1` when its basename starts with
     `opencode`), so agy's hooks work with no `PATH` at all, then `bun`, then `opencode` on `PATH` (#2019).
+  - Only the new copy and the one it replaced are kept: `agyplugin._prune_copies` skips any copy directory a
+    `/proc/*/cwd` points into, so an open session's snapshot survives an update until its process exits (#2016).
   - `~/.gemini/config/plugins/workbench` is always a symlink pointing to that `~/.local/share/workbench/agy-plugin/<key>/agy-plugin`
     copy (never a plain directory under `~/.gemini/config/plugins/`, which `agy --sandbox` blocks inside
     `run_command`).
