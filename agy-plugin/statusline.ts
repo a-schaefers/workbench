@@ -18,8 +18,14 @@ import { findHostAgy } from './mcp.ts'
 import { sessionRunner, wbHome, type SessionRun } from './wb.ts'
 
 export const STATUSLINE_CACHE_FILE = 'agy-statusline.json'
-export const LINK_CACHE_MS = 15_000
-export const CAP_CACHE_MS = 10_000
+// 60 s, matching `opencode-plugin/pane.ts`'s `LINK_MS`: a statusLine repaints far more often than
+// the web app's link changes
+export const LINK_CACHE_MS = 60_000
+// 30 s, a third of the old churn: `wb route --json` discovers Ollama's models and parses
+// `spend-api.jsonl`, too much CPU for a repaint
+export const CAP_CACHE_MS = 30_000
+// `agy` kills a `statusLine` command at ~5 s (`signal: killed`): the render's `wb` calls run
+// concurrently and each waits at most this long, `recordDriverBeat`'s 4 s capped to it too
 export const STATUSLINE_RUN_MS = 1_500
 // The live per-task rows under the compact summary (#2002): `agy 1.5.21` draws one `statusLine`
 // block and no panel, so this strip is the subagent visibility, three tasks to a line count.
@@ -499,8 +505,21 @@ export async function renderStatusLine(
   const openTasks = owned.filter((t) => ACTIVE.has(t.phase) || NEEDS.has(t.phase))
   if (!inMode && openTasks.length === 0) return ''
 
-  // Best-effort driver beat update carrying effort and conversation_title
-  if (inMode && deps.hostPid && Number.isInteger(deps.hostPid) && deps.hostPid > 1) {
+  // Disk-cached link (`wb chat url --json`) and cap (`wb route --json`)
+  const cache = readStatusCache(deps.home, deps.read)
+  const prevCap = cache.cap?.value ?? null
+  const wantCap = apiWorking(openTasks) || ((prevCap?.spent ?? 0) > 0 && prevCap?.cap !== null)
+  const staleLink = !cache.link || nowMs - cache.link.at >= LINK_CACHE_MS
+  const staleCap = wantCap && (!cache.cap || nowMs - cache.cap.at >= CAP_CACHE_MS)
+  // The three independent refreshes run concurrently: `agy` kills a `statusLine` command at ~5 s
+  // (`signal: killed`), which three sequential waits of 4 s, 1.5 s and 1.5 s tripped. Each waits at
+  // most STATUSLINE_RUN_MS, so one render is bounded by a single timeout, however many are stale.
+  const beat = (async (): Promise<void> => {
+    if (!inMode || !deps.hostPid || !Number.isInteger(deps.hostPid) || deps.hostPid <= 1) return
+    const run = deps.driverRun ?? (async (args, opts) => {
+      const r = await deps.run(args, opts)
+      return { code: r.ok ? 0 : 1, out: r.out }
+    })
     const driverDeps: DriverDeps = {
       env: deps.env,
       home: deps.home,
@@ -508,10 +527,8 @@ export async function renderStatusLine(
       now: deps.now,
       read: deps.read,
       writeAtomic: deps.writeAtomic,
-      run: deps.driverRun ?? (async (args, opts) => {
-        const r = await deps.run(args, opts)
-        return { code: r.ok ? 0 : 1, out: r.out }
-      }),
+      // `recordDriverBeat` asks for `DRIVER_RUN_MS` (4 s), sized for the hooks, not a repaint
+      run: (args, opts) => run(args, { ...opts, timeout: Math.min(opts?.timeout ?? STATUSLINE_RUN_MS, STATUSLINE_RUN_MS) }),
     }
     const modelName = String(input.model?.id || input.model?.display_name || '').trim() || undefined
     await recordDriverBeat({
@@ -521,41 +538,39 @@ export async function renderStatusLine(
       effort: input.model?.effort,
       title: input.conversation_title,
     }, driverDeps).catch(() => false)
-  }
+  })()
+  // best-effort: a beat that throws before its own catch is left settled, never an unhandled rejection
+  beat.catch(() => {})
 
-  // Disk-cached link (`wb chat url --json`) and cap (`wb route --json`)
-  const cache = readStatusCache(deps.home, deps.read)
-  let nextLinkEntry = cache.link
-  let nextCapEntry = cache.cap
-  let cacheDirty = false
-
-  if (!cache.link || nowMs - cache.link.at >= LINK_CACHE_MS) {
-    const ran = await deps.run(['chat', 'url', '--json'], {
+  const linkFetch = staleLink
+    ? deps.run(['chat', 'url', '--json'], {
       session: cid,
       cwd: cwd || undefined,
       timeout: STATUSLINE_RUN_MS,
-    }).catch(() => ({ ok: false, out: 'wb chat url failed' }))
-    const value = ran.ok
-      ? linkOf({ code: 0, stdout: ran.out, stderr: '' })
-      : linkDown(ran.out.trim().split('\n').at(-1) || 'wb chat url failed')
-    nextLinkEntry = { at: nowMs, value }
-    cacheDirty = true
-  }
+    }).then((ran) => {
+      const value = ran.ok
+        ? linkOf({ code: 0, stdout: ran.out, stderr: '' })
+        : linkDown(ran.out.trim().split('\n').at(-1) || 'wb chat url failed')
+      return { at: nowMs, value } as NonNullable<StatusLineCache['link']>
+    }, () => ({ at: nowMs, value: linkDown('wb chat url failed') }))
+    : undefined
 
-  const prevCap = cache.cap?.value ?? null
-  const wantCap = apiWorking(openTasks) || ((prevCap?.spent ?? 0) > 0 && prevCap?.cap !== null)
-  if (wantCap && (!cache.cap || nowMs - cache.cap.at >= CAP_CACHE_MS)) {
-    const ran = await deps.run(['route', '--json'], {
+  const capFetch = staleCap
+    ? deps.run(['route', '--json'], {
       session: cid,
       cwd: cwd || undefined,
       timeout: STATUSLINE_RUN_MS,
-    }).catch(() => ({ ok: false, out: '' }))
-    const value = ran.ok ? capOf(ran.out) : prevCap
-    nextCapEntry = { at: nowMs, value }
-    cacheDirty = true
-  }
+    }).then((ran) => {
+      const value = ran.ok ? capOf(ran.out) : prevCap
+      return { at: nowMs, value } as NonNullable<StatusLineCache['cap']>
+    }, () => ({ at: nowMs, value: prevCap }))
+    : undefined
 
-  if (cacheDirty) {
+  const [, nextLink, nextCap] = await Promise.all([beat, linkFetch, capFetch])
+  const nextLinkEntry = nextLink ?? cache.link
+  const nextCapEntry = nextCap ?? cache.cap
+  // the beat's own state is written by `recordDriverBeat`: only a refreshed link or cap lands here
+  if (nextLink || nextCap) {
     try {
       const nextCache: StatusLineCache = {
         ...(nextLinkEntry ? { link: nextLinkEntry } : {}),

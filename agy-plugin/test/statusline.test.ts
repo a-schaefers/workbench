@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readDriverState, recordDriverBeat } from '../driver.ts'
+import { DRIVER_RUN_MS, readDriverState, recordDriverBeat } from '../driver.ts'
 import { modeline } from '../../mod/hooks/modeline.ts'
 import { createPathResolver, type PathFs } from '../../opencode-plugin/paths.ts'
 import {
@@ -12,6 +12,7 @@ import {
   LINK_CACHE_MS,
   MAX_TASK_DETAIL_LINES,
   STATUSLINE_CACHE_FILE,
+  STATUSLINE_RUN_MS,
   defaultStatusLineDeps,
   findGitRoot,
   renderStatusLine,
@@ -443,14 +444,14 @@ test('renderStatusLine caches link/cap in agy-statusline.json and forwards effor
     expect(wbCalls.length).toBe(2)
     expect(driverCalls.length).toBe(1)
 
-    // 3. After CAP_CACHE_MS (10s, total 12s < LINK_CACHE_MS 15s), route refreshes while link stays cached
+    // 3. After CAP_CACHE_MS (30s, total 32s >= LINK_CACHE_MS 60s), route refreshes while link stays cached
     nowMs += CAP_CACHE_MS
     await renderStatusLine(input, deps)
     expect(wbCalls.filter((c) => c[0] === 'route').length).toBe(2)
     expect(wbCalls.filter((c) => c[0] === 'chat').length).toBe(1)
 
-    // 4. After LINK_CACHE_MS (total 17s >= 15s), chat url refreshes too
-    nowMs += 5_000
+    // 4. After LINK_CACHE_MS (total 62s >= 60s), chat url refreshes too
+    nowMs += LINK_CACHE_MS - CAP_CACHE_MS
     await renderStatusLine(input, deps)
     expect(wbCalls.filter((c) => c[0] === 'chat').length).toBe(2)
 
@@ -472,6 +473,69 @@ test('renderStatusLine caches link/cap in agy-statusline.json and forwards effor
     const saved = readDriverState(home, deps.read)
     expect(saved.entries['8080:conv-1']?.title).toBe('Refactor auth flow')
     expect(saved.entries['8080:conv-1']?.effort).toBe('high')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// `agy` kills a `statusLine` command at ~5 s (`signal: killed`): three sequential refreshes at
+// DRIVER_RUN_MS (4 s) then two STATUSLINE_RUN_MS (1.5 s) waits tripped it. They run together, and
+// the driver beat's 4 s wait is capped to STATUSLINE_RUN_MS like the other two.
+test('renderStatusLine runs driver beat, chat url, and route refreshes in parallel and caps driver timeout to STATUSLINE_RUN_MS', async () => {
+  const home = makeScratch('sl-parallel')
+  try {
+    const nowMs = 1_700_000_000_000
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': nowMs },
+      conversations: {},
+    }), 'utf8')
+    writeTask(home, 'api-run', { session: 'conv-1', via: 'api', driver: { tool: 'agy' } }, { phase: 'running', round: 1 })
+
+    let inFlight = 0
+    let maxConcurrent = 0
+    const timeouts: Record<string, number | undefined> = {}
+    const settled = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms))
+    const track = async (name: string) => {
+      inFlight += 1
+      maxConcurrent = Math.max(maxConcurrent, inFlight)
+      // the others must have started before this one finishes: sequential waits never reach 2
+      await settled(name === 'driver' ? 60 : 20)
+      inFlight -= 1
+    }
+    const deps = makeDeps(home, {
+      now: () => nowMs,
+      hostPid: 8080,
+      run: async (args, opts) => {
+        const name = args[0] === 'chat' ? 'chat' : args[0] === 'route' ? 'route' : 'other'
+        timeouts[name] = opts?.timeout
+        await track(name)
+        if (name === 'chat') {
+          return { ok: true, out: JSON.stringify({ state: 'up', url: 'http://localhost:8090/#token=tok' }) }
+        }
+        if (name === 'route') {
+          return { ok: true, out: JSON.stringify({ day_usd: 10, spend_today: { usd: 2.5, prices: 'catalog' } }) }
+        }
+        return { ok: false, out: '' }
+      },
+      driverRun: async (_args, opts) => {
+        timeouts.driver = opts.timeout
+        await track('driver')
+        return { code: 0, out: '' }
+      },
+    })
+
+    const out = stripAnsi(await renderStatusLine({
+      conversation_id: 'conv-1',
+      cwd: home,
+      model: { id: 'test-model-a', effort: 'high' },
+      terminal_width: 120,
+    }, deps))
+    expect(out).toContain('day ≈$2.50/$10')
+    expect(maxConcurrent).toBe(3)
+    expect(timeouts.driver).toBeLessThanOrEqual(STATUSLINE_RUN_MS)
+    expect(timeouts.driver).toBeLessThan(DRIVER_RUN_MS)
+    expect(timeouts.chat).toBe(STATUSLINE_RUN_MS)
+    expect(timeouts.route).toBe(STATUSLINE_RUN_MS)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
