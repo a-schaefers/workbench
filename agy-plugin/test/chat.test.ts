@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,7 @@ import {
   chatPrompt,
   lateNote,
   latestAssistantText,
+  normalizeStopErrorCode,
   readChatState,
   startListenerLifecycle,
   stoppedNote,
@@ -320,7 +321,8 @@ test('Stop hook delivers inbound chat, falls back to --turn-answer --if-owed, mi
       },
     }), 'utf8')
 
-    // 1. Guards: WB_TASK makes zero wb calls; USER_CANCELED drops busy without claiming or settling owedIds
+    // 1. Guards: WB_TASK makes zero wb calls; USER_CANCELED settles the owed message as an error row
+    // and an ended turn, never claiming m-next nor acking task notices (#2023)
     let wbTaskCalls = 0
     expect(await handleStopHook(
       { conversationId: 'conv-1', cwd: repo, continuationActive: false, terminationReason: 'NO_TOOL_CALL', transcriptPath: transcript },
@@ -333,7 +335,30 @@ test('Stop hook delivers inbound chat, falls back to --turn-answer --if-owed, mi
       { conversationId: 'conv-1', cwd: repo, continuationActive: false, terminationReason: 'USER_CANCELED', transcriptPath: transcript },
       makeNoticesDeps(home, { cwd: repo, now: () => nowMs, hostPid: 8888, run: async (args) => { cancelCalls.push([...args]); return { code: 0, out: '', err: '' } } }),
     )).toEqual({})
-    expect(cancelCalls.some((c) => c[1] === 'claim' || c[1] === 'reply' || c[1] === 'ended' || c[0] === 'ack')).toBe(false)
+    expect(cancelCalls).toContainEqual([
+      'chat', 'reply', '--error', 'user_canceled', '--text=Antigravity turn ended (USER_CANCELED)', '--retry', 'manual',
+      '--thread', 'agy:conv-1', '--to=m-owed-1',
+    ])
+    expect(cancelCalls).toContainEqual(['chat', 'ended', 'm-owed-1', '--by', 'conv-1', '--thread', 'agy:conv-1'])
+    expect(cancelCalls.some((c) => c[1] === 'claim' || c.includes('--turn-answer') || c[0] === 'ack')).toBe(false)
+    expect(cancelCalls).toContainEqual(['chat', 'listener', 'conv-1', '--pid', '8888', '--tool', 'agy', '--cwd', repo])
+    expect(readChatState(home).conversations['conv-1']?.owedIds).toEqual([])
+
+    // Re-seed m-owed-1 owed at the turn's start for the normal-NO_TOOL_CALL check below
+    writeFileSync(join(home, 'agy-chat.json'), JSON.stringify({
+      active: { conversationId: 'conv-1', cwd: repo, hostPid: 8888, updatedAt: nowMs },
+      conversations: {
+        'conv-1': {
+          thread: 'agy:conv-1',
+          cwd: repo,
+          hostPid: 8888,
+          owedIds: ['m-owed-1'],
+          turnStartStep: 0,
+          messagesSize: 0,
+          transcriptPath: transcript,
+        },
+      },
+    }), 'utf8')
 
     // 2. Real Stop: posts --turn-answer --if-owed, ended, claims/acks m-next, keeps listener --busy, and returns decision: continue
     const stopCalls: string[][] = []
@@ -503,6 +528,197 @@ test('mcp_workbench_wb_chat_reply invokes wb chat reply --thread agy:<conv> and 
       cwd: repo,
     }, consentDeps)
     expect(allowed).toEqual({})
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('normalizeStopErrorCode maps agy termination reasons to chat.py error codes', () => {
+  expect(normalizeStopErrorCode('ERROR')).toBe('error')
+  expect(normalizeStopErrorCode('MAX_INVOCATIONS')).toBe('max_invocations')
+  expect(normalizeStopErrorCode('USER_CANCELED')).toBe('user_canceled')
+  expect(normalizeStopErrorCode('  rate:limited! ')).toBe('rate_limited')
+  expect(normalizeStopErrorCode('123')).toBe('error')
+  expect(normalizeStopErrorCode('')).toBe('error')
+  expect(normalizeStopErrorCode(undefined)).toBe('error')
+  expect(normalizeStopErrorCode('a'.repeat(60))).toBe('a'.repeat(40))
+})
+
+test('an abnormal Stop settles owed m1 with an error row and never lets a later turn answer it (#2023)', async () => {
+  const home = makeScratch('chat-stop-error-')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const transcript = join(home, 'transcript.jsonl')
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({ modes: { 'conv-1': nowMs } }), 'utf8')
+    writeFileSync(join(home, 'chat', 'open.json'), JSON.stringify({ messages: {} }), 'utf8')
+    writeFileSync(join(home, 'agy-chat.json'), JSON.stringify({
+      conversations: {
+        'conv-1': {
+          thread: 'agy:conv-1', cwd: repo, hostPid: 8888, owedIds: ['m1'], repliedExplicitly: false,
+          turnStartStep: 0, transcriptPath: transcript,
+        },
+      },
+    }), 'utf8')
+
+    // Turn 1: the model started something, then the turn failed with ERROR
+    writeFileSync(transcript, [
+      JSON.stringify({ step_index: 0, source: 'USER', type: 'USER_INPUT', content: 'hi' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'partial work' }),
+    ].join('\n') + '\n', 'utf8')
+    const errCalls: string[][] = []
+    expect(await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo, terminationReason: 'ERROR', transcriptPath: transcript },
+      makeNoticesDeps(home, {
+        cwd: repo, now: () => nowMs, hostPid: 8888,
+        run: async (args) => { errCalls.push([...args]); return { code: 0, out: 'ok', err: '' } },
+      }),
+    )).toEqual({})
+    expect(errCalls).toContainEqual([
+      'chat', 'reply', '--error', 'error', '--text=Antigravity turn ended (ERROR)', '--retry', 'manual',
+      '--thread', 'agy:conv-1', '--to=m1',
+    ])
+    expect(errCalls).toContainEqual(['chat', 'ended', 'm1', '--by', 'conv-1', '--thread', 'agy:conv-1'])
+    expect(errCalls.some((c) => c.includes('--turn-answer') || c[1] === 'mirror' || c[1] === 'claim')).toBe(false)
+    expect(readChatState(home).conversations['conv-1']?.owedIds).toEqual([])
+
+    // Turn 2: its own answer never goes to m1
+    writeFileSync(transcript, [
+      JSON.stringify({ step_index: 0, source: 'USER', type: 'USER_INPUT', content: 'hi' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'partial work' }),
+      JSON.stringify({ step_index: 2, source: 'USER', type: 'USER_INPUT', content: 'again' }),
+      JSON.stringify({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'UNRELATED TURN 2 ANSWER' }),
+    ].join('\n') + '\n', 'utf8')
+    const turn2Calls: string[][] = []
+    expect(await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo, terminationReason: 'NO_TOOL_CALL', transcriptPath: transcript },
+      makeNoticesDeps(home, {
+        cwd: repo, now: () => nowMs, hostPid: 8888,
+        run: async (args) => { turn2Calls.push([...args]); return { code: 0, out: 'ok', err: '' } },
+      }),
+    )).toEqual({})
+    expect(turn2Calls.some((c) => (c[1] === 'reply' || c[1] === 'ended') && c.includes('m1'))).toBe(false)
+    expect(turn2Calls.some((c) => c.includes('UNRELATED TURN 2 ANSWER') || c.includes('--text=UNRELATED TURN 2 ANSWER'))).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('an abnormal Stop after an explicit reply never posts an error row, yet ends the turn (#2023)', async () => {
+  const home = makeScratch('chat-stop-explicit-')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const nowMs = 1_700_000_000_000
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({ modes: { 'conv-1': nowMs } }), 'utf8')
+    writeFileSync(join(home, 'agy-chat.json'), JSON.stringify({
+      conversations: {
+        'conv-1': { thread: 'agy:conv-1', cwd: repo, hostPid: 8888, owedIds: ['m2'], repliedExplicitly: true },
+      },
+    }), 'utf8')
+
+    const calls: string[][] = []
+    expect(await handleStopHook(
+      { conversationId: 'conv-1', cwd: repo, terminationReason: 'MAX_INVOCATIONS' },
+      makeNoticesDeps(home, {
+        cwd: repo, now: () => nowMs, hostPid: 8888,
+        run: async (args) => { calls.push([...args]); return { code: 0, out: 'ok', err: '' } },
+      }),
+    )).toEqual({})
+    expect(calls.some((c) => c[1] === 'reply' && c.includes('--error'))).toBe(false)
+    expect(calls).toContainEqual(['chat', 'ended', 'm2', '--by', 'conv-1', '--thread', 'agy:conv-1'])
+    const conv = readChatState(home).conversations['conv-1']
+    expect(conv?.owedIds).toEqual([])
+    expect(conv?.repliedExplicitly).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('an abnormal Stop through real bin/wb settles the sender wait, and the next turn answers it nothing (#2023)', async () => {
+  const home = makeScratch('chat-stop-e2e-')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const nowMs = Date.now()
+    const conv = 'conv-e2e'
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({ modes: { [conv]: nowMs } }), 'utf8')
+
+    // A terminal's wb opens agy:conv-e2e; the page posts m1 to it and its turn takes it
+    const plain: Record<string, string | undefined> = { ...process.env, HOME: home, WB_HOME: home }
+    for (const k of ['WB_TASK', 'OPENCODE_SESSION_ID', 'CLAUDECODE', 'ANTIGRAVITY_AGENT',
+      'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_SOURCE_METADATA']) delete plain[k]
+    const wbBin = join(PLUGIN_ROOT, '..', 'bin', 'wb')
+    const run = (args: string[], extra: Record<string, string> = {}) => spawnSync(wbBin, args, {
+      cwd: repo, env: { ...plain, ...extra }, encoding: 'utf8',
+    })
+    expect(run(['chat', 'thread', '--driver', 'agy', '--session', conv, '--pid', String(process.pid), '--cwd', repo]).status).toBe(0)
+    const py = (code: string) => spawnSync('python3', ['-c', code], {
+      cwd: repo, encoding: 'utf8', env: { ...plain, WB_HOME: home, PYTHONPATH: join(PLUGIN_ROOT, '..') },
+    })
+    const sent = py('from workbench import chat\n'
+      + `print(chat.send('ping from the page', 'user', thread='agy:${conv}')['id'])`)
+    expect(sent.status).toBe(0)
+    const m1 = sent.stdout.trim()
+    expect(m1.length).toBeGreaterThan(0)
+
+    const agy: Record<string, string> = { HOME: home, WB_HOME: home, ANTIGRAVITY_AGENT: '1' }
+    expect(run(['chat', 'claim', m1, '--by', conv, '--thread', `agy:${conv}`], agy).status).toBe(0)
+    expect(run(['chat', 'ack', m1, '--by', conv, '--how', 'now', '--thread', `agy:${conv}`, '--away'], agy).status).toBe(0)
+
+    const t1 = join(home, 'transcript-1.jsonl')
+    writeFileSync(t1, JSON.stringify({ step_index: 0, source: 'USER', type: 'USER_INPUT', content: 'hi' }) + '\n', 'utf8')
+    writeFileSync(join(home, 'agy-chat.json'), JSON.stringify({
+      conversations: { [conv]: { thread: `agy:${conv}`, cwd: repo, owedIds: [m1], turnStartStep: 0, transcriptPath: t1 } },
+    }), 'utf8')
+
+    const waitState = () => {
+      const res = py('import json\nfrom workbench import chat\n'
+        + `print(json.dumps(chat.wait_state(${JSON.stringify(m1)}, 'user')))`)
+      expect(res.status).toBe(0)
+      return JSON.parse(res.stdout.trim()) as { done: boolean; replies: Array<{ kind?: string; code?: string }> }
+    }
+    // The Stop hook's env is the host's: a bun test runs under some marks (a lane's WB_TASK) it never
+    // has, and makeNoticesDeps lets its own env win over these; its default run is a stub, so the real
+    // wb runs here
+    const hookEnv: Record<string, string | undefined> = { ...process.env, HOME: home, WB_HOME: home, WB_BIN: wbBin }
+    for (const k of ['WB_TASK', 'WB_HEADLESS', 'WB_SCHEDULE', 'OPENCODE_SESSION_ID', 'CLAUDECODE',
+      'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_SOURCE_METADATA']) delete hookEnv[k]
+    const hookDeps = () => ({ ...makeNoticesDeps(home, { cwd: repo, env: hookEnv }), run: defaultNoticesDeps(hookEnv).run })
+
+    // Before the failed Stop, the sender's wait is not settled
+    expect(waitState().done).toBe(false)
+
+    expect(await handleStopHook(
+      { conversationId: conv, cwd: repo, terminationReason: 'ERROR', transcriptPath: t1 },
+      hookDeps(),
+    )).toEqual({})
+    const settled = waitState()
+    expect(settled.done).toBe(true)
+    expect(settled.replies.some((r) => r.kind === 'error' && r.code === 'error')).toBe(true)
+    expect(readChatState(home).conversations[conv]?.owedIds).toEqual([])
+
+    // The next turn's own answer never reaches m1
+    const t2 = join(home, 'transcript-2.jsonl')
+    writeFileSync(t2, [
+      JSON.stringify({ step_index: 0, source: 'USER', type: 'USER_INPUT', content: 'hi' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'UNRELATED' }),
+    ].join('\n') + '\n', 'utf8')
+    const turn2Calls: string[][] = []
+    expect(await handleStopHook(
+      { conversationId: conv, cwd: repo, terminationReason: 'NO_TOOL_CALL', transcriptPath: t2 },
+      { ...hookDeps(),
+        run: async (args, opts) => {
+          turn2Calls.push([...args])
+          return defaultNoticesDeps(hookEnv).run(args, opts)
+        } },
+    )).toEqual({})
+    expect(turn2Calls.some((c) => (c[1] === 'reply' || c[1] === 'ended') && c.includes(`--to=${m1}`))).toBe(false)
+    const rows = readFileSync(join(home, 'chat', 'messages.jsonl'), 'utf8').trim().split('\n')
+      .map((l) => JSON.parse(l) as { from?: string; re?: string[]; text?: string })
+    expect(rows.some((r) => r.from === 'claude' && (r.re ?? []).includes(m1) && r.text === 'UNRELATED')).toBe(false)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

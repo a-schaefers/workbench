@@ -440,21 +440,58 @@ export async function deliverInboundChat(
   return { prompts, claimedIds, userTexts }
 }
 
+// `agy`'s `terminationReason` as a `wb chat reply --error` code `chat.failed_reply` takes (its
+// ERROR_CODE_RE): a failed turn's owed message settles as its error row, never by a later turn (#2023)
+export function normalizeStopErrorCode(reason: string | undefined): string {
+  const raw = String(reason ?? '').trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^[^a-z]+/, '').replace(/_+$/, '').slice(0, 40)
+  return /^[a-z][a-z0-9_]{0,39}$/.test(raw) ? raw : 'error'
+}
+
 export async function finishTurnChat(
   conversationId: string,
   transcriptPath: string | undefined,
   d: ChatDeps,
+  opts?: { readonly normalEnd?: boolean; readonly terminationReason?: string },
 ): Promise<void> {
   if (!SESSION_RE.test(conversationId)) return
   const state = readChatState(d.home, d.read)
   const conv = state.conversations[conversationId]
   const owedIds = conv?.owedIds ?? []
+  const threadId = `agy:${conversationId}`
+
+  if (!(opts?.normalEnd ?? true)) {
+    // A turn that failed (`ERROR`, `MAX_INVOCATIONS`, `USER_CANCELED`) answers nothing: its owed
+    // messages get an error row (unless it replied to them already) and `wb chat ended`, so no
+    // wait hangs and no later turn's answer is delivered as theirs (#2023). Nothing is mirrored.
+    if (!owedIds.length) return
+    const retry = owedIds.map((id) => `--to=${id}`)
+    if (!conv?.repliedExplicitly) {
+      const label = String(opts?.terminationReason ?? '').trim().replace(/[\r\n]+/g, ' ') || 'ERROR'
+      const errText = `Antigravity turn ended (${label})`.slice(0, 500)
+      await d.run(
+        ['chat', 'reply', '--error', normalizeStopErrorCode(opts?.terminationReason), `--text=${errText}`, '--retry', 'manual',
+          '--thread', threadId, ...retry],
+        { session: conversationId, cwd: d.cwd },
+      ).catch(() => {})
+    }
+    await d.run(
+      ['chat', 'ended', ...owedIds, '--by', conversationId, '--thread', threadId],
+      { session: conversationId, cwd: d.cwd },
+    ).catch(() => {})
+    updateChatConv(
+      d.home,
+      conversationId,
+      (p) => ({ ...p, owedIds: [], repliedExplicitly: false, updatedAt: d.now() }),
+      { read: d.read, writeAtomic: d.writeAtomic },
+    )
+    return
+  }
+
   const mirror = isMirrorOn(d.home, d.env, d.cwd, d.read)
   if (!owedIds.length && !mirror) return
 
   const tPath = transcriptPath || conv?.transcriptPath || ''
   const answer = tPath ? latestAssistantText(d.read(tPath), conv?.turnStartStep) : ''
-  const threadId = `agy:${conversationId}`
 
   if (owedIds.length > 0) {
     if (answer) {

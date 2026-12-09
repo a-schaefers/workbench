@@ -16913,6 +16913,12 @@ with zero npm dependencies and strict ES2023 types checked via
   - **Turn-end fallback & mirror** (`Stop`): extracts the turn's latest `MODEL`/`PLANNER_RESPONSE` text from
     `transcriptPath`, posts `wb chat reply --thread agy:<conv> --turn-answer --if-owed` + `wb chat ended` when
     owed IDs remain, or `wb chat mirror --after <bytes> --thread agy:<conv>` when `chat.json` `mirror: true`.
+    An abnormal `Stop` (`!normalEnd`: `ERROR`, `MAX_INVOCATIONS`, `USER_CANCELED`…) answers and mirrors nothing:
+    `normalizeStopErrorCode` turns `terminationReason` into `wb chat reply --error <code> --retry manual` (the
+    code `chat.py`'s `ERROR_CODE_RE` takes, `error` for none) with a one-line `--text`, unless the turn already
+    replied (`repliedExplicitly`), then `wb chat ended`, then it clears `owedIds` and `repliedExplicitly` in
+    `agy-chat.json` before `handleStopHook` returns `{}` (#2023: a failed turn's owed message never hung a wait,
+    nor was answered by a later turn's text).
     `consent.ts` refuses `ask_question` with `SAY['refusal.question']` while `wb chat away` is `away`.
 - **Driver heartbeat, entry notes, and advisory pin** (`driver.ts`, `mode.ts`, `notices.ts`, `statusline.ts`, `mcp.ts`, #1980, #1983):
   - **Host-PID throttled heartbeats** (`recordDriverBeat`, `BEAT_MS = 30_000`, `$WB_HOME/agy-driver.json`):
