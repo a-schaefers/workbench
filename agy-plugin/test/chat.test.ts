@@ -20,10 +20,11 @@ import {
   stoppedNote,
   syncHostRegistration,
   threadIdFor,
+  writeChatState,
   type ChatDeps,
 } from '../chat.ts'
 import { defaultConsentDeps, handleConsentHook, type ConsentDeps } from '../consent.ts'
-import { McpBroker, mcpToolSchemas, type McpDeps } from '../mcp.ts'
+import { McpBroker, defaultMcpDeps, mcpToolSchemas, startGateSocket, type McpDeps } from '../mcp.ts'
 import { defaultDeps as defaultModeDeps, handleHook, type ModeDeps } from '../mode.ts'
 import { defaultNoticesDeps, handleStopHook, type NoticesDeps } from '../notices.ts'
 
@@ -1027,3 +1028,122 @@ test('wb-agy-wait passes --chat by default for bare wait and omits --chat for --
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+
+test('#2035: a turn\'s later PreInvocation still clears a denied ticket and delivers the web chat, but keeps its start\'s messagesSize so Stop mirrors the reply once', async () => {
+  const home = makeScratch('chat-turn-')
+  const gate = join(home, 'agy-gate')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const tsSec = Math.floor(nowMs / 1000) - 5
+    const conv = 'conv-1'
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    // in mode already: a turn's start shows its context, opens nothing else, and its claim takes the
+    // boundary the step 0 `wb_chat_reply` is written past
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { [conv]: nowMs },
+      conversations: { [conv]: { lastCheckpointStep: 12, lastStepIdx: 12, said: { notes: '', wakeOff: false, coding: 'decide', routes: '', workflows: 'off' }, tasksSig: '', away: false } },
+    }) + '\n', 'utf8')
+    const conf = join(home, '.config', 'workbench')
+    mkdirSync(conf, { recursive: true })
+    writeFileSync(join(conf, 'chat.json'), JSON.stringify({ mirror: true }), 'utf8')
+    writeFileSync(join(home, 'chat', 'messages.jsonl'), '{"id":"x"}\n', 'utf8')
+    writeFileSync(join(home, 'chat', 'open.json'), JSON.stringify({
+      messages: { 'm-web': { id: 'm-web', from: 'carbon', role: 'agent', text: 'status?', thread: `agy:${conv}`, ts: tsSec } },
+    }), 'utf8')
+
+    // a `force_ask` ticket the user never answered is left unconsumed: agy skips PostToolUse on a Deny
+    const env = { HOME: home, WB_HOME: home, WB_AGY_GATE_DIR: gate }
+    const broker = new McpBroker({ ...defaultMcpDeps(env), env, now: () => nowMs, run: async () => ({ code: 0, out: '', err: '' }) })
+    const server = await startGateSocket(broker, { dataDir: gate })
+    let atStart = 0
+    let preStep = 0
+    try {
+      broker._seedTicketForTest('route', { args: ['trivial', 'm-one'] }, conv, repo)
+      // a `gated: true` one, as a `force_ask` left it (the helper's own are unprompted and stay)
+      const seeded = (broker as unknown as { tickets: Map<string, { gated: boolean }> }).tickets
+      for (const t of seeded.values()) t.gated = true
+      expect(broker.hasTicket('route', { args: ['trivial', 'm-one'] })).toBe(true)
+
+      const deps = makeModeDeps(home, { cwd: repo, hostPid: 7777, now: () => nowMs, env, run: async () => ({ ok: true, out: 'ok' }) })
+      const hooked = { ...deps, clearGated: async (cid: string) => broker.clearGated(cid) }
+      const transcript = join(home, 'transcript.jsonl')
+      const answer = { conversationId: conv, lastUserInput: '/workbench check the build', cwd: repo, initialNumSteps: 10 }
+      writeFileSync(transcript, [
+        JSON.stringify({ step_index: 12, source: 'USER', type: 'USER_INPUT', content: '/workbench check the build' }),
+        JSON.stringify({ step_index: 13, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Let me reply.' }),
+      ].join('\n') + '\n', 'utf8')
+
+      // step 0's `wb_chat_reply` answered m-web itself, and that row is past the turn's start
+      writeFileSync(join(home, 'chat', 'open.json'), JSON.stringify({ messages: {} }), 'utf8')
+      writeChatState(home, {
+        conversations: { [conv]: { thread: `agy:${conv}`, cwd: repo, hostPid: 7777, owedIds: [], repliedExplicitly: true, turnStartStep: 12, messagesSize: 11, transcriptPath: transcript, updatedAt: nowMs } },
+      })
+      writeFileSync(join(home, 'chat', 'messages.jsonl'), '{"id":"x"}\n{"id":"reply"}\n', 'utf8')
+      preStep = statSync(join(home, 'chat', 'messages.jsonl'), { throwIfNoEntry: false })?.size ?? 0
+
+      // the turn's start also delivers a new message into it
+      writeFileSync(join(home, 'chat', 'open.json'), JSON.stringify({
+        messages: { 'm-next': { id: 'm-next', from: 'user', text: 'and then?', thread: `agy:${conv}`, ts: tsSec + 1 } },
+      }), 'utf8')
+      await handleHook('PreInvocation', {
+        ...answer, stepIdx: 12, invocationNum: 0, transcriptPath: transcript,
+      }, hooked)
+      atStart = readChatState(home).conversations[conv]!.messagesSize ?? 0
+      // the turn's start takes the boundary past the step 0 reply, so Stop never mirrors it again
+      expect(atStart).toBe(preStep)
+
+      // invocation 1 of the same turn: the denied ticket is cleared and the web chat is delivered
+      const s1 = textsOf(await handleHook('PreInvocation', {
+        ...answer, stepIdx: 13, invocationNum: 1, transcriptPath: transcript,
+      }, hooked))
+      expect(broker.hasTicket('route', { args: ['trivial', 'm-one'] })).toBe(false)
+      expect(s1.some((t) => t.includes('[workbench-chat]') && t.includes('and then?'))).toBe(true)
+
+      // invocation 2 claims no message, but a reply row of the step before is written by then: the
+      // boundary is the turn's, never a step's, so it is not moved past that step's reply (#2035)
+      writeFileSync(join(home, 'chat', 'messages.jsonl'), '{"id":"x"}\n{"id":"reply"}\n{"id":"mid"}\n', 'utf8')
+      writeFileSync(join(home, 'chat', 'open.json'), JSON.stringify({ messages: {} }), 'utf8')
+      expect(await handleHook('PreInvocation', {
+        ...answer, stepIdx: 14, invocationNum: 2, transcriptPath: transcript,
+      }, hooked)).toBeDefined()
+      expect(readChatState(home).conversations[conv]!.messagesSize).toBe(atStart)
+    } finally {
+      await server.close()
+    }
+
+    // a later step answered m-next itself (its `wb chat reply` empties `owedIds`): then the turn's
+    // end is a mirror, whose start must still be the turn's boundary, not a later step's
+    const settled = readChatState(home)
+    writeChatState(home, {
+      ...settled,
+      conversations: { ...settled.conversations, [conv]: { ...settled.conversations[conv]!, owedIds: [], repliedExplicitly: true } },
+    })
+
+    // Stop, mirror on: the turn's answer is mirrored once, after the reply step 0 already made
+    writeFileSync(join(home, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 12, source: 'USER', type: 'USER_INPUT', content: '/workbench check the build' }),
+      JSON.stringify({ step_index: 13, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Let me reply.' }),
+      JSON.stringify({ step_index: 14, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'All checks passed.' }),
+    ].join('\n') + '\n', 'utf8')
+    const stopCalls: string[][] = []
+    await handleStopHook(
+      { conversationId: conv, cwd: repo, terminationReason: 'NO_TOOL_CALL', transcriptPath: join(home, 'transcript.jsonl') },
+      makeNoticesDeps(home, {
+        cwd: repo, now: () => nowMs, hostPid: 7777,
+        run: async (args) => { stopCalls.push([...args]); return { code: 0, out: 'ok', err: '' } },
+      }),
+    )
+    const mirrored = stopCalls.filter((a) => a[1] === 'mirror')
+    expect(mirrored).toHaveLength(1)
+    expect(mirrored[0]).toEqual(['chat', 'mirror', '--text=All checks passed.', '--after', String(atStart), '--thread', `agy:${conv}`])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+const textsOf = (out: { injectSteps?: readonly { systemMessage: { systemMessage: string } }[] }): string[] =>
+  (out.injectSteps ?? []).map((s) => s.systemMessage.systemMessage)

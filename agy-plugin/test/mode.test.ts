@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { AGY as SAY } from '../../mod/hooks/story.ts'
 import { createPathResolver, type PathFs } from '../../opencode-plugin/paths.ts'
 import { runCli } from '../cli.ts'
+import { SCOUT_NOTE } from '../commands.ts'
 import { McpBroker, defaultMcpDeps, startGateSocket, type McpDeps } from '../mcp.ts'
+import { TOGGLED } from '../deep.ts'
 import {
   CODING_DECIDE,
   CODING_RULES,
@@ -876,3 +878,324 @@ test('outside tmux /workbench runs no tmux at all: the README\'s second terminal
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+// A turn's calls as `agy` makes them: the same `lastUserInput`, `invocationNum` 0 then 1 then 2,
+// and `initialNumSteps` unchanged across them (#2035)
+const STEP = (input: string, stepIdx: number, invocationNum: number, initialNumSteps = 10) =>
+  ({ conversationId: 'conv-1', lastUserInput: input, stepIdx, invocationNum, initialNumSteps })
+
+test('#2035: prompt keywords (deepcode, deepmode on) run once on a turn\'s first invocation, never on its later ones', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    const deepCalls: string[][] = []
+    const deps = makeDeps(home, {
+      run: async (args) => {
+        if (args[0] === 'deepmode') {
+          deepCalls.push([...args])
+          if (args[1] === '--rule') return { ok: true, out: 'RULE: run as deep workflow' }
+          writeFileSync(join(home, 'workflows.json'), JSON.stringify({ deepmode: args[1] }), 'utf8')
+          return { ok: true, out: `Dynamic workflows (deepmode): ${args[1] === 'on' ? 'On' : 'Off'}.` }
+        }
+        return { ok: true, out: '' }
+      },
+    })
+    // entering with `deepcode`: its rule once, and no `wb deepmode` at all on steps 1 and 2
+    const enter = await handleHook('PreInvocation', STEP('/workbench deepcode audit the parser', 0, 0), deps)
+    expect(textsOf(enter).some((m) => m.includes('[workbench-mode]'))).toBe(true)
+    expect(textsOf(enter)).toContain('RULE: run as deep workflow')
+    expect(deepCalls).toEqual([['deepmode', '--rule']])
+    expect(await handleHook('PreInvocation', STEP('/workbench deepcode audit the parser', 1, 1), deps)).toEqual({})
+    expect(await handleHook('PreInvocation', STEP('/workbench deepcode audit the parser', 2, 2), deps)).toEqual({})
+    expect(deepCalls).toEqual([['deepmode', '--rule']])
+
+    // the same for a keyword from the web chat: read once on the turn's first invocation, and the
+    // mid-turn's own later invocations neither re-run it nor send the message again (`!newTurn`)
+    const nowSec = Math.floor(1_700_000_000_000 / 1000) - 5
+    writeFileSync(join(home, 'chat', 'open.json'), JSON.stringify({
+      messages: { 'm-web': { id: 'm-web', from: 'user', text: 'deepmode off', thread: 'agy:conv-1', ts: nowSec } },
+    }), 'utf8')
+    const web = await handleHook('PreInvocation', STEP('/workbench deepcode audit the parser', 3, 0), deps)
+    expect(textsOf(web).some((m) => m.startsWith('[workbench-chat]') && m.includes('deepmode off'))).toBe(true)
+    expect(textsOf(web)).toContain(TOGGLED(false, 'Dynamic workflows (deepmode): Off.', true, true))
+    const inMode = deepCalls.length
+    writeFileSync(join(home, 'chat', 'open.json'), JSON.stringify({ messages: {} }), 'utf8')
+    expect(await handleHook('PreInvocation', STEP('/workbench deepcode audit the parser', 4, 1), deps)).toEqual({})
+    expect(await handleHook('PreInvocation', STEP('/workbench deepcode audit the parser', 5, 2), deps)).toEqual({})
+    expect(deepCalls).toHaveLength(inMode)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#2035: /deepmode on runs wb deepmode once a turn, and injects nothing on its later invocations', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    // in mode, from the first call: prompts there check a turn's newly delivered web chat, never the
+    // typed words again (a mid-turn `deepmode on` is `/deepmode`'s, not a keyword)
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': 1_700_000_000_000 },
+      conversations: {
+        'conv-1': {
+          lastCheckpointStep: -1,
+          lastStepIdx: 1,
+          said: { notes: '', wakeOff: false, coding: 'decide', routes: '', workflows: 'off' },
+          tasksSig: '',
+          away: false,
+        },
+      },
+    }), 'utf8')
+    const calls: string[][] = []
+    const deps = makeDeps(home, {
+      run: async (args) => {
+        if (args[0] === 'deepmode') {
+          calls.push([...args])
+          writeFileSync(join(home, 'workflows.json'), JSON.stringify({ deepmode: 'on' }), 'utf8')
+          return { ok: true, out: 'Dynamic workflows (deepmode): On.' }
+        }
+        return { ok: true, out: '' }
+      },
+    })
+    const s0 = await handleHook('PreInvocation', STEP('/deepmode on', 2, 0), deps)
+    expect(textsOf(s0).some((m) => m.includes('The user ran /deepmode on:'))).toBe(true)
+    expect(textsOf(s0)).toContain(WORKFLOWS_RULE)
+    expect(calls).toEqual([['deepmode', 'on']])
+    expect(await handleHook('PreInvocation', STEP('/deepmode on', 3, 1), deps)).toEqual({})
+    expect(await handleHook('PreInvocation', STEP('/deepmode on', 4, 2), deps)).toEqual({})
+    expect(calls).toEqual([['deepmode', 'on']])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#2035: an unchanged initialNumSteps (snake_case too) suppresses a step-1 re-run on its own, and a later invocation checks a newly delivered web chat message', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    const calls: string[][] = []
+    let steps = 10
+    const deps = makeDeps(home, {
+      run: async (args) => {
+        calls.push([...args])
+        return { ok: true, out: 'ok' }
+      },
+    })
+    const deepmodeCalls = () => calls.filter((a) => a[0] === 'deepmode')
+    // a turn's first call, snake_case: `/workbench` entry keeps the budget
+    const s0 = await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/workbench fix bug', stepIdx: 0, invocation_num: 0, initial_num_steps: steps,
+    }, deps)
+    expect(textsOf(s0).some((m) => m.includes('[workbench-mode]'))).toBe(true)
+    // no invocationNum at all: the same `initial_num_steps` is this turn's next call
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/deepmode on', stepIdx: 1, initial_num_steps: steps,
+    }, deps)).toEqual({})
+    // a later invocation with the budget in camelCase too
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/deepmode on', stepIdx: 2, initialNumSteps: steps,
+    }, deps)).toEqual({})
+    // a fresh turn's budget opens the turn again: the command runs
+    steps = 12
+    const again = await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/deepmode on', stepIdx: 3, initial_num_steps: steps,
+    }, deps)
+    expect(textsOf(again).some((m) => m.includes('The user ran /deepmode on:'))).toBe(true)
+    expect(deepmodeCalls()).toEqual([['deepmode', 'on']])
+
+    // snake_case: `invocation_num: 1` of the same turn is a later invocation, so nothing the turn
+    // opened runs again, whatever the budget says
+    calls.length = 0
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/deepmode on', stepIdx: 4, invocation_num: 1, initial_num_steps: steps,
+    }, deps)).toEqual({})
+    expect(deepmodeCalls()).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#2035: a multi-step /workbench turn enters and injects the bundle once, and its later invocations run no entry note, route or tmux again', async () => {
+  // `PreInvocation` fires before every invocation of a turn, with `lastUserInput` unchanged: entry ran
+  // wb route, wb driver, collectEntryDriverNotes and tmux again on every tool step (#2035)
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const routesDir = join(home, '.config', 'workbench')
+    mkdirSync(routesDir, { recursive: true })
+    writeFileSync(join(routesDir, 'routes.json'), JSON.stringify({
+      roles: { significant: { via: 'api', api: 'acme/model-a' } },
+    }), 'utf8')
+    const calls: string[][] = []
+    const { fn, calls: tmuxCalls } = tmuxFake([before, users])
+    const routesFile = join(routesDir, 'routes.json')
+    let routeCalls = 0
+    const deps = {
+      ...makeDeps(home, {
+        env: { ...intoMode, WB_HOME: home, HOME: home, WB_ROUTES: routesFile },
+        run: async (args) => {
+          calls.push([...args])
+          if (args.length === 1 && args[0] === 'route') {
+            routeCalls++
+            return { ok: true, out: 'significant: acme/model-a' }
+          }
+          return { ok: true, out: '' }
+        },
+      }),
+      tmux: fn,
+      // the entry's `collectEntryDriverNotes` runs through `DriverRun`
+      driverRun: async (args: readonly string[]) => {
+        calls.push([...args])
+        if (args[0] === 'driver' && args.includes('--json')) {
+          return { code: 0, out: JSON.stringify({ notes: [{ text: 'the driver note' }] }) }
+        }
+        return { code: 0, out: '' }
+      },
+    }
+
+    const s0 = textsOf(await handleHook('PreInvocation', STEP('/workbench fix bug', 2, 0), deps))
+    expect(s0.filter((m) => m.includes('[workbench-mode]'))).toHaveLength(1)
+    expect(s0).toContain('note: the driver note')
+    expect(routeCalls).toBe(1)
+    expect(calls.some((a) => a[0] === 'driver' && a.includes('--once'))).toBe(true)
+    // the panel beside the conversation was opened, once
+    expect(tmuxCalls.filter((a) => a[0] === 'split-window')).toHaveLength(1)
+
+    const afterStep0 = calls.length
+    const tmuxAfterStep0 = tmuxCalls.length
+    const s1 = await handleHook('PreInvocation', STEP('/workbench fix bug', 3, 1), deps)
+    const s2 = await handleHook('PreInvocation', STEP('/workbench fix bug', 4, 2), deps)
+    expect(s1).toEqual({})
+    expect(s2).toEqual({})
+    expect(routeCalls).toBe(1)
+    // no wb route, `wb driver --once --json` nor `route driver --json` in steps 1 and 2, and no tmux
+    const later = calls.slice(afterStep0)
+    expect(later.some((a) => (a.length === 1 && a[0] === 'route') || (a[0] === 'driver' && a.includes('--once'))
+      || (a[0] === 'route' && a.includes('driver')))).toBe(false)
+    expect(tmuxCalls).toHaveLength(tmuxAfterStep0)
+
+    // a rule changing mid-turn still injects on the step it changed (never a second entry bundle)
+    writeFileSync(join(home, 'coding.json'), JSON.stringify({ mode: 'ask' }), 'utf8')
+    const s3 = await handleHook('PreInvocation', STEP('/workbench fix bug', 5, 3), deps)
+    expect(textsOf(s3)).toEqual([CODING_RULES.ask!])
+    expect(routeCalls).toBe(1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#2035: a later invocation never sees /workbench as the entry', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const deps = makeDeps(home)
+    const s0 = await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench fix bug', stepIdx: 0, invocationNum: 0 }, deps)
+    expect(textsOf(s0).some((m) => m.includes('[workbench-mode]'))).toBe(true)
+    expect(await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench fix bug', stepIdx: 1, invocationNum: 1 }, deps))
+      .toEqual({})
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#2035: the next turn opens again with an unchanged initialNumSteps, and so does a /compact\'s', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const routesDir = join(home, '.config', 'workbench')
+    mkdirSync(routesDir, { recursive: true })
+    writeFileSync(join(routesDir, 'routes.json'), JSON.stringify({
+      roles: { significant: { via: 'api', api: 'acme/model-a' } },
+    }), 'utf8')
+    let routeCalls = 0
+    const deps = makeDeps(home, {
+      run: async (args) => {
+        if (args.length === 1 && args[0] === 'route') {
+          routeCalls++
+          return { ok: true, out: 'significant: acme/model-a' }
+        }
+        return { ok: true, out: '' }
+      },
+    })
+    const enter = await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/workbench fix bug', stepIdx: 0, invocationNum: 0, initialNumSteps: 10,
+    }, deps)
+    expect(textsOf(enter).some((m) => m.includes('[workbench-mode]'))).toBe(true)
+    expect(await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench fix bug', stepIdx: 1, invocationNum: 1, initialNumSteps: 10 }, deps))
+      .toEqual({})
+    expect(routeCalls).toBe(1)
+
+    // the user's next message is a turn of its own (`initialNumSteps` advances with the trajectory,
+    // whether `invocationNum: 0` is present or omitted under proto3 `omitempty`): both run commands
+    const statusTurn = await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/workbench-status', stepIdx: 2, invocationNum: 0, initialNumSteps: 12,
+    }, deps)
+    expect(textsOf(statusTurn).some((m) => m.includes('/workbench-status'))).toBe(true)
+    const statusTurnOmitempty = await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/workbench-status', stepIdx: 4, initialNumSteps: 14,
+    }, deps)
+    expect(textsOf(statusTurnOmitempty).some((m) => m.includes('/workbench-status'))).toBe(true)
+    // `/compact` between them opens its turn too (even when `invocationNum` is omitted and `initialNumSteps`
+    // happens to equal an earlier count): mode comes back with the tasks
+    const transcript = join(home, 'transcript.jsonl')
+    writeFileSync(transcript, CHECKPOINT, 'utf8')
+    const packed = await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/workbench-status', stepIdx: 0, initialNumSteps: 14, transcriptPath: transcript,
+    }, deps)
+    expect(textsOf(packed).some((m) => m.includes('[workbench-mode]'))).toBe(true)
+    expect(textsOf(packed).some((m) => m.includes('/workbench-status'))).toBe(true)
+    // a later invocation of the same compaction turn injects nothing: no second bundle, no more wb route
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/workbench-status', stepIdx: 1, invocationNum: 1, initialNumSteps: 14, transcriptPath: transcript,
+    }, deps)).toEqual({})
+    expect(routeCalls).toBe(2)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#2035: an unchanged initialNumSteps alone (no invocationNum) marks a mid-turn call, and the last one seen is persisted', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': 1_700_000_000_000 },
+      conversations: {
+        'conv-1': {
+          lastCheckpointStep: -1,
+          lastStepIdx: 1,
+          lastInitialNumSteps: 10,
+          said: { notes: '', wakeOff: false, coding: 'decide', routes: '', workflows: 'off' },
+          tasksSig: '',
+          away: false,
+        },
+      },
+    }), 'utf8')
+    const deps = makeDeps(home)
+    // no invocationNum at all: the same budget as the last call is still this turn's step 1
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/workbench-models', stepIdx: 2, initial_num_steps: 10,
+    }, deps)).toEqual({})
+    expect(existsSync(join(home, 'scout.json'))).toBe(false)
+
+    // a different budget opens a turn: the command runs once and the new budget is kept
+    const r = await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/workbench-models', stepIdx: 3, initial_num_steps: 12,
+    }, deps)
+    expect(textsOf(r)).toEqual([SCOUT_NOTE])
+    const saved = JSON.parse(readFileSync(join(home, 'agy-modes.json'), 'utf8')) as {
+      conversations: Record<string, { lastInitialNumSteps?: number; lastStepIdx?: number }>
+    }
+    expect(saved.conversations['conv-1']!.lastInitialNumSteps).toBe(12)
+    expect(saved.conversations['conv-1']!.lastStepIdx).toBe(3)
+    // camelCase reads the same field, and an unchanged one is a later call of the same turn
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-1', lastUserInput: '/workbench-models', stepIdx: 4, initialNumSteps: 12,
+    }, deps)).toEqual({})
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+

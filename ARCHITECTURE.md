@@ -16768,6 +16768,20 @@ with zero npm dependencies and strict ES2023 types checked via
   task's directory ownership (`openTasks`, `owns`) resolves agy's `cwd` and `$HOME` and probes
   their case-folding through `opencode-plugin/paths.ts` (`defaultPaths.scope`), once, on the first
   session-less task (#2020).
+  - **One turn, several `PreInvocation` calls** (`newTurn`, #2035): `agy` calls `PreInvocation`
+    before *every* LLM invocation of a turn (`invocationNum`/`invocation_num`: `0, 1, 2, …`, with `0`
+    omitted under proto3 `omitempty`, and `initialNumSteps`/`initial_num_steps`, the trajectory's
+    step count at the turn's start, unchanged across one turn), while `lastUserInput` stays
+    the same, so `handleHook` tells a turn's first call from its later ones: `newTurn` requires
+    both `invocationNum` absent or `0` and `initialNumSteps` absent or changed from the last one
+    seen (or a `/compact` or step regression). Only a `newTurn` runs the
+    built-in and `/deepmode` commands, activates `/workbench`, reads its typed keywords, runs a
+    flow command, and records the chat turn's start (`recordTurnBoundary`); its later calls still
+    clear denied tickets, beat the driver, register the host's chat thread, deliver the web chat,
+    check for a rule/task change and detect a compaction or resume, so `Stop`'s mirror never
+    re-posts a reply a step already made. `initialNumSteps` is kept per conversation as
+    `lastInitialNumSteps`, and a conversation never in mode saves its state only from the call
+    that opens its turn (`agy-plugin/test/{mode,commands,chat}.test.ts`).
 
 - **Slash commands, deepmode/keywords, and flow commands** (`commands.ts`, `deep.ts`, `flows.ts`, `mode.ts`, #1981):
   - **Built-in slash commands** (`commands.ts`): `/workbench-quit`, `/workbench-quit-and-hand-back`,
@@ -16807,10 +16821,11 @@ with zero npm dependencies and strict ES2023 types checked via
     `deepcode` (when in Workbench mode or entering `/workbench`) injects `wb deepmode --rule` (or
     `FALLBACK`).
   - **Flow slash commands** (`flows.ts`): imports `mod/hooks/flows.ts` (`flowCommands`, `FLOW_NOTE`).
-    Only when an active root conversation invokes `/<name>` (not a built-in command) does
-    `handleFlowCommand` query `wb run flows --json` and inject `FLOW_NOTE`; ordinary turns pay zero
-    extra subprocess cost. `flowNote` rewrites agy's copy of it to start the run with
-    `mcp_workbench_wb_run` (never `run_command`) and wait via `run_command`.
+    Only when an active root conversation invokes `/<name>` (not a built-in command) on its turn's
+    first `PreInvocation` (`newTurn`, #2035) does `handleFlowCommand` query `wb run flows --json` and
+    inject `FLOW_NOTE`; ordinary turns pay zero extra subprocess cost. `flowNote` rewrites agy's copy
+    of it to start the run with `mcp_workbench_wb_run` (never `run_command`) and wait via
+    `run_command`.
   - **Deep workflows on the host** (`run`, `#2039`): agy's Linux `--sandbox` hides `~/.config` (the
     user's `routes.json`, `commands.json`'s `local_only` and OpenCode config) from the commands
     `run_command` runs, and a `wb run start` there would read no roles (all GPU) and detach the
