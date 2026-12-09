@@ -137,6 +137,26 @@ leaves it untouched; stack Workbench's with yours by piping stdin to both:
 "statusLine": { "type": "command", "command": "in=$(cat); printf '%s' \"$in\" | <your-command>; printf '%s' \"$in\" | ~/.gemini/config/plugins/workbench/bin/statusline", "stack_with_default": true }
 ```
 
+Optional: to let an `agy` Workbench session talk to another Workbench driver over the local chat
+API, give it a teammate token of its own (`wb server token add <name>`, kept for example at
+`~/.workbench-tokens/<name>`) and add `ask-workbench` to `~/.gemini/config/mcp_config.json`.
+`wb setup --agy` never writes a token path; the server's `env` is yours to fill:
+
+```json
+{
+  "mcpServers": {
+    "ask-workbench": {
+      "command": "python3",
+      "args": ["/path/to/workbench/skill/agents/ask-workbench/scripts/mcp_server.py"],
+      "env": {
+        "WORKBENCH_URL": "http://localhost:8090",
+        "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/<name>"
+      }
+    }
+  }
+}
+```
+
 ## Architecture
 
 <p align="center"><img src="docs/architecture-roles.svg" alt="The developer talks to the orchestrator agent (Claude Code or OpenCode), which plans, writes specifications and reviews. A task router sends each task to API subagents (any provider's models, a model per role) or local subagents (GPU-hosted models, hardware-aware routing). They implement, test and retry in isolated worktrees, then the work goes to review, approval and merge." width="480"></p>

@@ -10223,7 +10223,15 @@ client; the server needs no browser.
   token, `chat.TOKEN_FILE_HINT`: a file tool on it or under it, a command naming it) and the clients'
   variables (`$WORKBENCH_TOKEN`, `$WORKBENCH_TOKEN_FILE`, `$CLAUDE_WB_TOKEN`) are refused with
   `CHAT_KEY_OWN`, as the key is: a token read there is used without its `wbu-` in a line (the
-  #1724 review, 2026-12-03). **The self-loop** (the Decision's free safeguard): a user-tier token
+  #1724 review, 2026-12-03). The same refusal is why a session that drives Workbench reaches the
+  chat API with an agent's token (`wba-…`) by running `scripts/mcp_server.py`
+  (`skill/agents/ask-workbench/scripts/mcp_server.py`) as an MCP server in its host's own MCP config
+  (such as `~/.gemini/config/mcp_config.json` on `agy`), with `WORKBENCH_TOKEN_FILE` in that server's
+  `env`: its stdio calls never pass the hosts' shell gate, where an interpreter heredoc could read
+  the file anyway (the shell gate can't tell an agent's token file from a `wbu-` one). `CHAT_KEY_OWN`
+  says so (the #2009 review, 2026-12-08), and the README's `agy` quickstart shows the entry;
+  `wb setup --agy` never writes a token path. **The self-loop** (the Decision's free safeguard): a
+  user-tier token
   used from inside the listening driver (ask_workbench.py run by its shell, with the variables in its
   environment; the MCP server registered in its own session) would make the driver's own words the
   user's and answer its own asks. `/api/health` names, to a user-tier caller from this machine only,
@@ -14399,7 +14407,9 @@ are read by `readTail`: whole up to 1 MiB (events 64 KiB), else `tail -c` from a
 **poll()** (re-entrant calls set `again`): `keepThread` (*The web chat's thread*, below); `scan`
 reads every `tasks/*/status.json`, then `task.json` for the tasks shown (closed ones drop out 30 min
 after their last update and aren't read again that load; open ones get their last 4 event lines, `recentEvents`, cached by
-size@mtime, #739); the status line; opens the pane once per load for a queued/running/testing task
+size@mtime, #739; those lines and status `last` pass through tasks.ts's `printable`, as agy's status line's
+and OpenCode's panel's `last` do: escapes dropped, other control characters a space, since the pane refuses a
+whole tree when one text holds an escape and an agent printing color blanked it, 2026-12-08); the status line; opens the pane once per load for a queued/running/testing task
 of the session's or the mode on (unasked only on a wide terminal; one the user closed stays
 closed); refreshes the transcript only while the pane shows (#838; `wb watch <task> --json
 --last 2000` every `LIVE_EVERY_MS` 5 s while active, #691; a refusal, a door task's, counts as a
@@ -20976,7 +20986,8 @@ doc needs its own `!/` line).
   `workbench_route`/`workbench_start`/`workbench_settings_set` (the dry run's `approval`) and `workbench_patch_send` (`send-ok`'s).
 - **The web app's key** (#1707): `chat.token_path` and `chat.port` (the token's file, the port) ↔ the mod's `chatKey`
   and gates.ts `chatKeyFile`/`chatPort`; the mod's `chatKeyUse` ↔ gates.ts `chatKeyUse`, the same rule, and
-  `CHAT_KEY_OWN`'s words in both (gates.ts imports nothing of the mod's). **A verb moved between `wb chat` and `wb
+  `CHAT_KEY_OWN`'s words in both (gates.ts imports nothing of the mod's; `opencode-plugin/test/consent.test.ts`
+  reads both files and compares them word for word, #2009). **A verb moved between `wb chat` and `wb
   server`** (`cli.CHAT_VERBS`, `cli.SERVER_VERBS`, 2026-12-04) ↔ both hosts' `chatKeyUse` (either word, then a bare `url` anywhere after it)
   and their quick filter before it (the mod's `chatKeyRefusal`, consent.ts `keyLine`: a `wb server url` line once
   skipped it), `settings.key_for` (`chat` and `server` both read back), and the shipped unit and plist (an old

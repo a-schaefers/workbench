@@ -84,7 +84,7 @@ import { addressedTo, lateNote, stoppedNote } from './deliver'
 import { CLAUDE_CODE as SAY } from './story'
 import type { Waiting } from './waiting'
 import type { Link, Solo } from './modeline'
-import { ago, apiWorking, capRow, clip, compactWanted, focusOf as focusOfTasks, frameOf, isEst, speechOf, taskLines, viewFacts } from './tasks'
+import { ago, apiWorking, capRow, clip, compactWanted, focusOf as focusOfTasks, frameOf, isEst, printable, speechOf, taskLines, viewFacts } from './tasks'
 // moved to tasks.ts, shared with the OpenCode plugin's panel (#1312); still exported from here
 export { isEst, viewFacts }
 import { ACTIVE, awayNow as awayOf, CHAT_STALE_MS, CLOSED, codingGate, compactPlan, editFields, freshInstall, gateOf, modesPlan, NEEDS, NO_ANSWER, noticePlan, noticesDue, openCounts, owns, PARKS, phaseOf, rewakePlan, runNoticePlan, runNoticesDue, tellPlan, WAKE_OPENING } from './core'
@@ -912,10 +912,12 @@ const realPath = async ($: any, p: string): Promise<string> =>
 // a bearer to the web app's port with it. This stops a mistake and casual misuse, never a determined process: the file is the user's,
 // and their own shell, or a command spelled to slip past these words, still reads it. The OpenCode
 // plugin's gates.ts (chatKeyUse) holds the same rule.
-export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) is the user's alone: no " +
-  'orchestrator reads it, prints it (wb server url) or sends it as a bearer to the web app. Tell ' +
+export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) and ~/.workbench-tokens are the user's: no " +
+  'orchestrator reads them, prints the key (wb server url) or sends it as a bearer from its shell. Tell ' +
   'the user what you wanted done there; they do it in the web app or their own terminal. Another agent ' +
-  'gets a token of its own, which the user makes (wb server token add).'
+  'gets a token of its own (wb server token add); to reach the chat API from a session that drives ' +
+  "Workbench, run scripts/mcp_server.py as an MCP server in the host's own MCP config (such as agy's " +
+  "~/.gemini/config/mcp_config.json) with WORKBENCH_TOKEN_FILE in that server's env."
 export interface ChatKey { file: string; home: string; cwd: string; port: number }
 export const AGENTS_FILE = 'chat-agents.json' // the tokens' hashes, beside the key (chat.agents_path)
 export const TOKENS_DIR = '.workbench-tokens' // in the home: where the Connect page keeps clients' tokens
@@ -2506,7 +2508,7 @@ async function recentEvents($: any, name: string, path: string): Promise<string[
   const had = mem.recent.get(name)
   if (key && had?.key === key) return had.recent
   const got = await readTail($, path, EVENTS_TAIL)
-  const recent = parseLines(got?.text ?? '').map(eventLine).filter(Boolean).slice(-4) as string[]
+  const recent = parseLines(got?.text ?? '').map(eventLine).filter(Boolean).map(s => printable(s as string)).slice(-4)
   if (got?.key) mem.recent.set(name, { key: got.key, recent })
   else mem.recent.delete(name)
   return recent
@@ -2547,7 +2549,7 @@ async function scan($: any, root: string, now: number): Promise<WbTask[]> {
       via: sp.via === 'api' ? 'api' : 'gpu', role: String(sp.role ?? ''), provider: String(sp.provider_name ?? sp.provider ?? ''),
       routed: String(sp.route ?? ''),
       tests: st.tests ? (st.tests.ok ? 'pass' : 'fail') : null,
-      last: String(st.last ?? ''), createdAt: Number(sp.created_at ?? 0) * 1000, updatedAt,
+      last: printable(String(st.last ?? '')), createdAt: Number(sp.created_at ?? 0) * 1000, updatedAt,
       tokens: Number(st.tok_in ?? 0) + Number(st.tok_out ?? 0), recent,
       repo: String(sp.repo ?? ''), cwd: String(sp.cwd ?? ''), subdir: String(sp.subdir ?? ''),
       session: String(sp.session ?? ''), driver: driverOf(sp),
