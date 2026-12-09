@@ -21,7 +21,7 @@ import {
 } from './chat.ts'
 import { isSubagent } from './commands.ts'
 import { recordDriverBeat } from './driver.ts'
-import { findHostAgy, mcpWbRunner, type Ran, type RunWb } from './mcp.ts'
+import { clearGatedTickets, findHostAgy, mcpWbRunner, type Ran, type RunWb } from './mcp.ts'
 import { wbHome } from './wb.ts'
 
 export const WAITER_BEAT_S = 15
@@ -80,6 +80,8 @@ export interface NoticesDeps {
   readonly run: RunWb
   readonly runJobs?: boolean
   readonly hostPid?: () => number | undefined
+  /** this conversation's unconsumed `gated: true` tickets, from the live MCP server (#2021) */
+  readonly clearGated?: (conversationId: string) => Promise<void>
 }
 
 type Row = Record<string, unknown>
@@ -140,6 +142,7 @@ export function defaultNoticesDeps(env: Record<string, string | undefined> = pro
     run: mcpWbRunner(env),
     runJobs: true,
     hostPid: () => findHostAgy()?.pid,
+    clearGated: (cid) => clearGatedTickets(env, cid, findHostAgy()?.pid),
   }
 }
 
@@ -385,6 +388,12 @@ export async function handleStopHook(
   if (!SESSION_RE.test(conversationId)) return {}
   // A subagent's Stop wakes nobody: its parent conversation's Stop delivers the notice (#2022)
   if (isSubagent(conversationId, payload, d.env)) return {}
+
+  // agy skips PostToolUse on a Deny, so a denied `force_ask` ticket stays unconsumed; the turn's end
+  // clears it, a normal end and a canceled one alike (#2021)
+  await (d.clearGated ?? ((cid: string) => clearGatedTickets(d.env, cid, d.hostPid ? d.hostPid() : undefined)))(
+    conversationId,
+  ).catch(() => {})
 
   const wsPaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths.map(String)
     : Array.isArray(payload.workspace_paths) ? payload.workspace_paths.map(String) : []

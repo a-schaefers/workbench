@@ -3,10 +3,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  FORCE_ASK_TTL_MS,
   GATE_SOCK_TIMEOUT_MS,
   HOOK_DRY_MS,
   McpBroker,
   callKey,
+  clearGatedTickets,
   createFrameParser,
   defaultMcpDeps,
   handleJsonRpc,
@@ -256,6 +258,134 @@ test('replaying a consumed ticket and expired tickets are refused fail-closed', 
     const expired = await broker.callTool('status', {})
     expect(expired.isError).toBe(true)
     expect(ranCount).toBe(1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a gated force_ask ticket outlives 60 s and fails closed past FORCE_ASK_TTL_MS', async () => {
+  const home = makeScratch('mcp-gated-ttl')
+  try {
+    expect(FORCE_ASK_TTL_MS).toBe(30 * 60_000)
+    let nowMs = 1_700_000_000_000
+    const ranCmds: string[][] = []
+    const seenOk: boolean[] = []
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      now: () => nowMs,
+      mode: () => 'ask',
+      asks: async () => FIXTURES.asks_normal_with_limit,
+      git: async () => 'me\n',
+      run: async (args) => {
+        if (args.includes('--dry-run')) return { code: 0, out: JSON.stringify(FIXTURES.route_paid_limit_normal), err: '' }
+        const okName = args[0] === 'patch' ? 'send-ok.conv-g.json' : args[0] === 'upstream' ? 'upstream-ok.conv-g.json' : 'route-ok.conv-g.json'
+        seenOk.push(existsSync(join(home, okName)))
+        ranCmds.push([...args])
+        return { code: 0, out: 'ok', err: '' }
+      },
+    }))
+    const bodyFile = join(home, 'pr-body.md')
+    writeFileSync(bodyFile, 'Body\n', 'utf8')
+    mkdirSync(join(home, 'outbox'), { recursive: true })
+    writeFileSync(join(home, 'outbox', 'a1b2c3d4.json'), JSON.stringify({ id: 'a1b2c3d4', kind: 'issue', title: 'Bug' }), 'utf8')
+    writeFileSync(join(home, 'outbox', 'a1b2c3d4.md'), 'Issue body\n', 'utf8')
+
+    const tickets = [
+      { tool: 'mcp_workbench_wb_route', name: 'route', args: { args: ['trivial', 'm-pro'] } },
+      { tool: 'mcp_workbench_wb_patch_send', name: 'patch_send', args: { slug: 'fix-bug', title: 'Fix bug', body_file: bodyFile } },
+      { tool: 'mcp_workbench_wb_upstream', name: 'upstream', args: { args: ['send', 'a1b2c3d4'] } },
+    ]
+
+    // Each gated ticket waits 5 minutes in the user's prompt, then its yes's tools/call still runs
+    for (const t of tickets) {
+      expect((await broker.pretool({
+        op: 'pretool',
+        toolName: t.tool,
+        args: t.args,
+        conversationId: 'conv-g',
+        cwd: home,
+        promptable: { ok: true },
+      })).decision).toBe('force_ask')
+      nowMs += 5 * 60_000
+      const res = await broker.callTool(t.name, t.args)
+      expect(res.isError).toBe(false)
+    }
+    expect(ranCmds.map((c) => c[0])).toEqual(['route', 'patch', 'upstream'])
+    // route-ok, send-ok and upstream-ok were written for the conversation while wb ran
+    expect(seenOk).toEqual([true, true, true])
+
+    // Past FORCE_ASK_TTL_MS (and an unprompted ticket past 60 s) both fail closed
+    for (const t of tickets) {
+      expect((await broker.pretool({
+        op: 'pretool',
+        toolName: t.tool,
+        args: t.args,
+        conversationId: 'conv-g',
+        cwd: home,
+        promptable: { ok: true },
+      })).decision).toBe('force_ask')
+      nowMs += 30 * 60_000 + 1_000
+      const res = await broker.callTool(t.name, t.args)
+      expect(res.isError).toBe(true)
+      expect(res.text).toContain('no active PreToolUse registration')
+    }
+    expect(ranCmds.length).toBe(3)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('{op: clear_gated} over gate.sock drops one conversation\'s unconsumed gated tickets and leaves the others', async () => {
+  const home = makeScratch('mcp-clear-gated')
+  const dataDir = join(home, 'pdata')
+  try {
+    let nowMs = 1_700_000_000_000
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      now: () => nowMs,
+      run: async (args) => (
+        args.includes('--dry-run')
+          ? { code: 0, out: JSON.stringify(FIXTURES.route_paid_limit_normal), err: '' }
+          : { code: 0, out: 'ran', err: '' }
+      ),
+    }))
+    const server = await startGateSocket(broker, { dataDir, hostPid: 4242 })
+    try {
+      const gated1 = { args: ['trivial', 'm-one'] }
+      const gated2 = { args: ['trivial', 'm-two'] }
+      const ungated1 = { args: ['--dry-run'] }
+      const register = (args: Record<string, unknown>, conversationId: string) => queryGateSocket(dataDir, {
+        op: 'pretool',
+        toolName: 'mcp_workbench_wb_route',
+        args,
+        conversationId,
+        cwd: '/repo',
+        promptable: { ok: true },
+      })
+      expect((await register(gated1, 'conv-1'))?.decision).toBe('force_ask')
+      expect((await register(gated2, 'conv-2'))?.decision).toBe('force_ask')
+      expect((await register(ungated1, 'conv-1'))?.decision).toBe('allow')
+
+      expect(await queryGateSocket(dataDir, { op: 'clear_gated', conversationId: 'conv-1' })).toEqual({ ok: true })
+
+      expect(broker.hasTicket('route', gated1)).toBe(false)
+      expect(broker.hasTicket('route', gated2)).toBe(true)
+      expect(broker.hasTicket('route', ungated1)).toBe(true)
+      // and the MCP server itself consumed the other conversation's ticket when its call arrived
+      expect((await broker.callTool('route', gated2)).isError).toBe(false)
+
+      // clearGatedTickets reaches the same socket; an invalid conversationId asks for nothing
+      expect((await register(gated1, 'conv-1'))?.decision).toBe('force_ask')
+      await clearGatedTickets({ HOME: home, WB_AGY_GATE_DIR: dataDir }, 'conv-1')
+      expect(broker.hasTicket('route', gated1)).toBe(false)
+      expect((await register(gated1, 'conv-1'))?.decision).toBe('force_ask')
+      await clearGatedTickets({ HOME: home, WB_AGY_GATE_DIR: dataDir }, '../bad')
+      expect(broker.hasTicket('route', gated1)).toBe(true)
+
+      // a request for a conversationId no ticket belongs to answers ok and clears nothing
+      expect(await queryGateSocket(dataDir, { op: 'clear_gated', conversationId: '../bad' })).toEqual({ ok: true })
+      expect(broker.hasTicket('route', gated1)).toBe(true)
+    } finally {
+      await server.close()
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

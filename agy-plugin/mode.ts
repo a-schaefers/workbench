@@ -25,7 +25,7 @@ import {
   collectEntryDriverNotes, recordDriverBeat, type DriverDeps, type DriverRun,
 } from './driver.ts'
 import { handleFlowCommand } from './flows.ts'
-import { findHostAgy } from './mcp.ts'
+import { clearGatedTickets, findHostAgy } from './mcp.ts'
 import { DEFAULT_SKILL_DIR } from './skill.ts'
 import { findWb, sessionRunner, wbHome, type SessionRun } from './wb.ts'
 
@@ -75,6 +75,8 @@ export interface ModeDeps {
   readonly hostPid?: () => number | undefined
   /** tmux, as `/workbench` opens `wb pane` in a split and `/workbench-quit` closes it (#2002) */
   readonly tmux?: (args: readonly string[]) => Promise<{ code: number; out: string }>
+  /** this conversation's unconsumed `gated: true` tickets, from the live MCP server (#2021) */
+  readonly clearGated?: (conversationId: string) => Promise<void>
 }
 
 export const WORKBENCH_CMD = /^\/(?:workbench:)?workbench(?:\s|$)/
@@ -183,6 +185,7 @@ export function defaultDeps(env: Record<string, string | undefined> = process.en
     run: sessionRunner({}, env),
     hostPid: () => findHostAgy()?.pid,
     tmux: tmuxRunner(env),
+    clearGated: (cid) => clearGatedTickets(env, cid, findHostAgy()?.pid),
   }
 }
 
@@ -507,6 +510,12 @@ export async function handleHook(
   if (!conversationId) return {}
 
   const subagent = isSubagent(conversationId, payload, deps.env)
+  if (event === 'PreInvocation' && !subagent) {
+    // agy skips PostToolUse on a Deny: a `force_ask` ticket the user said No to is unconsumed, and
+    // the next step clears it (a Yes is consumed by its tools/call before the prompt closes) (#2021)
+    await (deps.clearGated ?? ((cid: string) => clearGatedTickets(deps.env, cid, deps.hostPid?.())))(conversationId)
+      .catch(() => {})
+  }
   const file = readModesFile(deps, modesPath)
   const wasInMode = modesPlan(file.modes, [conversationId], now, false).kept
   const prev: ConvState = file.conversations[conversationId] ?? {

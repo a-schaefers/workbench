@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGY as SAY } from '../../mod/hooks/story.ts'
 import { runCli } from '../cli.ts'
+import { McpBroker, defaultMcpDeps, startGateSocket, type McpDeps } from '../mcp.ts'
 import {
   CODING_DECIDE,
   CODING_RULES,
@@ -20,6 +21,9 @@ import {
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/compact_transcript.jsonl', import.meta.url))
 const FIXTURE_LINES = readFileSync(FIXTURE, 'utf8').trimEnd().split('\n')
+const PAID_LIMIT = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../tests/fixtures/route_dry_run.json', import.meta.url)), 'utf8'),
+) as { route_paid_limit_normal: unknown }
 
 function makeScratch(): string {
   const base = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
@@ -108,6 +112,50 @@ test('fresh install /workbench injects AGY firstrun.note word for word and persi
     }
     expect(typeof saved.modes['conv-fresh']).toBe('number')
     expect(saved.conversations['conv-fresh'] !== undefined).toBe(true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test(`PreInvocation clears a denied force_ask ticket for the conversation over gate.sock, leaving another conversation's`, async () => {
+  const home = makeScratch()
+  const gate = join(home, 'agy-gate')
+  try {
+    const env = { HOME: home, WB_HOME: home, WB_AGY_GATE_DIR: gate }
+    const mcpDeps: McpDeps = {
+      ...defaultMcpDeps(env),
+      env,
+      now: () => 1_700_000_000_000,
+      asks: async () => null,
+      run: async (args) => (
+        args.includes('--dry-run')
+          ? { code: 0, out: JSON.stringify(PAID_LIMIT.route_paid_limit_normal), err: '' }
+          : { code: 0, out: 'ok', err: '' }
+      ),
+    }
+    const broker = new McpBroker(mcpDeps)
+    const server = await startGateSocket(broker, { dataDir: gate })
+    try {
+      const register = (conversationId: string, args: Record<string, unknown>) => broker.pretool({
+        op: 'pretool', toolName: 'mcp_workbench_wb_route', args, conversationId, cwd: '/repo', promptable: { ok: true },
+      })
+      // Denied prompts: agy skips PostToolUse, so these stay unconsumed
+      const mine = { args: ['trivial', 'm-one'] }
+      const theirs = { args: ['trivial', 'm-two'] }
+      expect((await register('conv-1', mine)).decision).toBe('force_ask')
+      expect((await register('conv-2', theirs)).decision).toBe('force_ask')
+
+      await handleHook('PreInvocation', {
+        conversationId: 'conv-1',
+        lastUserInput: 'carry on',
+        stepIdx: 1,
+      }, makeDeps(home, { env }))
+
+      expect(broker.hasTicket('route', mine)).toBe(false)
+      expect(broker.hasTicket('route', theirs)).toBe(true)
+    } finally {
+      await server.close()
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
