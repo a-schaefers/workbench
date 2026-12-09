@@ -16850,7 +16850,8 @@ with zero npm dependencies and strict ES2023 types checked via
     (`{"decision": "deny"}`).
   - **Fresh fail-closed skip-permissions verifier & raw gates** (`consent.ts`, `verifyPromptable`):
     re-checked on every gated `PreToolUse` call across `WB_HEADLESS`/`WB_SCHEDULE`, host `agy`
-    ancestor argv (`/proc/<pid>/{stat,cmdline}` on Linux, `ps` on macOS: Go `flag`-style parsing
+    ancestor argv (`/proc/<pid>/cmdline` on Linux, `ps -ww` plus Darwin's `KERN_PROCARGS2` on macOS:
+    Go `flag`-style parsing
     where `-x` and `--x` and `=value` are equivalent, `--` stops flags, `---*` fails closed, and
     denies missing/unreadable argv, `-dangerously-skip-permissions` unless explicitly a Go false
     boolean, `-p`/`-print`/`-prompt`, `-mode`/`-approval-mode` outside `""`/`auto`/`request-review`/`proceed-in-sandbox`/`strict`, or unreadable/invalid
@@ -16858,7 +16859,19 @@ with zero npm dependencies and strict ES2023 types checked via
     `.gemini/antigravity-cli/settings.json`, `.agents/settings.json`: `ENOENT` absent ok,
     `EACCES`/invalid JSON denied; allows only `toolPermission` in `""`, `"request-review"`,
     `"proceed-in-sandbox"`, `"strict"`), and `transcriptPath` (denies missing/unreadable or
-    `<USER_SETTINGS_CHANGE>` switching to `always-proceed`). Refuses `$PLUGIN_DATA` / `gate.sock`
+    `<USER_SETTINGS_CHANGE>` switching to `always-proceed`). The host `agy` is found by `findHostAgy`
+    (`mcp.ts`), walking ancestors for a process whose binary or `comm` is `agy`/`antigravity[-cli]`:
+    Linux reads `/proc/<pid>/cmdline` (only the final NUL dropped, empty arguments kept), while macOS
+    walks `ps -ww -o ppid=,comm=,args=` for the PIDs and then reads the exact NUL-delimited argv from the
+    kernel with `KERN_PROCARGS2` (`parseKernProcargs2`, read in-process via `bun:ffi`
+    (`dlopen('/usr/lib/libSystem.B.dylib')`'s `sysctl`), the layout `workbench/runner.py`'s sweep
+    uses; never a spawned, unpinned `python3`, whose `/usr/bin/python3` stub on macOS without
+    Xcode's Command Line Tools pops Apple's "install developer tools" dialog on every gated call).
+    `ps` flattens argv on spaces, so a `--settings` JSON or a path
+    with spaces, a prompt holding `-p`, or a prompt holding ` -- ` before a real flag would be misread
+    (#2018): when that exact read fails, `findHostAgy` still answers a PID-only caller with the
+    whitespace split but marks it `argvExact: false`, and `verifyPromptable` then fails closed
+    (`exact host agy process argv could not be read`). Refuses `$PLUGIN_DATA` / `gate.sock`
     reads and writes, `$PLUGIN_ROOT` writes/hook execution (allowing `run_command` execution of
     `${pluginRoot}/bin/wb-agy-wait` only, while denying writes/removals/chmods to it; `PostToolUse`
     cleans up stale or token-matched `agy-waiters/<conversationId>.json` markers), `chatKeyUse`/`chat-token`/

@@ -860,3 +860,49 @@ test('coding-ask marker is call-bound, swept on next PreToolUse if declined, and
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('verifyPromptable reads exact Darwin argv and refuses gated calls when only a ps split was read (#2018)', () => {
+  const home = makeScratch('consent-darwin-argv')
+  try {
+    const ws = join(home, 'repo')
+    mkdirSync(ws, { recursive: true })
+    const spaced = join(home, 'Alice Smith', 'settings.json')
+    mkdirSync(join(home, 'Alice Smith'), { recursive: true })
+    writeFileSync(spaced, JSON.stringify({ toolPermission: 'request-review' }), 'utf8')
+    const transcript = join(home, 'transcript.jsonl')
+    writeFileSync(transcript, '{"step_index":0,"source":"USER","content":"/workbench"}\n', 'utf8')
+
+    const baseOpts = {
+      env: { HOME: home, WB_HOME: home },
+      cwd: ws,
+      workspacePaths: [ws],
+      transcriptPath: transcript,
+      readStrict: strictReadUtf8,
+    }
+    const get = (argv: string[]) => verifyPromptable({ ...baseOpts, readHostAgy: () => ({ pid: 42, argv, argvExact: true }) })
+
+    // 1. --settings JSON with spaces
+    expect(get(['agy', '--settings', '{"permissions": {"allow": ["x y"]}}'])).toEqual({ ok: true })
+    // 2. --settings file path with spaces
+    expect(get(['agy', '--settings', spaced])).toEqual({ ok: true })
+    // 3. a prompt that mentions -p
+    expect(get(['agy', 'search for -p in docs'])).toEqual({ ok: true })
+    // 4. a prompt holding ` -- ` before a real flag: refused (the ps split would have let it through)
+    const tricky = get(['agy', 'explain -- flags', '--dangerously-skip-permissions'])
+    expect(tricky.ok).toBe(false)
+    expect(tricky.reason).toContain('--dangerously-skip-permissions')
+    // 5. Darwin's ps fallback is no exact argv: fail closed
+    const fell = verifyPromptable({ ...baseOpts, readHostAgy: () => ({ pid: 42, argv: ['agy'], argvExact: false }) })
+    expect(fell.ok).toBe(false)
+    expect(fell.reason).toContain('exact host agy process argv could not be read')
+
+    // defaultConsentDeps must wire readHostAgy (not readHostArgv) so argvExact: false is never bypassed.
+    expect(defaultConsentDeps({ HOME: home, WB_HOME: home }).readHostArgv).toBeUndefined()
+    // No host process at all fails closed too, and an explicit readHostArgv still wins.
+    expect(verifyPromptable({ ...baseOpts, readHostAgy: () => null }).reason)
+      .toContain('host agy process argv could not be read')
+    expect(verifyPromptable({ ...baseOpts, readHostArgv: () => ['agy', '--mode', 'auto'] })).toEqual({ ok: true })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
