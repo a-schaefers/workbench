@@ -19,6 +19,7 @@ import {
 import {
   deliverInboundChat, finishTurnChat, isModeActive, syncHostRegistration, type ChatDeps,
 } from './chat.ts'
+import { isSubagent } from './commands.ts'
 import { recordDriverBeat } from './driver.ts'
 import { findHostAgy, mcpWbRunner, type Ran, type RunWb } from './mcp.ts'
 import { wbHome } from './wb.ts'
@@ -36,6 +37,10 @@ export type { Ran, RunWb }
 export interface StopPayload {
   readonly conversationId?: string
   readonly conversation_id?: string
+  readonly rootConversationId?: unknown
+  readonly root_conversation_id?: unknown
+  readonly parentConversationId?: unknown
+  readonly parent_conversation_id?: unknown
   readonly cwd?: string
   readonly workspacePath?: string
   readonly workspace_path?: string
@@ -366,7 +371,10 @@ export async function handleStopHook(
   payload: StopPayload,
   d: NoticesDeps = defaultNoticesDeps(),
 ): Promise<StopOutput> {
-  if (d.env.WB_TASK) return {}
+  // Never in a delegated agent's (`WB_TASK`), nor in a headless `agy -p` turn (`wb schedule`'s or
+  // a headless conversation's): there `chat/headless/index.json` has no entry for the placeholder
+  // `conversationId`, so a directory-owned notice would be acked and eaten by nobody's turn (#2022)
+  if (d.env.WB_TASK || d.env.WB_HEADLESS || d.env.WB_SCHEDULE) return {}
   const isContinuation = payload.continuationActive === true || payload.continuation_active === true
   const reason = payload.terminationReason ?? payload.termination_reason
   const normalEnd = !(typeof reason === 'string' && reason.length > 0 && reason !== 'NO_TOOL_CALL')
@@ -375,6 +383,8 @@ export async function handleStopHook(
     payload.conversationId ?? payload.conversation_id ?? d.env.ANTIGRAVITY_CONVERSATION_ID ?? '',
   ).trim()
   if (!SESSION_RE.test(conversationId)) return {}
+  // A subagent's Stop wakes nobody: its parent conversation's Stop delivers the notice (#2022)
+  if (isSubagent(conversationId, payload, d.env)) return {}
 
   const wsPaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths.map(String)
     : Array.isArray(payload.workspace_paths) ? payload.workspace_paths.map(String) : []

@@ -490,8 +490,10 @@ export async function handleHook(
   payload: HookPayload,
   deps: ModeDeps = defaultDeps(),
 ): Promise<HookOutput> {
-  // Never run inside a delegated wb subagent (`WB_TASK`)
-  if (deps.env.WB_TASK) return {}
+  // Never run inside a delegated wb subagent (`WB_TASK`), nor a headless `agy -p` turn
+  // (`WB_HEADLESS`, `WB_SCHEDULE`): its placeholder `conversationId` is nobody's conversation, and
+  // the hooks' `wb` calls and `agy-modes.json` writes belong to the user's interactive session (#2022)
+  if (deps.env.WB_TASK || deps.env.WB_HEADLESS || deps.env.WB_SCHEDULE) return {}
 
   const cwd = payload.cwd || payload.workspacePath || deps.env.PWD || deps.cwd()
   const home = deps.home ?? wbHome(deps.env, cwd)
