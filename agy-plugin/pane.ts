@@ -19,7 +19,7 @@ import {
 } from '../opencode-plugin/pane-view.ts'
 import { COLUMNS, Play, ROWS, SPLASH_MS, apprentice, splashOn, type Paint, type Span } from '../opencode-plugin/spans.ts'
 import type { Run as WbRun } from '../opencode-plugin/driver.ts'
-import { capRow, clip, focusOf, frameOf, speechOf } from '../mod/hooks/tasks.ts'
+import { capRow, clip, focusOf, frameOf, printable, speechOf } from '../mod/hooks/tasks.ts'
 import { FACE, MOUTH } from '../mod/hooks/apprentice.ts'
 import { CLOSED } from '../mod/hooks/core.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
@@ -176,8 +176,13 @@ export interface PaneFrame {
  * its bubble, the day cap, the modeline pinned to the foot; exactly `rows` lines of at most `cols`. */
 export function renderPaneFrame(input: PaneFrameInput): PaneFrame {
   const { tasks: state, link, lines, followed, picked, view, rows, cols, tick, ascii } = input
-  const list = state.tasks
-  const said = (s: string) => lines.find(l => l.s === s)?.t ?? ''
+  // `wb watch --json` keeps the transcript's raw escapes and `wb diff` its raw bytes, so every piece
+  // of task text passes tasks.ts's `printable` before the pane's own styling: an agent's OSC 52 or
+  // `ESC[2J` never reaches the user's terminal (#2012, #2013)
+  const list = state.tasks.map(t => ({
+    ...t, last: printable(t.last), label: printable(t.label), model: printable(t.model), provider: printable(t.provider),
+  }))
+  const said = (s: string) => printable(lines.find(l => l.s === s)?.t ?? '')
 
   const out: string[] = []
   // exactly `cols`: a row cut at this pane's width is closed with its reset (`clipEnd`), so no
@@ -215,9 +220,9 @@ export function renderPaneFrame(input: PaneFrameInput): PaneFrame {
       ? sep.slice(0, cols - HINT.length - 2).padEnd(Math.max(0, cols - HINT.length - 1)) + fit(`${DIM}${HINT}${RESET}`, HINT.length)
       : sep)
     for (const said1 of [said('meta'), said('routed')].filter(Boolean)) middle.push(`${DIM}${fit(said1, cols)}${RESET}`)
-    if (input.why) middle.push(`${fg(THEME.error)}${fit(input.why.replace(/\s+/g, ' '), cols)}${RESET}`)
+    if (input.why) middle.push(`${fg(THEME.error)}${fit(printable(input.why).replace(/\s+/g, ' '), cols)}${RESET}`)
     history = lines.filter(l => !HIDDEN.has(l.s))
-      .flatMap(l => folded(lineRun(l), cols, view === 'diff').map(styled))
+      .flatMap(l => folded(lineRun({ s: l.s, t: printable(l.t) }), cols, view === 'diff').map(styled))
   }
   const room = Math.max(0, body - middle.length)
   const maxScroll = Math.max(0, history.length - room)

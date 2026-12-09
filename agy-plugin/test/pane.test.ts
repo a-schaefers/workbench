@@ -218,6 +218,32 @@ test('the diff clips each line to the pane, and keeps wb diff\'s own styles', ()
   for (const l of f.lines) expect(width(l)).toBeLessThanOrEqual(80 + 2) // the modeline's last row
 })
 
+test('every piece of task text is printable: an agent\'s escapes never reach the terminal, in the transcript or the diff (#2013)', () => {
+  const evil = [
+    { s: 'meta', t: 'meta \x1b]0;spoof\x07 spoofed' },
+    { s: 'routed', t: 'routed \x1b]2;spoof\x07 spoofed' },
+    { s: 'agent', t: 'hi \x1b]52;c;cGF5bG9hZA==\x07 there' },
+    { s: 'tool', t: 'see \x1b]8;;https://example.test\x1b\\link\x1b]8;;\x1b\\ now' },
+    { s: 'out', t: 'before \x1b[2J after' },
+    { s: 'claude', t: 'c1 \x9b2J end' },
+    { s: 'activity', t: 'Writing \x1b[2Jx' },
+    { s: 'clock', t: '2m\x1b]0;t\x07' },
+  ]
+  const tasks = {
+    ...TASKS,
+    tasks: [task('fix-it', 'running', { last: 'Writing \x9b2Jx', label: 'm\x1b[2J', model: 'gpu/\x1b[2Jm', provider: '\x9b2Jp' })],
+  }
+  for (const view of ['transcript', 'diff'] as const) {
+    const f = frame({ lines: evil, tasks, view, why: 'why \x1b]0;t\x07 \x9b2J still' })
+    const drawn = f.lines.join('\n')
+    for (const bad of ['\x1b]', '\x1b[2J', '\x9b', '\x07']) expect(drawn).not.toContain(bad)
+    const text = plain(f.lines).join('\n')
+    for (const word of ['hi', 'there', 'see', 'link', 'now', 'before', 'after', 'c1', 'end']) expect(text).toContain(word)
+    // the pane's own SGR styling is untouched: the modeline's accent bar is still drawn
+    expect(f.lines[f.lines.length - 1]!.startsWith(ACCENT_BG)).toBe(true)
+  }
+})
+
 test('a compact pane draws the apprentice\'s face on one line, with the tasks, the separator and the modeline', () => {
   const f = frame({ rows: 14, cols: 36, link: { state: 'off' } })
   expect(f.lines).toHaveLength(14)

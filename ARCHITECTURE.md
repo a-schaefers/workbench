@@ -16964,7 +16964,10 @@ with zero npm dependencies and strict ES2023 types checked via
     skips a second one already open in that window; `/workbench-quit` (or its hand-back) kills only the pane tagged for
     its conversation, never one the user opened. Outside `tmux` the README's quickstart says to run `wb pane` in a second
     terminal, and `wb pane` refuses a model's shell, an agent's or a headless one (`PANE_REFUSED`, #1707) for the same
-    reason it never shows the web app's link there. Subagent visibility otherwise: the status line's rows above,
+    reason it never shows the web app's link there. `renderPaneFrame` passes every piece of task text (transcript and diff
+    lines, `meta`/`routed`/`activity`/`clock`, `why`, and the task list's fields) through `tasks.ts`'s `printable` (#2012)
+    before its own styling, so an agent's escape sequences — `wb watch --json` keeps raw `\x1b`, `wb diff` raw bytes —
+    never reach the user's terminal. Subagent visibility otherwise: the status line's rows above,
     `/workbench-status` in the conversation, and the web app's link on line 1.
 - **Install, update, doctor & agent isolation** (`workbench/agyplugin.py`, `wb setup --agy [--uninstall]`, #1979, #1983):
   - `agyplugin.make_copy` exports committed `HEAD:agy-plugin` (excluding `test/`, preserving `0o755` on
