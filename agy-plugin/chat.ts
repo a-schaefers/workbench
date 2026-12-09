@@ -66,6 +66,8 @@ export function chatPrompt(m: Partial<ChatMsg>, late = ''): string {
 
 export interface AgyChatConv {
   readonly thread?: string
+  /** `thread` was read back from `wb chat thread`'s line, never the `agy:<conversation>` fallback (#2041) */
+  readonly threadParsed?: boolean
   readonly cwd?: string
   readonly hostPid?: number
   readonly owedIds?: readonly string[]
@@ -156,6 +158,7 @@ export function readChatState(home: string, read: (p: string) => string | undefi
       if (!isObj(v)) continue
       conversations[k] = {
         thread: typeof v.thread === 'string' ? v.thread : undefined,
+        threadParsed: v.threadParsed === true,
         cwd: typeof v.cwd === 'string' ? v.cwd : undefined,
         hostPid: typeof v.hostPid === 'number' ? v.hostPid : undefined,
         owedIds: Array.isArray(v.owedIds) ? v.owedIds.map(String).filter(Boolean) : undefined,
@@ -275,6 +278,29 @@ export function latestAssistantText(transcriptContent: string | undefined, after
   return latest.slice(0, ANSWER_ARGV)
 }
 
+// `wb chat thread`'s last line, as `mod/hooks/register.tsx`'s THREAD_SAID reads it: an attach of a
+// headless conversation (`agy -r <conv>`) names its thread `agy:<placeholder>`, never `agy:<conv>` (#2041)
+const THREAD_SAID = /^(agy:[\w-]+) (?:open|alias|attach|same)$/
+
+export function parseRegisteredThread(out: string, conversationId: string): { thread: string; matched: boolean } {
+  const lines = out.split(/\r?\n/)
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = THREAD_SAID.exec((lines[i] ?? '').trim())
+    if (m) return { thread: m[1]!, matched: true }
+  }
+  return { thread: `agy:${conversationId}`, matched: false }
+}
+
+// The thread the conversation registered as: what the last registration parsed, else its own id
+export function threadIdFor(
+  home: string,
+  conversationId: string,
+  read: (path: string) => string | undefined = defaultRead,
+): string {
+  const thread = readChatState(home, read).conversations[conversationId]?.thread
+  return thread && /^agy:[\w-]+$/.test(thread) ? thread : `agy:${conversationId}`
+}
+
 export async function syncHostRegistration(
   conversationId: string,
   busy: boolean,
@@ -283,14 +309,22 @@ export async function syncHostRegistration(
   if (!d.hostPid || d.hostPid <= 0 || !SESSION_RE.test(conversationId)) return false
   const state = readChatState(d.home, d.read)
   const prev = state.conversations[conversationId]
-  const needsThread = !prev?.thread || prev.hostPid !== d.hostPid
+  const fallback = `agy:${conversationId}`
+  // a cached `agy:<conv>` that no `wb chat thread` line confirmed is the old hardcoded guess: registered
+  // again, once, to heal it (#2041)
+  const needsThread = !prev?.thread || (prev.thread === fallback && !prev.threadParsed) || prev.hostPid !== d.hostPid
   let thread = prev?.thread
+  let threadParsed = prev?.threadParsed ?? false
   if (needsThread) {
     const reg = await d.run(
       ['chat', 'thread', '--driver', 'agy', '--session', conversationId, '--pid', String(d.hostPid), '--cwd', d.cwd],
       { session: conversationId, cwd: d.cwd },
     )
-    if (reg.code === 0) thread = `agy:${conversationId}`
+    if (reg.code === 0) {
+      const parsed = parseRegisteredThread(reg.out, conversationId)
+      thread = parsed.thread
+      threadParsed = parsed.matched
+    }
   }
 
   let listens = false
@@ -309,7 +343,14 @@ export async function syncHostRegistration(
   updateChatConv(
     d.home,
     conversationId,
-    (p) => ({ ...p, thread: thread ?? p.thread, hostPid: d.hostPid, cwd: d.cwd, updatedAt: d.now() }),
+    (p) => ({
+      ...p,
+      thread: thread ?? p.thread,
+      threadParsed: needsThread ? threadParsed : p.threadParsed ?? threadParsed,
+      hostPid: d.hostPid,
+      cwd: d.cwd,
+      updatedAt: d.now(),
+    }),
     {
       read: d.read,
       writeAtomic: d.writeAtomic,
@@ -384,7 +425,7 @@ export async function deliverInboundChat(
       && !(Number(r.ts ?? 0) > 0 && nowMs - Number(r.ts ?? 0) * 1000 > MESSAGE_EXPIRE_MS))
     .sort((a, b) => Number(a.ts ?? 0) - Number(b.ts ?? 0))
 
-  const threadId = `agy:${conversationId}`
+  const threadId = threadIdFor(d.home, conversationId, d.read)
   const prompts: string[] = []
   const claimedIds: string[] = []
   const userTexts: string[] = []
@@ -457,7 +498,7 @@ export async function finishTurnChat(
   const state = readChatState(d.home, d.read)
   const conv = state.conversations[conversationId]
   const owedIds = conv?.owedIds ?? []
-  const threadId = `agy:${conversationId}`
+  const threadId = conv?.thread && /^agy:[\w-]+$/.test(conv.thread) ? conv.thread : `agy:${conversationId}`
 
   if (!(opts?.normalEnd ?? true)) {
     // A turn that failed (`ERROR`, `MAX_INVOCATIONS`, `USER_CANCELED`) answers nothing: its owed
