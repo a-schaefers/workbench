@@ -99,6 +99,7 @@ export interface ConsentDeps {
   readonly remotes: (dir: string) => Promise<string>
   readonly canPush: (slug: string) => Promise<boolean>
   readonly readHostArgv?: () => readonly string[] | null
+  readonly readHostAgy?: () => { readonly pid: number; readonly argv: readonly string[]; readonly argvExact?: boolean } | null
   readonly queryGate: (dataDir: string, req: GateReq) => Promise<GateDecision | null>
   readonly asks?: (session: string) => Promise<Verdicts | null>
   readonly away?: (session: string) => Promise<boolean>
@@ -185,7 +186,7 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
         (e, stdout) => done(!e && String(stdout ?? '').trim() === 'true'))
       child.stdin.end('')
     }),
-    readHostArgv: host ? () => host.argv : undefined,
+    readHostAgy: () => host,
     queryGate: (dataDir, req) => queryGateSocket(dataDir, req, { hostPid: host?.pid }),
     asks: async (session) => {
       const key = askFiles().map((f) => {
@@ -273,13 +274,23 @@ export function verifyPromptable(opts: {
   readonly transcriptPath?: string
   readonly readStrict: (path: string) => StrictReadResult
   readonly readHostArgv?: () => readonly string[] | null
+  readonly readHostAgy?: () => { readonly pid: number; readonly argv: readonly string[]; readonly argvExact?: boolean } | null
 }): Promptable {
   const fail = (why: string): Promptable => ({ ok: false, reason: skipRefusal(why) })
 
   if (opts.env.WB_HEADLESS) return fail(`headless session WB_HEADLESS=${opts.env.WB_HEADLESS}`)
   if (opts.env.WB_SCHEDULE) return fail(`scheduled run WB_SCHEDULE=${opts.env.WB_SCHEDULE}`)
 
-  const argv = opts.readHostArgv ? opts.readHostArgv() : (findHostAgy()?.argv ?? null)
+  let argv: readonly string[] | null
+  if (opts.readHostArgv) {
+    argv = opts.readHostArgv()
+  } else {
+    const host = opts.readHostAgy ? opts.readHostAgy() : findHostAgy()
+    if (!host || host.argv.length === 0) return fail('host agy process argv could not be read')
+    // A whitespace-split `ps` line is no argv: `--settings` JSON, a prompt's `-p` or `--` would be misread.
+    if (host.argvExact === false) return fail('exact host agy process argv could not be read')
+    argv = host.argv
+  }
   if (!argv || argv.length === 0) return fail('host agy process argv could not be read')
 
   const parsedArgv = parseAgyArgv(argv)
@@ -939,6 +950,7 @@ export async function handlePreToolUse(
     transcriptPath,
     readStrict: d.readStrict,
     readHostArgv: d.readHostArgv,
+    readHostAgy: d.readHostAgy,
   })
 
   // 1. Typed wb MCP tools: mandatory registration over gate.sock, fail-closed if unreachable

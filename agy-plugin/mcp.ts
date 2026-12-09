@@ -16,6 +16,7 @@ import {
   chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync,
 } from 'node:fs'
 import { connect, createServer, type Server, type Socket } from 'node:net'
+import { endianness } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -210,14 +211,77 @@ function withShortUnixPath<T>(fullPath: string, fn: (connectPath: string) => Pro
   }
 }
 
+export interface HostAgy {
+  readonly pid: number
+  readonly argv: string[]
+  // False for `ps`'s whitespace-flattened args, which cannot be trusted as argv (#2018).
+  readonly argvExact: boolean
+}
+
+// `-ww` keeps `ps` from clipping long command lines; only the PIDs and `comm` are trusted here.
+export const PS_ARGS_DARWIN = ['-ww', '-o', 'ppid=,comm=,args=', '-p'] as const
+
+// Darwin's sysctl [CTL_KERN, KERN_PROCARGS2, pid]: argc, the executable path, NUL padding, argv, then
+// environ (`runner.py`'s partition: the path's NUL is argv[0]'s and argv starts right after it, the
+// zeros that follow are only padding before argv[1]).
+const KERN_PROCARGS2_PY = [
+  'import ctypes, os, sys',
+  'buf = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))',
+  'size = ctypes.c_size_t(len(buf))',
+  'mib = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))',
+  'if ctypes.CDLL(None).sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:',
+  '    sys.exit(1)',
+  'sys.stdout.buffer.write(buf[:size.value])',
+].join('\n')
+
+export function parseKernProcargs2(buf: Uint8Array, littleEndian: boolean = endianness() === 'LE'): string[] | null {
+  if (buf.byteLength < 5) return null
+  const argc = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getInt32(0, littleEndian)
+  if (argc <= 0 || argc > 65536) return null
+  let i = 4
+  while (i < buf.byteLength && buf[i] !== 0) i++
+  if (i >= buf.byteLength) return null
+  i++
+  while (i < buf.byteLength && buf[i] === 0) i++
+  const decoder = new TextDecoder('utf-8')
+  const out: string[] = []
+  for (let k = 0; k < argc; k++) {
+    let end = i
+    while (end < buf.byteLength && buf[end] !== 0) end++
+    if (end >= buf.byteLength) return null // argv was cut short: no terminator
+    out.push(decoder.decode(buf.subarray(i, end)))
+    i = end + 1
+  }
+  return out.length === argc && out[0]!.length > 0 ? out : null
+}
+
+export function readDarwinProcArgs(pid: number): string[] | null {
+  let raw: Uint8Array | undefined
+  for (const py of ['python3', '/usr/bin/python3']) {
+    try {
+      // No `encoding`, so execFileSync answers the bytes.
+      raw = execFileSync(py, ['-I', '-c', KERN_PROCARGS2_PY, String(pid)], {
+        timeout: 2000,
+        maxBuffer: 2 * 1024 * 1024,
+      })
+      break
+    } catch {
+      raw = undefined
+    }
+  }
+  if (!raw) return null
+  try { return parseKernProcargs2(raw) } catch { return null }
+}
+
 export function findHostAgy(
   startPid: number = process.ppid,
   readText: (path: string) => string | undefined = readUtf8,
   runPs?: (pid: number) => string,
-): { readonly pid: number; readonly argv: string[] } | null {
+  readProcArgs?: (pid: number) => string[] | null,
+): HostAgy | null {
   if (process.platform === 'darwin' || runPs) {
     const execPs = runPs ?? ((pid: number) =>
-      execFileSync('ps', ['-o', 'ppid=,comm=,args=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 }))
+      execFileSync('ps', [...PS_ARGS_DARWIN, String(pid)], { encoding: 'utf8', timeout: 2000 }))
     let pid = startPid
     const seen = new Set<number>()
     for (let hop = 0; hop < 64 && pid > 1 && !seen.has(pid); hop++) {
@@ -229,10 +293,13 @@ export function findHostAgy(
       if (!m) break
       const ppid = Number(m[1])
       const comm = basename(m[2] ?? '').toLowerCase()
-      const argv = m[3]!.trim().split(/\s+/).filter(Boolean)
-      const bin = basename(argv[0] ?? '').toLowerCase()
+      const psArgv = m[3]!.trim().split(/\s+/).filter(Boolean)
+      const bin = basename(psArgv[0] ?? '').toLowerCase()
       if (/^(?:agy|antigravity)(?:-cli)?$/.test(bin) || /^(?:agy|antigravity)(?:-cli)?$/.test(comm)) {
-        return argv.length ? { pid, argv } : null
+        const exact = readProcArgs ? readProcArgs(pid) : (process.platform === 'darwin' ? readDarwinProcArgs(pid) : null)
+        if (exact && exact.length > 0) return { pid, argv: exact, argvExact: true }
+        // argvExact: false still gives PID-only callers .pid; verifyPromptable refuses on it.
+        return psArgv.length ? { pid, argv: psArgv, argvExact: false } : null
       }
       pid = Number.isInteger(ppid) && ppid > 0 ? ppid : 0
     }
@@ -253,11 +320,16 @@ export function findHostAgy(
     const ppid = Number(rest[1] ?? 0)
     const rawCmd = readText(`/proc/${pid}/cmdline`) ?? ''
     const parts = rawCmd.split('\0')
-    if (parts.length && parts[parts.length - 1] === '') parts.pop()
-    const argv = parts.filter(Boolean)
+    // Only the final terminator is dropped: an empty argument after argv[0] is a real one.
+    if (rawCmd.endsWith('\0')) parts.pop()
+    if (!parts.length || !parts[0]) {
+      pid = Number.isInteger(ppid) && ppid > 0 ? ppid : 0
+      continue
+    }
+    const argv = parts
     const bin = basename(argv[0] ?? '').toLowerCase()
     if (/^(?:agy|antigravity)(?:-cli)?$/.test(bin) || /^(?:agy|antigravity)(?:-cli)?$/.test(comm.toLowerCase())) {
-      return argv.length ? { pid, argv } : null
+      return { pid, argv, argvExact: true }
     }
     pid = Number.isInteger(ppid) && ppid > 0 ? ppid : 0
   }
