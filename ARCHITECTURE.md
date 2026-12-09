@@ -16754,7 +16754,10 @@ with zero npm dependencies and strict ES2023 types checked via
   summary spawns `wb route` only when `routes.json`'s text changed on disk (kept per conversation as
   `routesRaw`), on `/workbench`, `/compact`, a resume or after solo: an unchanged file reuses
   `said.routes`, and a `wb route` that fails keeps the prior summary (never the fallback string) so
-  a transient failure causes no `routesChanged` injection and no ping-pong (#2003).
+  a transient failure causes no `routesChanged` injection and no ping-pong (#2003). A session-less
+  task's directory ownership (`openTasks`, `owns`) resolves agy's `cwd` and `$HOME` and probes
+  their case-folding through `opencode-plugin/paths.ts` (`defaultPaths.scope`), once, on the first
+  session-less task (#2020).
 
 - **Slash commands, deepmode/keywords, and flow commands** (`commands.ts`, `deep.ts`, `flows.ts`, `mode.ts`, #1981):
   - **Built-in slash commands** (`commands.ts`): `/workbench-quit`, `/workbench-quit-and-hand-back`,
@@ -16847,7 +16850,8 @@ with zero npm dependencies and strict ES2023 types checked via
     (`{"decision": "deny"}`).
   - **Fresh fail-closed skip-permissions verifier & raw gates** (`consent.ts`, `verifyPromptable`):
     re-checked on every gated `PreToolUse` call across `WB_HEADLESS`/`WB_SCHEDULE`, host `agy`
-    ancestor argv (`/proc/<pid>/{stat,cmdline}` on Linux, `ps` on macOS: Go `flag`-style parsing
+    ancestor argv (`/proc/<pid>/cmdline` on Linux, `ps -ww` plus Darwin's `KERN_PROCARGS2` on macOS:
+    Go `flag`-style parsing
     where `-x` and `--x` and `=value` are equivalent, `--` stops flags, `---*` fails closed, and
     denies missing/unreadable argv, `-dangerously-skip-permissions` unless explicitly a Go false
     boolean, `-p`/`-print`/`-prompt`, `-mode`/`-approval-mode` outside `""`/`auto`/`request-review`/`proceed-in-sandbox`/`strict`, or unreadable/invalid
@@ -16855,7 +16859,19 @@ with zero npm dependencies and strict ES2023 types checked via
     `.gemini/antigravity-cli/settings.json`, `.agents/settings.json`: `ENOENT` absent ok,
     `EACCES`/invalid JSON denied; allows only `toolPermission` in `""`, `"request-review"`,
     `"proceed-in-sandbox"`, `"strict"`), and `transcriptPath` (denies missing/unreadable or
-    `<USER_SETTINGS_CHANGE>` switching to `always-proceed`). Refuses `$PLUGIN_DATA` / `gate.sock`
+    `<USER_SETTINGS_CHANGE>` switching to `always-proceed`). The host `agy` is found by `findHostAgy`
+    (`mcp.ts`), walking ancestors for a process whose binary or `comm` is `agy`/`antigravity[-cli]`:
+    Linux reads `/proc/<pid>/cmdline` (only the final NUL dropped, empty arguments kept), while macOS
+    walks `ps -ww -o ppid=,comm=,args=` for the PIDs and then reads the exact NUL-delimited argv from the
+    kernel with `KERN_PROCARGS2` (`parseKernProcargs2`, read in-process via `bun:ffi`
+    (`dlopen('/usr/lib/libSystem.B.dylib')`'s `sysctl`), the layout `workbench/runner.py`'s sweep
+    uses; never a spawned, unpinned `python3`, whose `/usr/bin/python3` stub on macOS without
+    Xcode's Command Line Tools pops Apple's "install developer tools" dialog on every gated call).
+    `ps` flattens argv on spaces, so a `--settings` JSON or a path
+    with spaces, a prompt holding `-p`, or a prompt holding ` -- ` before a real flag would be misread
+    (#2018): when that exact read fails, `findHostAgy` still answers a PID-only caller with the
+    whitespace split but marks it `argvExact: false`, and `verifyPromptable` then fails closed
+    (`exact host agy process argv could not be read`). Refuses `$PLUGIN_DATA` / `gate.sock`
     reads and writes, `$PLUGIN_ROOT` writes/hook execution (allowing `run_command` execution of
     `${pluginRoot}/bin/wb-agy-wait` only, while denying writes/removals/chmods to it; `PostToolUse`
     cleans up stale or token-matched `agy-waiters/<conversationId>.json` markers), `chatKeyUse`/`chat-token`/
@@ -16899,7 +16915,9 @@ with zero npm dependencies and strict ES2023 types checked via
     conversations (`chat/headless/index.json`, #2022). Matches tasks (`driver.tool === 'agy'` and
     `session === conversationId`, else no-session directory ownership via `owns`) and runs
     (`run.json` `session_kind === 'agy'` and `session === conversationId`, else directory via
-    `owns`), evaluates due notices (`noticesDue`, `noticePlan`, `runNoticesDue`, `runNoticePlan`,
+    `owns`); that directory fallback resolves `$HOME` with `deps.real` and takes `fold` from an
+    explicit `deps.fold` override, else probes the directory with `opencode-plugin/paths.ts`'s
+    `defaultPaths.fold` (macOS APFS, WSL2's `/mnt/c`, never ext4), #2020. It evaluates due notices (`noticesDue`, `noticePlan`, `runNoticesDue`, `runNoticePlan`,
     `rewakePlan`), and executes `wb ack <name> <ts>` (or `wb ack <run> <ts> --run`) **before**
     returning `{"decision": "continue", "reason": ...}` (appending `AGY_AWAY_TAIL` when
     `wb chat away` is `away`). Any non-zero `wb ack` exit (including `3` when already claimed by
@@ -16964,7 +16982,9 @@ with zero npm dependencies and strict ES2023 types checked via
     avoiding any Bun/OpenCode startup; otherwise pipes stdin to `bin/run statusline` (always exiting `0`).
   - **Multi-line ANSI renderer** (`statusline.ts` `renderStatusLine`): parses `agy` `statusLine` stdin JSON
     (`conversation_id`, `conversation_title`, `cwd`, `model`, `terminal_width`), scans `$WB_HOME/tasks` via
-    `scanTasks` + `owns` (using pure-FS `findGitRoot`), updates `recordDriverBeat` (`effort` + `conversation_title`)
+    `scanTasks` + `owns` (using pure-FS `findGitRoot`, and, only when a session-less task needs the check,
+    `opencode-plugin/paths.ts`'s `defaultPaths.real`/`scope` to resolve the cwd and `$HOME` and probe
+    case-folding, #2020), updates `recordDriverBeat` (`effort` + `conversation_title`)
     when `hostPid` is known, caches `wb chat url --json` (`LINK_CACHE_MS = 15_000`) and `wb route --json`
     (`CAP_CACHE_MS = 10_000`, only while `apiWorking` or cached `spent > 0`) in `$WB_HOME/agy-statusline.json`,
     and emits ANSI lines fitted to `terminal_width` reusing `mod/hooks/modeline.ts` (`modeline`, `soloOf`),

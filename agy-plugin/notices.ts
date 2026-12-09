@@ -12,6 +12,7 @@ import {
 import type { NoticeRow, StatusFile, TaskFile } from '../mod/types/wire.d.ts'
 import { SESSION_RE } from '../opencode-plugin/consent.ts'
 import { LOCAL_CHANGES, UPDATE_TOLD } from '../opencode-plugin/jobs.ts'
+import { defaultPaths, type PathResolver } from '../opencode-plugin/paths.ts'
 import {
   AWAY_TAIL, HEADLINE, MISSED_NOTE, NEXT, NOTIFY_TAIL, RUN_NAME, ago, headlineOf, nextOf, parseLines,
   parseRunLines, routesPath, wakeText,
@@ -82,6 +83,8 @@ export interface NoticesDeps {
   readonly hostPid?: () => number | undefined
   /** this conversation's unconsumed `gated: true` tickets, from the live MCP server (#2021) */
   readonly clearGated?: (conversationId: string) => Promise<void>
+  /** case-folding probe for `fold` when it is not given (#2020) */
+  readonly paths?: PathResolver
 }
 
 type Row = Record<string, unknown>
@@ -143,6 +146,7 @@ export function defaultNoticesDeps(env: Record<string, string | undefined> = pro
     runJobs: true,
     hostPid: () => findHostAgy()?.pid,
     clearGated: (cid) => clearGatedTickets(env, cid, findHostAgy()?.pid),
+    paths: defaultPaths,
   }
 }
 
@@ -256,8 +260,9 @@ function isTaskMine(
     repo,
     subdir,
     here,
-    home: d.userHome ?? d.env.HOME ?? '',
-    fold: d.fold ?? process.platform === 'darwin',
+    home: (d.paths ? d.paths.real(d.userHome ?? d.env.HOME ?? '') : d.real(d.userHome ?? d.env.HOME ?? '')),
+    // `d.fold` stays the tests' explicit override; else probe the mount (macOS APFS, WSL2's /mnt/c)
+    fold: d.fold ?? (d.paths ?? defaultPaths).fold(here),
     taskThread,
     sessionThread: '',
     headless: !!headlessAgents[conversationId],
@@ -311,8 +316,9 @@ function isRunMine(
     repo,
     subdir,
     here,
-    home: d.userHome ?? d.env.HOME ?? '',
-    fold: d.fold ?? process.platform === 'darwin',
+    home: (d.paths ? d.paths.real(d.userHome ?? d.env.HOME ?? '') : d.real(d.userHome ?? d.env.HOME ?? '')),
+    // `d.fold` stays the tests' explicit override; else probe the mount (macOS APFS, WSL2's /mnt/c)
+    fold: d.fold ?? (d.paths ?? defaultPaths).fold(here),
     taskThread,
     sessionThread: '',
     headless: !!headlessAgents[conversationId],
@@ -400,7 +406,7 @@ export async function handleStopHook(
   const cwdRaw = String(
     payload.cwd ?? payload.workspacePath ?? payload.workspace_path ?? wsPaths[0] ?? d.env.PWD ?? d.cwd(),
   )
-  const here = cwdRaw ? d.real(cwdRaw) : ''
+  const here = cwdRaw ? (d.paths ? d.paths.real(cwdRaw) : d.real(cwdRaw)) : ''
   const home = d.home ?? wbHome(d.env, cwdRaw || d.cwd())
   const now = d.now()
 

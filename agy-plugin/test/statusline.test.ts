@@ -1,10 +1,11 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readDriverState, recordDriverBeat } from '../driver.ts'
 import { modeline } from '../../mod/hooks/modeline.ts'
+import { createPathResolver, type PathFs } from '../../opencode-plugin/paths.ts'
 import {
   AGY_MODELINE,
   CAP_CACHE_MS,
@@ -38,6 +39,7 @@ function makeDeps(home: string, opts?: {
   cwd?: () => string
   run?: StatusLineDeps['run']
   driverRun?: StatusLineDeps['driverRun']
+  paths?: StatusLineDeps['paths']
 }): StatusLineDeps {
   const env = { HOME: home, WB_HOME: home, ...(opts?.env ?? {}) }
   const base = defaultStatusLineDeps(env, { home, hostPid: opts?.hostPid })
@@ -45,6 +47,7 @@ function makeDeps(home: string, opts?: {
     ...base,
     cwd: opts?.cwd ?? (() => home),
     now: opts?.now ?? (() => 1_700_000_000_000),
+    paths: opts?.paths ?? base.paths,
     run: opts?.run ?? (async (args) => {
       if (args[0] === 'chat' && args[1] === 'url') {
         return { ok: true, out: JSON.stringify({ state: 'up', url: 'http://localhost:8090/#token=tok' }) }
@@ -471,5 +474,120 @@ test('renderStatusLine caches link/cap in agy-statusline.json and forwards effor
     expect(saved.entries['8080:conv-1']?.effort).toBe('high')
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// A case-folding mount as WSL2's /mnt/c drvfs or macOS APFS: a path's ASCII letters' case swapped
+// stats to the same inode (one inode each here, or distinct `inos` for ext4)
+function foldFs(inos: Readonly<Record<string, number>>): PathFs {
+  return {
+    real: (p: string) => p,
+    stat: (p: string) => {
+      const ino = inos[p.toLowerCase()]
+      return ino === undefined ? undefined : { dev: 7, ino }
+    },
+  }
+}
+
+test('#2020: renderStatusLine owns a session-less task started in a real symlinked folder, from agy\'s logical cwd', async () => {
+  const scratch = makeScratch('sl-symlink')
+  try {
+    const home = join(scratch, 'home')
+    mkdirSync(home, { recursive: true })
+    const realRepo = join(scratch, 'real-repo')
+    mkdirSync(join(realRepo, '.git'), { recursive: true })
+    const linkRepo = join(scratch, 'link-repo')
+    symlinkSync(realRepo, linkRepo)
+    const nowMs = 1_700_000_000_000
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': nowMs },
+      conversations: {},
+    }), 'utf8')
+    // as `wb start` records it: the physical paths
+    writeTask(home, 'sym-task', { session: '', cwd: realRepo, repo: realRepo }, { phase: 'review', tests: { ok: true } })
+
+    const input = { conversation_id: 'conv-1', cwd: linkRepo, terminal_width: 120 }
+    const plain = stripAnsi(await renderStatusLine(input, makeDeps(home, { now: () => nowMs })))
+    expect(plain).toContain('sym-task')
+
+    // agy's cwd is the symlink, `$HOME` a symlink too: both resolved before `owns`, then one broad
+    // home is no match and only the directory is compared
+    const linkHome = join(scratch, 'home-link')
+    symlinkSync(home, linkHome)
+    const env = { HOME: linkHome, WB_HOME: home }
+    const linked = await renderStatusLine(input, makeDeps(home, { now: () => nowMs, env }))
+    expect(stripAnsi(linked)).toContain('sym-task')
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('#2020: renderStatusLine folds case on a case-folding mount, not on a distinct-inode one, and never claims a session at the symlinked $HOME', async () => {
+  const scratch = makeScratch('sl-fold')
+  try {
+    const home = join(scratch, 'home')
+    mkdirSync(home, { recursive: true })
+    const nowMs = 1_700_000_000_000
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': nowMs },
+      conversations: {},
+    }), 'utf8')
+    writeTask(home, 'wsl-task', { session: '', cwd: '/mnt/c/Users/Alice/MyRepo', repo: '/mnt/c/Users/Alice/MyRepo' },
+      { phase: 'review', tests: { ok: true } })
+    // the user's home is a real directory whose link resolves to /real/home/alice, on the same mount
+    const realHome = join(scratch, 'real', 'home', 'alice')
+    mkdirSync(realHome, { recursive: true })
+    const linkHome = '/home/alice-link'
+    const input = { conversation_id: 'conv-1', cwd: '/mnt/c/Users/Alice/myrepo', terminal_width: 120 }
+
+    const folding = foldFs({
+      '/mnt/c/Users/Alice/MyRepo': 99, '/mnt/c/Users/Alice': 98, '/mnt/c/Users': 97, '/mnt/c': 96,
+      '/mnt/c/Users/Alice/Home-Proj': 95,
+    })
+    const paths = createPathResolver({
+      real: (p: string) => (p === linkHome ? realpathSync(realHome) : p),
+      stat: folding.stat,
+    })
+    expect(paths.fold('/mnt/c/Users/Alice/myrepo')).toBe(true)
+    const env = { HOME: linkHome, WB_HOME: home }
+
+    const folded = await renderStatusLine(input, makeDeps(home, { now: () => nowMs, env, paths }))
+    expect(stripAnsi(folded)).toContain('wsl-task')
+
+    // ext4: each spelling is an entry of its own, with a distinct inode, so case never folds
+    const ext4 = createPathResolver({
+      real: (p: string) => p,
+      stat: (p: string) => {
+        const ino = ({ '/mnt/c/Users/Alice/MyRepo': 99, '/mnt/c/Users/Alice/myrepo': 100,
+          '/mnt/c/Users/Alice': 98, '/mnt/c/users/alice': 48,
+          '/mnt/c/Users': 97, '/mnt/c/users': 47, '/mnt/c': 96 } as Record<string, number>)[p]
+        return ino === undefined ? undefined : { dev: 7, ino }
+      },
+    })
+    expect(ext4.fold('/mnt/c/Users/Alice/myrepo')).toBe(false)
+    const distinct = await renderStatusLine(input, makeDeps(home, { now: () => nowMs, env, paths: ext4 }))
+    expect(stripAnsi(distinct)).not.toContain('wsl-task')
+    // the recorded spelling itself is still the task's
+    const exact = await renderStatusLine(
+      { ...input, cwd: '/mnt/c/Users/Alice/MyRepo' }, makeDeps(home, { now: () => nowMs, env, paths: ext4 }))
+    expect(stripAnsi(exact)).toContain('wsl-task')
+
+    // cwd is the symlinked `$HOME` itself: resolved, `here === home`, broad: a task under it is no one's
+    writeTask(home, 'under-home', { session: '', cwd: '/mnt/c/Users/Alice/Home-Proj', repo: '/mnt/c/Users/Alice/Home-Proj' },
+      { phase: 'review', tests: { ok: true } })
+    const homePaths = createPathResolver({
+      real: (p: string) => (p === linkHome ? '/mnt/c/Users/Alice' : p),
+      stat: folding.stat,
+    })
+    const atHome = await renderStatusLine({ ...input, cwd: linkHome },
+      makeDeps(home, { now: () => nowMs, env, paths: homePaths }))
+    expect(stripAnsi(atHome)).not.toContain('under-home')
+    expect(stripAnsi(atHome)).not.toContain('wsl-task')
+    // from the project inside it, the task is this session's
+    const inProject = await renderStatusLine({ ...input, cwd: '/mnt/c/Users/Alice/home-proj' },
+      makeDeps(home, { now: () => nowMs, env, paths: homePaths }))
+    expect(stripAnsi(inProject)).toContain('under-home')
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
   }
 })

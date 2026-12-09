@@ -60,9 +60,8 @@ declare class TextDecoder {
   decode(input?: unknown): string
 }
 
-declare interface Buffer {
-  readonly [index: number]: number | undefined
-  readonly length: number
+// A Buffer is a Uint8Array at runtime; only the members agy-plugin touches are declared.
+declare interface Buffer extends Uint8Array {
   subarray(start?: number, end?: number): Buffer
   indexOf(value: string | number, byteOffset?: number): number
   toString(encoding?: string, start?: number, end?: number): string
@@ -70,7 +69,7 @@ declare interface Buffer {
 
 declare const Buffer: {
   concat(list: readonly unknown[]): Buffer
-  from(data: string | Uint8Array, encoding?: string): Buffer
+  from(data: string | Uint8Array | Buffer, encoding?: string): Buffer
   alloc(size: number): Buffer
   byteLength(str: string, encoding?: string): number
 }
@@ -122,6 +121,10 @@ declare module 'node:fs' {
   export function closeSync(fd: number): void
   export function mkdtempSync(prefix: string): string
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void
+}
+
+declare module 'node:os' {
+  export function endianness(): 'LE' | 'BE'
 }
 
 declare module 'node:path' {
@@ -189,8 +192,14 @@ declare module 'node:child_process' {
   export function execFileSync(
     file: string,
     args: readonly string[],
-    options?: ExecFileOptions & { readonly encoding?: 'utf8' },
+    options: ExecFileOptions & { readonly encoding: 'utf8' },
   ): string
+  // Without `encoding` the bytes come back, not a UTF-8 string.
+  export function execFileSync(
+    file: string,
+    args: readonly string[],
+    options?: ExecFileOptions,
+  ): Uint8Array
   export function spawn(
     command: string,
     args: readonly string[],
@@ -206,6 +215,22 @@ declare module 'node:child_process' {
       readonly encoding?: 'utf8'
     },
   ): { readonly status: number | null; readonly stdout: string; readonly stderr: string }
+}
+
+// Darwin's KERN_PROCARGS2 is read in-process (#2018): no python3 stub to spawn.
+declare module 'bun:ffi' {
+  export type Pointer = number & { readonly __ptr?: unique symbol }
+  export const FFIType: {
+    readonly ptr: 'ptr'
+    readonly u32: 'u32'
+    readonly u64: 'u64'
+    readonly i32: 'i32'
+  }
+  export function ptr(data: ArrayBufferView): Pointer
+  export function dlopen<S extends Record<string, { readonly args: readonly string[]; readonly returns: string }>>(
+    path: string,
+    symbols: S,
+  ): { readonly symbols: { readonly [K in keyof S]: (...args: any[]) => any } }
 }
 
 declare module 'bun:test' {

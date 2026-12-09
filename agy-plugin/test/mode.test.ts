@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGY as SAY } from '../../mod/hooks/story.ts'
+import { createPathResolver, type PathFs } from '../../opencode-plugin/paths.ts'
 import { runCli } from '../cli.ts'
 import { McpBroker, defaultMcpDeps, startGateSocket, type McpDeps } from '../mcp.ts'
 import {
@@ -35,6 +36,7 @@ function makeDeps(home: string, opts?: {
   now?: () => number
   env?: Record<string, string | undefined>
   run?: ModeDeps['run']
+  paths?: ModeDeps['paths']
 }): ModeDeps {
   const env = { HOME: home, WB_HOME: home, ...(opts?.env ?? {}) }
   const base = defaultDeps(env)
@@ -45,8 +47,117 @@ function makeDeps(home: string, opts?: {
     cwd: () => '/repo',
     now: opts?.now ?? (() => 1_700_000_000_000),
     run: opts?.run ?? (async () => ({ ok: false, out: '' })),
+    paths: opts?.paths ?? base.paths,
   }
 }
+
+// A task on disk as `wb start` writes it (`session` '' for one started in a terminal or a flow)
+function writeTask(home: string, name: string, spec: Record<string, unknown>, status: Record<string, unknown>): void {
+  const dir = join(home, 'tasks', name)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'task.json'), JSON.stringify({ name, created_at: 1_700_000_000, ...spec }), 'utf8')
+  writeFileSync(join(dir, 'status.json'), JSON.stringify({ updated_at: 1_700_000_000, ...status }), 'utf8')
+}
+
+// Enter mode in a fresh home, then `/compact`: the only turn that re-injects TASKS_NOTE for a task
+// the directory check did not find
+const CHECKPOINT = '{"type":"CHECKPOINT","step_index":0}\n'
+
+async function tasksAfterCompact(home: string, cwd: string, deps: ModeDeps): Promise<string> {
+  await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench', stepIdx: 0 }, deps)
+  const out = await handleHook('PreInvocation', {
+    conversationId: 'conv-1', lastUserInput: 'next', stepIdx: 1, cwd, transcriptPath: join(home, 'transcript.jsonl'),
+  }, deps)
+  return textsOf(out).filter((m) => m.startsWith('Tasks delegated to agents')).join('\n')
+}
+
+// A case-folding mount as WSL2's /mnt/c drvfs or macOS APFS: a path's ASCII letters' case swapped
+// stats to the same inode (one inode each here, or distinct `inos` for ext4)
+function foldFs(inos: Readonly<Record<string, number>>): PathFs {
+  return {
+    real: (p: string) => p,
+    stat: (p: string) => {
+      const ino = inos[p.toLowerCase()]
+      return ino === undefined ? undefined : { dev: 7, ino }
+    },
+  }
+}
+
+test('#2020: /workbench TASKS_NOTE owns a session-less task started in a real symlinked folder', async () => {
+  const scratch = makeScratch()
+  try {
+    const home = join(scratch, 'home')
+    mkdirSync(home, { recursive: true })
+    const realRepo = join(scratch, 'real-repo')
+    mkdirSync(join(realRepo, '.git'), { recursive: true })
+    const linkRepo = join(scratch, 'link-repo')
+    symlinkSync(realRepo, linkRepo)
+    writeFileSync(join(home, 'transcript.jsonl'), CHECKPOINT, 'utf8')
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    writeTask(home, 'sym-task', { session: '', cwd: realRepo, repo: realRepo }, { phase: 'review', tests: { ok: true } })
+
+    const deps = makeDeps(home, { run: async (args) => (args[0] === 'status' ? { ok: false, out: '' } : { ok: true, out: '' }) })
+    expect(await tasksAfterCompact(home, linkRepo, deps)).toContain('sym-task: review')
+
+    // agy's directory is the symlink and `$HOME` a symlink too: both resolved, then one broad home
+    const linkHome = join(scratch, 'home-link')
+    symlinkSync(home, linkHome)
+    const linked = makeDeps(home, {
+      env: { HOME: linkHome },
+      run: async (args) => (args[0] === 'status' ? { ok: false, out: '' } : { ok: true, out: '' }),
+    })
+    expect(await tasksAfterCompact(home, linkRepo, linked)).toContain('sym-task: review')
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('#2020: /workbench folds case on a case-folding mount, not on a distinct-inode one, and never claims a session at the symlinked $HOME', async () => {
+  const scratch = makeScratch()
+  try {
+    const home = join(scratch, 'home')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'transcript.jsonl'), CHECKPOINT, 'utf8')
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    writeTask(home, 'wsl-task', { session: '', cwd: '/mnt/c/Users/Alice/MyRepo', repo: '/mnt/c/Users/Alice/MyRepo' },
+      { phase: 'review', tests: { ok: true } })
+    const realHome = join(scratch, 'real', 'home', 'alice')
+    mkdirSync(realHome, { recursive: true })
+    const linkHome = '/home/alice-link'
+    const env = { HOME: linkHome }
+    const noStatus = async (args: readonly string[]) => (args[0] === 'status' ? { ok: false, out: '' } : { ok: true, out: '' })
+
+    const folding = foldFs({
+      '/mnt/c/Users/Alice/MyRepo': 99, '/mnt/c/Users/Alice': 98, '/mnt/c/Users': 97, '/mnt/c': 96,
+      '/mnt/c/Users/Alice/Home-Proj': 95,
+    })
+    const paths = createPathResolver({ real: (p: string) => (p === linkHome ? realpathSync(realHome) : p), stat: folding.stat })
+    expect(await tasksAfterCompact(home, '/mnt/c/Users/Alice/myrepo',
+      makeDeps(home, { env, paths, run: noStatus }))).toContain('wsl-task: review')
+
+    // ext4: each spelling is an entry of its own, with a distinct inode, so case never folds
+    const ext4 = createPathResolver({
+      real: (p: string) => p,
+      stat: (p: string) => {
+        const ino = ({ '/mnt/c/Users/Alice/MyRepo': 99, '/mnt/c/Users/Alice/myrepo': 100,
+          '/mnt/c/Users/Alice': 98, '/mnt/c/users/alice': 48,
+          '/mnt/c/Users': 97, '/mnt/c/users': 47, '/mnt/c': 96 } as Record<string, number>)[p]
+        return ino === undefined ? undefined : { dev: 7, ino }
+      },
+    })
+    expect(await tasksAfterCompact(home, '/mnt/c/Users/Alice/myrepo',
+      makeDeps(home, { env, paths: ext4, run: noStatus }))).not.toContain('wsl-task')
+
+    // cwd is the symlinked `$HOME` itself: resolved, `here === home`, broad: a task under it is no one's
+    writeTask(home, 'under-home', { session: '', cwd: '/mnt/c/Users/Alice/Home-Proj', repo: '/mnt/c/Users/Alice/Home-Proj' },
+      { phase: 'review', tests: { ok: true } })
+    const homePaths = createPathResolver({ real: (p: string) => (p === linkHome ? '/mnt/c/Users/Alice' : p), stat: folding.stat })
+    const atHome = await tasksAfterCompact(home, linkHome, makeDeps(home, { env, paths: homePaths, run: noStatus }))
+    expect(atHome).not.toContain('under-home')
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
 
 const textsOf = (out: { injectSteps?: readonly { systemMessage: { systemMessage: string } }[] }): string[] =>
   (out.injectSteps ?? []).map((s) => s.systemMessage.systemMessage)
