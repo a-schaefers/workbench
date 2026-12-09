@@ -226,7 +226,7 @@ def drive(task: store.Task) -> None:
     object checked outside the lane, then the review or failed notice."""
     from . import headless, profiles, sandbox
     task.set_status(phase="queued", pid=os.getpid(), infra=None, last="starting", boot=store.boot_id(),
-                    machine=store.machine(), host=store.host(), beat=runner.BEAT_SECS)
+                    machine=store.machine(), host=store.host(), pidns=store.pidns(), beat=runner.BEAT_SECS)
     spec = task.spec
     card = spec.get("card") if isinstance(spec.get("card"), dict) else {}
     p = profiles.load(spec.get("profile") or card.get("profile") or "")

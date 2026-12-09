@@ -272,10 +272,16 @@ On a shared state directory, a runner whose status `machine` isn't `store.machin
 run by absolute path, `store.mac_tool`, so every process on one Mac reads the same machine and
 boot whatever its PATH: #1305) is alive to `runner_alive`, never
 reaped nor signalled (#849: each machine failed the other's live runners): `_stop_runner` refuses
-it, `stop --all` and `update --stop` skip it, `wb status` shows "on <host>:". Runners beat
+it, `stop --all` and `update --stop` skip it, `wb status` shows "on <host>:". A status `pidns`
+other than this process's (`/proc/self/ns/pid`, `store.pidns`; a sandbox's `unshare --pid` or
+`agy --sandbox`) is read the same way on *this* machine's shared `$WB_HOME` (`store.other_pidns`,
+#2017): its pid means nothing here, so it is alive while its lock beats though never shown "on
+<host>:", and only its lock decides. Runners beat
 (`locks/<task>.runner.lock` touched every `runner.BEAT_SECS`, 60 s, by `runner._beat`; `.lock` is
-`QUIET`, so it wakes no `wb events`; status `beat`); another machine's older than `cli.BEAT_DEAD`
-(30 min, for clock skew and sleep) is dead (`cli._beats`, #872): reaped, not as a restart, its
+`QUIET`, so it wakes no `wb events`; status `beat`); another machine's or foreign `pidns`'s older
+than `cli.BEAT_DEAD` (30 min, for clock skew and laptop suspend; `runs.driver_alive` also checks
+`locks/<run>.drive.lock`, touched each `runs.drive` tick, against `BEAT_DEAD`, #2017) is dead
+(`cli._beats`, #872): reaped, not as a restart, its
 `agent_pid` left alone, cleared by stop and discard without a signal; one with no `beat` is
 trusted. `wb doctor` reports `store.network_fs` (the longest mount point holding it: an autofs
 trigger lists first, #896); per-machine state (the GPU lease, optimize.json and .log, boxes.json,
@@ -1282,7 +1288,7 @@ Claude Code):
 Linux and WSL2, where Claude Code holds none of its own (on macOS it runs `caffeinate` while a
 turn is busy), the machine could idle-sleep mid-review, the feedback round and the morning summary
 waiting for the user. So a runner whose backlog task ends in review, stuck or failed, its Claude
-Code (task.json `claude_pid`, `claude_start`, `claude_machine`; an OpenCode driver's task: the
+Code (task.json `claude_pid`, `claude_start`, `claude_machine`, `claude_pidns`; an OpenCode driver's task: the
 `pid` of the server whose heartbeat lists its session `live`, `store.driver_server`, #1309) alive here, starts `AWAIT_CLAUDE`
 and holds `keep_awake` on that waiter (`runner.awake_for_review`, `why` `task <t> waits on
 Claude's review`): it ends `REVIEW_AWAKE_SECS` (1800) later, or when that Claude Code exits.
@@ -5529,19 +5535,21 @@ A batch's other tasks are acked up to the row's stamp as written, never below th
 
 The state directory is global, so a session wakes, rewakes and compacts only for its own tasks
 (`mine`). `wb start` records `CLAUDE_CODE_SESSION_ID` (task.json `session`), `CLAUDE_PID`
-(`claude_pid`), its start (`claude_start`, `models._started`) and `claude_machine`; the mod keeps
+(`claude_pid`), its start (`claude_start`, `models._started`), `claude_machine` and `claude_pidns`
+(the namespace: another's pid means nothing here, as another machine's doesn't, #2017); the mod keeps
 every session id its process had (`$.session.id()` at start and each poll, since /clear and a
 resume change it: the `sessions` atom), and a task with a `session` is the session's whose ids hold
 it, wherever it ran (0.90 review: by directory alone, a task started from `~` was every session's
 there). Once the process is gone (`cli._gone`, `models._alive`: no `/proc/<pid>`, else `kill -0`
-fails, #700; or a recycled pid, #532; never judged for another machine's pid, #922; the mod's
+fails, #700; or a recycled pid, #532; never judged for another machine's pid, #922, nor another PID
+namespace's of this machine's, #2017; the mod's
 `noteClaude`, a live one rechecked at most every 30 s, a gone one final), the task is also claimed
 by directory, so a new `claude` in the repo adopts it (0.90 review: after a crash or an update it
 was woken for none). The first claimer wins (#687): the mod, knowing its process from `wb events`'s
-hello (`parent`, `parent_start`, `machine`), runs, for an open task whose process is gone and that
+hello (`parent`, `parent_start`, `machine`, `pidns`), runs, for an open task whose process is gone and that
 it would own, `wb adopt <task> --pid <its process> --session <ids…>` (`claim`), which under the
 command lock rewrites `session` (kept when one of the given ids), `claude_pid`, `claude_start`,
-`claude_machine`, and refuses (exit 1) while the recorded process lives; the mod re-reads task.json
+`claude_machine`, `claude_pidns`, and refuses (exit 1) while the recorded process lives; the mod re-reads task.json
 either way, so every other session sees a live process and drops the task.
 The wake is a compare-and-set: `wb ack <task> <ts>` raises `acked` under the `ack` lock only if below
 `ts` (`cli.claim_ack`, shared with `wb wait`); exit 3 wakes no one. An undelivered wake is released
@@ -5622,7 +5630,7 @@ plugin can only fail to ask, never open a gate (`store.under_model`, *The gate*)
   server, and with one shared file any of them, beating its own pid and none of the service's
   sessions, made a live session's task read as gone, so another session nearby took it, its
   notice and `wb adopt` (the #1309 review, 2026-11-25; #693/#696's kind). Each beat, rewritten
-  every 30 s, is `{tool: "opencode"|"agy", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, effort?, set_ts?, refused?, dir?, used?, parent?, shown?, title?}}}`
+  every 30 s, is `{tool: "opencode"|"agy", pid, machine?, pidns?, store?, ts, sessions: {<id>: {model?, variant?, effort?, set_ts?, refused?, dir?, used?, parent?, shown?, title?}}}`
   (`parent`: a subagent's session's `parentID`, #1477; `shown: true`, a session a TUI on that server
   shows now, `chat.ts` `showingHere` (`ChatLane.onScreen`, `SHOWN_NOW_MS`): its thread can take a
   message, `chat._thread_live`, #1702; a change to those sessions beats at once, `SHOWN_CHECK_MS`;
@@ -5630,7 +5638,9 @@ plugin can only fail to ask, never open a gate (`store.under_model`, *The gate*)
   thread, `chat.thread_title`, #1703)
   (`pid` the name's; legacy `opencode-<tag>-<pid>.json` files without `"tool"` still read as `"opencode"`;
   a file not of that shape, or of another machine's tag or `machine`, is left
-  out; one of this machine's whose pid has exited is removed: `store.heartbeats(tool)`). **Which sessions
+  out; one of this machine's whose pid has exited is removed: `store.heartbeats(tool)`, but a
+  beat whose `pidns` is another PID namespace's of this machine's is never `_alive`-judged nor
+  removed, and reads live while fresh (`store.other_pidns`, `store._beating`, #2017)). **Which sessions
   are live** (#1296 row 3, "the session no longer exists"): for OpenCode, `store` is the server's database (an
   absolute path: OpenCode's data dir and `opencode.db`, or `OPENCODE_DB`), and `sessions` every
   session in it (the plugin's `session.list`, unfiltered, every page), whether any server serves
@@ -5644,7 +5654,7 @@ plugin can only fail to ask, never open a gate (`store.under_model`, *The gate*)
   resumed `agy -r` process), `gone` (for OpenCode: a fresh beat of a running server of the store the task recorded, its listing
   begun after the task's `seen`, leaves the session out: deleted; for `agy`: not `live` and the
   recorded host `pid` exited or its start time changed/recycled), `unknown` (no store or pid recorded,
-  no plugin having beaten at `wb start`; no fresh beat of that store or `agy` pid still alive; another machine's task, #922's rule). Only positive
+  no plugin having beaten at `wb start`; no fresh beat of that store or `agy` pid still alive; another machine's task, #922's rule, or an `agy` of another PID namespace's of this machine's, whose pid isn't here to judge (`store._driver_server`, `store.other_pidns`, #2017)). Only positive
   evidence makes a task `gone`, as `cli._gone` never says gone while Claude Code's or Antigravity's
   process lives; and only `gone` hands a task on (`store.driver_state`, `cli._owner_gone` for both `opencode` and `agy`),
   but for a scheduled fire's task, whose owner is gone once
@@ -10646,7 +10656,7 @@ client; the server needs no browser.
   Host, #1374); `{at: 0}` on a prompt typed in any session, a terminal
   dialog settled there (on OpenCode `wb chat back`, `chat.back`), or the chat off.
 - `page.json`: `{at}`, the last page use, chat on or not (for `PAGE_RECENT`).
-- `listener.json`: `{session, cwd, pid, start, machine, parent, busy, waiting?}` (from the `wb events` hello;
+- `listener.json`: `{session, cwd, pid, start, machine, pidns?, parent, busy, waiting?}` (from the `wb events` hello;
   `waiting`, either host's: the oldest dialog up in its terminal 2 s or more, `{kind, tool, since,
   what?}`, `mod/hooks/waiting.ts`'s `waitingFact`, which `chat.driver_state` reads, #1355;
   `parent` its parent, the listening Claude Code, which `chat.caller_listens` checks against a
@@ -10661,9 +10671,12 @@ client; the server needs no browser.
   while the same server, session and busy): *A conversation's controls*. Counts
   while its pid is this user's and started at `start` (`chat._alive` = `models._alive`: a root
   daemon on a recycled pid answered EPERM, #532), without a pid while its `ts` is under 15 s, and
-  always when `machine` is another's (`chat.listener`, #922). An OpenCode server's (#1319, `wb chat
+  always when `machine` is another's (`chat.listener`, #922), or its `pidns` is another PID
+  namespace's of this machine's (`store.other_pidns`, #2017: its `pid` is no process here; an
+  OpenCode or `agy` claim counts while its beat lists the session or the claim is under
+  `store.HEARTBEAT_FRESH` old, `chat._server_listens`). An OpenCode server's (#1319, `wb chat
   listener`, `chat.hold` under `listener.lock`): `{session, tool: "opencode", driver: "opencode",
-  cwd, pid, start, machine, busy}` (`chat.listener_driver` names it OpenCode by its `tool`, with the
+  cwd, pid, start, machine, pidns?, busy}` (`chat.listener_driver` names it OpenCode by its `tool`, with the
   session's model from its server's beat, `store.beat_of`), `pid` the server's, `start` as wb reads it; it counts while that process runs
   (pid and start) and, once the server beats, while its fresh beat (`store.beat_of`) lists the
   session whenever the beat names its `store`, or that beat's listing began (`ts`) before the claim was
@@ -19062,7 +19075,8 @@ mod's `absolutePath` does the same for `WB_HOME`, `CLAUDE_CONFIG_DIR`, `WB_BIN` 
 the directory rule adopts the task), `headless_thread` (a task a conversation wb runs started, #1748: its thread, `cli._fenced`;
 no other session adopts it while wb runs that conversation, *Always on*), `claude_start` (`models._started`, against a recycled pid), `claude_machine` (a process on another
 machine is never gone here, `cli._gone`, nor checked by the mod's `noteClaude`: two machines adopted each other's tasks,
-#922), `base` (full sha), `base_ref`, `base_branch` (where `--merge` lands: `HEAD`'s branch, or `--base` naming a local one; null on a detached HEAD, tag or commit; a run's item takes its run.json's, as the driver passes `--base <sha>`, `cli._start_branch`: one merged into whatever branch was out, #1541),
+#922), `claude_pidns` (a PID namespace of this machine's other than this process's, `store.pidns`: its pid means nothing
+here either, `cli._gone`, #2017; missing on macOS or before it), `base` (full sha), `base_ref`, `base_branch` (where `--merge` lands: `HEAD`'s branch, or `--base` naming a local one; null on a detached HEAD, tag or commit; a run's item takes its run.json's, as the driver passes `--base <sha>`, `cli._start_branch`: one merged into whatever branch was out, #1541),
 `branch`, `model`, `model_label` (`models.task_label`: an API model's names its id, #1078), `opencode_model` (`<id>#<variant>` for an API task's thinking, `runner.with_thinking`), `weights_id` (`models.identity`), `route` (the router's why; an API task's routing line), `via` (`gpu`|`api`; `generator` for a generator role's task, with `generator` `<kind>:<engine>` and `n` its candidates, and none of a model's keys: no router, slice or tuning reads it, #1652: *Roles*) and `role` (#1016, always; `writing`: *The writing role*; a task from before it has neither, and reads as GPU until its next runner writes `via` from its model, `runner.settle_via`, #1111), `handbook` (`writing`: the role's when not wb's base one, #1652, *The writing role*; a task from before #1652 said it by `role` or a custom role's `like`),
 `fallback` (true: on the role's fallback, from the start or moved mid-task, #1196) and `fallback_from` (the role's API model it stands in for),
 `provider`, `provider_name` (the catalog's), `thinking` (`off`|`on`, the role's, default off), `said` (the role's `said`, or `asked for[, approved in the dialog]` for a `--model`), and `said_ts` (the role's `ts`) (API only, fixed at start as `model` is), `thinking_shown` (what it does: `thinking off`, `thinking at its lowest effort (it can't turn off)`, `thinking as the model's default (it lists no lower setting)`…), `thinking_off` (`wb-off`'s `{settings}` or `{body}`, #1018), `thinking_review` (`on`, the role's, #1059) and `review_model` (the self-review round's `-m`, `runner.round_model`; missing: every round on `opencode_model`), `size`, `stack`, `trial`, `backlog`,
@@ -19094,6 +19108,7 @@ off), not `wb start`'s.
 | `signalled` | a SIGTERM not from wb stopped it (`SIGNAL_STOP`); a shutdown's tasks batch by it (`runner._signal_notice`) |
 | `boot` | `store.boot_id` at start; `reap` reads another as a restart |
 | `machine`, `host` | `store.machine()`, `store.host()`: another machine's runner is never reaped, stopped or signalled here while its lock beats (`store.elsewhere`) |
+| `pidns` | `store.pidns()` (Linux `/proc/self/ns/pid`; missing on macOS, a record from before #2017): another PID namespace's runner of this machine's (a sandbox's), sharing `$WB_HOME`, is read as another machine's is — its host pid means nothing here, its lock beats, never reaped or signalled (`store.other_pidns`, `store.elsewhere`, #2017) |
 | `beat` | `runner.BEAT_SECS`; silent past `cli.BEAT_DEAD`, another machine's runner is dead |
 | `round`, `round_started_at` | the round (every kind counts); its start |
 | `round_for` | why the round is (#1048, for the pane's stage words): `start` (`wb start`), `fix` (an auto-fix), `self_review`, `feedback` (`wb feedback`; `resume` after an `infra` stop, #1153, or an `env_skip`, #1257; kept when it reruns a round never sent, #1180), `steer` (a steer round), `fresh` (a full window's fresh session, `_full_round`), `next` (`wb next`), `resume` (`wb resume`), `schema_fix` (a report's one repair round, `runner.SCHEMA_FIX`); set with each new round, never cleared; missing before #1048 |

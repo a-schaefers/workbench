@@ -756,7 +756,9 @@ def heartbeats(tool: str | None = None) -> list[dict]:
     of another machine's (its tag, or its `machine`) is left out: its pids aren't this one's to
     judge (#922), and so is one not of that shape. A file of this machine's whose process has
     exited is removed: nothing else does, and each of wb's own --standalone helpers, which load
-    the global plugin, left one behind (the #1309 re-review). ``tool`` filters to that driver."""
+    the global plugin, left one behind (the #1309 re-review). A beat of another PID namespace's of
+    this machine's (#2017) isn't judged by that pid, nor removed: it isn't here. ``tool`` filters
+    to that driver."""
     from . import models  # here: models imports store
     try:
         paths = sorted((home() / DRIVERS).iterdir())
@@ -772,7 +774,9 @@ def heartbeats(tool: str | None = None) -> list[dict]:
         if isinstance(mach, str) and mach and mach != me:
             continue
         file_tool, pid = m.group(1), int(m.group(3))
-        if not models._alive(pid):
+        # another namespace's pid isn't this one's to judge (#2017): no _alive, and never removed
+        far = isinstance(hb, dict) and other_pidns(hb)
+        if not far and not models._alive(pid):
             p.unlink(missing_ok=True)
             _console().detail("store", "driver beat removed: its server exited", pid=m.group(3))
             continue
@@ -794,9 +798,10 @@ def heartbeats(tool: str | None = None) -> list[dict]:
 
 
 def _beating(hb: dict) -> bool:
-    """Whether a heartbeat's server still beats: fresh, and its pid running."""
+    """Whether a heartbeat's server still beats: fresh, and its pid running (or of another PID
+    namespace's, whose pid this one can't see, #2017)."""
     from . import models  # here: models imports store
-    return time.time() - hb["ts"] <= HEARTBEAT_FRESH and models._alive(hb["pid"])
+    return time.time() - hb["ts"] <= HEARTBEAT_FRESH and (other_pidns(hb) or models._alive(hb["pid"]))
 
 
 def beat_of(pid, tool: str | None = None) -> dict | None:
@@ -848,6 +853,8 @@ def _driver_server(session, driver=None) -> tuple[str, dict | None]:
     if d_tool == "agy":
         from . import models  # here: models imports store
         pid, start = d.get("pid"), d.get("start")
+        if other_pidns(d):  # a host `agy` of another PID namespace's: its pid says nothing here (#2017)
+            return "unknown", None
         if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
             cur = models._started(pid) if isinstance(start, str) and start else None
             if not models._alive(pid) or (cur is not None and not models._same_start(pid, cur, start)):
@@ -905,11 +912,15 @@ def driver_record(session: str, tool: str = "opencode") -> dict:
         return {"tool": tool, "machine": machine()}
     row = hb["sessions"].get(session)
     row = row if isinstance(row, dict) else {}
+    # the beat's own namespace (#2017): a task this host started in a child one must keep it
+    ns = hb.get("pidns") if isinstance(hb.get("pidns"), str) and hb["pidns"] else pidns()
     if tool == "agy":
         return {"tool": "agy", "machine": machine(), "pid": hb["pid"],
+                **({"pidns": ns} if ns else {}),
                 **({"start": st} if (st := models._started(hb["pid"])) else {}),
                 **{k: row[k] for k in ("model", "effort", "variant") if isinstance(row.get(k), str) and row[k]}}
     return {"tool": "opencode", "machine": machine(), "pid": hb["pid"],
+            **({"pidns": ns} if ns else {}),
             **({"start": st} if (st := models._started(hb["pid"])) else {}),
             **({"store": st, "seen": seen} if (st := _store_of(hb)) else {}),
             **{k: row[k] for k in ("model", "variant") if isinstance(row.get(k), str) and row[k]}}
@@ -1102,11 +1113,36 @@ def host() -> str:
     return socket.gethostname()
 
 
+def pidns() -> str | None:
+    """This process's Linux PID namespace (`/proc/self/ns/pid`), read fresh each time: None where
+    there is no procfs (macOS), or no namespace to tell (a kernel too old). A sandbox that unshares
+    it (`agy --sandbox`, `unshare --pid`) keeps this machine's `machine()` and `$WB_HOME`, so a
+    host pid read here is no process of that namespace's: it isn't cached, since a process's own
+    namespace is fixed but a wb run in a child one reads another's (#2017)."""
+    try:
+        return os.readlink("/proc/self/ns/pid") or None
+    except OSError:
+        return None
+
+
+def other_pidns(rec: dict) -> bool:
+    """Whether ``rec`` (a status, a beat, a claim, a listener) was written in another PID namespace
+    of this machine's: its pids mean nothing here, as another machine's do (#2017). False where
+    either side names none (macOS, an older record), which keeps the pid checks as they were."""
+    other, cur = rec.get("pidns"), pidns()
+    return bool(isinstance(other, str) and other and isinstance(cur, str) and cur and other != cur)
+
+
 def elsewhere(st: dict) -> str | None:
-    """The machine a task's runner runs on, when it is another one (status `machine`, named by
-    `host`): its pid means nothing here (#849). None for this machine's, or one recorded before."""
+    """The machine (or place) a task's runner runs on, when it is another one (status `machine`,
+    named by `host`, or `pidns` say): its pid means nothing here (#849, #2017). None for this
+    machine's and namespace's, or one recorded before either."""
     m = st.get("machine")
-    return (st.get("host") or m) if m and m != machine() else None
+    if m and m != machine():
+        return st.get("host") or m
+    if other_pidns(st):
+        return st.get("host") or m or "host"
+    return None
 
 
 # Network file systems by their mount type (/proc/self/mounts, macOS's mount): a state directory

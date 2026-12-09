@@ -3055,9 +3055,10 @@ def drive(name: str) -> None:
     # signal handler writes nothing. A SIGTERM's SystemExit is the one end no `except` below sees.
     how = "signal"
     try:
-        with store.locked(store.task_lock(name, "drive"), blocking=False):
+        with store.locked(lock := store.task_lock(name, "drive"), blocking=False):
             # its own pid, not spawn's: cli.detach's keep-awake wrapper (systemd-inhibit) is that one
-            st = run.set_status(pid=os.getpid(), start=models._started(os.getpid()), machine=store.machine())
+            st = run.set_status(pid=os.getpid(), start=models._started(os.getpid()), machine=store.machine(),
+                                pidns=store.pidns())  # #2017: its pid's namespace, as driver_alive reads
             console.say("run", "driver started", run=name, phase=st.get("phase"), machine=st.get("machine"))
             signal.signal(signal.SIGTERM, _on_term)
             store.tasks_dir().mkdir(parents=True, exist_ok=True)  # watched: an item's status moves there
@@ -3065,6 +3066,10 @@ def drive(name: str) -> None:
                 _resume_items(run)  # alive now: their notices are this driver's, before a tick takes one
             with Watcher(run.dir, store.tasks_dir()) as w:
                 while tick(run):
+                    try:  # `.lock` is QUIET (`wb events` skips it): beats for foreign-pidns `driver_alive` (#2017)
+                        os.utime(lock)
+                    except OSError:
+                        pass
                     w.wait(TICK_S)
         how = "done"
     except BlockingIOError:
@@ -3089,13 +3094,24 @@ def drive(name: str) -> None:
                 console.say("run", "driver exited", run=name, how=how, phase=_phase_now(run))
 
 
+def _file_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def driver_alive(run: Run) -> bool:
     st = run.status
     pid = st.get("pid")
     if not isinstance(pid, int) or pid <= 0:
         return False
-    if store.elsewhere(st):
+    if st.get("machine") not in (None, store.machine()):
         return True
+    if store.other_pidns(st):
+        from . import cli
+        beat = max(_file_mtime(store.task_lock(run.name, "drive")), _file_mtime(run.dir / "status.json"))
+        return bool(beat) and (time.time() - beat) < cli.BEAT_DEAD
     return models._alive(pid, st.get("start")) and models.runs(pid, "-m", "workbench.runs", "drive", run.name)
 
 
