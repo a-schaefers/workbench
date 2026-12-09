@@ -440,8 +440,8 @@ def _prune_copies(keep: set[Path]) -> None:
 
 
 def _ts_runtime() -> str | None:
-    """First available TS runtime (`bun`, `opencode`, or `node`) on PATH, matching `bin/run`."""
-    for name in ("bun", "opencode", "node"):
+    """First available TS runtime (`bun` or `opencode`) on PATH, matching `bin/run` (#2019)."""
+    for name in ("bun", "opencode"):
         if found := shutil.which(name):
             return found
     return None
@@ -702,7 +702,7 @@ def preflight(root: Path | None = None) -> None:
     root = (root or PKG_ROOT).resolve()
     if _ts_runtime() is None:
         raise RuntimeError(
-            "no TypeScript runtime (bun, opencode, or node) found on PATH: install one before running wb setup --agy"
+            "no TypeScript runtime (bun or opencode) found on PATH: install one before running wb setup --agy"
         )
     _read_settings_raw(agy_settings_path())
     link = plugin_link()
@@ -1084,7 +1084,7 @@ def doctor_lines() -> list[tuple[bool | None, str]]:
         bad = True
 
     if _ts_runtime() is None:
-        out.append((False, "agy plugin: no TS runtime (bun, opencode, or node) found on PATH; "
+        out.append((False, "agy plugin: no TS runtime (bun or opencode) found on PATH; "
                            "install one or add it to PATH, then run wb setup --agy"))
         bad = True
 

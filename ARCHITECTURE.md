@@ -16694,8 +16694,9 @@ with zero npm dependencies and strict ES2023 types checked via
   `./bin/run hook <event>`, plus `PreToolUse` and `PostToolUse` via `./bin/pretool-fast`. `bin/run`
   is a POSIX shell launcher that resolves the plugin root and
   executes `cli.ts` (`hook ...`, `statusline`, `mcp`, `render-skill`, `render-commands`) with `bun`,
-  else `BUN_BE_BUN=1 opencode`, else `node`; if invoked as `hook ...`
-  with no JS/TS runtime on `PATH`, it emits `{}` and exits `0`. `./bin/statusline` is the fast POSIX `sh`
+  else `BUN_BE_BUN=1 opencode` (never `node`: it cannot load extensionless imports or parameter
+  properties); with no runtime on `PATH`, `hook PreToolUse` emits a `deny` decision while other
+  `hook ...` calls emit `{}` and exit `0`, and every other call exits `1` (#2019). `./bin/statusline` is the fast POSIX `sh`
   wrapper invoked by `agy`'s `statusLine` setting.
 - **Always-on rule** (`rules/workbench.md`): `trigger: always_on` (< 450 bytes so it stays well
   inside `agy`'s 20K-token rules budget). Directs the model to read and follow the rendered
@@ -16929,7 +16930,7 @@ with zero npm dependencies and strict ES2023 types checked via
   - **Fast POSIX `sh` path** (`bin/statusline`, mode `0o755`): exits `0` silently (`< 25 ms`) under `WB_TASK`
     or when `conversation_id` is neither active in `$WB_HOME/agy-modes.json` `modes` nor owns an open task
     (absent `status.json` or `phase` outside `accepted`/`discarded`) under `$WB_HOME/tasks/*/task.json`,
-    avoiding any Bun/OpenCode/Node startup; otherwise pipes stdin to `bin/run statusline` (always exiting `0`).
+    avoiding any Bun/OpenCode startup; otherwise pipes stdin to `bin/run statusline` (always exiting `0`).
   - **Multi-line ANSI renderer** (`statusline.ts` `renderStatusLine`): parses `agy` `statusLine` stdin JSON
     (`conversation_id`, `conversation_title`, `cwd`, `model`, `terminal_width`), scans `$WB_HOME/tasks` via
     `scanTasks` + `owns` (using pure-FS `findGitRoot`), updates `recordDriverBeat` (`effort` + `conversation_title`)
