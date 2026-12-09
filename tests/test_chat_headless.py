@@ -182,8 +182,12 @@ FAKE_AGY = textwrap.dedent(f"""\
     if "--help" in sys.argv:
         sys.exit(0)
     if "-p" in sys.argv and os.environ.get("FAKE_AGY_GATE"):
+        parent = os.getppid()
+        deadline = time.monotonic() + float(os.environ.get("FAKE_AGY_GATE_DEADLINE") or 120)
         while not os.path.exists(os.path.join(d, "gate")):
-            time.sleep(0.005)
+            if time.monotonic() >= deadline or os.getppid() in (0, 1) or os.getppid() != parent:
+                sys.exit(0)
+            time.sleep(0.05)
     name = os.environ.get("FAKE_AGY_CONVERSATION") or "366b2aa0-655f-49d6-965c-8599bf02d984"
     print(json.dumps({{"conversation_id": name, "status": "SUCCESS", "response": "Done: agy.",
                       "num_turns": 1, "usage": {{"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}}}))
