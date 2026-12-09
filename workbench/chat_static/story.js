@@ -14,7 +14,9 @@ const STORY_DRIVERS = {
         "answered": "in the terminal; with the user's Settings row Answer prompts here on, a permission is a card in the chat too, the first answer wins (never Always)",
         "raised": "here (or a permission on its card in the chat, when the user turned that on in Settings)",
         "orchestrator": "Claude Code",
-        "orchestrator_intro": "Claude Code, the orchestrator agent in your terminal,"
+        "orchestrator_intro": "Claude Code, the orchestrator agent in your terminal,",
+        "modeline": "Claude's Workbench",
+        "linkplace": "its link is on the /workbench pane's modeline"
     },
     "opencode": {
         "who": "OpenCode",
@@ -26,7 +28,9 @@ const STORY_DRIVERS = {
         "answered": "in the terminal; with the user's Settings row Answer prompts here on, a permission or a question is a card in the chat too, the first answer wins (never Always)",
         "raised": "here (or on its card in the chat, when the user turned that on in Settings)",
         "orchestrator": "OpenCode",
-        "orchestrator_intro": "OpenCode, the orchestrator agent in your terminal,"
+        "orchestrator_intro": "OpenCode, the orchestrator agent in your terminal,",
+        "modeline": "Workbench",
+        "linkplace": "its link is on the Workbench panel's modeline"
     },
     "agy": {
         "who": "Antigravity",
@@ -38,7 +42,9 @@ const STORY_DRIVERS = {
         "answered": "in the terminal",
         "raised": "here",
         "orchestrator": "Antigravity CLI",
-        "orchestrator_intro": "Antigravity CLI, the orchestrator agent in your terminal,"
+        "orchestrator_intro": "Antigravity CLI, the orchestrator agent in your terminal,",
+        "modeline": "Workbench",
+        "linkplace": "its link is on the Workbench status line under the prompt"
     },
     "any": {
         "who": "Claude or OpenCode",
@@ -50,7 +56,9 @@ const STORY_DRIVERS = {
         "answered": "in the terminal",
         "raised": "here",
         "orchestrator": "the orchestrator agent",
-        "orchestrator_intro": "the orchestrator agent in your terminal (Claude Code or OpenCode)"
+        "orchestrator_intro": "the orchestrator agent in your terminal (Claude Code or OpenCode)",
+        "modeline": "Workbench",
+        "linkplace": "its link is on the pane's modeline"
     }
 };
 const STORY_TEXTS = {

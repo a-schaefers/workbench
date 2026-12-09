@@ -107,9 +107,9 @@ const json = <T extends object>(text: string | undefined): Partial<T> => {
   }
 }
 
-// task.json `driver` as store.driver_of names it: `opencode`, else `claude` with a session, else ''
+// task.json `driver` as store.driver_of names it: `opencode` or `agy`, else `claude` with a session, else ''
 const driverOf = (sp: TaskFile): string =>
-  typeof sp.driver === 'string' ? sp.driver : sp.driver?.tool === 'opencode' ? 'opencode' : sp.session ? 'claude' : ''
+  typeof sp.driver === 'string' ? sp.driver : sp.driver?.tool === 'opencode' || sp.driver?.tool === 'agy' ? sp.driver.tool : sp.session ? 'claude' : ''
 
 /** Every listed task, read from its task.json and status.json (the mod's `scan`, less what only
  * Claude Code's process does: its pid checks and adoption). `gone`: tasks closed for longer than
