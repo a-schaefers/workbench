@@ -6,6 +6,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -699,6 +700,171 @@ class AgyPluginSetupTests(unittest.TestCase):
             doc_bad = agyplugin.doctor_lines()
         self.assertTrue(any(good is False and "statusline" in said for good, said in doc_bad), doc_bad)
         sl_in_copy.chmod(0o755)
+
+
+class TestNoNodeRuntime(unittest.TestCase):
+    """#2019: `node` cannot run `cli.ts` (extensionless imports, parameter properties), so it is not
+    a TS runtime: setup and doctor reject a node-only `PATH`, and a runtime-less PreToolUse hook denies."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=_scratch_base())
+        self.root_tmp = Path(self.tmp.name)
+        self.home = self.root_tmp / "home"
+        self.home.mkdir()
+        self.wb_home = self.root_tmp / "wb-home"
+        self.repo = _make_clone_repo(self.root_tmp / "clone")
+        self.env = {
+            **os.environ,
+            "HOME": str(self.home),
+            "WB_HOME": str(self.wb_home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_DATA_HOME": str(self.home / ".local/share"),
+            "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
+        }
+        self.node_bin = self.root_tmp / "node-only-bin"
+        self.node_bin.mkdir()
+        self._shim(self.node_bin / "node", 0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _shim(path: Path, status: int) -> None:
+        path.write_text(f"#!/bin/sh\nexit {status}\n")
+        path.chmod(0o755)
+
+    @staticmethod
+    def _symlink_tools(dest: Path, *tools: str) -> None:
+        for tool in tools:
+            if real := shutil.which(tool):
+                (dest / tool).symlink_to(real)
+
+    def _runtime_shim(self, marker: Path | None = None) -> Path:
+        """An `opencode`-named executable forwarding to the real runtime, in a dir of its own (#2019 review)."""
+        real = shutil.which("bun") or shutil.which("opencode")
+        self.assertIsNotNone(real, "the install needs a real TS runtime; none on PATH")
+        rt_bin = self.root_tmp / "rt-bin"
+        rt_bin.mkdir(exist_ok=True)
+        # Require bin/run itself to have exported BUN_BE_BUN=1 for an `opencode`-named runtime.
+        real_dir = os.path.dirname(real)
+        touch = f": > {shlex.quote(str(marker))}\n" if marker is not None else ""
+        (rt_bin / "opencode").write_text(
+            "#!/bin/sh\n"
+            '[ "${BUN_BE_BUN:-}" = "1" ] || { echo "missing BUN_BE_BUN=1" >&2; exit 98; }\n'
+            f"{touch}"
+            f'PATH="{real_dir}:$PATH" exec "{real}" "$@"\n'
+        )
+        (rt_bin / "opencode").chmod(0o755)
+        return rt_bin / "opencode"
+
+    def test_setup_and_doctor_reject_node_only_path(self):
+        # The install shells out to `bin/run`, which needs a real runtime; find one before narrowing PATH.
+        runtime = self._runtime_shim()
+
+        with mock.patch.dict(os.environ, {**self.env, "PATH": str(self.node_bin)}, clear=True):
+            self.assertIsNone(agyplugin._ts_runtime())
+            with self.assertRaises(RuntimeError) as ctx:
+                agyplugin.preflight(self.repo)
+            self.assertIn("bun or opencode", str(ctx.exception))
+            self.assertNotIn("node", str(ctx.exception).lower().replace("opencode", ""))
+
+            # Installed with a real runtime on PATH: the copy pins its absolute path, not a lookup.
+            with mock.patch.dict(os.environ, {"PATH": f"{runtime.parent}:{self.node_bin}"}):
+                agyplugin.install(self.repo)
+            copy_agy = (self.home / ".gemini/config/plugins/workbench").resolve()
+            env_sh = (copy_agy / "wb-env.sh").read_text()
+            self.assertIn(f"WB_AGY_RUNTIME={shlex.quote(str(runtime))}", env_sh)
+            mcp_env = json.loads((copy_agy / "mcp_config.json").read_text())["mcpServers"]["wb"]["env"]
+            self.assertEqual(mcp_env["WB_AGY_RUNTIME"], str(runtime))
+            inst = agyplugin.read_installed()
+            self.assertEqual(inst["runtime"], str(runtime))
+
+            # Only `node` left on PATH, the pinned runtime still on disk: the copy is healthy.
+            with mock.patch.dict(os.environ, {"PATH": str(self.node_bin)}):
+                lines = agyplugin.doctor_lines()
+        self.assertTrue(any(good is True for good, _ in lines), lines)
+        self.assertFalse(any(good is False for good, _ in lines), lines)
+
+        # The pinned runtime gone (even with `node` still on PATH): doctor names it BAD.
+        runtime.unlink()
+        with mock.patch.dict(os.environ, {**self.env, "PATH": str(self.node_bin)}, clear=True):
+            lines = agyplugin.doctor_lines()
+        self.assertTrue(any(good is False and "pinned TS runtime" in said and str(runtime) in said
+                            for good, said in lines), lines)
+
+    def test_bin_run_uses_the_pinned_runtime_with_an_empty_path(self):
+        # #2019 review: agy's hooks run outside an interactive shell, with no PATH at all, and a
+        # runtime only `wb-env.sh` knows must still run cli.ts rather than deny every tool.
+        marker = self.root_tmp / "cli-ran"
+        runtime = self._runtime_shim(marker=marker)
+        with mock.patch.dict(os.environ, {**self.env, "PATH": f"{runtime.parent}:{self.node_bin}"}, clear=True):
+            agyplugin.install(self.repo)
+        marker.unlink(missing_ok=True)
+        copy = self.home / ".gemini/config/plugins/workbench"
+        env = {k: v for k, v in self.env.items() if k not in ("PATH", "WB_AGY_RUNTIME")}
+        env["PATH"] = ""
+        payload = '{"tool_name":"read_file","tool_input":{"Path":"/tmp/ok.txt"}}'
+
+        def run() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/bin/sh", str(copy / "bin/run"), "hook", "PreToolUse"],
+                input=payload,
+                capture_output=True,
+                text=True,
+                env=env,
+                cwd=str(self.root_tmp),
+                timeout=30,
+            )
+
+        ok = run()
+        self.assertTrue(marker.exists(), "the pinned runtime must run cli.ts, not the deny fallback")
+        self.assertEqual(ok.returncode, 0, ok.stderr + ok.stdout)
+        self.assertEqual(json.loads(ok.stdout or "{}"), {}, ok.stdout)
+
+        runtime.unlink()
+        deny = run()
+        self.assertEqual(deny.returncode, 0, deny.stderr + deny.stdout)
+        body = json.loads(deny.stdout)
+        self.assertEqual(body.get("decision"), "deny", deny.stdout)
+        self.assertIn("bun or opencode", body.get("reason", ""))
+
+    def test_bin_run_denies_pretooluse_and_rejects_node_only_path(self):
+        run_bin = ROOT / "agy-plugin/bin/run"
+        called = self.root_tmp / "node-called"
+        self._shim(self.node_bin / "node", 99)
+        (self.node_bin / "node").write_text(f"#!/bin/sh\n: > '{called}'\nexit 99\n")
+        # The launcher needs these before the runtime lookup; nothing else is on this PATH.
+        self._symlink_tools(self.node_bin, "dirname", "readlink")
+        env = {**self.env, "PATH": str(self.node_bin)}
+
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/bin/sh", str(run_bin), *args],
+                capture_output=True,
+                text=True,
+                env=env,
+                cwd=str(self.root_tmp),
+                stdin=subprocess.DEVNULL,
+                timeout=30,
+            )
+
+        deny = run("hook", "PreToolUse")
+        self.assertEqual(deny.returncode, 0, deny.stderr + deny.stdout)
+        self.assertFalse(called.exists(), "node must never be invoked")
+        body = json.loads(deny.stdout)
+        self.assertEqual(body.get("decision"), "deny")
+        self.assertIn("bun or opencode", body.get("reason", ""))
+
+        for event in ("PreInvocation", "Stop", "SessionStart", "PostToolUse"):
+            quiet = run("hook", event)
+            self.assertEqual(quiet.returncode, 0, event)
+            self.assertFalse(called.exists(), event)
+            self.assertEqual(json.loads(quiet.stdout), {}, event)
+
+        other = run("mcp")
+        self.assertEqual(other.returncode, 1, other.stderr + other.stdout)
+        self.assertFalse(called.exists(), "node must never be invoked")
+        self.assertIn("no bun or opencode found on PATH", other.stderr)
 
 
 if __name__ == "__main__":

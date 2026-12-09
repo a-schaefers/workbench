@@ -1,29 +1,48 @@
 #!/bin/sh
 set -eu
+# No PATH to trust: this runs from agy's hooks, which may start without one, so `dirname` is
+# avoided (it runs no command), `readlink` has full paths to be found at, and the runtime is the
+# one `wb setup --agy` pinned before any lookup (#2019 review).
+parent_dir() {
+  case "$1" in
+    */*) [ -n "${1%/*}" ] && printf '%s\n' "${1%/*}" || printf '/\n' ;;
+    *) printf '.\n' ;;
+  esac
+}
 SELF="$0"
 while [ -L "$SELF" ]; do
-  TARGET="$(readlink "$SELF" 2>/dev/null || true)"
+  TARGET="$(readlink "$SELF" 2>/dev/null || /usr/bin/readlink "$SELF" 2>/dev/null || /bin/readlink "$SELF" 2>/dev/null || true)"
   [ -n "$TARGET" ] || break
   case "$TARGET" in
     /*) SELF="$TARGET" ;;
-    *) SELF="$(dirname "$SELF")/$TARGET" ;;
+    *) SELF="$(parent_dir "$SELF")/$TARGET" ;;
   esac
 done
-DIR="$(CDPATH= cd -- "$(dirname "$SELF")/.." && pwd)"
+DIR="$(CDPATH= cd -- "$(parent_dir "$SELF")/.." && pwd)"
 if [ -f "$DIR/wb-env.sh" ]; then
   . "$DIR/wb-env.sh"
+fi
+if [ -n "${WB_AGY_RUNTIME:-}" ] && [ -x "$WB_AGY_RUNTIME" ] && [ ! -d "$WB_AGY_RUNTIME" ]; then
+  case "${WB_AGY_RUNTIME##*/}" in
+    opencode*) export BUN_BE_BUN=1 ;;
+  esac
+  exec "$WB_AGY_RUNTIME" "$DIR/cli.ts" "$@"
 fi
 if command -v bun >/dev/null 2>&1; then
   exec bun "$DIR/cli.ts" "$@"
 elif command -v opencode >/dev/null 2>&1; then
   export BUN_BE_BUN=1
   exec opencode "$DIR/cli.ts" "$@"
-elif command -v node >/dev/null 2>&1; then
-  exec node "$DIR/cli.ts" "$@"
 fi
+# Node cannot run cli.ts (extensionless imports, parameter properties), so without a runtime a
+# PreToolUse hook must deny rather than let the tool run and other hooks stay quiet (#2019).
 if [ "${1:-}" = "hook" ]; then
-  printf '{}\n'
+  if [ "${2:-}" = "PreToolUse" ]; then
+    printf '{"decision":"deny","reason":"workbench: no bun or opencode runtime found on PATH"}\n'
+  else
+    printf '{}\n'
+  fi
   exit 0
 fi
-printf 'agy-workbench: no bun, opencode, or node found on PATH\n' >&2
+printf 'agy-workbench: no bun or opencode found on PATH\n' >&2
 exit 1
