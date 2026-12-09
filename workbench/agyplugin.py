@@ -125,7 +125,7 @@ def read_installed() -> dict | None:
 
 
 def options(root: Path | None = None) -> dict:
-    """Pinned `wb` binary and active `WB_*` path vars (`store.PATH_VARS`) for the installed copy."""
+    """Pinned `wb` binary, TS runtime and active `WB_*` path vars (`store.PATH_VARS`) for the installed copy."""
     root = (root or PKG_ROOT).resolve()
     env = {
         v: os.path.abspath(os.path.expanduser(os.environ[v]))
@@ -133,7 +133,8 @@ def options(root: Path | None = None) -> dict:
         if v.startswith("WB_") and os.environ.get(v) and "\n" not in os.environ[v]
     }
     wb = str((root / "bin" / "wb").resolve())
-    return {"wb": wb, **({"env": env} if env else {})}
+    rt = _ts_runtime()
+    return {"wb": wb, **({"runtime": rt} if rt else {}), **({"env": env} if env else {})}
 
 
 _TS_STRIP_RE = re.compile(
@@ -297,8 +298,12 @@ def head_tree(root: Path | None = None) -> tuple[str, str] | None:
 
 
 def _write_pinned_files(agy_dir: Path, opts: dict) -> None:
-    """Pin `WB_BIN` and active `WB_*` path vars into `mcp_config.json` and `wb-env.sh`."""
-    pinned = {"WB_BIN": opts["wb"], **opts.get("env", {})}
+    """Pin `WB_BIN`, the TS runtime (`WB_AGY_RUNTIME`) and active `WB_*` path vars into `mcp_config.json` and `wb-env.sh`."""
+    pinned = {
+        "WB_BIN": opts["wb"],
+        **({"WB_AGY_RUNTIME": opts["runtime"]} if opts.get("runtime") else {}),
+        **opts.get("env", {}),
+    }
     mcp_path = agy_dir / "mcp_config.json"
     doc = json.loads(mcp_path.read_text())
     wb_server = doc.setdefault("mcpServers", {}).setdefault("wb", {})
@@ -308,7 +313,7 @@ def _write_pinned_files(agy_dir: Path, opts: dict) -> None:
 
     env_lines = [
         "#!/bin/sh",
-        "# Pinned WB_BIN and WB_* path defaults written by wb setup --agy.",
+        "# Pinned WB_BIN, WB_AGY_RUNTIME and WB_* path defaults written by wb setup --agy.",
     ]
     for key, val in sorted(pinned.items()):
         env_lines.append(f'[ -n "${{{key}:-}}" ] || {key}={shlex.quote(val)}')
@@ -440,10 +445,13 @@ def _prune_copies(keep: set[Path]) -> None:
 
 
 def _ts_runtime() -> str | None:
-    """First available TS runtime (`bun` or `opencode`) on PATH, matching `bin/run` (#2019)."""
+    """First available TS runtime (`bun` or `opencode`) on PATH, matching `bin/run` (#2019).
+
+    Absolute, but not resolved: a symlink named `opencode` or `bun` keeps its basename, which
+    `bin/run` reads for `BUN_BE_BUN=1`."""
     for name in ("bun", "opencode"):
         if found := shutil.which(name):
-            return found
+            return os.path.abspath(found)
     return None
 
 
@@ -930,6 +938,7 @@ def install(root: Path | None = None) -> list[str]:
         "tree": tree or None,
         "plugin": str(copy_dir),
         "wb": opts["wb"],
+        "runtime": opts.get("runtime"),
         "skills": installed_skills,
         "status_line": recorded_sl,
     })
@@ -1047,6 +1056,38 @@ def refresh(root: Path | None = None) -> list[str]:
     return install(root)
 
 
+def _env_sh_runtime(env_path: Path) -> str | None:
+    """`WB_AGY_RUNTIME` as `wb-env.sh` pins it (`[ -n "${WB_AGY_RUNTIME:-}" ] || WB_AGY_RUNTIME=…`), if it does."""
+    try:
+        text = env_path.read_text()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if not line.startswith("[ -n ") or "WB_AGY_RUNTIME" not in line:
+            continue
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            return None
+        for i, word in enumerate(words):
+            if word == "||" and i + 1 < len(words):
+                key, sep, val = words[i + 1].partition("=")
+                if sep and key == "WB_AGY_RUNTIME":
+                    return val
+    return None
+
+
+def _pinned_runtime(resolved: Path, note: dict, inst: dict | None) -> str | None:
+    """The TS runtime the installed copy runs: `wb-env.sh`'s `WB_AGY_RUNTIME`, else its records (older copies)."""
+    if (pinned := _env_sh_runtime(resolved / "wb-env.sh")) is not None:
+        return pinned
+    if isinstance(note.get("runtime"), str):
+        return note["runtime"]
+    if isinstance(inst, dict) and isinstance(inst.get("runtime"), str):
+        return inst["runtime"]
+    return None
+
+
 def doctor_lines() -> list[tuple[bool | None, str]]:
     """`wb doctor`'s lines for the `agy` plugin: `(True ok, False BAD, None informs)`."""
     link = plugin_link()
@@ -1083,7 +1124,14 @@ def doctor_lines() -> list[tuple[bool | None, str]]:
         out.append((False, f"agy plugin: pinned wb binary {wb!r} is missing or not executable; run wb setup --agy"))
         bad = True
 
-    if _ts_runtime() is None:
+    runtime = _pinned_runtime(resolved, note, inst)
+    if isinstance(runtime, str) and runtime:
+        # The pinned runtime is the copy's own: `wb doctor`'s PATH says nothing about it (#2019).
+        if not (os.path.isabs(runtime) and os.path.isfile(runtime) and os.access(runtime, os.X_OK)):
+            out.append((False, f"agy plugin: pinned TS runtime {runtime!r} is missing or not executable; "
+                               "run wb setup --agy"))
+            bad = True
+    elif _ts_runtime() is None:
         out.append((False, "agy plugin: no TS runtime (bun or opencode) found on PATH; "
                            "install one or add it to PATH, then run wb setup --agy"))
         bad = True
