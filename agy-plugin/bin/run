@@ -18,12 +18,16 @@ if command -v bun >/dev/null 2>&1; then
 elif command -v opencode >/dev/null 2>&1; then
   export BUN_BE_BUN=1
   exec opencode "$DIR/cli.ts" "$@"
-elif command -v node >/dev/null 2>&1; then
-  exec node "$DIR/cli.ts" "$@"
 fi
+# Node cannot run cli.ts (extensionless imports, parameter properties), so without a runtime a
+# PreToolUse hook must deny rather than let the tool run and other hooks stay quiet (#2019).
 if [ "${1:-}" = "hook" ]; then
-  printf '{}\n'
+  if [ "${2:-}" = "PreToolUse" ]; then
+    printf '{"decision":"deny","reason":"workbench: no bun or opencode runtime found on PATH"}\n'
+  else
+    printf '{}\n'
+  fi
   exit 0
 fi
-printf 'agy-workbench: no bun, opencode, or node found on PATH\n' >&2
+printf 'agy-workbench: no bun or opencode found on PATH\n' >&2
 exit 1

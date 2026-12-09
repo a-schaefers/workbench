@@ -701,5 +701,105 @@ class AgyPluginSetupTests(unittest.TestCase):
         sl_in_copy.chmod(0o755)
 
 
+class TestNoNodeRuntime(unittest.TestCase):
+    """#2019: `node` cannot run `cli.ts` (extensionless imports, parameter properties), so it is not
+    a TS runtime: setup and doctor reject a node-only `PATH`, and a runtime-less PreToolUse hook denies."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=_scratch_base())
+        self.root_tmp = Path(self.tmp.name)
+        self.home = self.root_tmp / "home"
+        self.home.mkdir()
+        self.wb_home = self.root_tmp / "wb-home"
+        self.repo = _make_clone_repo(self.root_tmp / "clone")
+        self.env = {
+            **os.environ,
+            "HOME": str(self.home),
+            "WB_HOME": str(self.wb_home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_DATA_HOME": str(self.home / ".local/share"),
+            "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
+        }
+        self.node_bin = self.root_tmp / "node-only-bin"
+        self.node_bin.mkdir()
+        self._shim(self.node_bin / "node", 0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _shim(path: Path, status: int) -> None:
+        path.write_text(f"#!/bin/sh\nexit {status}\n")
+        path.chmod(0o755)
+
+    @staticmethod
+    def _symlink_tools(dest: Path, *tools: str) -> None:
+        for tool in tools:
+            if real := shutil.which(tool):
+                (dest / tool).symlink_to(real)
+
+    def test_setup_and_doctor_reject_node_only_path(self):
+        # The install shells out to `bin/run`, which needs a real runtime; find one before narrowing PATH.
+        real = shutil.which("bun") or shutil.which("opencode")
+        self.assertIsNotNone(real, "the install needs a real TS runtime; none on PATH")
+        bun_bin = self.root_tmp / "bun-bin"
+        bun_bin.mkdir()
+        (bun_bin / "bun").write_text(f'#!/bin/sh\nBUN_BE_BUN=1 exec "{real}" "$@"\n')
+        (bun_bin / "bun").chmod(0o755)
+        self._symlink_tools(bun_bin, "dirname", "readlink")
+
+        with mock.patch.dict(os.environ, {**self.env, "PATH": str(self.node_bin)}, clear=True):
+            self.assertIsNone(agyplugin._ts_runtime())
+            with self.assertRaises(RuntimeError) as ctx:
+                agyplugin.preflight(self.repo)
+            self.assertIn("bun or opencode", str(ctx.exception))
+            self.assertNotIn("node", str(ctx.exception).lower().replace("opencode", ""))
+
+            # Installed with a fake `bun` on PATH, then only `node` left: doctor reports it BAD.
+            with mock.patch.dict(os.environ, {"PATH": f"{bun_bin}:{self.node_bin}"}):
+                agyplugin.install(self.repo)
+            lines = agyplugin.doctor_lines()
+        self.assertTrue(any(good is False and "no TS runtime (bun or opencode)" in said for good, said in lines),
+                        lines)
+
+    def test_bin_run_denies_pretooluse_and_rejects_node_only_path(self):
+        run_bin = ROOT / "agy-plugin/bin/run"
+        called = self.root_tmp / "node-called"
+        self._shim(self.node_bin / "node", 99)
+        (self.node_bin / "node").write_text(f"#!/bin/sh\n: > '{called}'\nexit 99\n")
+        # The launcher needs these before the runtime lookup; nothing else is on this PATH.
+        self._symlink_tools(self.node_bin, "dirname", "readlink")
+        env = {**self.env, "PATH": str(self.node_bin)}
+
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/bin/sh", str(run_bin), *args],
+                capture_output=True,
+                text=True,
+                env=env,
+                cwd=str(self.root_tmp),
+                stdin=subprocess.DEVNULL,
+                timeout=30,
+            )
+
+        deny = run("hook", "PreToolUse")
+        self.assertEqual(deny.returncode, 0, deny.stderr + deny.stdout)
+        self.assertFalse(called.exists(), "node must never be invoked")
+        body = json.loads(deny.stdout)
+        self.assertEqual(body.get("decision"), "deny")
+        self.assertIn("bun or opencode", body.get("reason", ""))
+
+        for event in ("PreInvocation", "Stop", "SessionStart", "PostToolUse"):
+            quiet = run("hook", event)
+            self.assertEqual(quiet.returncode, 0, event)
+            self.assertFalse(called.exists(), event)
+            self.assertEqual(json.loads(quiet.stdout), {}, event)
+
+        other = run("mcp")
+        self.assertEqual(other.returncode, 1, other.stderr + other.stdout)
+        self.assertFalse(called.exists(), "node must never be invoked")
+        self.assertIn("no bun or opencode found on PATH", other.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
