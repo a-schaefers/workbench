@@ -85,6 +85,24 @@ function makeDeps(
   }
 }
 
+// CHAT_KEY_OWN points a driver session to its host's own MCP config (#2009), and the shell gate
+// stays: a token file, and a heredoc naming it, are refused with those words
+test('CHAT_KEY_OWN points a driver session to scripts/mcp_server.py in agy\'s own MCP config, and the token stays refused in its shell', async () => {
+  for (const part of ['scripts/mcp_server.py', 'WORKBENCH_TOKEN_FILE', '~/.gemini/config/mcp_config.json']) expect(CHAT_KEY_OWN.includes(part)).toBe(true)
+  const home = makeScratch('consent-keyown')
+  try {
+    const deps = makeDeps(home, { dataDir: join(home, 'plugin-data'), pluginRoot: join(home, 'agy-plugin') })
+    for (const cmd of ['WORKBENCH_TOKEN_FILE=~/.workbench-tokens/bot python3 ask_workbench.py hi',
+      "cat > notes.py <<'EOF'\nopen('~/.workbench-tokens/bot').read()\nEOF"]) {
+      const res = await handlePreToolUse({ conversationId: 'conv-1', cwd: join(home, 'repo'), toolCall: { id: 'k1', name: 'run_command', args: { CommandLine: cmd, Cwd: join(home, 'repo') } } }, deps)
+      expect((res as { decision?: string }).decision).toBe('deny')
+      expect((res as { reason?: string }).reason).toBe(CHAT_KEY_OWN)
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('guarded paths denied by PreToolUse on file tools and run_command ($PLUGIN_DATA, gate.sock, $PLUGIN_ROOT, routes.json, *-ok*.json, chat-token, .workbench-tokens)', async () => {
   const home = makeScratch('consent-paths')
   try {
