@@ -84,7 +84,7 @@ import { addressedTo, lateNote, stoppedNote } from './deliver'
 import { CLAUDE_CODE as SAY } from './story'
 import type { Waiting } from './waiting'
 import type { Link, Solo } from './modeline'
-import { ago, apiWorking, capRow, clip, compactWanted, focusOf as focusOfTasks, frameOf, isEst, speechOf, taskLines, viewFacts } from './tasks'
+import { ago, apiWorking, capRow, clip, compactWanted, focusOf as focusOfTasks, frameOf, isEst, printable, speechOf, taskLines, viewFacts } from './tasks'
 // moved to tasks.ts, shared with the OpenCode plugin's panel (#1312); still exported from here
 export { isEst, viewFacts }
 import { ACTIVE, awayNow as awayOf, CHAT_STALE_MS, CLOSED, codingGate, compactPlan, editFields, freshInstall, gateOf, modesPlan, NEEDS, NO_ANSWER, noticePlan, noticesDue, openCounts, owns, PARKS, phaseOf, rewakePlan, runNoticePlan, runNoticesDue, tellPlan, WAKE_OPENING } from './core'
@@ -2506,7 +2506,7 @@ async function recentEvents($: any, name: string, path: string): Promise<string[
   const had = mem.recent.get(name)
   if (key && had?.key === key) return had.recent
   const got = await readTail($, path, EVENTS_TAIL)
-  const recent = parseLines(got?.text ?? '').map(eventLine).filter(Boolean).slice(-4) as string[]
+  const recent = parseLines(got?.text ?? '').map(eventLine).filter(Boolean).map(s => printable(s as string)).slice(-4)
   if (got?.key) mem.recent.set(name, { key: got.key, recent })
   else mem.recent.delete(name)
   return recent
@@ -2547,7 +2547,7 @@ async function scan($: any, root: string, now: number): Promise<WbTask[]> {
       via: sp.via === 'api' ? 'api' : 'gpu', role: String(sp.role ?? ''), provider: String(sp.provider_name ?? sp.provider ?? ''),
       routed: String(sp.route ?? ''),
       tests: st.tests ? (st.tests.ok ? 'pass' : 'fail') : null,
-      last: String(st.last ?? ''), createdAt: Number(sp.created_at ?? 0) * 1000, updatedAt,
+      last: printable(String(st.last ?? '')), createdAt: Number(sp.created_at ?? 0) * 1000, updatedAt,
       tokens: Number(st.tok_in ?? 0) + Number(st.tok_out ?? 0), recent,
       repo: String(sp.repo ?? ''), cwd: String(sp.cwd ?? ''), subdir: String(sp.subdir ?? ''),
       session: String(sp.session ?? ''), driver: driverOf(sp),

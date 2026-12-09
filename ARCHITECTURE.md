@@ -14399,7 +14399,9 @@ are read by `readTail`: whole up to 1 MiB (events 64 KiB), else `tail -c` from a
 **poll()** (re-entrant calls set `again`): `keepThread` (*The web chat's thread*, below); `scan`
 reads every `tasks/*/status.json`, then `task.json` for the tasks shown (closed ones drop out 30 min
 after their last update and aren't read again that load; open ones get their last 4 event lines, `recentEvents`, cached by
-size@mtime, #739); the status line; opens the pane once per load for a queued/running/testing task
+size@mtime, #739; those lines and status `last` pass through tasks.ts's `printable`, as agy's status line's
+and OpenCode's panel's `last` do: escapes dropped, other control characters a space, since the pane refuses a
+whole tree when one text holds an escape and an agent printing color blanked it, 2026-12-08); the status line; opens the pane once per load for a queued/running/testing task
 of the session's or the mode on (unasked only on a wide terminal; one the user closed stays
 closed); refreshes the transcript only while the pane shows (#838; `wb watch <task> --json
 --last 2000` every `LIVE_EVERY_MS` 5 s while active, #691; a refusal, a door task's, counts as a

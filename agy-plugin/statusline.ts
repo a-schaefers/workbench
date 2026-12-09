@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { ACTIVE, NEEDS, openCounts, owns } from '../mod/hooks/core.ts'
 import { DEEP_BADGE, SOLO_BADGE, linkDown, modeline, soloOf, type Link } from '../mod/hooks/modeline.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
-import { MARK, apiWorking, bar, clip, placeOf, stageOf } from '../mod/hooks/tasks.ts'
+import { MARK, apiWorking, bar, clip, placeOf, printable, stageOf } from '../mod/hooks/tasks.ts'
 import { SESSION_RE } from '../opencode-plugin/consent.ts'
 import { capOf, linkOf, scanTasks, type Cap, type Files, type PaneTask } from '../opencode-plugin/pane.ts'
 import { spinAt } from '../opencode-plugin/pane-view.ts'
@@ -342,7 +342,7 @@ function detailOrder(list: readonly PaneTask[]): PaneTask[] {
 // and the runner's "tests passed: … reviews next" / "done: … ready for review" would only repeat
 // the stage (mod/hooks/tasks.ts's rule)
 const detailLast = (t: PaneTask): string => {
-  const said = t.last.replace(/\s+/g, ' ').trim()
+  const said = printable(t.last).replace(/\s+/g, ' ').trim()
   if (t.phase === 'review' && (t.tests === 'pass' || /(?:reviews next|ready for review)$/.test(said))) return ''
   return said
 }

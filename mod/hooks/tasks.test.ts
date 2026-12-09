@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { ago, bar, blocksOf, capRow, clip, compactWanted, ctxOf, etaOf, focusOf, MARK, placeOf, speechOf, stageOf, taskRows } from './tasks.js'
+import { ago, bar, blocksOf, capRow, clip, compactWanted, ctxOf, etaOf, focusOf, MARK, placeOf, printable, speechOf, stageOf, taskRows } from './tasks.js'
 import type { Part, TaskFacts } from './tasks.js'
 
 // The Tasks view for parallel work (#1048): the design study's mockups, from the facts of its
@@ -472,4 +472,14 @@ test('the small helpers the pane shares', () => {
   expect(clip('abcdef', 4)).toBe('abc…')
   expect(clip('abc', 0)).toBe('…')
   expect([ago(40_000), ago(14 * MIN), ago(3 * 3600_000)]).toEqual(['40s', '14m', '3h'])
+})
+
+test('printable drops terminal escapes and blanks other control characters, so an agent printing color never blanks the pane (2026-12-08)', () => {
+  expect(printable('\x1b[38;2;215;119;87m█\x1b[0m done')).toBe('█ done')                    // SGR, truecolor
+  expect(printable('\x1b[?1049h\x1b[?25lframe\x1b[?2026l')).toBe('frame')                    // private modes
+  expect(printable('\x1b]8;;http://x\x07link\x1b]8;;\x1b\\ end')).toBe('link end')           // OSC 8, BEL and ST
+  expect(printable('a\x1bMb\x9b2Kc')).toBe('abc')                                            // a 2-byte escape, C1 CSI
+  expect(printable('tab\there\rcr\x00nul\x7f')).toBe('tab here cr nul ')                     // the rest: a space
+  expect(printable('line one\nline two · “quoted” ✓')).toBe('line one\nline two · “quoted” ✓') // newlines and text stay
+  expect(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(printable('\x1b[1;31m\x1b[' + 'x'.repeat(3)))).toBe(false)
 })
