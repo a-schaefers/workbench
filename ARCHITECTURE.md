@@ -16958,12 +16958,18 @@ with zero npm dependencies and strict ES2023 types checked via
     (`panelRows`, `separator`, `modelineOf`, `lineRun`, `pixels`, `target`, `wrap`, `TOKEN`), `spans.ts` (the opening
     forge splash and the apprentice, in this host's 24-bit palette) and `mod/hooks/{splash,apprentice,tasks,modeline}.ts`
     (`capRow`, `focusOf`, `frameOf`, `speechOf`, `FACE`), with its drawing (ANSI truecolor on a plain terminal) and its
-    keyboard (`q` quits; `↑`/`↓` tasks, `d` transcript/diff, `j`/`k` scroll) the only parts of its own. `mode.ts` opens
+    keyboard (`q` quits; `↑`/`↓` tasks, `d` transcript/diff, `j`/`k` scroll) and SGR mouse support the only parts of its own.
+    `ENTER` turns mouse reporting on (`?1000h`, SGR's `?1006h`) and `LEAVE` turns it off (`?1006l`, `?1000l`) before it gives
+    the alternate screen back; the wheel up or down scrolls the history `WHEEL_ROWS` (3) rows a notch, clamped to its
+    `maxScroll` and 0, and a left press on a task row picks and follows that task (`renderPaneFrame`'s `taskRows`, the
+    task each visible task-list row draws). Its input is parsed left to right as it comes, and a mouse report (SGR, X10's
+    `ESC [ M` and three bytes, or one cut short) is consumed whole and never reaches `key`, so a report whose bytes spell
+    `q` can't quit it (#2015). `mode.ts` opens
     it: `/workbench` inside `tmux` (`TMUX` set) splits the window to the right (`split-window -h -d -l 45%`: `-d`, so
     `agy` keeps the keyboard) with `agy`'s marks unset, tags the pane `@wb_pane=1` and `@wb_pane_session=<conversation>` and
     skips a second one already open in that window; `/workbench-quit` (or its hand-back) kills only the pane tagged for
     its conversation, never one the user opened. Outside `tmux` the README's quickstart says to run `wb pane` in a second
-    terminal, and `wb pane` refuses a model's shell, an agent's or a headless one (`PANE_REFUSED`, #1707) for the same
+    terminal (and gives the recommended `~/.tmux.conf` settings for the mouse, `agy`'s colours and Esc), and `wb pane` refuses a model's shell, an agent's or a headless one (`PANE_REFUSED`, #1707) for the same
     reason it never shows the web app's link there. `renderPaneFrame` passes every piece of task text (transcript and diff
     lines, `meta`/`routed`/`activity`/`clock`, `why`, and the task list's fields) through `tasks.ts`'s `printable` (#2012)
     before its own styling, so an agent's escape sequences — `wb watch --json` keeps raw `\x1b`, `wb diff` raw bytes —

@@ -187,6 +187,9 @@ export interface PaneFrame {
   /** the history's rows this frame, and the most it can be scrolled: the viewer's bounds */
   readonly viewport: number
   readonly maxScroll: number
+  /** the task drawn on each visible top row of the task list (`''`: a header, a blank gap or the
+   * folded closed-tasks row, none of which may be followed): where a press picks (#2015) */
+  readonly taskRows: readonly string[]
   /** the pane's width every line is drawn to, never more (`runPane` makes its terminal this one) */
   readonly cols: number
 }
@@ -315,7 +318,8 @@ export function renderPaneFrame(input: PaneFrameInput): PaneFrame {
   while (kept.length < rows) kept.splice(Math.min(listed.length + middle.length, kept.length - foot), 0, ' ')
   // the pane's own rows and width: its lines never wider, and closed with a reset where cut
   const shown = kept.slice(0, rows).map(l => clipEnd(l, cols))
-  return { lines: shown, viewport: room, maxScroll, cols }
+  const taskRows = listed.slice(0, Math.max(0, rows - foot)).map(r => r.task)
+  return { lines: shown, viewport: room, maxScroll, cols, taskRows }
 }
 
 // ---------------------------------------------------------------- the runner
@@ -415,9 +419,14 @@ function flagsOf(argv: readonly string[]) {
 }
 
 /** The two sequences every exit writes: the alternate screen taken with the cursor hidden, and
- * given back with its colours reset (an error draws nothing outside the alternate screen). */
-export const ENTER = '\x1b[?1049h\x1b[?25l'
-export const LEAVE = '\x1b[0m\x1b[?25h\x1b[?1049l'
+ * given back with its colours reset (an error draws nothing outside the alternate screen). Each
+ * also turns SGR mouse reporting on (`?1000h` the presses, `?1006h` their SGR form) and off
+ * (`?1006l`, `?1000l`, before its colours and the alternate screen): the wheel scrolls and a
+ * click follows a task (#2015). */
+export const ENTER = '\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h'
+export const LEAVE = '\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l'
+/** How many history rows one wheel notch scrolls (#2015). */
+export const WHEEL_ROWS = 3
 
 const anyOpen = (t: Tasks | null) => !!t && t.tasks.some(x => !CLOSED.has(x.phase))
 
@@ -475,6 +484,7 @@ export async function runPane(argv: readonly string[], over: Partial<PaneDeps> =
   let scroll = 0
   let viewport = 0
   let maxScroll = 0
+  let taskRows: readonly string[] = [] // the task list's top rows, as last drawn (#2015)
   let tick = 0
   let playing = false
   let done = false
@@ -502,6 +512,7 @@ export async function runPane(argv: readonly string[], over: Partial<PaneDeps> =
     })
     viewport = frame.viewport
     maxScroll = frame.maxScroll
+    taskRows = frame.taskRows
     scroll = Math.min(scroll, maxScroll)
     const next = frame.lines.join('\n')
     if (next === wrote) return // an unchanged tick writes nothing
@@ -608,7 +619,54 @@ export async function runPane(argv: readonly string[], over: Partial<PaneDeps> =
 
   deps.write(ENTER)
   deps.rawMode(true)
-  deps.input(key)
+  // stdin's chunks, read left to right: a mouse report (SGR or X10) is the pane's own — the wheel
+  // scrolls, a press on a task row follows it — and never a key (a report holding `'q'` quit the
+  // pane before, #2015); every other key goes to `key` as it comes
+  deps.input(chunk => {
+    for (let i = 0; i < chunk.length;) {
+      const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/.exec(chunk.slice(i))
+      if (mouse) {
+        const b = Number(mouse[1])
+        const y = Number(mouse[3]) // 1-based screen row
+        const kind = mouse[4]
+        i += mouse[0].length
+        // a release, the splash (never quit or acted on) and motion or drag (a held click) are
+        // no press of the user's
+        if (kind === 'm' || playing || (b & 32) !== 0) continue
+        if (kind === 'M' && (b & 64) !== 0) {
+          // the wheel: notch up is button 0, notch down 1, modifiers in the higher bits
+          if ((b & 3) === 0) scroll = Math.min(scroll + WHEEL_ROWS, maxScroll)
+          else if ((b & 3) === 1) scroll = Math.max(0, scroll - WHEEL_ROWS)
+          else continue
+          wrote = ''
+          draw()
+          continue
+        }
+        // a left press: the row it lands on, while that row lists a task, is followed
+        const name = kind === 'M' && (b & 195) === 0 && y >= 1 ? (taskRows[y - 1] ?? '') : ''
+        if (name) {
+          const idx = (state?.tasks ?? []).findIndex(t => t.name === name)
+          if (idx >= 0) pick(idx)
+        }
+        continue
+      }
+      // any other report, X10's three bytes (`ESC [ M`, then column, row and button, each `32`
+      // over the byte: `'q'` is one at column 81, or one cut short) or a malformed/cut-short SGR
+      // one (`ESC [ < …`), is consumed whole, never read as a key
+      const x10 = /^\x1b\[M[\s\S]{0,3}/.exec(chunk.slice(i))
+      if (x10) { i += x10[0].length; continue }
+      const other = /^\x1b\[<[^\x1b]*?(?:[A-Za-z~]|$)/.exec(chunk.slice(i))
+      if (other) { i += other[0].length; continue }
+      const esc = /^\x1b\[[0-9;]*[A-Za-z~]/.exec(chunk.slice(i))
+      if (esc) { i += esc[0].length; key(esc[0]); continue }
+      if (/^\x1bO[A-Za-z]/.test(chunk.slice(i))) { i += 3; key(chunk.slice(i - 3, i)); continue }
+      if (chunk[i] === '\x1b') { i += 1; key('\x1b'); continue }
+      const cp = chunk.codePointAt(i) ?? 0
+      const ch = String.fromCodePoint(cp)
+      i += ch.length
+      key(ch)
+    }
+  })
   await loop.now()
   void links.want()
   if (!flags.noSplash && deps.splash() && play.fit(size().cols, size().rows, target(size().rows, size().cols, link, capOpen))) {
