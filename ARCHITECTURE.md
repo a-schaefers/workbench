@@ -16809,7 +16809,21 @@ with zero npm dependencies and strict ES2023 types checked via
   - **Flow slash commands** (`flows.ts`): imports `mod/hooks/flows.ts` (`flowCommands`, `FLOW_NOTE`).
     Only when an active root conversation invokes `/<name>` (not a built-in command) does
     `handleFlowCommand` query `wb run flows --json` and inject `FLOW_NOTE`; ordinary turns pay zero
-    extra subprocess cost.
+    extra subprocess cost. `flowNote` rewrites agy's copy of it to start the run with
+    `mcp_workbench_wb_run` (never `run_command`) and wait via `run_command`.
+  - **Deep workflows on the host** (`run`, `#2039`): agy's Linux `--sandbox` hides `~/.config` (the
+    user's `routes.json`, `commands.json`'s `local_only` and OpenCode config) from the commands
+    `run_command` runs, and a `wb run start` there would read no roles (all GPU) and detach the
+    run's driver inside the ephemeral sandbox. So `wb run` is an MCP tool, `run`, executed by
+    `callTool` on the host as `start` is (a valid `PreToolUse` ticket, `session`, `cwd`): `args` as on
+    the command line, or `action` (`start`, `status`, `report`, `stop`, `resume`/`next` — `next`
+    becomes `resume` — `amend`, `feed`, `close`, `flows`) with `name`, `flow`, `plan`, `param`,
+    `flow_args`, `dry_run`, `repo`, `base`, `budget_usd`, `budget_min`, `overnight`, `context` and
+    `context_file`. `WORKFLOWS_RULE`, the skill's *Deep workflows* lines and `renderFlowSkill` point
+    there. `wb doctor` run inside the sandbox (`ANTIGRAVITY_AGENT` set, no OpenCode config, no
+    `routes.json`, an initialized `$WB_HOME`; or `~/.config/workbench` raising `PermissionError`)
+    prints that `~/.config/workbench` is hidden and to run it outside the sandbox instead of
+    reporting each line missing.
   - **Subagent & wake immunity** (`isSubagent`, `isSyntheticWake`, `#1325`): ignores commands and
     keywords whenever `WB_TASK` is set, `ANTIGRAVITY_SOURCE_METADATA` JSON `rootConversationId` or
     payload `rootConversationId`/`parentConversationId` differs from `conversationId`, or
@@ -16831,11 +16845,12 @@ with zero npm dependencies and strict ES2023 types checked via
     `mcp_workbench_wb_*`, `call_mcp_tool`, `/tasks/`, `worktree`, `coding`, `wb-agy-wait`, or
     `agy-waiters`.
   - **Typed `wb` MCP server & per-call ticket broker** (`mcp.ts`, `mcp_config.json`, `./bin/run mcp`):
-    exposes 13 eager stdio tools (`start`, `status`, `diff`, `feedback`, `accept`, `discard`,
-    `resume`, `wait`, `route`, `settings_set`, `patch_send`, `upstream`, `chat_reply`) over newline-delimited JSON-RPC 2.0 and
+    exposes 14 eager stdio tools (`start`, `status`, `diff`, `feedback`, `accept`, `discard`,
+    `resume`, `wait`, `route`, `settings_set`, `patch_send`, `upstream`, `chat_reply`, `run`) over newline-delimited JSON-RPC 2.0 and
     `Content-Length:` framing, stripping `additionalProperties` from schemas (`tools.ts`'s
     `START_INPUT` and `SPECS`) so `agy 1.5.21`'s injected `toolSummary` is never rejected. On
-    successful `start`, `feedback`, and `resume`, when wakes are on (`WB_AGY_WAKE !== 'off'`) and
+    successful `start`, `feedback`, and `resume`, and a `run` subcommand of `start`, `resume` or `feed`
+    (never a `--dry-run`), when wakes are on (`WB_AGY_WAKE !== 'off'`) and
     `isWaiterArmed` is `false`, `callTool` appends a one-line `rearmNote` pointing to
     `<realpath(pluginRoot)>/bin/wb-agy-wait` (resolved through `~/.gemini/config/plugins/workbench`
     to `~/.local/share/workbench/agy-plugin/…` because `agy 1.5.21 --sandbox` blocks

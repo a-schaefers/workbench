@@ -113,9 +113,10 @@ export const NOTES_NOTE = (notes: string): string =>
 export const WORKFLOWS_RULE =
   'Dynamic workflows are on (the user\'s choice; `wb deepmode` shows it): run a substantive '
   + 'request as a deep workflow on their agents, as your /workbench skill\'s *Deep workflows* says: '
-  + 'pick a flow (`wb run flows`), say it in at most three lines, start it once with `wb run start`, '
-  + 'then wait (`wb wait <run>` via `run_command` with `WaitMsBeforeAsync: 500`). Never fan out by '
-  + 'starting several tasks at once yourself.'
+  + 'pick a flow (`mcp_workbench_wb_run` with `args: ["flows"]`), say it in at most three lines, start '
+  + 'it once with `mcp_workbench_wb_run` (`wb run start …`), then wait (`wb wait <run>` via '
+  + '`run_command` with `WaitMsBeforeAsync: 500`). Never fan out by starting several tasks at once '
+  + 'yourself.'
 
 export const WORKFLOWS_OFF =
   'Dynamic workflows are now off (the user\'s choice; `wb deepmode` shows it): run one task at a time '

@@ -35,6 +35,23 @@ export function parseFlowInvocation(lastUserInput: string): { readonly name: str
   return { name, args: (m[2] ?? '').trim() }
 }
 
+/** `FLOW_NOTE` as agy tells it: `wb run start` goes through the host-side MCP tool, never
+ * `run_command`, whose `--sandbox` hides `~/.config/workbench` (routes.json, commands.json, the
+ * user's API roles) and detaches the run's driver inside that ephemeral sandbox (#2039). */
+export function flowNote(flow: FlowCommand, args: string): string {
+  return FLOW_NOTE(flow, args)
+    .replace(
+      'then start it once: `wb run start ',
+      'then start it once with `mcp_workbench_wb_run` (`args` as on the command line, `action: \'start\'` '
+        + 'with `name` and `flow` if you prefer fields): `wb run start ',
+    )
+    .replace(
+      'and wait for its notices with `wb wait <run>` in the background.',
+      'and wait for its notices with `wb wait <run>` in the background '
+        + '(`run_command` with `WaitMsBeforeAsync: 500`).',
+    )
+}
+
 export async function handleFlowCommand(
   lastUserInput: string,
   opts: {
@@ -57,5 +74,5 @@ export async function handleFlowCommand(
   if (!r.ok) return null
   const flow = flowCommands(r.out).find((c) => c.command === parsed.name)
   if (!flow) return null
-  return FLOW_NOTE(flow, parsed.args)
+  return flowNote(flow, parsed.args)
 }

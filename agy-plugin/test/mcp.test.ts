@@ -577,9 +577,9 @@ test('tests/fixtures/route_dry_run.json: route_normal_unasked, route_paid_limit_
 test('patch_send and upstream send gate in ask/daily modes, write send-ok/upstream-ok only on tools/call, and MCP schemas omit additionalProperties:false', async () => {
   const home = makeScratch('mcp-upstream')
   try {
-    // 13 tools, none with additionalProperties: false (so agy 1.5.21 toolSummary is accepted)
+    // 14 tools, none with additionalProperties: false (so agy 1.5.21 toolSummary is accepted)
     const schemas = mcpToolSchemas()
-    expect(schemas.length).toBe(13)
+    expect(schemas.length).toBe(14)
     for (const s of schemas) {
       expect('additionalProperties' in (s.inputSchema as Record<string, unknown>)).toBe(false)
     }
@@ -663,9 +663,115 @@ test('patch_send and upstream send gate in ask/daily modes, write send-ok/upstre
     const initResp = await handleJsonRpc(broker, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } })
     expect((initResp?.result as { protocolVersion: string }).protocolVersion).toBe('2025-03-26')
     const listResp = await handleJsonRpc(broker, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-    expect(((listResp?.result as { tools: unknown[] }).tools).length).toBe(13)
+    expect(((listResp?.result as { tools: unknown[] }).tools).length).toBe(14)
     expect(pluginDataDir({ HOME: '/u' })).toBe('/u/.gemini/antigravity-cli/plugin_data/workbench')
     expect(pluginDataDir({ HOME: '/u', PLUGIN_DATA: '/custom/pd' })).toBe('/custom/pd')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('mcp_workbench_wb_run runs wb run on the host (never sandboxed run_command) for args and structured fields, and rearms a waiter after start/resume/feed but not a dry run or flows (#2039)', async () => {
+  const home = makeScratch('mcp-run')
+  try {
+    const schemas = mcpToolSchemas()
+    const schema = schemas.find((s) => s.name === 'run')
+    expect(!!schema).toBe(true)
+    const props = (schema!.inputSchema as { properties: Record<string, { type?: string; enum?: string[] }> }).properties
+    expect(props.args?.type).toBe('array')
+    expect(props.action?.enum).toEqual(['start', 'status', 'report', 'stop', 'resume', 'next', 'amend', 'feed', 'close', 'flows'])
+    for (const k of ['name', 'flow', 'plan', 'param', 'flow_args', 'dry_run', 'repo', 'base', 'budget_usd',
+      'budget_min', 'overnight', 'context', 'context_file']) {
+      expect(!!props[k]).toBe(true)
+    }
+
+    const ran: Array<{ args: readonly string[]; session: string; cwd?: string }> = []
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      run: async (args, opts) => {
+        ran.push({ args: [...args], session: opts.session, cwd: opts.cwd })
+        return { code: 0, out: 'ok', err: '' }
+      },
+    }))
+
+    // unticketed: fails closed, nothing ran
+    const refused = await broker.callTool('run', { args: ['flows'] })
+    expect(refused.isError).toBe(true)
+    expect(refused.text).toContain('no active PreToolUse registration')
+    expect(ran.length).toBe(0)
+
+    const call = async (args: Record<string, unknown>) => {
+      const reg = await broker.pretool({
+        op: 'pretool',
+        toolName: 'mcp_workbench_wb_run',
+        args,
+        conversationId: 'conv-run',
+        cwd: '/repo-run',
+        promptable: { ok: true },
+      })
+      expect(reg).toEqual({ decision: 'allow' })
+      ran.length = 0
+      const res = await broker.callTool('run', args)
+      expect(res.isError).toBe(false)
+      return { args: ran[0]?.args, res }
+    }
+
+    // args as typed on the command line
+    expect((await call({ args: ['start', 'audit-1', '--flow', 'audit'] })).args)
+      .toEqual(['run', 'start', 'audit-1', '--flow', 'audit'])
+
+    // structured fields: start with name and flow, run on the host under the ticket's session and cwd
+    const started = await call({ action: 'start', name: 'audit-1', flow: 'audit', dry_run: true })
+    expect(started.args).toEqual(['run', 'start', 'audit-1', '--flow', 'audit', '--dry-run'])
+    expect(ran[0]?.session).toBe('conv-run')
+    expect(ran[0]?.cwd).toBe('/repo-run')
+
+    // structured fields: next is resume, stop and flows as named
+    expect((await call({ action: 'next', name: 'audit-1' })).args).toEqual(['run', 'resume', 'audit-1'])
+    expect((await call({ action: 'stop', name: 'audit-1' })).args).toEqual(['run', 'stop', 'audit-1'])
+    expect((await call({ action: 'flows' })).args).toEqual(['run', 'flows'])
+
+    // every structured flag, before any extra `args`
+    expect((await call({
+      action: 'start', name: 'r1', flow: 'audit', plan: 'p.json', param: ['a=1', 'b=2'], flow_args: 'x y',
+      repo: '/r', base: 'main', budget_usd: 2, budget_min: 30, overnight: true,
+      context: 'ctx', context_file: 'c.md', args: ['--quiet'],
+    })).args).toEqual([
+      'run', 'start', 'r1', '--flow', 'audit', '--plan', 'p.json', '--param', 'a=1', '--param', 'b=2',
+      '--args', 'x y', '--repo', '/r', '--base', 'main', '--budget-usd=2', '--budget-min=30', '--overnight',
+      '--context', 'ctx', '--context-file', 'c.md', '--quiet',
+    ])
+
+    // the rearm note: a live run (start, resume, feed) without a waiter says how to arm one;
+    // a dry run, flows, stop and status start nothing
+    expect((await call({ action: 'start', name: 'audit-1', flow: 'audit' })).res.text).toContain('wb-agy-wait')
+    expect((await call({ action: 'resume', name: 'audit-1' })).res.text).toContain('wb-agy-wait')
+    expect((await call({ action: 'feed', name: 'audit-1' })).res.text).toContain('wb-agy-wait')
+    expect((await call({ action: 'start', name: 'audit-1', flow: 'audit', dry_run: true })).res.text)
+      .not.toContain('wb-agy-wait')
+    expect((await call({ args: ['start', 'audit-1', '--dry-run'] })).res.text).not.toContain('wb-agy-wait')
+    expect((await call({ action: 'flows' })).res.text).not.toContain('wb-agy-wait')
+    expect((await call({ action: 'stop', name: 'audit-1' })).res.text).not.toContain('wb-agy-wait')
+    expect((await call({ args: ['status', 'audit-1'] })).res.text).not.toContain('wb-agy-wait')
+
+    // wakes off: no note at all
+    const offRan: string[][] = []
+    const off = new McpBroker({
+      ...makeBrokerDeps(home, { run: async (args) => { offRan.push([...args]); return { code: 0, out: 'ok', err: '' } } }),
+      env: { HOME: home, WB_HOME: home, WB_AGY_WAKE: 'off' },
+    })
+    await off.pretool({ op: 'pretool', toolName: 'mcp_workbench_wb_run', args: { action: 'start', name: 'a' },
+      conversationId: 'conv-run', cwd: home, promptable: { ok: true } })
+    expect((await off.callTool('run', { action: 'start', name: 'a' })).text).not.toContain('wb-agy-wait')
+    expect(offRan).toEqual([['run', 'start', 'a']])
+
+    // no subcommand at all: refused before running anything
+    await off.pretool({ op: 'pretool', toolName: 'mcp_workbench_wb_run', args: { dry_run: true },
+      conversationId: 'conv-run', cwd: home, promptable: { ok: true } })
+    offRan.length = 0
+    const empty = await off.callTool('run', { dry_run: true })
+    expect(empty.isError).toBe(true)
+    expect(empty.text).toContain('wb run needs a subcommand')
+    expect(offRan).toEqual([])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

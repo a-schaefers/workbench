@@ -10,6 +10,7 @@ import {
   hostLineMatches,
   line,
   render,
+  renderFlowSkill,
   skillDir,
   skillFor,
   splitSections,
@@ -172,10 +173,18 @@ test('zero leftover Claude Codeisms and every agy MCP tool / skillDir path is re
     'mcp_workbench_wb_settings_set',
     'mcp_workbench_wb_patch_send',
     'mcp_workbench_wb_chat_reply',
+    'mcp_workbench_wb_run',
   ]
   for (const t of tools) {
     expect(R.skillMd).toContain(t)
   }
+  // Deep workflows start on the host (#2039): the *Deep workflows* section and its flow skill say so,
+  // and the skill says where a sandbox hides ~/.config
+  expect(R.fullBody).toContain('`wb run` in this section is `mcp_workbench_wb_run`')
+  expect(renderFlowSkill({ command: 'audit-pr', flow: 'audit', description: 'Audit', params: {} }))
+    .toContain('mcp_workbench_wb_run')
+  expect(R.skillMd).toContain('`--sandbox` hides `~/.config`')
+  expect(R.skillMd).toContain('wb doctor')
   expect(R.skillMd).toContain(`${skillDir(W)}/references/planning-and-roles.md`)
   expect(R.references['review-and-finish.md'] ?? '').toContain('agy -r <id>')
   expect(R.references['review-and-finish.md'] ?? '').toContain(TERMINAL_ONLY)

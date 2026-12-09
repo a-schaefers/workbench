@@ -14480,6 +14480,21 @@ def cmd_doctor(a):
         if good and not old and (drift := runner.untested(runner.opencode_version())):
             print(f"--  {drift}")
     files = models.opencode_config_files()
+    # agy's Linux `--sandbox` hides `~/.config` from the commands it runs: an initialized wb beside
+    # no visible config was read from inside one, and every line below would be wrong (#2039)
+    try:
+        (Path.home() / ".config" / "workbench").is_dir()
+        hidden = False
+    except PermissionError:
+        hidden = True
+    # `~/.gemini` stays visible inside `--sandbox` while `~/.config` is hidden: a scratch home
+    # without it is no agy setup, so an inherited ANTIGRAVITY_AGENT never misfires there
+    if not hidden and (os.environ.get("ANTIGRAVITY_AGENT") and (Path.home() / ".gemini").is_dir()
+                       and not files and not routes.path().exists() and store.home().exists()):
+        hidden = True
+    if hidden:
+        print("--  ~/.config/workbench isn't visible here (agy --sandbox hides ~/.config from "
+              "sandboxed commands): run wb doctor outside the sandbox")
     try:  # the roles (#1014), read once here: with none on the GPU, no local model is needed
         roles_doc = routes.read()
     except routes.RoutesError:

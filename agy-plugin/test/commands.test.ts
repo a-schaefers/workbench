@@ -16,7 +16,7 @@ import {
   UPDATE,
   checkHookTimeout,
 } from '../commands.ts'
-import { FLOW_NOTE, type FlowCommand } from '../flows.ts'
+import { flowNote, type FlowCommand } from '../flows.ts'
 import { defaultDeps, handleHook, type ModeDeps } from '../mode.ts'
 import type { Ran } from '../wb.ts'
 
@@ -554,7 +554,7 @@ test('flow slash commands inject FLOW_NOTE when matched in mode, ignore non-flow
     expect(plain).toEqual({})
     expect(flowCalls).toEqual([])
 
-    // Matching flow command injects FLOW_NOTE
+    // Matching flow command injects agy's FLOW_NOTE: `wb run start` through the host-side tool (#2039)
     const matched = await handleHook('PreInvocation', {
       conversationId: 'conv-flow',
       lastUserInput: '/audit-pr src/auth.ts',
@@ -562,7 +562,11 @@ test('flow slash commands inject FLOW_NOTE when matched in mode, ignore non-flow
       stepIdx: 3,
     }, deps)
     expect(flowCalls).toEqual([['run', 'flows', '--json']])
-    expect(textsOf(matched)).toEqual([FLOW_NOTE(flowRow, 'src/auth.ts')])
+    expect(textsOf(matched)).toEqual([flowNote(flowRow, 'src/auth.ts')])
+    const note = flowNote(flowRow, 'src/auth.ts')
+    expect(note).toContain('then start it once with `mcp_workbench_wb_run`')
+    expect(note).toContain("`wb run start <a run name of yours> --flow audit --args 'src/auth.ts'`")
+    expect(note).toContain('WaitMsBeforeAsync: 500')
 
     // Unknown slash command or repo-only flow injects nothing
     const unknown = await handleHook('PreInvocation', {
