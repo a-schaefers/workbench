@@ -17044,8 +17044,11 @@ with zero npm dependencies and strict ES2023 types checked via
     `scanTasks` + `owns` (using pure-FS `findGitRoot`, and, only when a session-less task needs the check,
     `opencode-plugin/paths.ts`'s `defaultPaths.real`/`scope` to resolve the cwd and `$HOME` and probe
     case-folding, #2020), updates `recordDriverBeat` (`effort` + `conversation_title`)
-    when `hostPid` is known, caches `wb chat url --json` (`LINK_CACHE_MS = 15_000`) and `wb route --json`
-    (`CAP_CACHE_MS = 10_000`, only while `apiWorking` or cached `spent > 0`) in `$WB_HOME/agy-statusline.json`,
+    when `hostPid` is known, caches `wb chat url --json` (`LINK_CACHE_MS = 60_000`) and `wb route --json`
+    (`CAP_CACHE_MS = 30_000`, only while `apiWorking` or cached `spent > 0`) in `$WB_HOME/agy-statusline.json`.
+    The three refreshes (`recordDriverBeat`, the stale link, the stale cap) run concurrently via `Promise.all`,
+    each capped at `STATUSLINE_RUN_MS = 1_500` (the beat's `DRIVER_RUN_MS = 4_000` included), so one render
+    waits at most a single timeout and never trips `agy`'s ~5 s `statusLine` command timeout (`signal: killed`),
     and emits ANSI lines fitted to `terminal_width` reusing `mod/hooks/modeline.ts` (`modeline`, `soloOf`),
     `mod/hooks/core.ts` (`openCounts`), `mod/hooks/tasks.ts` (`MARK`, `stageOf`, `placeOf`, `bar`, `apiWorking`),
     and `opencode-plugin/pane-view.ts` (`spinAt`). Line 1 is the modeline (`[deepcode]`/`[solo]` badges,
