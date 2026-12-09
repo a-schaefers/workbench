@@ -488,16 +488,19 @@ export function isVerifierTrustedPath(
   if (home) {
     const userAgyDir = join(home, '.gemini', 'antigravity-cli')
     exactFiles.add(join(userAgyDir, 'settings.json'))
+    exactFiles.add(join(userAgyDir, 'settings.json.bak'))
     exactFiles.add(join(home, '.gemini', 'config', 'config.json'))
     guardedDirs.add(userAgyDir)
   }
   for (const ws of wsDirs) {
     const wsAgyDir = join(ws, '.gemini', 'antigravity-cli')
     exactFiles.add(join(wsAgyDir, 'settings.json'))
+    exactFiles.add(join(wsAgyDir, 'settings.json.bak'))
     guardedDirs.add(wsAgyDir)
     for (const sub of AGENT_SETTINGS_DIRS) {
       const agentDir = join(ws, sub)
       exactFiles.add(join(agentDir, 'settings.json'))
+      exactFiles.add(join(agentDir, 'settings.json.bak'))
       guardedDirs.add(agentDir)
     }
   }
@@ -525,8 +528,8 @@ export function isVerifierTrustedPath(
   for (const cand of [abs, d.real(abs)]) {
     if (!cand) continue
     if (exactReal.has(cand)) return true
-    if (cand.endsWith('/.gemini/antigravity-cli/settings.json')) return true
-    if (/\/(?:\.agents|\.agent|_agents|_agent)\/settings\.json$/.test(cand)) return true
+    if (cand.endsWith('/.gemini/antigravity-cli/settings.json') || cand.endsWith('/.gemini/antigravity-cli/settings.json.bak')) return true
+    if (/\/(?:\.agents|\.agent|_agents|_agent)\/settings\.json(?:\.bak)?$/.test(cand)) return true
     if (/\/brain\/[^/]+\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/.test(cand)) return true
     if (isSearch) {
       for (const gd of dirReal) {

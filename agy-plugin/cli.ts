@@ -12,6 +12,7 @@ import { runMcpServer } from './mcp.ts'
 import { handleHook, type HookEvent as ModeEvent, type HookPayload } from './mode.ts'
 import { handleStopHook, type StopPayload } from './notices.ts'
 import { COMMAND_SKILLS, readSkill, render, renderCommandSkill, renderFlowSkill, type Where } from './skill.ts'
+import { renderStatusLine, type StatusLineInput } from './statusline.ts'
 import { findWb } from './wb.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
@@ -88,6 +89,16 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return 0
   }
 
+  if (cmd === 'statusline') {
+    try {
+      const raw = await readStdin()
+      const payload = parseJsonObject(raw) as StatusLineInput
+      const out = await renderStatusLine(payload)
+      if (out) process.stdout.write(out + '\n')
+    } catch { /* never fail statusline */ }
+    return 0
+  }
+
   if (cmd === 'mcp') {
     return runMcpServer()
   }
@@ -142,7 +153,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 
   process.stderr.write(
-    'usage: cli.ts <hook SessionStart|PreInvocation|PreToolUse|PostToolUse|Stop | mcp | render-skill <outDir> | render-commands <outDir> [--flows <json>]>\n',
+    'usage: cli.ts <hook SessionStart|PreInvocation|PreToolUse|PostToolUse|Stop | statusline | mcp | render-skill <outDir> | render-commands <outDir> [--flows <json>]>\n',
   )
   return 2
 }

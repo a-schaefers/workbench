@@ -109,17 +109,28 @@ claude plugin install workbench@workbench
 Open Claude Code in your project, choose the strongest Claude model for the orchestrator agent with
 `/model`, and type `/workbench`.
 
-### Antigravity CLI Workbench (`agy`, preview, in progress: #1971)
+### Antigravity CLI Workbench (`agy`)
 
 ```sh
 git clone https://github.com/a-schaefers/workbench
 workbench/bin/wb setup --agy
 ```
 
-Open `agy` in your project and type `/workbench` (`wb setup --agy --uninstall` removes the plugin
-link and Workbench-managed skills while keeping your own skills untouched). Preview while #1971 is
-under way: driver heartbeats, the other slash commands, the status line and headless runs are still
-coming.
+`wb setup --agy` links the plugin, installs Workbench-managed skills, and configures `statusLine`
+in `~/.gemini/antigravity-cli/settings.json` (`stack_with_default: true`). Open `agy` in your project
+and type `/workbench` (`wb setup --agy --uninstall` removes the plugin link, Workbench-managed skills,
+and Workbench's `statusLine` entry while keeping your own skills and settings untouched).
+
+Optional: to let Workbench's non-gated MCP tool calls run without a confirmation prompt each time, add
+`"mcp(workbench_wb/*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (gated
+changes still ask first).
+
+If you already have your own `statusLine` in `~/.gemini/antigravity-cli/settings.json`, `wb setup --agy`
+leaves it untouched; stack Workbench's with yours by piping stdin to both:
+
+```json
+"statusLine": { "type": "command", "command": "in=$(cat); printf '%s' \"$in\" | <your-command>; printf '%s' \"$in\" | ~/.gemini/config/plugins/workbench/bin/statusline", "stack_with_default": true }
+```
 
 ## Architecture
 

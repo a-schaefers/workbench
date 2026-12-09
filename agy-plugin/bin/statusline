@@ -1,0 +1,107 @@
+#!/bin/sh
+set -eu
+SELF="$0"
+while [ -L "$SELF" ]; do
+  TARGET="$(readlink "$SELF" 2>/dev/null || true)"
+  [ -n "$TARGET" ] || break
+  case "$TARGET" in
+    /*) SELF="$TARGET" ;;
+    *) SELF="$(dirname "$SELF")/$TARGET" ;;
+  esac
+done
+DIR="$(CDPATH= cd -- "$(dirname "$SELF")/.." && pwd)"
+if [ -f "$DIR/wb-env.sh" ]; then
+  . "$DIR/wb-env.sh"
+fi
+
+if [ -n "${WB_TASK:-}" ]; then
+  exit 0
+fi
+
+HOME_WB="${WB_HOME:-${HOME:-}/.local/state/workbench}"
+case "$HOME_WB" in
+  "~") HOME_WB="${HOME:-}" ;;
+  "~/"*) HOME_WB="${HOME:-}/${HOME_WB#~/}" ;;
+esac
+
+INPUT="$(cat)"
+[ -n "$INPUT" ] || exit 0
+
+extract_field() {
+  _json="$1"
+  _key="$2"
+  _EXTRACTED=""
+  case "$_json" in
+    *"\"$_key\""*)
+      _rest="${_json#*\"$_key\"}"
+      _rest="${_rest#*:}"
+      while :; do
+        case "$_rest" in
+          [[:space:]]*) _rest="${_rest#?}" ;;
+          *) break ;;
+        esac
+      done
+      case "$_rest" in
+        \"*)
+          _rest="${_rest#\"}"
+          _EXTRACTED="${_rest%%\"*}"
+          ;;
+      esac
+      ;;
+  esac
+}
+
+extract_field "$INPUT" "conversation_id"
+CID="$_EXTRACTED"
+if [ -z "$CID" ]; then
+  extract_field "$INPUT" "conversationId"
+  CID="$_EXTRACTED"
+fi
+[ -n "$CID" ] || exit 0
+case "$CID" in
+  *[!a-zA-Z0-9._:-]*) exit 0 ;;
+esac
+
+ACTIVE=0
+MODES_FILE="$HOME_WB/agy-modes.json"
+if [ -f "$MODES_FILE" ]; then
+  MODES_RAW="$(cat "$MODES_FILE" 2>/dev/null || true)"
+  case "$MODES_RAW" in
+    *\"modes\"*)
+      _mp="${MODES_RAW#*\"modes\"}"
+      case "$_mp" in
+        *\"conversations\"*) _mp="${_mp%%\"conversations\"*}" ;;
+      esac
+      case "$_mp" in
+        *"\"$CID\""*) ACTIVE=1 ;;
+      esac
+      ;;
+  esac
+fi
+
+if [ "$ACTIVE" -eq 0 ] && [ -d "$HOME_WB/tasks" ]; then
+  set -- "$HOME_WB"/tasks/*/task.json
+  if [ -f "$1" ]; then
+    if grep -Fl "\"$CID\"" "$HOME_WB"/tasks/*/task.json 2>/dev/null | {
+      while IFS= read -r _tjson; do
+        [ -n "$_tjson" ] || continue
+        _sjson="${_tjson%task.json}status.json"
+        if [ ! -f "$_sjson" ]; then
+          exit 0
+        fi
+        _sraw="$(cat "$_sjson" 2>/dev/null || true)"
+        extract_field "$_sraw" "phase"
+        if [ "$_EXTRACTED" != "accepted" ] && [ "$_EXTRACTED" != "discarded" ]; then
+          exit 0
+        fi
+      done
+      exit 1
+    }; then
+      ACTIVE=1
+    fi
+  fi
+fi
+
+[ "$ACTIVE" -eq 1 ] || exit 0
+printf '%s\n' "$INPUT" | "$DIR/bin/run" statusline || true
+exit 0
