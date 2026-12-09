@@ -428,8 +428,8 @@ export async function handleStopHook(
     run: d.run,
   } : null
 
-  if (chatDeps && normalEnd) {
-    await finishTurnChat(conversationId, tPath, chatDeps)
+  if (chatDeps) {
+    await finishTurnChat(conversationId, tPath, chatDeps, { normalEnd, terminationReason: reason })
   }
 
   if (!normalEnd || isContinuation || d.env.WB_AGY_WAKE === 'off') {
