@@ -629,7 +629,27 @@ def _json_remove_statusline(raw_text: str) -> str:
     return new_text
 
 
-def _read_settings_raw(path: Path) -> tuple[bytes, str, dict] | None:
+def _write_settings_bytes(path: Path, data: bytes, mode: int = 0o600) -> None:
+    """Atomically write ``data`` to ``path`` with exact file mode ``mode`` (never loosened by umask)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode & 0o777)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _read_settings_raw(path: Path) -> tuple[bytes, str, dict, int] | None:
     """Read and validate Antigravity settings JSON, refusing malformed files by name."""
     if path.is_symlink():
         raise RuntimeError(f"malformed Antigravity settings at {path}: symlink is not supported; refusing to overwrite")
@@ -640,6 +660,7 @@ def _read_settings_raw(path: Path) -> tuple[bytes, str, dict] | None:
     if not path.is_file():
         raise RuntimeError(f"malformed Antigravity settings at {path}: not a regular file; refusing to overwrite")
     try:
+        file_mode = path.lstat().st_mode & 0o777
         raw_bytes = path.read_bytes()
         raw_text = raw_bytes.decode("utf-8")
         doc = json.loads(raw_text)
@@ -654,7 +675,7 @@ def _read_settings_raw(path: Path) -> tuple[bytes, str, dict] | None:
         raise RuntimeError(
             f"malformed Antigravity settings at {path}: duplicate statusLine key; refusing to overwrite"
         )
-    return raw_bytes, raw_text, doc
+    return raw_bytes, raw_text, doc, file_mode
 
 
 def _is_our_statusline(val: object, inst: dict | None = None) -> bool:
@@ -874,24 +895,24 @@ def install(root: Path | None = None) -> list[str]:
     raw_settings = _read_settings_raw(settings_path)
     recorded_sl: dict | None
     if raw_settings is None:
-        store.replace_bytes(settings_path, (json.dumps({"statusLine": sl_entry}, indent=2) + "\n").encode("utf-8"))
+        _write_settings_bytes(settings_path, (json.dumps({"statusLine": sl_entry}, indent=2) + "\n").encode("utf-8"), 0o600)
         recorded_sl = sl_entry
         sl_line = f"ok  statusLine configured in {settings_path} (stack_with_default)"
     else:
-        raw_bytes, raw_text, doc = raw_settings
+        raw_bytes, raw_text, doc, file_mode = raw_settings
         if "statusLine" not in doc:
             new_text = _json_set_statusline(raw_text, sl_entry)
             if not bak_path.exists() and not bak_path.is_symlink():
-                store.replace_bytes(bak_path, raw_bytes)
-            store.replace_bytes(settings_path, new_text.encode("utf-8"))
+                _write_settings_bytes(bak_path, raw_bytes, file_mode)
+            _write_settings_bytes(settings_path, new_text.encode("utf-8"), file_mode)
             recorded_sl = sl_entry
             sl_line = f"ok  statusLine configured in {settings_path} (stack_with_default)"
         elif _is_our_statusline(doc["statusLine"], prev_installed):
             if doc["statusLine"] != sl_entry:
                 new_text = _json_set_statusline(raw_text, sl_entry)
                 if not bak_path.exists() and not bak_path.is_symlink():
-                    store.replace_bytes(bak_path, raw_bytes)
-                store.replace_bytes(settings_path, new_text.encode("utf-8"))
+                    _write_settings_bytes(bak_path, raw_bytes, file_mode)
+                _write_settings_bytes(settings_path, new_text.encode("utf-8"), file_mode)
             recorded_sl = sl_entry
             sl_line = f"ok  statusLine configured in {settings_path} (stack_with_default)"
         else:
@@ -939,11 +960,11 @@ def uninstall() -> list[str]:
     lines: list[str] = []
 
     if raw_settings is not None:
-        _, raw_text, doc = raw_settings
+        _, raw_text, doc, file_mode = raw_settings
         if "statusLine" in doc:
             if _is_our_statusline(doc["statusLine"], inst):
                 new_text = _json_remove_statusline(raw_text)
-                store.replace_bytes(settings_path, new_text.encode("utf-8"))
+                _write_settings_bytes(settings_path, new_text.encode("utf-8"), file_mode)
                 lines.append(f"ok  removed statusLine from {settings_path}")
             else:
                 lines.append(f"--  preserved existing statusLine in {settings_path} (not Workbench's)")

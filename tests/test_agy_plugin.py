@@ -515,13 +515,16 @@ class AgyPluginSetupTests(unittest.TestCase):
             b'}\n'
         )
         settings_path.write_bytes(original_bytes)
+        settings_path.chmod(0o600)
 
         res1 = self._run_wb("setup", "--agy", "--no-service")
         self.assertEqual(res1.returncode, 0, res1.stderr + res1.stdout)
         self.assertIn("statusLine configured", res1.stdout)
 
-        # First-time backup created with exact original bytes; other keys preserved byte-for-byte
+        # First-time backup created with exact original bytes and 0600 mode preserved on both files
         self.assertEqual(bak_path.read_bytes(), original_bytes)
+        self.assertEqual(settings_path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(bak_path.stat().st_mode & 0o777, 0o600)
         after1_bytes = settings_path.read_bytes()
         self.assertIn(b'    "a":  [1, 2,   3],\n    "label": "hi \\u2022 there"', after1_bytes)
         doc1 = json.loads(after1_bytes.decode("utf-8"))
@@ -541,11 +544,13 @@ class AgyPluginSetupTests(unittest.TestCase):
         self.assertEqual(res2.returncode, 0, res2.stderr + res2.stdout)
         self.assertEqual(bak_path.read_bytes(), original_bytes)
 
-        # Restore original modified-free after1, then uninstall -> restores original_bytes byte-for-byte!
+        # Restore original modified-free after1 (still 0600), then uninstall -> restores original_bytes & 0600!
         settings_path.write_bytes(after1_bytes)
+        settings_path.chmod(0o600)
         res_un1 = self._run_wb("setup", "--agy", "--uninstall")
         self.assertEqual(res_un1.returncode, 0, res_un1.stderr + res_un1.stdout)
         self.assertEqual(settings_path.read_bytes(), original_bytes)
+        self.assertEqual(settings_path.stat().st_mode & 0o777, 0o600)
 
         # 2. Existing user statusLine is left untouched byte-for-byte on both install and uninstall
         user_owned = (
@@ -568,10 +573,11 @@ class AgyPluginSetupTests(unittest.TestCase):
         self.assertEqual(res_user_un.returncode, 0, res_user_un.stderr + res_user_un.stdout)
         self.assertEqual(settings_path.read_bytes(), user_owned)
 
-        # 3. Install sets Workbench's statusLine; user replaces it with their own -> uninstall keeps user's
+        # 3. Install sets Workbench's statusLine (0600 on fresh file); user replaces it -> uninstall keeps user's
         settings_path.unlink()
         res_fresh = self._run_wb("setup", "--agy", "--no-service")
         self.assertEqual(res_fresh.returncode, 0, res_fresh.stderr + res_fresh.stdout)
+        self.assertEqual(settings_path.stat().st_mode & 0o777, 0o600)
         custom_after = b'{\n  "statusLine": {"type": "command", "command": "/home/me/custom-sl"}\n}\n'
         settings_path.write_bytes(custom_after)
         res_keep = self._run_wb("setup", "--agy", "--uninstall")

@@ -121,6 +121,10 @@ in `~/.gemini/antigravity-cli/settings.json` (`stack_with_default: true`). Open 
 and type `/workbench` (`wb setup --agy --uninstall` removes the plugin link, Workbench-managed skills,
 and Workbench's `statusLine` entry while keeping your own skills and settings untouched).
 
+Optional: to let Workbench's non-gated MCP tool calls run without a confirmation prompt each time, add
+`"mcp(workbench_wb/*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (gated
+changes still ask first).
+
 If you already have your own `statusLine` in `~/.gemini/antigravity-cli/settings.json`, `wb setup --agy`
 leaves it untouched; stack Workbench's with yours by piping stdin to both:
 

@@ -16922,7 +16922,8 @@ with zero npm dependencies and strict ES2023 types checked via
     with `.workbench-skill.json` (`{"managed_by": "workbench", ...}`), configures `"statusLine"` in
     `~/.gemini/antigravity-cli/settings.json` (`{"type": "command", "command": "~/.gemini/config/plugins/workbench/bin/statusline", "stack_with_default": true}`)
     by surgically editing only that top-level JSON key while preserving every other key, whitespace, and byte verbatim
-    (atomically via `store.replace_bytes`, backing up an existing file once to `settings.json.bak`), or leaves any
+    (atomically via `_write_settings_bytes`, keeping the file's `st_mode & 0o777` — `0600` when created fresh — on both
+    `settings.json` and the first-time `settings.json.bak` backup), or leaves any
     pre-existing user `statusLine` untouched with a one-line stacking note, and records all installed skill names
     and `status_line` in `installed.json` (cleaning stale Workbench-managed flow skills on re-install).
     Before writing anything, `preflight` checks every `MANAGED_SKILLS` target path, plugin path, and `agy_settings_path()`;
