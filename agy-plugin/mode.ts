@@ -6,8 +6,9 @@
 // detects `/compact` via `CHECKPOINT` rows in `transcriptPath` (and step index regressions)
 // and re-injects `[workbench-mode]` naming `SKILL.md` and any open tasks (`TASKS_NOTE`).
 // Ordinary turns with no compaction and no rule/task changes return `{}`.
+import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { ACTIVE, NEEDS, freshInstall, modesPlan, owns, tellPlan, type Said } from '../mod/hooks/core.ts'
 import { soloNote, soloOf, type Solo } from '../mod/hooks/modeline.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
@@ -26,7 +27,7 @@ import {
 import { handleFlowCommand } from './flows.ts'
 import { findHostAgy } from './mcp.ts'
 import { DEFAULT_SKILL_DIR } from './skill.ts'
-import { sessionRunner, wbHome, type SessionRun } from './wb.ts'
+import { findWb, sessionRunner, wbHome, type SessionRun } from './wb.ts'
 
 export type HookEvent = 'SessionStart' | 'PreInvocation'
 
@@ -72,6 +73,8 @@ export interface ModeDeps {
   readonly run: SessionRun
   readonly driverRun?: DriverRun
   readonly hostPid?: () => number | undefined
+  /** tmux, as `/workbench` opens `wb pane` in a split and `/workbench-quit` closes it (#2002) */
+  readonly tmux?: (args: readonly string[]) => Promise<{ code: number; out: string }>
 }
 
 export const WORKBENCH_CMD = /^\/(?:workbench:)?workbench(?:\s|$)/
@@ -179,7 +182,99 @@ export function defaultDeps(env: Record<string, string | undefined> = process.en
     size: (p) => statSync(p, { throwIfNoEntry: false })?.size ?? 0,
     run: sessionRunner({}, env),
     hostPid: () => findHostAgy()?.pid,
+    tmux: tmuxRunner(env),
   }
+}
+
+/** `tmux <args>`, 2 s at most: a missing or failing tmux never delays or breaks a hook (it answers
+ * `{code: 1}`), and a hook that would hang on a server it can't reach doesn't. */
+function tmuxRunner(env: Record<string, string | undefined>): (args: readonly string[]) => Promise<{ code: number; out: string }> {
+  return args => new Promise(done => {
+    const found = env.PATH?.split(delimiter).map(d => (d ? join(d, 'tmux') : '')).find(p => p && existsSync(p)) ?? 'tmux'
+    execFile(found, [...args], { env: Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => typeof e[1] === 'string')), timeout: TMUX_MS },
+      (err, stdout) => done({ code: err ? 1 : 0, out: String(stdout ?? '') }))
+  })
+}
+
+// ---------------------------------------------------------------- wb pane in a tmux split (#2002)
+// agy 1.5.21 has no panel to draw in, so /workbench opens Workbench's own panel (`wb pane`, pane.ts)
+// beside the conversation: a right-hand split of the window, tagged so it is known as ours
+// (`@wb_pane`, and the conversation `wb pane` runs for in `@wb_pane_session`), and never a second
+// one beside the same conversation. `-d` keeps the keyboard where it was: agy's prompt.
+const TMUX_MS = 2000
+export const PANE_OPTION = '@wb_pane'
+export const PANE_SESSION_OPTION = '@wb_pane_session'
+
+// the marks that would make wb read the panel's `wb watch` as an agent's, or as another host's
+export const HOST_MARKS = ['ANTIGRAVITY_CLI_ALIAS', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_SOURCE_METADATA',
+  'AI_AGENT', 'AGENT', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'OPENCODE', 'OPENCODE_SESSION_ID', 'WB_DRIVER']
+/** what the panel's `wb pane` keeps of agy's environment: every `WB_*` but the task's and the
+ * driver's, so a custom `WB_ROUTES`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG` and the like reach it. */
+const carried = (env: Record<string, string | undefined>): string[] =>
+  Object.keys(env).filter(k => k.startsWith('WB_') && k !== 'WB_TASK' && k !== 'WB_DRIVER').sort()
+    .flatMap(k => [`${k}=${env[k] ?? ''}`])
+
+/** The panes of this window as `-F` reports them: each line as its tab-separated columns (trimmed) */
+const panesOf = (out: string): string[][] =>
+  out.split('\n').map(l => l.trim()).filter(Boolean).map(l => l.split('\t').map(c => c.trim()))
+
+/** wb's name for the split it opens for a conversation: what `/workbench-quit` knows it by */
+export const paneTitle = (conversationId: string) => `wb pane · ${conversationId}`
+
+/** `/workbench`: `wb pane` in a right-hand split of the `agy` window, unless one is open there
+ * already. Only inside tmux (`TMUX`), which only a terminal's agy has: never from an agent's. */
+export async function openTmuxPane(
+  deps: ModeDeps,
+  home: string,
+  cwd: string,
+  conversationId: string,
+): Promise<void> {
+  if (!deps.env.TMUX || !deps.tmux) return
+  const tmux = deps.tmux
+  const target = deps.env.TMUX_PANE ? ['-t', deps.env.TMUX_PANE] : []
+  const split = async (): Promise<void> => {
+    const listed = await tmux(['list-panes', ...target, '-F', `#{pane_id}\t#{${PANE_OPTION}}`])
+    // one wb's tagged answers for the window (`-t` names the window, its own pane's a line too)
+    if (listed.code === 0 && panesOf(listed.out).some(cols => cols[1] === '1')) return // ours is open here
+    const wb = findWb({}, deps.env).wb
+    // every mark unsaid, and agy's session's, a terminal agy's own: they would make the panel's
+    // `wb watch` an agent's (or another host's), and the next `/workbench` blind to it
+    const unsets = HOST_MARKS.flatMap(k => ['-u', k])
+    const made = await tmux(['split-window', '-h', '-d', '-l', '45%', ...target, '-P', '-F', '#{pane_id}', '-c', cwd,
+      'env', ...unsets, ...carried(deps.env), wb, 'pane', '--session', conversationId, '--cwd', cwd])
+    const paneId = made.out.trim().split('\n')[0]?.trim() ?? ''
+    if (made.code !== 0 || !paneId.startsWith('%')) return
+    await tmux(['set-option', '-p', '-t', paneId, PANE_OPTION, '1'])
+    await tmux(['set-option', '-p', '-t', paneId, PANE_SESSION_OPTION, conversationId])
+    // and named for its conversation, the way wb finds it again after its options are gone
+    await tmux(['select-pane', '-t', paneId, '-T', paneTitle(conversationId)]).catch(() => undefined)
+  }
+  try {
+    await split()
+  } catch { /* no pane: the status line still shows the subagents */ }
+}
+
+/** A pane as `closeTmuxPane` names it: tmux's own, whether it is shown, which conversation's split
+ * it is (wb's options) and its title (`wb pane`'s: `agy 1.5.21` takes it, and it tells a pane the
+ * user's from wb's once the pane's options are gone). */
+const ASK = `\t#{pane_active}\t#{${PANE_OPTION}}\t#{${PANE_SESSION_OPTION}}\t#{pane_title}`
+
+/** `/workbench-quit` (or its hand-back): the split this conversation's `/workbench` opened, never
+ * one the user opened by hand (no options of wb's) nor another conversation's. `split-window -d`
+ * leaves it inactive, so the first tagged for this conversation is taken (its options say whose,
+ * whatever its title became). This window's panes only (`-t`): never another window's, nor the
+ * pane wb runs in, which answers for the conversation too. */
+export async function closeTmuxPane(deps: ModeDeps, conversationId: string): Promise<void> {
+  if (!deps.env.TMUX || !deps.tmux || !conversationId) return
+  const target = deps.env.TMUX_PANE ? ['-t', deps.env.TMUX_PANE] : []
+  try {
+    const lines = panesOf((await deps.tmux(['list-panes', ...target, '-F', `#{pane_id}${ASK}`])).out)
+    // [the pane it was asked about, whether shown, wb's, its conversation, its title]
+    const mine = lines.filter(([pane, , ours, session, title]) =>
+      pane !== deps.env.TMUX_PANE && (ours === '1' && session === conversationId || title === paneTitle(conversationId)))
+    const found = mine[0]
+    if (found?.[0]?.startsWith('%')) await deps.tmux(['kill-pane', '-t', found[0]])
+  } catch { /* already gone */ }
 }
 
 function makeDriverDeps(deps: ModeDeps, home: string): DriverDeps {
@@ -448,6 +543,8 @@ export async function handleHook(
           writeModesFile(deps, modesPath, nextModes, file.conversations)
         }
         await quitHostChat(conversationId, makeChatDeps(deps, home, cwd))
+        // the side panel this conversation's /workbench opened beside agy, never one the user's
+        await closeTmuxPane(deps, conversationId)
       }
       return cmdOut.notes.length > 0
         ? { injectSteps: cmdOut.notes.map((text) => ({ systemMessage: { systemMessage: text } })) }
@@ -626,6 +723,10 @@ export async function handleHook(
   if (activatedNow) {
     const driverNotes = await collectEntryDriverNotes({ conversationId, modelName, cwd }, driverDeps).catch(() => [])
     blocks.push(...driverNotes)
+    // the panel beside the conversation, in a tmux split (#2002): outside tmux the README says
+    // to run `wb pane` in a second terminal. `openTmuxPane` checks `list-panes` for `@wb_pane=1`,
+    // so a second `/workbench` re-opens it if the user closed it with `q` and skips it while live.
+    await openTmuxPane(deps, home, cwd, conversationId)
   }
 
   const injectSteps: InjectStep[] = blocks.map((text) => ({ systemMessage: { systemMessage: text } }))

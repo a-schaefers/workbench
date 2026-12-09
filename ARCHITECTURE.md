@@ -16940,11 +16940,22 @@ with zero npm dependencies and strict ES2023 types checked via
     model and the provider's name, then the stage — so a row with no room at all is left out, never wrapped.
     More open tasks than rows puts a dim `+N more (/workbench-status)` on the last row while it fits. Every
     line has `visibleWidth(line) <= cols` and no newline inside it.
-  - **Why no panel or splash**: `agy 1.5.21`'s plugins bundle only `rules`, `skills`, `hooks` and
-    `mcpServers`, and its one TUI surface is `settings.json`'s multi-line `statusLine`; there is no plugin
-    API for a side panel, sidebar, or splash animation (as OpenCode's TUI has, *The OpenCode plugin*). This
-    plugin never fakes one: subagent visibility is the status line's rows above, `/workbench-status` in the
-    conversation, and the web app's link on line 1.
+  - **No in-process panel, so `wb pane` beside it** (#2002): `agy 1.5.21`'s plugins bundle only `rules`,
+    `skills`, `hooks` and `mcpServers`, and its one TUI surface is `settings.json`'s multi-line `statusLine`;
+    there is no plugin API for a side panel, sidebar, or splash animation (as OpenCode's TUI has, *The OpenCode
+    plugin*). So the panel is its own terminal program, `agy-plugin/pane.ts` (`bin/run pane`, `wb pane`), never a
+    copy of the OpenCode plugin's: it reuses `opencode-plugin/pane.ts` (`PaneData`, `panelRows`' rows), `pane-view.ts`
+    (`panelRows`, `separator`, `modelineOf`, `lineRun`, `pixels`, `target`, `wrap`, `TOKEN`), `spans.ts` (the opening
+    forge splash and the apprentice, in this host's 24-bit palette) and `mod/hooks/{splash,apprentice,tasks,modeline}.ts`
+    (`capRow`, `focusOf`, `frameOf`, `speechOf`, `FACE`), with its drawing (ANSI truecolor on a plain terminal) and its
+    keyboard (`q` quits; `↑`/`↓` tasks, `d` transcript/diff, `j`/`k` scroll) the only parts of its own. `mode.ts` opens
+    it: `/workbench` inside `tmux` (`TMUX` set) splits the window to the right (`split-window -h -d -l 45%`: `-d`, so
+    `agy` keeps the keyboard) with `agy`'s marks unset, tags the pane `@wb_pane=1` and `@wb_pane_session=<conversation>` and
+    skips a second one already open in that window; `/workbench-quit` (or its hand-back) kills only the pane tagged for
+    its conversation, never one the user opened. Outside `tmux` the README's quickstart says to run `wb pane` in a second
+    terminal, and `wb pane` refuses a model's shell, an agent's or a headless one (`PANE_REFUSED`, #1707) for the same
+    reason it never shows the web app's link there. Subagent visibility otherwise: the status line's rows above,
+    `/workbench-status` in the conversation, and the web app's link on line 1.
 - **Install, update, doctor & agent isolation** (`workbench/agyplugin.py`, `wb setup --agy [--uninstall]`, #1979, #1983):
   - `agyplugin.make_copy` exports committed `HEAD:agy-plugin` (excluding `test/`, preserving `0o755` on
     `bin/{run,pretool-fast,wb-agy-wait,statusline}`) plus every transitive relative TypeScript dependency under
@@ -17020,7 +17031,7 @@ Every duty, where the shared part lives, and how each host does it:
 | Say the driver is alive | `wb driver beat`, `store.heartbeats` | none: its pid, `claude_pid` | `opencode-plugin/driver.ts` | `agy-plugin/driver.ts`: `drivers/agy-<tag>-<pid>.json` (`--tool agy`), `agy-driver.json` 30 s throttle + MCP refresh, entry notes & advisory pin, host-PID `_owner_gone` (#1980) |
 | The web chat | `chat.listener`, `wb chat thread` (`<host>:<session>`, #1704) | the mod | `opencode-plugin/chat.ts` | `agy-plugin/chat.ts`, `wb wait --chat` (#1978) |
 | Run headless | `schedule.py`, `headless.py` | `claude -p` | `opencode run` | `agy -p` (#1982) |
-| Say what the subagents do | the tasks' `task.json`/`status.json` (`mod/hooks/tasks.ts` `stageOf`, `placeOf`) | the Tasks view and the panel (`mod/hooks/register.tsx`) | `opencode-plugin/pane.tsx` (panel, sidebar, splash) | `agy-plugin/statusline.ts` live rows (`renderTaskDetails`, #2002) and `/workbench-status` (#2002): `agy 1.5.21` has no panel or splash API |
+| Say what the subagents do | the tasks' `task.json`/`status.json` (`mod/hooks/tasks.ts` `stageOf`, `placeOf`), and `opencode-plugin/{pane,pane-view,spans}.ts` for the panel, the splash and the modeline | the Tasks view and the panel (`mod/hooks/register.tsx`) | `opencode-plugin/pane.tsx` (panel, sidebar, splash) | `agy-plugin/statusline.ts` live rows (`renderTaskDetails`, #2002) and `/workbench-status` (#2002), and `agy-plugin/pane.ts`: `wb pane`, the same panel and splash as its own terminal program, in a right-hand `tmux` split `mode.ts` opens on `/workbench` (#2002): `agy 1.5.21` has no panel or splash API |
 | Status line | `mod/hooks/{core,modeline,tasks}.ts` (`openCounts`) | `mod/hooks/register.tsx` | `opencode-plugin/pane-view.ts` | `agy-plugin/bin/statusline` + `agy-plugin/statusline.ts` (#1983, #2002) |
 | Install, check | `wb doctor` | `claude plugin install workbench@workbench` | `wb setup --opencode` (`ocplugin.py`) | `wb setup --agy` (`agyplugin.py`, #1979, #1983) |
 
@@ -18320,6 +18331,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb steer <task> --text "…" \| --message <file>` | `--now`, `--step` (opens with `runner.STEP_NOTE`: a `smaller` intervention after a progress check, else a `hint`; delivered, status `step_note`: no auto-fix or self-review until Claude's next wb feedback or wb next, #1300) | Queued/running/testing/asking with a live runner only. steer.jsonl, delivered when the run ends, before the tests; `--now` at once. |
 | `wb note <task> --text "…"` | | A `captain` event. |
 | `wb splash [on\|off]` | | `$WB_HOME/splash.json`: the pane's opening (#963). |
+| `wb pane` | `--task TASK` (the task to follow first), `--no-splash`, and suppressed `--session ID`, `--cwd DIR`, `--once`, `--cols N`, `--rows N` (agy's tmux split gives the first two; `--once` prints one frame with no terminal taken) | Workbench's side panel for `agy` in a terminal (#2002): `agy-plugin/bin/run pane` (`agy-plugin/pane.ts`, *The agy plugin*), with `WB_BIN` pinned to this wb. Refused before launching, exit 2: an agent's shell (`store.caller_kind` `agent`), a model's shell, a headless conversation or the web's own child (`store.under_model`, `store.web_child`, `store.unattended`: `PANE_REFUSED`, as it draws the web app's `#token=…` link, #1707), and with no `--once` a stdout that is no terminal. Exit is the panel's own. |
 | `wb settings [set KEY VALUE \| offers \| help KEY]` | `--json`; `set`: `--dry-run`, `--json`, `--said WORDS` (the user's words, `settings.with_said`: the row's `wb route` gets them as its `--said`; `busy` and `undo-<role>` need them from a model's call, exit 2 without, #1733's second review; a row that isn't a role's, busy, a removal or an Undo exits 2 with them); `offers`: `--if-due`, `--json`; `help`: `--json` | The web app's Settings rows (*The admin table (settings.py)*, *Claude's writes*, #1287): every row by group with its choices (`cli.settings_lines`); `set` runs `settings.apply(by="claude")` (a role's row gated as `wb route` is, the mod's dialog reading `--dry-run --json`), prints wb's line and the row's `help`, appends to settings-changes.jsonl; exit 2 no such key or value, 3 wb refused. `offers` (#1334, the OpenCode plugin's, *Background jobs on OpenCode*): `settings.offers`, the settings-changes.jsonl rows `by: "web"` newer than settings-offered.json's mark, a note under `OFFER_MAX_AGE_S` (an hour) old, an offer however old while it is its key's newest row (#1557; `OFFER_AS` counts `decide-via` as `decide`, #1722) and, past the hour, while `settings.help_now` still gives its key a note (else retired, the mark past it), `{"offers": [{ts, key, label, text, toast}], "notes": [{ts, key, text}]}` (a row with `help` an offer, `change_said` and its help; the rest notes, but `SAID_ELSEWHERE`'s keys), plain the texts; `--if-due` records the newest as said under its lock. `help KEY` (#1557's review, the mod's `helpStill`): `settings.help_now`, the note `HELP` gives the key as it stands now (probe's row's `help`, from `wb experiment`'s line), or nothing; `--json` `{"key", "help": note or null}`. |
 | `wb experiment [<name> [on\|off]]` | | *Experiments* (`cli.experiment_lines`, `context.EXPERIMENTS`, use over `USE_RECENT` 5 rows, `cli.use_recent`); sets `experiments.json` for later tasks; old probe levels `context.OLD_LEVELS` mean on; `; on is recommended` while `context.PROBE_RECOMMENDED`. |
 | `wb deepmode [on\|off]`, `wb workflows [on\|off]`; `wb deepmode side [roles\|gpu\|api]` (#1627) | `--rule` (prints `runs.DEEPCODE_RULE`, the rule a host adds when the user types `deepcode`); `--moved` (once: a 2.1 `mode: on` written as deepmode off and the story's `moved.deepmode` printed, else nothing; the hosts' once a load, #1507) | *Dynamic workflows (deepmode)* (#1041, #1278): `$WB_HOME/workflows.json`; off by default. One command under two names. |

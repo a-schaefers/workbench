@@ -5332,6 +5332,39 @@ def cmd_splash(a):
                                    "any key skips it" if splash_on() else "Off: the Tasks page opens at once"))
 
 
+# `wb pane`: the web app's link, token and all, is on its modeline, so it never opens anywhere the
+# user isn't looking at it themselves (#1707: an agent could have opened it and read the link, as
+# it was refused `wb chat url` before)
+PANE_REFUSED = ("wb pane is for the user's own terminal (it shows the web app's link): tell the user to "
+                "run `wb pane` in a second terminal, or run agy inside tmux where /workbench opens it automatically")
+
+
+def cmd_pane(a):
+    """Workbench's side panel in a terminal (#2002): `agy 1.5.21` has no panel of its own, so the
+    splash, the tasks, the followed task's transcript or diff and the apprentice are a program of
+    their own (agy-plugin/pane.ts), beside agy's tmux split or in a second terminal."""
+    if store.caller_kind() == "agent":
+        die("wb pane: not from an agent's shell", 2)
+    if store.under_model() or store.web_child() or store.unattended():
+        die(PANE_REFUSED, 2)
+    if not a.once and not sys.stdout.isatty():
+        die("wb pane: needs a terminal (run `wb pane` in a second terminal, or run agy inside tmux)", 2)
+    argv = [str(PKG_ROOT / "agy-plugin" / "bin" / "run"), "pane"]
+    for flag, value in (("--task", a.task), ("--session", a.session), ("--cwd", a.cwd), ("--cols", a.cols), ("--rows", a.rows)):
+        if value is not None:
+            argv += [flag, str(value)]
+    if a.no_splash:
+        argv.append("--no-splash")
+    if a.once:
+        argv.append("--once")
+    env = {**os.environ, "WB_BIN": str((PKG_ROOT / "bin" / "wb").resolve())}
+    try:
+        r = _run_logged(argv, env=env)  # the terminal's own, stdin too: it reads the keys
+    except (OSError, subprocess.SubprocessError) as e:  # its TS runtime isn't found, or bin/run isn't there
+        die(f"wb pane: {console.err(e)}")
+    sys.exit(r.returncode if r.returncode >= 0 else 128 - r.returncode)
+
+
 # wb settings (#1287): the web app's Settings rows (settings.py, the source of truth), for Claude
 # to explain the options and, when the user asks for it in the conversation, change one
 # through the same writer the web app uses (the owner, 2026-11-24: "claude is an interactive
@@ -15852,6 +15885,16 @@ def parser() -> argparse.ArgumentParser:
                        "/workbench: show it, or turn it on (the default) or off")
     s.add_argument("state", nargs="?", choices=["on", "off"])
     s.set_defaults(f=cmd_splash)
+    s = sub.add_parser("pane", help="Workbench's live side panel in a terminal: the splash, the tasks, the "
+                       "followed task's transcript or diff, and the apprentice (q quits)")
+    s.add_argument("--task", metavar="TASK", help="the task to follow first")
+    s.add_argument("--no-splash", action="store_true", help="open straight on the tasks without the opening animation")
+    s.add_argument("--session", metavar="ID", help=argparse.SUPPRESS)  # the conversation agy's split opened it for
+    s.add_argument("--cwd", metavar="DIR", help=argparse.SUPPRESS)     # the window's directory
+    s.add_argument("--once", action="store_true", help=argparse.SUPPRESS)  # one frame, printed: no terminal taken
+    s.add_argument("--cols", type=int, help=argparse.SUPPRESS)
+    s.add_argument("--rows", type=int, help=argparse.SUPPRESS)
+    s.set_defaults(f=cmd_pane)
     s = sub.add_parser("coding", help="when the driver may write code for a delegated task: show, "
                        "set (only, ask, decide), or allow one task's edit on the user's yes")
     s.add_argument("what", nargs="?", choices=[*CODING, "allow", "used"])

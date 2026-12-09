@@ -86,10 +86,13 @@ class AgyPluginSetupTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _run_wb(self, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    def _run_wb(self, *args: str, extra_env: dict[str, str] | None = None,
+                argv: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+        """`wb` with `args`, this test's environment and `extra_env` (`argv`: the program's own
+        first words, not bin/wb's)."""
         env = {**self.env, **(extra_env or {})}
         return subprocess.run(
-            [sys.executable, str(self.repo / "bin/wb"), *args],
+            [*(argv or [sys.executable]), *(args if argv else [str(self.repo / "bin/wb"), *args])],
             capture_output=True,
             text=True,
             env=env,
@@ -217,6 +220,12 @@ class AgyPluginSetupTests(unittest.TestCase):
         for exe in ("bin/run", "bin/pretool-fast", "bin/wb-agy-wait", "bin/statusline"):
             self.assertTrue((copy_agy / exe).is_file(), exe)
             self.assertTrue((copy_agy / exe).stat().st_mode & stat.S_IXUSR, exe)
+        # `wb pane` (#2002), with the panel and splash it reuses outside `agy-plugin/`: the
+        # copy runs it on its own, every import of `pane.ts` there
+        self.assertTrue((copy_agy / "pane.ts").is_file())
+        for shared in ("opencode-plugin/spans.ts", "opencode-plugin/pane-view.ts", "mod/hooks/splash.ts",
+                       "mod/hooks/apprentice.ts", "mod/hooks/tasks.ts", "mod/hooks/modeline.ts"):
+            self.assertTrue((copy_root / shared).is_file(), shared)
 
         # Independent strict transitive import-closure check
         queue = sorted(p for p in (self.repo / "agy-plugin").glob("*.ts"))
@@ -409,6 +418,75 @@ class AgyPluginSetupTests(unittest.TestCase):
             self.assertEqual(json.loads(r.stdout), {}, f"{event} stdout={r.stdout!r}")
         self.assertFalse((self.wb_home / "agy-modes.json").exists())
         self.assertFalse((self.wb_home / "agy-jobs.json").exists())
+
+    # the process before wb in a `wb pane` test: `_WB_PANE_UNSET` (unit separated) names the marks
+    # unset (an empty var marks too), `_WB_PANE_SET` (KEY=VAL, unit separated) the shell's own;
+    # then wb's argv. An empty list has one empty word, skipped here
+    _PANE_BOOT = ("import os, sys\n"
+                  "sep = chr(31)\n"
+                  "for k in filter(None, os.environ.pop('_WB_PANE_UNSET').split(sep)):\n"
+                  "    os.environ.pop(k, None)\n"
+                  "for kv in filter(None, os.environ.pop('_WB_PANE_SET').split(sep)):\n"
+                  "    k, _, v = kv.partition('=')\n"
+                  "    os.environ[k] = v\n"
+                  "os.execv(os.environ.pop('_WB_PANE_BOOT'),\n"
+                  "         os.environ.pop('_WB_PANE_ARGV').split(sep))\n")
+    # this run's own marks: this run is a task on OpenCode (`WB_TASK`, `OPENCODE_SESSION_ID`), in
+    # the lane (`AGENT`, `AI_AGENT`), and every agent mark and agy mark there is closes `wb pane`'s
+    _MARKS = ("WB_TASK", "WB_DRIVER", "WB_HEADLESS", "WB_SCHEDULE", "AI_AGENT", "AGENT", "CLAUDECODE",
+              "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID", *store.ANTIGRAVITY_ENV)
+
+    def _pane_wb(self, *args: str, **marks: str) -> subprocess.CompletedProcess[str]:
+        """`wb pane` as the user's own terminal runs it (`args` its flags): this run's own marks
+        unset, and `marks` the shell's — a model's, agy's, an agent's. Nothing of wb's is put back
+        (no `WB_PANE`: a model could set it to pass every gate of wb's, store.caller_kind)."""
+        sep = "\x1f"
+        env = dict(marks)
+        return self._run_wb(
+            "-c", self._PANE_BOOT, extra_env={
+                "WB_BIN": str(self.repo / "bin" / "wb"),  # where the launcher finds its tree, as bin/wb's does
+                "_WB_PANE_BOOT": str(self.repo / "bin" / "wb"),
+                "_WB_PANE_ARGV": sep.join(["wb", "pane", *args]),
+                "_WB_PANE_UNSET": sep.join(self._MARKS),
+                "_WB_PANE_SET": sep.join(f"{k}={v}" for k, v in env.items()),
+            }, argv=[sys.executable])
+
+    def test_wb_pane_refuses_a_model_shell_and_an_agent_and_a_terminal_it_lacks(self):
+        # `wb pane` draws the web app's #token=… link: a model's shell never gets it (#1707)
+        for marks in ({"ANTIGRAVITY_CLI_ALIAS": "agy", "ANTIGRAVITY_CONVERSATION_ID": "conv-1"},
+                      {"ANTIGRAVITY_AGENT": "1"},
+                      {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-1"}):
+            r = self._pane_wb("--once", **marks)
+            self.assertEqual(r.returncode, 2, r.stderr + r.stdout)
+            self.assertIn("wb pane is for the user's own terminal", r.stderr)
+            self.assertNotIn("#token", r.stdout + r.stderr)
+        # a task's, whichever shell read it: `agent` outranks every mark
+        r = self._pane_wb("--once", WB_TASK="t1")
+        self.assertEqual(r.returncode, 2, r.stderr + r.stdout)
+        self.assertIn("not from an agent's shell", r.stderr)
+        # a terminal's pane still needs a terminal, unless it is `--once`
+        r = self._pane_wb()  # stdout is a pipe
+        self.assertEqual(r.returncode, 2, r.stderr + r.stdout)
+        self.assertIn("needs a terminal", r.stderr)
+
+    def test_wb_pane_once_prints_the_tasks_page_without_a_terminal(self):
+        spec = {"name": "pane-task", "driver": "agy", "cwd": str(self.repo), "repo": str(self.repo),
+                "created_at": 1_700_000_000}
+        status = {"phase": "running", "updated_at": 1_700_000_060, "last": "Writing the pane"}
+        (self.wb_home / "tasks" / "pane-task").mkdir(parents=True)
+        store.write_json(self.wb_home / "tasks" / "pane-task" / "task.json", spec)
+        store.write_json(self.wb_home / "tasks" / "pane-task" / "status.json", status)
+        # the user's plain terminal (`{}`: no mark of a host's), `--once` so no terminal is needed:
+        # the active task's rows, the modeline, and no line past the pane's width
+        r = self._pane_wb("--once", "--cols", "48", "--rows", "24")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        lines = r.stdout.rstrip("\n").split("\n")
+        self.assertEqual(len(lines), 24)
+        for line in lines:
+            self.assertLessEqual(len(re.sub(r"\x1b\[[0-9;]*m", "", line)), 48)
+        self.assertIn("[•_•] Workbench", r.stdout)
+        self.assertNotIn("Claude's", r.stdout)
+        self.assertIn("pane-task", r.stdout)
 
     def test_uninstall_ignores_non_slug_skill_names_in_installed_json(self):
         res_setup = self._run_wb("setup", "--agy", "--no-service")

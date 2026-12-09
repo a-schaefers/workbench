@@ -7,6 +7,8 @@ import { runCli } from '../cli.ts'
 import {
   CODING_DECIDE,
   CODING_RULES,
+  HOST_MARKS as UNSET_FOR_PANE,
+  PANE_SESSION_OPTION,
   WORKFLOWS_OFF,
   WORKFLOWS_RULE,
   ROUTES_NOTE,
@@ -44,6 +46,48 @@ function makeDeps(home: string, opts?: {
 
 const textsOf = (out: { injectSteps?: readonly { systemMessage: { systemMessage: string } }[] }): string[] =>
   (out.injectSteps ?? []).map((s) => s.systemMessage.systemMessage)
+
+// tmux, as /workbench and /workbench-quit run it (#2002): each call recorded and answered as tmux
+// would, from the window it is told about. The prompt's pane comes first; wb's split is listed once
+// it is made. A `-F` asks the ids alone (`openTmuxPane`'s) or that and wb's two options and the
+// title (`closeTmuxPane`'s); `list-panes -t` lists the pane it names before them, as it does.
+type Pane = (made: boolean) => string[]
+const pane = (id: string, active = '0', ours = '', session = '', title = ''): Pane => () =>
+  [id, active, ours, session, title]
+const before = pane('%0', '1', '', '', 'agy') // the prompt's own pane: shown, not wb's
+const wb = pane('%9', '0', '1', 'conv-1', 'wb pane · conv-1')             // this conversation's split
+const users = pane('%5', '0', '', '', 'bash')                            // the user's own split
+const other = pane('%6', '0', '1', 'conv-2', 'wb pane · conv-2')         // another conversation's
+function tmuxFake(panes: Pane[]) {
+  const calls: string[][] = []
+  const made = () => calls.some(args => args[0] === 'split-window')
+  const fn = async (args: readonly string[]): Promise<{ code: number; out: string }> => {
+    calls.push([...args])
+    if (args[0] === 'list-panes') {
+      // only the columns the `-F` asks for, as tmux prints them: the id, the `@option` (`''`
+      // when unset), the title… Each row is that format's cells, the opener `-t` names first
+      const format = args[args.indexOf('-F') + 1] ?? ''
+      const fetched = [...format.matchAll(/#\{([^}]*)\}/g)].map(m => m[1]!)
+      const row = (c: string[]) => fetched.map(name => ({
+        pane_id: c[0], pane_active: c[1], '@wb_pane': c[2], '@wb_pane_session': c[3], pane_title: c[4],
+      })[name] ?? '')
+      const shown = panes.filter((_, i) => format.includes('#{pane_active}') || i > 0)
+      const opener = format.includes('#{pane_active}') ? [] : [row(panes[0]!(made()))]
+      // the split `/workbench` made is the window's last: tagged for its conversation once the
+      // options are set, as `wb` lists it after the ones the window had
+      const madePane = calls.some(args => args[0] === 'set-option' && args[1] === '-p' && args[4] === PANE_SESSION_OPTION)
+        && !panes.some(p => p(made())[0] === '%9')
+      const split = madePane ? [row(['%9', '0', '1', 'conv-1', 'wb pane · conv-1'])] : []
+      const out = [...opener, ...shown.map(p => row(p(made()))), ...split].map(c => c.join('\t')).join('\n') + '\n'
+      return { code: 0, out }
+    }
+    if (args[0] === 'split-window') return { code: 0, out: '%9\n' }
+    return { code: 0, out: '' }
+  }
+  return { fn, calls }
+}
+const WB_BIN = '/pkg/bin/wb'
+const intoMode = { HOME: '/h', TMUX: '/tmp/tmux-1000/default,1,0', TMUX_PANE: '%0', WB_BIN }
 
 test('fresh install /workbench injects AGY firstrun.note word for word and persists conversationId', async () => {
   const home = makeScratch()
@@ -536,5 +580,104 @@ test('render-skill CLI writes SKILL.md and all 18 references/*.md files cleanly'
     expect(existsSync(join(outDir, 'references/driving.md'))).toBe(true)
   } finally {
     rmSync(outDir, { recursive: true, force: true })
+  }
+})
+
+test('/workbench inside tmux opens wb pane in a right-hand split, tagged for its conversation, once', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    // the window has agy's prompt and the user's own split; no `wb pane` of wb's yet
+    const { fn, calls } = tmuxFake([before, users])
+    const deps = { ...makeDeps(home, { env: { ...intoMode, WB_HOME: home } }), tmux: fn }
+    await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench', stepIdx: 0 }, deps)
+    const split = calls.find(args => args[0] === 'split-window')!
+    expect(split).toContain('-h')
+    expect(split).toContain('-d') // the keyboard stays with agy's prompt
+    expect(split.slice(split.indexOf('-l'), split.indexOf('-l') + 2)).toEqual(['-l', '45%'])
+    expect(split.slice(split.indexOf('-t'), split.indexOf('-t') + 2)).toEqual(['-t', '%0'])
+    expect(split.slice(split.indexOf('-c'), split.indexOf('-c') + 2)).toEqual(['-c', '/repo'])
+    // `env -u` every mark, and agy's session's; then every WB_* of the shell's but the task's and
+    // the driver's; then wb pane, scoped to the conversation and the directory
+    // each `-u` takes the name after it (`env -u K`, two words: not the `KEY=VAL`s that follow)
+    const said = split.slice(split.indexOf('env') + 1, -6)
+    expect(said.filter((a, i) => said[i - 1] === '-u')).toEqual(UNSET_FOR_PANE)
+    expect(said.filter((_, i) => said[i - 1] !== '-u' && said[i] !== '-u'))
+      .toEqual([`WB_BIN=${WB_BIN}`, `WB_HOME=${home}`]) // sorted, as `carried` takes them
+    expect(split.slice(-6)).toEqual([WB_BIN, 'pane', '--session', 'conv-1', '--cwd', '/repo'])
+    // wb's own: tagged for its conversation, named with it, and the options say wb opened it
+    expect(calls).toContainEqual(['set-option', '-p', '-t', '%9', '@wb_pane', '1'])
+    expect(calls).toContainEqual(['set-option', '-p', '-t', '%9', '@wb_pane_session', 'conv-1'])
+    expect(calls).toContainEqual(['select-pane', '-t', '%9', '-T', 'wb pane · conv-1'])
+    // `/workbench` again while the split is still open: `list-panes` sees `@wb_pane=1`, no duplicate
+    await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench', stepIdx: 1 }, deps)
+    expect(calls.filter(args => args[0] === 'split-window')).toHaveLength(1)
+    // Once the user closes `wb pane` with `q` (no tagged pane left in the window), `/workbench` re-opens it
+    const closed = tmuxFake([before, users])
+    await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench', stepIdx: 2 },
+      { ...deps, tmux: closed.fn })
+    expect(closed.calls.filter(args => args[0] === 'split-window')).toHaveLength(1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('/workbench with a wb pane split already in the window opens no second one, and carries WB_ROUTES without the task\'s marks', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const routes = '/k/routes.json'
+    const { fn, calls } = tmuxFake([before, wb])
+    const env = { ...intoMode, WB_HOME: home, WB_ROUTES: routes }
+    await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench', stepIdx: 0 },
+      { ...makeDeps(home, { env }), tmux: fn })
+    // the tagged pane is listed: nothing more is opened, nor tagged
+    expect(calls.filter(args => args[0] !== 'list-panes')).toEqual([])
+    expect(calls[0]!.slice(0, 3)).toEqual(['list-panes', '-t', '%0'])
+    // with no split of wb's open, the carried variables are every WB_* but the driver's (and the
+    // task's, which makes a hook return `{}` before it gets here): a second conversation's
+    // window, whose `/workbench` is its own entry
+    const other = tmuxFake([before, users])
+    await handleHook('PreInvocation', { conversationId: 'conv-2', lastUserInput: '/workbench', stepIdx: 0 },
+      { ...makeDeps(home, { env: { ...env, WB_DRIVER: '1' } }), tmux: other.fn })
+    const split = other.calls.find(args => args[0] === 'split-window')!
+    const said = split.slice(split.indexOf('env') + 1, -6)
+    const kept = said.filter((_, i) => said[i - 1] !== '-u' && said[i] !== '-u')
+    expect(kept).toEqual([`WB_BIN=${WB_BIN}`, `WB_HOME=${home}`, `WB_ROUTES=${routes}`])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('/workbench-quit closes the split its conversation opened: not the user\'s own, nor another conversation\'s', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    // this conversation's split, the user's own, and another conversation's beside them
+    const panes = [before, wb, users, other]
+    const { fn, calls } = tmuxFake(panes)
+    const deps = { ...makeDeps(home, { env: { ...intoMode, WB_HOME: home } }), tmux: fn }
+    await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench', stepIdx: 0 }, deps)
+    // `/workbench-quit` stops the session's agents first: its wb answers
+    await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench-quit', stepIdx: 1 },
+      { ...deps, run: async () => ({ ok: true, out: 'stopped' }) })
+    // `%9` is this conversation's (its option, whatever its title been); `%5` is no wb pane's and
+    // `%6` is another conversation's, and both stay
+    expect(calls.filter(args => args[0] === 'kill-pane').map(args => args[args.length - 1])).toEqual(['%9'])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('outside tmux /workbench runs no tmux at all: the README\'s second terminal is the panel', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const { fn, calls } = tmuxFake([])
+    const deps = { ...makeDeps(home, { env: { WB_HOME: home } }), tmux: fn }
+    await handleHook('PreInvocation', { conversationId: 'conv-1', lastUserInput: '/workbench', stepIdx: 0 }, deps)
+    expect(calls).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
   }
 })
