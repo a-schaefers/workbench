@@ -1524,7 +1524,8 @@ def caller_listens() -> bool:
     parent, me = lst.get("parent"), os.environ.get("CLAUDE_PID", "")
     if not isinstance(parent, int) or isinstance(parent, bool) or not parent:
         return True
-    if isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine():
+    if (isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine()) \
+            or store.other_pidns(lst):  # another machine's, or PID namespace's (#922, #2017)
         return False
     return me.isdigit() and int(me) == parent
 
@@ -1542,7 +1543,8 @@ def _listens_across(lst: dict, sid: str) -> bool:
     heartbeat lists (none written, one past 120 s, a session newer than its last beat), read as
     Claude Code's, and the listener's own report missed the agent waiting on it (the #1366
     review, 2026-11-25)."""
-    if isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine():
+    if (isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine()) \
+            or store.other_pidns(lst):  # #2017: a caller here isn't a session of another namespace
         return False
     if sid and lst.get("session") == sid:
         return True
@@ -1567,7 +1569,8 @@ def _hosts_own(lst: dict, extra: dict) -> bool:
     never is."""
     if store.opencode_session() or store.agy_session() or store.agent_marked():
         return False
-    if isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine():
+    if (isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine()) \
+            or store.other_pidns(lst):  # #2017: nor is another namespace's
         return False
     return bool(extra.get("auto")) or not os.environ.get("CLAUDE_PID", "").isdigit()
 
@@ -3539,7 +3542,7 @@ def listener() -> dict | None:
             at = 0.0
         return st if _server_listens(st, at) else None
     if st.get("pid"):
-        return st if _alive(st["pid"], st.get("start")) else None
+        return st if (store.other_pidns(st) or _alive(st["pid"], st.get("start"))) else None
     return st if store.now() - st.get("ts", 0) <= LISTENING_FOR else None
 
 
@@ -3558,6 +3561,13 @@ def listener() -> dict | None:
 # Claude Code mod stands by while this one's does (its `claimStands` reads the same pid and start).
 def _server_listens(st: dict, at: float = 0.0) -> bool:
     pid = st.get("pid")
+    if store.other_pidns(st):
+        # the claim of a server in another PID namespace of this machine (#2017): its `pid` is no
+        # process here, so its beat says it, or a claim this new which no beat could list yet
+        beat = store.beat_of(pid) if isinstance(pid, int) and not isinstance(pid, bool) else None
+        if beat and not (beat.get("store") and st.get("session") not in beat["sessions"]):
+            return True
+        return store.now() - at <= store.HEARTBEAT_FRESH
     if not isinstance(pid, int) or isinstance(pid, bool) or not _alive(pid, st.get("start")):
         return False
     beat = store.beat_of(pid)
@@ -3596,7 +3606,8 @@ def hold(session: str, pid: int, busy: bool = False, cwd: str | None = None,
             return False, None
         cur = listener()
         if cur and not (cur.get("tool") == tool and cur.get("pid") == pid
-                        and cur.get("machine") in (None, store.machine())):
+                        and cur.get("machine") in (None, store.machine())
+                        and not store.other_pidns(cur)):  # the same server, in this namespace (#2017)
             return False, cur
         # since when it has been busy or idle (2026-12-05: GET /api/activity's `since`): kept from
         # the claim while the same server's session stays as it was, else now
@@ -3606,6 +3617,7 @@ def hold(session: str, pid: int, busy: bool = False, cwd: str | None = None,
             and isinstance(was.get("since"), (int, float))
         body = {"session": session, "tool": tool, "driver": tool, "cwd": cwd or os.getcwd(), "pid": pid,
                 "start": _started(pid), "machine": store.machine(), "busy": bool(busy),
+                **({"pidns": ns} if (ns := store.pidns()) else {}),  # #2017: whose pid it is
                 "since": was["since"] if same else round(store.now(), 3),
                 **({"waiting": {k: waiting[k] for k in ("kind", "tool", "since", "what") if k in waiting}}
                    if waiting else {})}
@@ -4159,7 +4171,8 @@ def _handed_back(o: dict, after: float) -> None:
 def _owned_elsewhere(t: dict, pid: int, start) -> bool:
     """Whether thread ``t`` is on in another process of this machine's that still runs."""
     return (t.get("state") == "on" and (t.get("pid"), t.get("start")) != (pid, start)
-            and t.get("machine") in (None, store.machine()) and _alive(t.get("pid"), t.get("start")))
+            and t.get("machine") in (None, store.machine()) and not store.other_pidns(t)
+            and _alive(t.get("pid"), t.get("start")))
 
 
 def thread_mark(kind: str, driver: str, session: str, pid: int | None = None) -> str:
@@ -6552,8 +6565,9 @@ class Hub:
             return
         first, was = self.claim is False, self.claim or None
         self.claim = claim
-        self.elsewhere = isinstance(st, dict) and isinstance(st.get("machine"), str) and bool(st["machine"]) \
-            and st["machine"] != store.machine()
+        self.elsewhere = isinstance(st, dict) and (
+            (isinstance(st.get("machine"), str) and bool(st["machine"]) and st["machine"] != store.machine())
+            or store.other_pidns(st))  # a shared state directory's, or another PID namespace's (#922, #2017)
         if said := _claim_news(was, claim):
             console.say(SRC, "the listener at start" if first else said[0], **said[1])
 
@@ -7652,7 +7666,8 @@ def driver_pids(lst: dict | None) -> list[int]:
     (OpenCode's server; the mod's `wb events`) and `parent` (the mod's Claude Code), whose
     descendants are the driver's shell and its MCP servers; [] for none, or a claim another machine
     wrote."""
-    if not lst or (isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine()):
+    if not lst or (isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine()) \
+            or store.other_pidns(lst):  # #922, #2017: another machine's or namespace's pids
         return []
     return sorted({p for k in ("pid", "parent") if isinstance(p := lst.get(k), int)
                    and not isinstance(p, bool) and p > 1})

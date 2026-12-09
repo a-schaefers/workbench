@@ -3057,7 +3057,8 @@ def drive(name: str) -> None:
     try:
         with store.locked(store.task_lock(name, "drive"), blocking=False):
             # its own pid, not spawn's: cli.detach's keep-awake wrapper (systemd-inhibit) is that one
-            st = run.set_status(pid=os.getpid(), start=models._started(os.getpid()), machine=store.machine())
+            st = run.set_status(pid=os.getpid(), start=models._started(os.getpid()), machine=store.machine(),
+                                pidns=store.pidns())  # #2017: its pid's namespace, as driver_alive reads
             console.say("run", "driver started", run=name, phase=st.get("phase"), machine=st.get("machine"))
             signal.signal(signal.SIGTERM, _on_term)
             store.tasks_dir().mkdir(parents=True, exist_ok=True)  # watched: an item's status moves there

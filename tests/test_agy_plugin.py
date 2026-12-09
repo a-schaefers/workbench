@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import agyplugin, cli, runner, store  # noqa: E402
+from workbench import agyplugin, chat, cli, runner, store  # noqa: E402
 
 
 def _scratch_base() -> Path:
@@ -699,6 +700,251 @@ class AgyPluginSetupTests(unittest.TestCase):
             doc_bad = agyplugin.doctor_lines()
         self.assertTrue(any(good is False and "statusline" in said for good, said in doc_bad), doc_bad)
         sl_in_copy.chmod(0o755)
+
+
+# A PID namespace of this machine's own (`agy --sandbox`, `unshare --pid`, #2017): a host pid is
+# no process there, and wb read every live host task, beat and claim as gone. The tests run wb in a
+# real one (a lane or macOS that denies `unshare --user --pid` skips those, and the unit test
+# below proves the rules in-process where `unshare` is refused).
+PIDNS_SNIPPET = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from unittest import mock
+from workbench import chat, cli, models, store
+host = int(os.environ["HOST_PID"])
+beat = store.beat_path(host, "agy")
+try:
+    beat_bytes = beat.read_bytes()  # the `before` repro below unlinks it: this puts it back
+except OSError:
+    beat_bytes = None
+out = {"pid": os.getpid(), "pidns": store.pidns(), "host_pidns": os.environ.get("HOST_PIDNS")}
+out["heartbeats"] = [hb["pid"] for hb in store.heartbeats("agy") if hb["pid"] == host]
+lst = chat.listener()
+out["listener"] = {"session": lst.get("session"), "pid": lst.get("pid")} if lst else None
+if os.environ.get("PIDNS_BEFORE"):
+    with mock.patch.object(store, "other_pidns", lambda rec: False):  # the code before #2017
+        out["before"] = {"alive": models._alive(host),
+                         "heartbeats": [hb["pid"] for hb in store.heartbeats("agy") if hb["pid"] == host],
+                         "driver": store.driver_state("agy-s1", {"tool": "agy", "pid": host,
+                                                                 "pidns": os.environ.get("HOST_PIDNS")})}
+    if beat_bytes is not None:
+        beat.write_bytes(beat_bytes)
+out["driver"] = store.driver_state("agy-s1", {"tool": "agy", "pid": host,
+                                              "pidns": os.environ.get("HOST_PIDNS")})
+out["alive"] = cli.runner_alive(store.Task("t1"))
+cli.reap(store.Task("t1"))
+out["phase"] = store.Task("t1").status.get("phase")
+print(json.dumps(out))
+"""
+
+
+class TestPidNamespace(unittest.TestCase):
+    """Issue #2017: wb in a PID namespace of this machine's (`agy --sandbox`, `unshare --pid`),
+    sharing `$WB_HOME` with the host, whose pids it can't signal: a live host runner, driver beat
+    or listener claim is no more gone there than another machine's is (#849), while one whose
+    lock stopped beating is reaped as any other."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=_scratch_base())
+        self.home = Path(self.tmp.name) / "wb-home"
+        self.env = mock.patch.dict(os.environ, {**os.environ, "WB_HOME": str(self.home),
+                                                "CLAUDE_CODE_SESSION_ID": "", "CLAUDE_PID": "",
+                                                "OPENCODE_SESSION_ID": ""})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.host_ns = store.pidns()
+        self.sleep = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(self.sleep.wait)
+        self.addCleanup(self.sleep.kill)
+        self.pid = self.sleep.pid
+        self.mount_proc = True
+
+    def _reason(self) -> str | None:
+        """Why a real unshare can't be had here, or None when it can: no pidns at all (macOS),
+        no `unshare`, or one unpermitted (user namespaces off, a seccomp filter, a lane that
+        refuses nested `--user`/`--pid`). `--mount-proc` is tried, never required: `os.kill` is
+        scoped to the caller's namespace whatever `/proc` shows, so a host pid is no process of a
+        plain child's too (only `models._started` would read the host's `/proc`, and no beat here
+        carries a `start`). Where the mount is denied (`EPERM`, a lane's no_new_privs) the plain
+        namespace still reproduces the bug and proves the fix."""
+        if self.host_ns is None:
+            return "no PID namespace to read (no procfs ns link)"
+        if not shutil.which("unshare"):
+            return "unshare isn't on PATH"
+        base = ["unshare", "--user", "--map-current-user", "--pid", "--fork"]
+        r = subprocess.run([*base, "--mount-proc", "true"], capture_output=True, timeout=30)
+        self.mount_proc = r.returncode == 0
+        if not self.mount_proc:
+            r = subprocess.run([*base, "true"], capture_output=True, timeout=30)
+        if r.returncode == 0:
+            return None
+        return f"unshare refused: {r.stderr.decode(errors='replace').strip()[:200]}"
+
+    def _sandboxed(self, home: Path, before: bool = False) -> dict:
+        """PIDNS_SNIPPET inside a real PID namespace, over ``home`` (task t1, its `agy` session
+        `agy-s1`, the host's pid and namespace in the environment), with `before` for the
+        reproduction on the code that read every host pid as gone: what it read."""
+        argv = ["unshare", "--user", "--map-current-user", "--pid", "--fork",
+                *(["--mount-proc"] if self.mount_proc else []),
+                sys.executable, "-I", "-c", PIDNS_SNIPPET, str(ROOT)]
+        env = {**os.environ, "WB_HOME": str(home), "HOST_PID": str(self.pid),
+               "HOST_PIDNS": self.host_ns or "", **({"PIDNS_BEFORE": "1"} if before else {})}
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                           env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def _foreign_ns(self) -> str:
+        """A PID namespace name other than this process's own, to read a record written here as
+        another namespace's would be, without `unshare` (the unit tests run where it is denied)."""
+        return "pid:[0]" if self.host_ns != "pid:[0]" else "pid:[1]"
+
+    def _task(self, updated: float, home: Path | None = None) -> store.Task:
+        """A running task of this machine as its runner leaves it: a live host pid, a status write
+        ``updated`` seconds old, a fresh lock, a fresh `agy` beat listing its session, and the
+        chat's listener claim on it, under ``home`` (this test's WB_HOME by default)."""
+        if updated < cli.REAP_GRACE:
+            raise ValueError("a reap waits REAP_GRACE: an aged fixture is one past it")
+        if home is not None:
+            os.environ["WB_HOME"] = str(home)
+            self.addCleanup(os.environ.__setitem__, "WB_HOME", str(self.home))
+        t = store.Task("t1")
+        t.dir.mkdir(parents=True)
+        store.write_json(t.dir / "task.json",
+                         {"name": "t1", "session": "agy-s1", "repo": str(ROOT), "model": "m",
+                          "spec": "do it", "created": time.time(),
+                          "driver": {"tool": "agy", "machine": store.machine(), "pid": self.pid,
+                                     "pidns": self.host_ns}})
+        t.set_status(phase="running", round=1, pid=self.pid, machine=store.machine(), host=store.host(),
+                     pidns=self.host_ns, boot=store.boot_id(), beat=runner.BEAT_SECS)
+        old = time.time() - updated
+        # as the runner last wrote it ``updated`` seconds ago (a reap's REAP_GRACE reads the field,
+        # never the file's mtime): write it with that `updated_at` and mtime
+        st = dict(t.status, updated_at=old)
+        store.write_json(t.dir / "status.json", st)
+        os.utime(t.dir / "status.json", (old, old))
+        lock = runner.lock_file(t.name, "runner")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(str(self.pid))
+        store.write_json(store.beat_path(self.pid, "agy"),
+                         {"tool": "agy", "pid": self.pid, "machine": store.machine(), "pidns": self.host_ns,
+                          "ts": time.time(), "sessions": {"agy-s1": {"model": "m"}}})
+        store.write_json(chat.chat_dir() / "listener.json",
+                         {"session": "agy-s1", "tool": "agy", "driver": "agy", "cwd": str(ROOT),
+                          "pid": self.pid, "start": None, "machine": store.machine(),
+                          "pidns": self.host_ns, "busy": False, "since": time.time()})
+        return t
+
+    def test_a_live_host_task_beat_and_listener_are_not_reaped_from_another_pid_namespace(self):
+        if why := self._reason():
+            self.skipTest(why)
+        t = self._task(updated=cli.REAP_GRACE + 15)  # past REAP_GRACE: only its pid can save it
+        seen = self._sandboxed(self.home, before=True)
+        # what the code before #2017 made of this live host state, in the same namespace, on the
+        # reproduction's false evidence: the runner "dead", the beat "gone", the claim unread
+        self.assertFalse(seen["before"]["alive"], "the host pid isn't in this namespace")
+        self.assertEqual(seen["before"]["heartbeats"], [], "and its beat read as an exited server's")
+        self.assertEqual(seen["before"]["driver"], "gone", "its agy host read as gone")
+        self.assertNotEqual(seen["pidns"], seen["host_pidns"])
+        self.assertTrue(seen["pidns"], "a child namespace of this machine's own")
+        self.assertNotEqual(seen["pid"], int(seen["pidns"][5:-1]), "a child namespace's own pid")
+        self.assertEqual(seen["phase"], "running", "a live host runner is never reaped here (#2017)")
+        self.assertEqual(seen["heartbeats"], [self.pid], "a host beat isn't this namespace's to remove")
+        self.assertTrue(store.beat_path(self.pid, "agy").exists(), "the live beat's file is kept")
+        self.assertEqual(seen["driver"], "live", "a host agy isn't gone to another namespace's wb")
+        self.assertEqual(seen["listener"], {"session": "agy-s1", "pid": self.pid},
+                         "the host's listener claim listens here too")
+
+    def test_a_foreign_namespace_task_whose_lock_stopped_beating_is_reaped_across_pidns(self):
+        if why := self._reason():
+            self.skipTest(why)
+        t = self._task(updated=cli.REAP_GRACE + 5)
+        old = time.time() - cli.BEAT_DEAD - 60
+        for p in (runner.lock_file(t.name, "runner"), t.dir / "status.json"):
+            os.utime(p, (old, old))
+        with mock.patch.object(store, "pidns", return_value=self._foreign_ns()):
+            # the record is another namespace's here: its pid says nothing, its lock must beat
+            self.assertTrue(store.elsewhere(t.status), "its pid's namespace is another's")
+            self.assertFalse(cli.runner_alive(t),
+                             "its lock hasn't beaten in BEAT_DEAD: it is dead here too")
+            self.assertTrue(cli.reap(t), "and reaped, as any other dead runner's")
+        self.assertEqual(store.Task(t.name).status.get("phase"), "failed")
+        # in the real namespace too, a stale beat is reaped there the same way: its own WB_HOME,
+        # the host's t1 above already failed
+        home = Path(self.tmp.name) / "wb-home-2"
+        self._task(updated=cli.REAP_GRACE + 5, home=home)
+        for p in (home / "locks" / "t1.runner.lock", home / "tasks" / "t1" / "status.json"):
+            os.utime(p, (old, old))
+        seen = self._sandboxed(home)
+        self.assertFalse(seen["alive"], "its lock hasn't beaten in BEAT_DEAD: it is dead here too")
+        self.assertEqual(seen["phase"], "failed", "a foreign namespace's stale runner is reaped")
+
+    def test_a_foreign_pidns_keeps_a_live_beat_task_and_listener_where_unshare_is_denied(self):
+        """The unit half of #2017, for a lane (or macOS CI) that denies nested `unshare --user`:
+        with this process's namespace read as another's, a live host task, beat and listener
+        claim are no more gone here than in the real namespace above — the beat file is kept and
+        reads live, the runner is never reaped, and the claim listens (until both beat and claim go stale)."""
+        if self.host_ns is None:
+            self.host_ns = "pid:[host]"
+        t = self._task(updated=cli.REAP_GRACE + 15)
+        with mock.patch.object(store, "pidns", return_value=self._foreign_ns()), \
+                mock.patch.object(cli.models, "_alive", return_value=False):
+            beats = store.heartbeats("agy")
+            self.assertEqual([hb["pid"] for hb in beats], [self.pid],
+                             "a beat another namespace wrote isn't removed by this one")
+            self.assertTrue(store.beat_path(self.pid, "agy").exists(), "its file is kept")
+            self.assertEqual(store.driver_state("agy-s1", t.spec["driver"]), "live",
+                             "a host agy isn't gone to another namespace's wb")
+            self.assertTrue(cli.runner_alive(t), "its lock beats: not dead here")
+            self.assertFalse(cli.reap(t), "and not reaped (#2017)")
+            lst = chat.listener()
+            self.assertEqual((lst or {}).get("session"), "agy-s1", "the host's claim listens here too")
+            # once the beat is gone/stale and listener.json is older than HEARTBEAT_FRESH,
+            # _server_listens stops claiming the crashed server listens, and _driver_server says
+            # unknown (never gone, since only the host namespace can judge its pid)
+            store.beat_path(self.pid, "agy").unlink()
+            self.assertEqual(store.driver_state("agy-s1", t.spec["driver"]), "unknown")
+            stale = time.time() - store.HEARTBEAT_FRESH - 30
+            os.utime(chat.chat_dir() / "listener.json", (stale, stale))
+            self.assertIsNone(chat.listener(), "a stale foreign-pidns server claim with no beat stops listening")
+        self.assertEqual(store.Task(t.name).status.get("phase"), "running")
+
+    def test_a_visible_task_of_this_namespace_is_never_reaped_by_a_foreign_pidns_alone(self):
+        """A guard on what the unsharing tests above prove, for a sandbox that denies `unshare`
+        (skipping them): the fixture's `pidns` is this machine's own, so it is no another
+        namespace's record, and `store.elsewhere` names none (its machine is this one's)."""
+        t = self._task(updated=cli.REAP_GRACE)
+        self.assertFalse(store.other_pidns(t.status), "its own namespace's record")
+        self.assertIsNone(store.elsewhere(t.status))
+        self.assertFalse(store.other_pidns({"machine": store.machine(), "host": store.host()}))
+
+    def test_elsewhere_names_the_pidns_only_when_it_is_another_and_both_are_known(self):
+        """store.pidns reads this process's namespace (None where procfs has none), and
+        store.elsewhere names another namespace of this machine's as a place (#2017), this one's
+        or an unknown one as none, as another machine's is named by its host (#849)."""
+        try:
+            self.assertEqual(store.pidns(), os.readlink("/proc/self/ns/pid"))
+        except OSError:  # macOS: no ns link at all
+            self.assertIsNone(store.pidns())
+        with mock.patch.object(store, "pidns", lambda: "pid:[1]"):
+            self.assertTrue(store.other_pidns({"pidns": "pid:[2]"}))
+            self.assertFalse(store.other_pidns({"pidns": "pid:[1]"}))
+            self.assertFalse(store.other_pidns({"pidns": ""}))
+            self.assertFalse(store.other_pidns({"pidns": None}))
+            self.assertFalse(store.other_pidns({}))  # a record from before #2017
+            self.assertEqual(store.elsewhere({"pidns": "pid:[2]", "machine": store.machine()}),
+                             store.machine(), "the place, `host` when a record has one")
+            self.assertEqual(store.elsewhere({"pidns": "pid:[2]", "machine": store.machine(),
+                                              "host": "box1"}), "box1")
+            self.assertIsNone(store.elsewhere({"pidns": "pid:[1]", "machine": store.machine()}))
+        with mock.patch.object(store, "pidns", lambda: None):  # macOS: no namespace to compare
+            self.assertFalse(store.other_pidns({"pidns": "pid:[2]"}))
+            self.assertIsNone(store.elsewhere({"pidns": "pid:[2]", "machine": store.machine()}))
+        with mock.patch.object(store, "pidns", lambda: "pid:[1]"), \
+                mock.patch.object(store, "machine", lambda: "another-box"):
+            self.assertEqual(store.elsewhere({"pidns": "pid:[2]", "machine": "this-box", "host": "box2"}),
+                             "box2", "another machine's is named by its host, its namespace aside")
 
 
 if __name__ == "__main__":

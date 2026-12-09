@@ -125,6 +125,7 @@ def write_beat(doc, tool: str = "opencode") -> Path:
             rows = merged
     st = doc.get("store")
     beat = {"tool": tool, "pid": pid, "machine": store.machine(),
+            **({"pidns": ns} if (ns := store.pidns()) else {}),  # #2017: whose pid it is
             **({"store": st} if tool == "opencode" and isinstance(st, str) and os.path.isabs(st) else {}),
             "ts": ts, "sessions": rows}
     if console.verbose():

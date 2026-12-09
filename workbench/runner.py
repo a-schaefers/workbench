@@ -7392,6 +7392,7 @@ def drive(task: store.Task) -> None:
                     last="waiting for the GPU" if _gpu_side(task) else "starting",
                     boot=store.boot_id(),  # a later boot reaps it as a restart's (cli.reap)
                     machine=store.machine(), host=store.host(),  # whose pid it is (#849)
+                    pidns=store.pidns(),  # and its namespace's (#2017)
                     beat=BEAT_SECS)  # and that its lock file beats (#872)
     hold(task)  # wb start --after (#1204): before the model, the keyhole and the checkout
     say = lambda msg: task.set_status(last=msg)  # noqa: E731
@@ -7965,7 +7966,8 @@ def generate(task: store.Task) -> None:
     """drive for a generator role's task: the status as drive starts it, the checkout, the
     engine's candidates, the review (or failed) notice."""
     task.set_status(phase="queued", pid=os.getpid(), infra=None, last="starting",
-                    boot=store.boot_id(), machine=store.machine(), host=store.host(), beat=BEAT_SECS)
+                    boot=store.boot_id(), machine=store.machine(), host=store.host(),
+                    pidns=store.pidns(), beat=BEAT_SECS)
     hold(task)  # wb start --after
     if not gitops.repo_of(task.spec).is_dir():
         return _repo_gone(task)
@@ -8554,15 +8556,15 @@ def awake_for_review(task: store.Task):
     inhibitor's, or None."""
     from . import cli  # cli imports this module
     spec = task.spec
-    pid, start, on = spec.get("claude_pid"), spec.get("claude_start"), spec.get("claude_machine")
-    if store.driver_of(spec) == "opencode":  # driver_server judged the server's machine already
+    pid, start, on, ns = spec.get("claude_pid"), spec.get("claude_start"), spec.get("claude_machine"), spec.get("claude_pidns")
+    if store.driver_of(spec) in ("opencode", "agy"):  # driver_server judged the server's machine already
         d = spec.get("driver") if isinstance(spec.get("driver"), dict) else {}
         _, hb = store.driver_server(spec.get("session"), d)
-        pid, on = (hb or {}).get("pid"), None
+        pid, on, ns = (hb or {}).get("pid"), None, (hb or {}).get("pidns")
         start = d.get("start") if pid == d.get("pid") and isinstance(d.get("start"), str) else None
     if not spec.get("backlog") or task.status.get("phase") not in ("review", "stuck", "failed") \
             or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 \
-            or on not in (None, store.machine()) \
+            or on not in (None, store.machine()) or store.other_pidns({"pidns": ns}) \
             or not models._alive(pid, start) or not cli.awake_how():
         return None
     try:
