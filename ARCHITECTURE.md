@@ -16724,7 +16724,9 @@ with zero npm dependencies and strict ES2023 types checked via
   `###` heading appears in exact source order across the four slices and reassembling them equals
   the full rendered body byte-for-byte).
 - **Mode persistence, first-run & compaction recovery** (`mode.ts`, `cli.ts hook`):
-  `handleHook` returns `{}` immediately under `WB_TASK` without touching `$WB_HOME/agy-modes.json`.
+  `handleHook` returns `{}` immediately under `WB_TASK` without touching `$WB_HOME/agy-modes.json`,
+  and so under `WB_HEADLESS` or `WB_SCHEDULE`, a headless `agy -p` turn whose placeholder
+  `conversationId` `chat/headless/index.json` never lists, with no `wb` call (#2022).
   Otherwise it persists active conversation IDs atomically in `$WB_HOME/agy-modes.json` using
   `modesPlan` and `tellPlan` (`mod/hooks/core.ts`) and `soloOf`/`soloNote` (`mod/hooks/modeline.ts`).
   `/workbench` entry (`/^(?:\/(?:workbench:)?workbench)(?:\s|$)/`) activates mode, injects
@@ -16874,9 +16876,12 @@ with zero npm dependencies and strict ES2023 types checked via
     mismatched, or stale records (`now/1000 - beat_at > 45`, `WAITER_STALE_S`) as unarmed and
     unlinks stale markers; `start`, `feedback`, and `resume` append `rearmNote` whenever unarmed.
   - **`Stop` hook delivery** (`handleStopHook`, `hooks.json` `Stop`): exits `{}` immediately under
-    `WB_TASK`, `WB_AGY_WAKE=off`, `continuationActive: true` (strict no-loop guard), any
-    `terminationReason` other than `NO_TOOL_CALL`, invalid `conversationId`, or headless
-    conversations (`chat/headless/index.json`). Matches tasks (`driver.tool === 'agy'` and
+    `WB_TASK`, `WB_HEADLESS` or `WB_SCHEDULE` (a headless `agy -p` turn: `wb schedule`'s, or a
+    headless conversation's Turn 1 before `index.json` lists its id), `WB_AGY_WAKE=off`, `continuationActive: true` (strict no-loop guard), any
+    `terminationReason` other than `NO_TOOL_CALL`, invalid `conversationId`, a subagent's Stop
+    (`isSubagent`: `ANTIGRAVITY_SOURCE_METADATA` or payload `rootConversationId`/`parentConversationId`
+    differ from `conversationId`; its parent's Stop delivers), or headless
+    conversations (`chat/headless/index.json`, #2022). Matches tasks (`driver.tool === 'agy'` and
     `session === conversationId`, else no-session directory ownership via `owns`) and runs
     (`run.json` `session_kind === 'agy'` and `session === conversationId`, else directory via
     `owns`), evaluates due notices (`noticesDue`, `noticePlan`, `runNoticesDue`, `runNoticePlan`,
@@ -16887,7 +16892,9 @@ with zero npm dependencies and strict ES2023 types checked via
     `runIdleJobsIfDue` throttles `--if-due` background upkeep via `$WB_HOME/agy-jobs.json`.
 - **The web chat** (`chat.ts`, `mcp.ts`, `mode.ts`, `notices.ts`, `bin/wb-agy-wait`, #1978):
   - **Host-PID listener claim & thread registration**: only host processes (`mcp.ts` stdio server +
-    `PreInvocation`/`Stop` when the conversation is active in `agy-modes.json`, never a sandbox PID)
+    `PreInvocation`/`Stop` when the conversation is active in `agy-modes.json`, never a sandbox PID,
+    and never under `WB_TASK`, `WB_HEADLESS` or `WB_SCHEDULE`: `startListenerLifecycle` then holds no
+    timer, so a headless `agy -p` turn's stdio EOF never drops the user's listener, #2022)
     register `agy:<conversationId>` (`wb chat thread --driver agy --session <conv> --pid <hostPid> --cwd <dir>`)
     and hold/renew `chat/listener.json` (`wb chat listener <conv> --pid <hostPid> --tool agy [--busy] --cwd <dir>`,
     renewed every `45` s in `mcp.ts` `startListenerLifecycle` and dropped immediately on stdio EOF / exit via
@@ -16911,7 +16918,10 @@ with zero npm dependencies and strict ES2023 types checked via
     from `PreInvocation` (active or `/workbench` entry), `Stop` (active, non-`WB_TASK`), and `statusline.ts` (active, carrying `model`, `effort`, `conversation_title`, and `cwd`), reads model metadata
     from stdin and, when a host `agy` PID (`findHostAgy`) is known (never inside sandboxed `run_command`),
     throttles per `(hostPid, conversationId)` in `agy-driver.json` (preserving prior `effort`/`title` when omitted by a hook) so `wb driver beat --tool agy` is spawned at
-    most once per `30` s unless `modelName`, `cwd`, `effort`, or `title` changed. `driver.write_beat(..., tool="agy")`
+    most once per `30` s unless `modelName`, `cwd`, `effort`, or `title` changed. Never under `WB_TASK`,
+    `WB_HEADLESS` or `WB_SCHEDULE`: `recordDriverBeat`, `collectEntryDriverNotes` and
+    `startDriverBeatLifecycle` all return empty there (#2022).
+    `driver.write_beat(..., tool="agy")`
     merges active sessions for that host `agy` PID into `drivers/agy-<machine_tag>-<pid>.json` (accepting
     display model names, `effort`, and `title`), and `startDriverBeatLifecycle` in `mcp.ts` refreshes active conversations
     every `30` s while the host stdio MCP server lives so `ts` stays within `store.HEARTBEAT_FRESH` (`120` s).
@@ -16926,7 +16936,8 @@ with zero npm dependencies and strict ES2023 types checked via
     PID lives or a new live `agy -r` process beats that `conversationId`, allowing it once the host `agy`
     PID exits or recycles).
 - **Status line (`bin/statusline`, `statusline.ts`, `cli.ts statusline`, #1983)**:
-  - **Fast POSIX `sh` path** (`bin/statusline`, mode `0o755`): exits `0` silently (`< 25 ms`) under `WB_TASK`
+  - **Fast POSIX `sh` path** (`bin/statusline`, mode `0o755`): exits `0` silently (`< 25 ms`) under `WB_TASK`,
+    `WB_HEADLESS` or `WB_SCHEDULE` (`renderStatusLine` too, #2022)
     or when `conversation_id` is neither active in `$WB_HOME/agy-modes.json` `modes` nor owns an open task
     (absent `status.json` or `phase` outside `accepted`/`discarded`) under `$WB_HOME/tasks/*/task.json`,
     avoiding any Bun/OpenCode/Node startup; otherwise pipes stdin to `bin/run statusline` (always exiting `0`).
@@ -17019,7 +17030,8 @@ with zero npm dependencies and strict ES2023 types checked via
     and treats an `agy`-only install (`agy_only`) like `opencode_only` so absent Claude Code items are `--`.
   - **Agent isolation**: agents run in `opencode run --standalone` (ignoring `~/.gemini`), `runner.DRIVER_ENV`
     strips all `ANTIGRAVITY_*` variables (`store.ANTIGRAVITY_ENV`), and `agy-plugin` hooks return `{}`
-    immediately under `WB_TASK` without writing `agy-modes.json` or `agy-jobs.json`.
+    immediately under `WB_TASK` without writing `agy-modes.json` or `agy-jobs.json`, as under `WB_HEADLESS`
+    and `WB_SCHEDULE` (#2022).
 - **Headless runs & schedules** (`workbench/schedule.py`, `workbench/headless.py`, `scripts/install-agy.sh`, `.github/workflows/agy.yml`, #1982):
   - `wb schedule add --driver agy` and `wb server token add --dispatch --driver agy` / New chat run
     `agy -p` with scoped `--settings` (`schedule.agy_fire_settings`: pins `"toolPermission": "request-review"`

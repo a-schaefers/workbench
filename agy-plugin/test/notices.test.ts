@@ -464,6 +464,84 @@ test('wb ack failure (exit 3 / 1 / 127) returns {} instead of continue; exit 0 d
   }
 })
 
+test('a headless or scheduled agy -p turn and a subagent Stop ack no directory-owned notice, and the next interactive Stop still delivers it', async () => {
+  // #2022: `wb schedule` and a headless conversation's Turn 1 run `agy -p` with `WB_SCHEDULE`/
+  // `WB_HEADLESS` and a conversation id `chat/headless/index.json` never lists, so a directory-owned
+  // task's notice was acked and eaten by nobody's turn
+  const home = makeScratch('notices-headless')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const ts = Math.floor(nowMs / 1000) - 5
+
+    const taskDir = join(home, 'tasks', 't-dir')
+    mkdirSync(taskDir, { recursive: true })
+    writeFileSync(join(taskDir, 'task.json'), JSON.stringify({
+      name: 't-dir', session: '', repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(taskDir, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+    writeFileSync(
+      join(home, 'notify.jsonl'),
+      JSON.stringify({ task: 't-dir', kind: 'review', ts, text: 'directory-owned diff' }) + '\n',
+      'utf8',
+    )
+    // the headless index exists and lists another conversation, never this turn's
+    mkdirSync(join(home, 'chat', 'headless'), { recursive: true })
+    writeFileSync(
+      join(home, 'chat', 'headless', 'index.json'),
+      JSON.stringify({ 'agy:someone-else': { thread: 'agy:someone-else' } }),
+      'utf8',
+    )
+
+    // each Stop returns `{}` and spawns no wb ack at all (one the guard missed would ack)
+    const guarded = async (
+      env: Record<string, string | undefined>,
+      payload: Record<string, unknown> = {},
+    ): Promise<void> => {
+      const calls: string[][] = []
+      const res = await handleStopHook(
+        { conversationId: 'conv-9', cwd: repo, terminationReason: 'NO_TOOL_CALL', ...payload },
+        makeNoticesDeps(home, {
+          now: () => nowMs,
+          run: async (args) => { calls.push([...args]); return { code: 0, out: 'acknowledged', err: '' } },
+          env,
+        }),
+      )
+      expect(res).toEqual({})
+      expect(calls.filter((args) => args[0] === 'ack')).toEqual([])
+    }
+
+    await guarded({ WB_SCHEDULE: 'nightly' })
+    await guarded({ WB_HEADLESS: 'agy:placeholder' })
+    await guarded({}, { rootConversationId: 'conv-root-9' })
+    await guarded({}, { parentConversationId: 'conv-parent-9' })
+
+    expect(existsSync(join(taskDir, 'acked'))).toBe(false)
+
+    // The next interactive Stop claims and delivers it
+    const conv = 'conv-1'
+    const acks: string[][] = []
+    const res = await handleStopHook(
+      { conversationId: conv, cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, {
+        now: () => nowMs,
+        env: { ANTIGRAVITY_CONVERSATION_ID: conv },
+        run: async (args) => {
+          acks.push([...args])
+          writeFileSync(join(taskDir, 'acked'), String(args[2]), 'utf8')
+          return { code: 0, out: 'acknowledged', err: '' }
+        },
+      }),
+    )
+    expect(acks).toEqual([['ack', 't-dir', String(ts)]])
+    expect((res as { decision?: string }).decision).toBe('continue')
+    expect((res as { reason?: string }).reason).toContain('directory-owned diff')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('continuationActive: true, USER_CANCELED, WB_TASK, and WB_AGY_WAKE=off return {} immediately without wb ack', async () => {
   const home = makeScratch('notices-guards')
   try {
