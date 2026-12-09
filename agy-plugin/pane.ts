@@ -12,7 +12,7 @@
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { PaneData, LIVE_LINES, type Files, type Link, type Live, type PaneTask, type Tasks } from '../opencode-plugin/pane.ts'
+import { PaneData, LIVE_LINES, realFiles, type Files, type Link, type Live, type PaneTask, type Tasks } from '../opencode-plugin/pane.ts'
 import {
   LinkPoll, Poll, TOKEN, lineRun, modelineOf, panelRows, pixels, runOf, separator, spinAt, target, wrap,
   type Run, type Token,
@@ -21,8 +21,8 @@ import { COLUMNS, Play, ROWS, SPLASH_MS, apprentice, splashOn, type Paint, type 
 import type { Run as WbRun } from '../opencode-plugin/driver.ts'
 import { capRow, clip, focusOf, frameOf, printable, speechOf } from '../mod/hooks/tasks.ts'
 import { FACE, MOUTH } from '../mod/hooks/apprentice.ts'
-import { CLOSED } from '../mod/hooks/core.ts'
-import { AGY as SAY } from '../mod/hooks/story.ts'
+import { CLOSED, modesPlan } from '../mod/hooks/core.ts'
+import { AGY as SAY, DRIVER_WHO } from '../mod/hooks/story.ts'
 import { findWb, wbHome } from './wb.ts'
 
 export const POLL_MS = 2000          // the tasks, while one is open
@@ -65,7 +65,8 @@ export const fgPaint = (p: Paint): string => (p === null ? '\x1b[39m' : fg(typeo
  * its top pixel in `fg` and its bottom in `bg`; the splash's blank bar cells are `bg` alone */
 export const bgPaint = (p: Paint): string => (p === null ? '\x1b[49m' : bg(typeof p === 'number' ? p : THEME[p.token]))
 
-/** `s`, cut to `n` columns (each code point a column, as the modeline's are). */
+/** `s`, cut to `n` columns (each code point a column, as the modeline's are). Never given styled
+ * text: an escape's own characters would count as columns and be sliced as text (#2002). */
 const fit = (s: string, n: number) => {
   const chars = [...s]
   return chars.length <= n ? s : n <= 0 ? '' : chars.slice(0, n).join('')
@@ -143,7 +144,22 @@ export function renderSplashFrame(rows: Span[][], cols: number, height: number, 
 
 // ---------------------------------------------------------------- the page
 
-// ---------------------------------------------------------------- the page
+/** Whether a conversation is in Workbench mode (`agy-modes.json` `modes`, `mode.ts`'s record and
+ * `kernel`'s `modesPlan`). `session` empty (`wb pane` run in a second terminal, with no `--session`
+ * from `mode.ts`): any conversation in it, else the apprentice would say it is on in a fresh
+ * terminal while `/workbench-quit` long ago turned it off (#2002). */
+export function agyModeOn(home: string, session: string, nowMs: number,
+  read: (path: string) => string | undefined): boolean {
+  let doc: unknown
+  try { doc = JSON.parse(read(join(home, 'agy-modes.json')) ?? '') } catch { return false }
+  const raw = doc && typeof doc === 'object' && !Array.isArray(doc) ? (doc as { modes?: unknown }).modes : undefined
+  const modes: Record<string, number> = {}
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [id, at] of Object.entries(raw)) if (typeof at === 'number' && Number.isFinite(at)) modes[id] = at
+  }
+  if (session) return modesPlan(modes, [session], nowMs, false).kept
+  return Object.keys(modes).some(id => modesPlan(modes, [id], nowMs, false).kept)
+}
 
 export interface PaneFrameInput {
   readonly tasks: Tasks
@@ -161,6 +177,9 @@ export interface PaneFrameInput {
   readonly scrollFromBottom: number
   /** `--ascii`: each line typed out (see `clipEnd`), never cut through an escape sequence */
   readonly ascii?: boolean
+  /** a conversation is in Workbench mode (`agyModeOn`): the bubble's `more` asks for work when on,
+   * how to turn it on when not (unset: on, as the panel's callers had it) */
+  readonly mode?: boolean
 }
 
 export interface PaneFrame {
@@ -202,7 +221,7 @@ export function renderPaneFrame(input: PaneFrameInput): PaneFrame {
   }
 
   // the foot's own rows, known before the middle takes what is left
-  const speech = speechOf(focusOf(list, followed, picked), said('activity'), list, true, undefined, 'agy')
+  const speech = speechOf(focusOf(list, followed, picked), said('activity'), list, input.mode ?? true, DRIVER_WHO.agy, 'agy')
   const pix = pixels(rows, cols)
   const stage = pix ? ROWS : 1
   const cap = state.cap ? capRow(list, state.cap.spent, state.cap.cap, cols, undefined, state.cap.est) : null
@@ -235,13 +254,14 @@ export function renderPaneFrame(input: PaneFrameInput): PaneFrame {
     // a cell is two pixels, its top over its bottom, as `splash.ts` draws it: the `▀` block's top
     // in the foreground and its bottom in the background, and a space, a cell of two gaps, the
     // bottom pixel's alone, the terminal's own when it has none. Every span closes with its reset,
-    // so a row's last colours are not the next row's. The bubble starts at the jaw (apprentice.ts
-    // MOUTH), its tail's usual place
-    const grid = apprentice(frameOf(speech.pose, tick)).map(row => row
+    // so a row's last colours are not the next row's. The bubble starts beside the jaw
+    // (apprentice.ts MOUTH), its tail's usual place
+    const grid = apprentice(frameOf(speech.pose, tick)).map(row => pad(row
       .map(({ text, fg: top, bg: bottom }) => `${fgPaint(top)}${bgPaint(bottom)}${text}`)
-      .join('') + RESET + ' ')
-    // the text between the bubble's edges: the pane, less the apprentice, its breath and the three
-    const inner = Math.max(1, cols - COLUMNS - 5)
+      .join('') + RESET, '', COLUMNS))
+    // the text between the bubble's edges: the pane, less the apprentice, its two breath columns and
+    // the box's four (its edges, its spaces), so the box is `cols` wide exactly
+    const inner = Math.max(1, cols - COLUMNS - 6)
     const busy = (speech.pose === 'work' || speech.pose === 'think') && !!said('activity')
     const say = wrap(`${busy ? `${spinAt(state.now)} ` : ''}${speech.say}`, inner, Math.max(1, ROWS - 2))
     const more = wrap([speech.more, focus?.name === followed ? said('clock') : ''].filter(Boolean).join(' · '),
@@ -249,24 +269,27 @@ export function renderPaneFrame(input: PaneFrameInput): PaneFrame {
     const colour = TOKEN[speech.color] ? THEME[TOKEN[speech.color]!] : THEME.base
     // the bubble in its colour, its corner cells too (`frameCells` over the terminal's own
     // `DEFAULT`), so its edge meets the jaw and the art keeps its colours. Two columns are the
-    // apprentice's own breath: a bubble that began at its tail would cover the hand
+    // apprentice's own breath: a bubble that began at its tail would cover the hand. The text is
+    // cut and padded while still plain (`fit` counts a code point as a column: an escape in it
+    // would be sliced as text), then wrapped in its colours (#2002)
     const edge = fg(colour)
-    const edgeOf = (s: string) => `${edge}${fit(s, cols - COLUMNS - 2)}${RESET}`
-    const inside = (text: string, style: string) =>
-      edgeOf(`│ ${style}${fit(text, inner)}${fg(colour)}${' '.repeat(Math.max(0, inner - [...text].length))} │`)
-    const box: string[] = [
-      edgeOf(`╭${'─'.repeat(inner + 2)}╮`),
-      ...say.map(t => inside(t, BOLD)),
-      ...more.map(t => inside(t, DIM)),
-      edgeOf(`╰${'─'.repeat(inner + 2)}╯`),
-    ]
+    const border = (l: string, r: string) => `${edge}${l}${'─'.repeat(inner + 2)}${r}${RESET}`
+    const inside = (plainText: string, textStyle: string) => {
+      const cell = fit(plainText, inner)
+      const padded = cell + ' '.repeat(Math.max(0, inner - [...cell].length))
+      return `${edge}│ ${RESET}${textStyle}${padded}${RESET}${edge} │${RESET}`
+    }
+    const box: string[] = [border('╭', '╮'), ...say.map(t => inside(t, `${BOLD}${edge}`)), ...more.map(t => inside(t, DIM)), border('╰', '╯')]
+    // a 1–2 line bubble sits at the jaw; a taller one rises so its bottom (its `╰`) still lands on
+    // the apprentice's last row: rows past it were never drawn (#2002)
+    const boxTop = Math.max(0, Math.min(MOUTH - 1, ROWS - box.length))
     // a cell is a column: the apprentice's, then its two, each later line from its own left edge.
     // Neither is ever cut: `runPane` draws 30 columns and more.
-    // the bubble is `cols` - 2 wide where it begins: its end is the same after every line
+    // the bubble's `cols` start at the apprentice's breath and end at the pane's edge, every line
     for (let i = 0; i < ROWS; i++) {
       const left = pad(grid[i] ?? '', fg(ART), COLUMNS)
-      const at = i - MOUTH
-      out.push(at >= 0 && at < box.length ? `${left}${edge}  ${RESET}${box[at]}` : `${left}  `)
+      const at = i - boxTop
+      out.push(at >= 0 && at < box.length ? `${left}  ${box[at]}` : `${left}  `)
     }
   } else {
     const face = FACE[speech.pose]
@@ -400,7 +423,7 @@ const anyOpen = (t: Tasks | null) => !!t && t.tasks.some(x => !CLOSED.has(x.phas
 
 /** `--once`: the Tasks page read once, printed, the terminal never taken: one screen for a test,
  * or a look at what the panel says without watching it. */
-async function once(data: PaneData, task: string, size: { cols: number; rows: number }, deps: PaneDeps,
+async function once(data: PaneData, task: string, session: string, size: { cols: number; rows: number }, deps: PaneDeps,
   ascii = false): Promise<number> {
   const state = await data.tasks()
   const link = await data.chatLink()
@@ -410,6 +433,7 @@ async function once(data: PaneData, task: string, size: { cols: number; rows: nu
     tasks: state, link, lines: read?.lines ?? [], ...(read?.why ? { why: read.why } : {}),
     followed: focus?.name ?? task, picked: task, view: 'transcript', rows: size.rows, cols: size.cols, tick: 0,
     scrollFromBottom: 0, ascii,
+    mode: agyModeOn(deps.home, session, deps.now(), p => (deps.files ?? realFiles).read(p)),
   })
   deps.write(frame.lines.join('\n') + '\n')
   return 0
@@ -438,7 +462,7 @@ export async function runPane(argv: readonly string[], over: Partial<PaneDeps> =
     rows: Math.max(1, flags.rows > 0 ? flags.rows : given ? 24 : deps.size().rows),
   })
   const data = new PaneData(deps.home, deps.run, deps.now, deps.files)
-  if (flags.once) return once(data, flags.task, size(), deps, flags.ascii)
+  if (flags.once) return once(data, flags.task, flags.session, size(), deps, flags.ascii)
 
   // the page's state, read by the polls and the keys, drawn on every tick or change
   let state: Tasks | null = null
@@ -474,6 +498,7 @@ export async function runPane(argv: readonly string[], over: Partial<PaneDeps> =
     const frame = renderPaneFrame({
       tasks: state, link, lines: live?.lines ?? [], ...(live?.why ? { why: live.why } : {}),
       followed, picked, view, rows, cols, tick, scrollFromBottom: scroll,
+      mode: agyModeOn(deps.home, flags.session, deps.now(), p => (deps.files ?? realFiles).read(p)),
     })
     viewport = frame.viewport
     maxScroll = frame.maxScroll
