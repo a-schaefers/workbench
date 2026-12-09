@@ -279,7 +279,9 @@ other than this process's (`/proc/self/ns/pid`, `store.pidns`; a sandbox's `unsh
 <host>:", and only its lock decides. Runners beat
 (`locks/<task>.runner.lock` touched every `runner.BEAT_SECS`, 60 s, by `runner._beat`; `.lock` is
 `QUIET`, so it wakes no `wb events`; status `beat`); another machine's older than `cli.BEAT_DEAD`
-(30 min, for clock skew and sleep) is dead (`cli._beats`, #872): reaped, not as a restart, its
+(30 min, for clock skew and sleep; on this machine's foreign `pidns`, `cli.PIDNS_BEAT_DEAD`, 3 min,
+which `runs.driver_alive` also checks against `locks/<run>.drive.lock`, touched each `runs.drive`
+tick, #2017) is dead (`cli._beats`, #872): reaped, not as a restart, its
 `agent_pid` left alone, cleared by stop and discard without a signal; one with no `beat` is
 trusted. `wb doctor` reports `store.network_fs` (the longest mount point holding it: an autofs
 trigger lists first, #896); per-machine state (the GPU lease, optimize.json and .log, boxes.json,

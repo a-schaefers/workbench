@@ -946,6 +946,65 @@ class TestPidNamespace(unittest.TestCase):
             self.assertEqual(store.elsewhere({"pidns": "pid:[2]", "machine": "this-box", "host": "box2"}),
                              "box2", "another machine's is named by its host, its namespace aside")
 
+    def test_claude_pidns_owner_is_not_gone_and_adopt_refuses_across_pidns(self):
+        """A Claude Code task whose `claude_pid` isn't a process in this namespace, while
+        `claude_pidns` is another namespace's, isn't `_owner_gone` and `wb adopt` refuses it
+        naming `'in another PID namespace'` (#2017)."""
+        import io
+        from contextlib import redirect_stderr
+        host_ns = self.host_ns or "pid:[host]"
+        foreign = "pid:[0]" if host_ns != "pid:[0]" else "pid:[1]"
+        t = store.Task("t-claude")
+        t.dir.mkdir(parents=True)
+        store.write_json(t.dir / "task.json", {
+            "name": "t-claude", "session": "claude-s1", "repo": str(ROOT), "model": "m",
+            "spec": "do it", "created": time.time(),
+            "claude_pid": 99999999, "claude_start": "12345",
+            "claude_machine": store.machine(), "claude_pidns": host_ns,
+        })
+        t.set_status(phase="review", round=1, machine=store.machine())
+        err = io.StringIO()
+        me = os.getpid()
+        with mock.patch.object(store, "pidns", return_value=foreign), \
+                mock.patch.object(cli.models, "_alive", side_effect=lambda p, *a: p == me), \
+                mock.patch.object(sys, "argv", ["wb", "adopt", "t-claude", "--pid", str(me), "--session", "claude-s2"]), \
+                redirect_stderr(err):
+            self.assertFalse(cli._owner_gone(t.spec))
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main()
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertIn("in another PID namespace", err.getvalue())
+
+    def test_foreign_pidns_run_beats_on_drive_lock_and_reaps_when_stale(self):
+        """A workflow run whose `status.json` carries another PID namespace's `pidns` stays live
+        while `locks/<run>.drive.lock` beats and is reaped once it stops beating past
+        `PIDNS_BEAT_DEAD` (#2017)."""
+        from workbench import runs
+        host_ns = self.host_ns or "pid:[host]"
+        foreign = "pid:[0]" if host_ns != "pid:[0]" else "pid:[1]"
+        r = runs.Run("r1")
+        r.dir.mkdir(parents=True)
+        store.write_json(r.dir / "run.json", {"name": "r1", "repo": str(ROOT), "flow": "f", "stages": []})
+        now = time.time()
+        store.write_json(r.dir / "status.json", {
+            "phase": "running", "pid": self.pid, "start": "1",
+            "machine": store.machine(), "pidns": host_ns, "updated_at": now - 30,
+        })
+        lock = store.task_lock("r1", "drive")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(str(self.pid))
+        with mock.patch.object(store, "pidns", return_value=foreign), \
+                mock.patch.object(runs.models, "_alive", return_value=False):
+            self.assertTrue(runs.driver_alive(r))
+            self.assertFalse(runs.reap(r))
+            self.assertEqual(runs.Run("r1").status.get("phase"), "running")
+            stale = now - cli.PIDNS_BEAT_DEAD - 15
+            os.utime(lock, (stale, stale))
+            os.utime(r.dir / "status.json", (stale, stale))
+            self.assertFalse(runs.driver_alive(runs.Run("r1")))
+            self.assertTrue(runs.reap(runs.Run("r1"), quiet=True))
+            self.assertEqual(runs.Run("r1").status.get("phase"), "stopped")
+
 
 if __name__ == "__main__":
     unittest.main()
