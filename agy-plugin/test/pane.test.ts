@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Play } from '../../opencode-plugin/spans.ts'
 import { panelRows, target } from '../../opencode-plugin/pane-view.ts'
@@ -7,7 +8,7 @@ import { PaneData, type Files, type PaneTask } from '../../opencode-plugin/pane.
 import type { Run } from '../../opencode-plugin/driver.ts'
 import { FACE } from '../../mod/hooks/apprentice.ts'
 import { focusOf } from '../../mod/hooks/tasks.ts'
-import { defaultPaneDeps, renderPaneFrame, renderSplashFrame, runPane, THEME, type PaneDeps } from '../pane.ts'
+import { agyModeOn, defaultPaneDeps, renderPaneFrame, renderSplashFrame, runPane, THEME, type PaneDeps } from '../pane.ts'
 
 // `wb pane`, Workbench's own side panel for agy (#2002), under Bun: `bun test agy-plugin/test`.
 // The page is drawn without a terminal, so the tests hold each frame's rows, the keyboard's moves
@@ -125,11 +126,12 @@ test('the page: the tasks, the followed task\'s separator and transcript, the ap
   expect(text.filter(l => l.includes('2m'))).toHaveLength(1) // the bubble's more, not the history
   // 3. the apprentice's pixels, its bubble from the jaw: the story's words, never Claude Code's
   const box = f.lines.findIndex(l => l.includes('╭') && l.includes('─'))
-  expect(box).toBe(24) // the foot's top: the apprentice's fifth row, the bubble's (MOUTH, 3) first
+  expect(box).toBe(23) // a bubble of two rows sits at MOUTH - 1 (2): its top, then its bottom at 25
   expect(text[box + 1]).toContain('│ ✻ Writing x')
   expect(text[box + 2]).toContain('│ 2m')
-  expect(f.lines[box]).toContain('╭') // its top, and two lines down its bottom, its width
+  expect(f.lines[box]).toContain('╭') // its top, and its bottom on the last row of the
   expect(f.lines[box]).toContain('─'.repeat(20))
+  expect(text[box + 3]).toContain('╰') // apprentice's grid, never cut (#2002)
   expect(text.join('\n')).not.toContain("Claude's")
   // 4. no API task works: no cap row
   expect(text.some(l => l.startsWith('API today'))).toBe(false)
@@ -274,7 +276,7 @@ test('with no task to follow the middle is blank, the apprentice and the modelin
   expect(text.slice(0, 21)).toEqual(Array.from({ length: 21 }, () => ' '))
   expect(text[27]).toContain('[•_•] Workbench')
   const box = text.findIndex(l => l.includes('╭'))
-  expect(box).toBe(24) // the same foot: the blank rows go above it
+  expect(box).toBe(23) // the same foot: the blank rows go above it, MOUTH - 1 for a small bubble
 })
 
 const files = (tasks: Record<string, [object, object]>): Files => ({
@@ -376,4 +378,85 @@ test('defaultPaneDeps strips every host\'s mark from wb\'s calls, and adds no va
 test('focusOf follows the named task, as the panel does', () => {
   expect(TASKS.tasks.length).toBe(2)
   expect(focusOf([...TASKS.tasks], 'fix-it')?.name).toBe('fix-it')
+})
+
+test('the apprentice names Antigravity, never Claude, idle or on a handoff (#2001, #2002)', () => {
+  // the bubble's own rows: the apprentice's last ROWS, above the modeline (the task list's own
+  // rows may name Claude, the agent tasks ask, which is not the apprentice's words)
+  const bubble = (f: ReturnType<typeof frame>) => strip(f.lines.slice(-8).join('\n'))
+  const idle = bubble(frame({ tasks: { ...TASKS, tasks: [] }, followed: '', picked: '', lines: [], mode: true }))
+  expect(idle).toContain('Ask Antigravity for anything: the coding comes to me.')
+  expect(idle).not.toContain('Claude')
+  for (const phase of ['review', 'asking'] as const) {
+    const one = { ...TASKS, tasks: [task('agy-one', phase, { driver: 'agy' })] }
+    const text = bubble(frame({ tasks: one, followed: 'agy-one', picked: 'agy-one', lines: [{ s: 'activity', t: 'Writing x' }] }))
+    expect(text).toContain(phase === 'review' ? 'Antigravity reviews next.' : 'I asked Antigravity about agy-one.')
+    expect(text).not.toContain('Claude')
+  }
+})
+
+test('the bubble is the pane\'s width exactly at 50, 70 and 100 columns, its bottom and every word drawn (#2002)', () => {
+  // idle: three rows of words wrapping across rows, the bottom border at the apprentice's last
+  const idle = { ...TASKS, tasks: [] }
+  const sentence = 'Workbench mode is on. Ask Antigravity for anything: the coding comes to me.'
+  for (const cols of [50, 70, 100]) {
+    const f = frame({ cols, tasks: idle, followed: '', picked: '', lines: [] })
+    const text = plain(f.lines)
+    const top = text.findIndex(l => l.includes('╭'))
+    const bot = text.findIndex(l => l.includes('╰'))
+    expect(top).toBeGreaterThan(-1)
+    expect(bot).toBeGreaterThan(top)
+    // the box's own rows are the pane's width exactly: its top, its text and its bottom, never cut
+    for (const l of text.slice(top, bot + 1)) expect(width(l)).toBe(cols)
+    expect(text[top]!.endsWith('╮')).toBe(true)
+    expect(text[bot]!.endsWith('╯')).toBe(true)
+    for (const l of text.slice(top + 1, bot)) expect(l.endsWith('│')).toBe(true)
+    // every word whole: `wrap` breaks at the spaces, never mid-word
+    const said = text.slice(top + 1, bot).map(l => l.split('│')[1]!.trim()).join(' ')
+    expect(said).toBe(sentence)
+    // no SGR fragment cut through and printed as text: none of the bubble is styled through `fit`
+    for (const l of text) expect(l).not.toContain('38;')
+  }
+})
+
+test('agyModeOn reads agy-modes.json: the session when named, any conversation otherwise (#2002)', () => {
+  const modes = JSON.stringify({ modes: { 'conv-1': NOW - 1000 }, conversations: {} })
+  const read = (t: string | undefined) => (_: string) => t
+  expect(agyModeOn(HOME, 'conv-1', NOW, read(modes))).toBe(true)
+  expect(agyModeOn(HOME, 'conv-2', NOW, read(modes))).toBe(false)
+  expect(agyModeOn(HOME, '', NOW, read(modes))).toBe(true)
+  expect(agyModeOn(HOME, '', NOW, read(undefined))).toBe(false)
+  expect(agyModeOn(HOME, '', NOW, read('{'))).toBe(false)
+  // none in it: another conversation's is not this one's
+  expect(agyModeOn(HOME, '', NOW, read(JSON.stringify({ modes: {} })))).toBe(false)
+})
+
+test('wb pane --once says Workbench mode only while agy-modes.json keeps a conversation in it (#2002)', async () => {
+  const scratchBase = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
+  mkdirSync(scratchBase, { recursive: true })
+  const home = mkdtempSync(join(scratchBase, 'wb-pane-mode-'))
+  try {
+    const once = async (session: string) => {
+      let out = ''
+      const code = await runPane(['--once', '--cols', '70', '--rows', '24', ...(session ? ['--session', session] : [])], {
+        env: { HOME: home, WB_HOME: home }, home, now: () => NOW,
+        run: async (args: readonly string[]) => args[0] === 'watch' ? { code: 0, stdout: '', stderr: '' } : { code: 1, stdout: '', stderr: '' },
+        write: s => { out += s }, isTTY: () => false, stderr: () => {},
+      })
+      expect(code).toBe(0)
+      return plain(out.replace(/\n$/, '').split('\n')).join('\n')
+    }
+    // no agy-modes.json, as after /workbench-quit: the sleeping apprentice asks for work
+    const off = await once('')
+    expect(off).toContain('No delegated tasks.')
+    expect(off).toContain('/workbench turns workbench mode on.')
+    expect(off).not.toContain('Workbench mode is on.')
+    // a conversation turned it on: the second terminal says so
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({ modes: { 'conv-1': NOW } }), 'utf8')
+    expect(await once('')).toContain('Workbench mode is on.')
+    expect(await once('conv-1')).toContain('Workbench mode is on.')
+    expect(await once('conv-2')).not.toContain('Workbench mode is on.')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
