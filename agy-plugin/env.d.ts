@@ -9,16 +9,30 @@ declare const process: {
   readonly argv: readonly string[]
   cwd(): string
   exit(code?: number): never
-  on(event: 'SIGTERM' | 'SIGINT' | 'exit', listener: () => void): void
+  /** the status a clean end of the program takes (0 unset), as a quit sets it */
+  exitCode?: number
+  on(event: 'SIGTERM' | 'SIGINT' | 'exit' | 'SIGWINCH' | 'SIGHUP', listener: () => void): void
   readonly stdin: AsyncIterable<Buffer | string> & {
     setEncoding?(encoding: string): void
     readonly isTTY?: boolean
     on(event: 'data' | 'end' | 'error' | 'close', listener: (chunk?: unknown) => void): void
     resume(): void
+    setRawMode?(mode: boolean): void
+    pause?(): void
+    unref?(): void
   }
-  readonly stdout: { write(chunk: string): boolean }
+  readonly stdout: {
+    write(chunk: string): boolean
+    readonly isTTY?: boolean
+    readonly columns?: number
+    readonly rows?: number
+    on?(event: 'resize', listener: () => void): void
+  }
   readonly stderr: { write(chunk: string): boolean }
 }
+
+// `opencode-plugin/spans.ts` reads a Raster's cells (base64 of little-endian words)
+declare function atob(data: string): string
 
 declare interface Error {
   readonly code?: unknown

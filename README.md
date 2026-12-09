@@ -121,6 +121,11 @@ in `~/.gemini/antigravity-cli/settings.json` (`stack_with_default: true`). Open 
 and type `/workbench` (`wb setup --agy --uninstall` removes the plugin link, Workbench-managed skills,
 and Workbench's `statusLine` entry while keeping your own skills and settings untouched).
 
+The side panel is its own terminal program, `wb pane`: the opening animation, the live task list,
+the followed task's transcript or diff, and the apprentice robot. When you run `agy` inside `tmux`,
+`/workbench` opens it in a right-hand split for you, without moving the keyboard from `agy`'s prompt
+(`/workbench-quit` closes it again). Outside `tmux`, run `wb pane` in a second terminal.
+
 Optional: to let Workbench's non-gated MCP tool calls run without a confirmation prompt each time, add
 `"mcp(workbench_wb/*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (gated
 changes still ask first).

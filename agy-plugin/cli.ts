@@ -1,6 +1,7 @@
 // Antigravity CLI plugin entrypoint (#1975, #1976), launched by `./bin/run`:
 //   cli.ts hook SessionStart | PreInvocation | PreToolUse | PostToolUse
 //   cli.ts mcp                                 (stdio MCP server + $PLUGIN_DATA/gate.sock)
+//   cli.ts pane [flags]                        (Workbench's side panel in a terminal: wb pane, #2002)
 //   cli.ts render-skill <outDir>               (writes rendered SKILL.md + references/*.md)
 //   cli.ts render-commands <outDir> [--flows <json>] (writes top-level command & flow skills)
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
@@ -11,6 +12,7 @@ import { flowCommands } from './flows.ts'
 import { runMcpServer } from './mcp.ts'
 import { handleHook, type HookEvent as ModeEvent, type HookPayload } from './mode.ts'
 import { handleStopHook, type StopPayload } from './notices.ts'
+import { runPane } from './pane.ts'
 import { COMMAND_SKILLS, readSkill, render, renderCommandSkill, renderFlowSkill, type Where } from './skill.ts'
 import { renderStatusLine, type StatusLineInput } from './statusline.ts'
 import { findWb } from './wb.ts'
@@ -103,6 +105,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return runMcpServer()
   }
 
+  // `wb pane`: Workbench's own side panel, in a terminal (#2002)
+  if (cmd === 'pane') return runPane(argv.slice(1))
+
   if (cmd === 'render-skill' && arg) {
     const texts = readSkill(ROOT)
     if (!texts) {
@@ -153,7 +158,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 
   process.stderr.write(
-    'usage: cli.ts <hook SessionStart|PreInvocation|PreToolUse|PostToolUse|Stop | statusline | mcp | render-skill <outDir> | render-commands <outDir> [--flows <json>]>\n',
+    'usage: cli.ts <hook SessionStart|PreInvocation|PreToolUse|PostToolUse|Stop | statusline | mcp | pane | '
+    + 'render-skill <outDir> | render-commands <outDir> [--flows <json>]>\n',
   )
   return 2
 }
