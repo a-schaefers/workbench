@@ -60,9 +60,8 @@ declare class TextDecoder {
   decode(input?: unknown): string
 }
 
-declare interface Buffer {
-  readonly [index: number]: number | undefined
-  readonly length: number
+// A Buffer is a Uint8Array at runtime; only the members agy-plugin touches are declared.
+declare interface Buffer extends Uint8Array {
   subarray(start?: number, end?: number): Buffer
   indexOf(value: string | number, byteOffset?: number): number
   toString(encoding?: string, start?: number, end?: number): string
@@ -70,7 +69,7 @@ declare interface Buffer {
 
 declare const Buffer: {
   concat(list: readonly unknown[]): Buffer
-  from(data: string | Uint8Array, encoding?: string): Buffer
+  from(data: string | Uint8Array | Buffer, encoding?: string): Buffer
   alloc(size: number): Buffer
   byteLength(str: string, encoding?: string): number
 }
@@ -122,6 +121,10 @@ declare module 'node:fs' {
   export function closeSync(fd: number): void
   export function mkdtempSync(prefix: string): string
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void
+}
+
+declare module 'node:os' {
+  export function endianness(): 'LE' | 'BE'
 }
 
 declare module 'node:path' {
@@ -189,8 +192,14 @@ declare module 'node:child_process' {
   export function execFileSync(
     file: string,
     args: readonly string[],
-    options?: ExecFileOptions & { readonly encoding?: 'utf8' },
+    options: ExecFileOptions & { readonly encoding: 'utf8' },
   ): string
+  // Without `encoding` the bytes come back, not a UTF-8 string.
+  export function execFileSync(
+    file: string,
+    args: readonly string[],
+    options?: ExecFileOptions,
+  ): Uint8Array
   export function spawn(
     command: string,
     args: readonly string[],
