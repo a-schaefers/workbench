@@ -9,6 +9,7 @@ import {
   CODING_RULES,
   WORKFLOWS_OFF,
   WORKFLOWS_RULE,
+  ROUTES_NOTE,
   defaultDeps,
   handleHook,
   latestCheckpointStep,
@@ -19,7 +20,7 @@ const FIXTURE = fileURLToPath(new URL('./fixtures/compact_transcript.jsonl', imp
 const FIXTURE_LINES = readFileSync(FIXTURE, 'utf8').trimEnd().split('\n')
 
 function makeScratch(): string {
-  const base = process.env.TMPDIR || '/tmp'
+  const base = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
   mkdirSync(base, { recursive: true })
   return mkdtempSync(join(base, 'wb-agy-mode-'))
 }
@@ -297,6 +298,225 @@ test('WB_TASK set returns {} immediately without reading or writing agy-modes.js
     expect(readCount).toBe(0)
     expect(writeCount).toBe(0)
     expect(existsSync(join(home, 'agy-modes.json'))).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('an API role runs wb route once on /workbench and never again while routes.json is unchanged', async () => {
+  // #2003: every turn in [workbench-mode] spawned `wb route`, ~1s of wb per message
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const routesDir = join(home, '.config', 'workbench')
+    mkdirSync(routesDir, { recursive: true })
+    const routesFile = join(routesDir, 'routes.json')
+    writeFileSync(routesFile, JSON.stringify({
+      roles: { significant: { via: 'api', api: 'acme/model-a', used_for: 'big work' } },
+    }), 'utf8')
+    let routeCalls = 0
+    const said = 'significant: acme/model-a (used for: big work)'
+    const deps = makeDeps(home, {
+      run: async (args) => {
+        if (args.length === 1 && args[0] === 'route') {
+          routeCalls++
+          return { ok: true, out: said }
+        }
+        return { ok: false, out: '' }
+      },
+    })
+
+    const enter = textsOf(await handleHook('PreInvocation', {
+      conversationId: 'conv-routes', lastUserInput: '/workbench', stepIdx: 0,
+    }, deps))
+    expect(enter.some((m) => m === ROUTES_NOTE(said))).toBe(true)
+    expect(routeCalls).toBe(1)
+
+    // Ordinary turns: routes.json unchanged, so wb route is not spawned and nothing is said
+    for (const step of [1, 2, 3]) {
+      const r = await handleHook('PreInvocation', {
+        conversationId: 'conv-routes', lastUserInput: 'carry on', stepIdx: step,
+      }, deps)
+      expect(r).toEqual({})
+    }
+    expect(routeCalls).toBe(1)
+
+    // The raw text is persisted so a new process reads it back instead of running wb again
+    const saved = JSON.parse(readFileSync(join(home, 'agy-modes.json'), 'utf8')) as {
+      conversations: Record<string, { routesRaw?: string }>
+    }
+    expect(saved.conversations['conv-routes']!.routesRaw).toContain('acme/model-a')
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-routes', lastUserInput: 'and again', stepIdx: 4,
+    }, deps)).toEqual({})
+    expect(routeCalls).toBe(1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a routes.json changed mid-conversation runs wb route once and injects the updated Roles', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const routesDir = join(home, '.config', 'workbench')
+    mkdirSync(routesDir, { recursive: true })
+    const routesFile = join(routesDir, 'routes.json')
+    writeFileSync(routesFile, JSON.stringify({
+      roles: { significant: { via: 'api', api: 'acme/model-a' } },
+    }), 'utf8')
+    let routeCalls = 0
+    const deps = makeDeps(home, {
+      run: async (args) => {
+        if (args.length === 1 && args[0] === 'route') {
+          routeCalls++
+          return { ok: true, out: `route said ${routeCalls}` }
+        }
+        return { ok: false, out: '' }
+      },
+    })
+
+    const enter = textsOf(await handleHook('PreInvocation', {
+      conversationId: 'conv-change', lastUserInput: '/workbench', stepIdx: 0,
+    }, deps))
+    expect(enter).toContain(ROUTES_NOTE('route said 1'))
+    expect(routeCalls).toBe(1)
+
+    // The user edits routes.json: the next turn re-reads it through wb route, once
+    writeFileSync(routesFile, JSON.stringify({
+      roles: { significant: { via: 'api', api: 'acme/model-b' } },
+    }), 'utf8')
+    const changed = textsOf(await handleHook('PreInvocation', {
+      conversationId: 'conv-change', lastUserInput: 'next', stepIdx: 1,
+    }, deps))
+    expect(changed).toEqual([ROUTES_NOTE('route said 2')])
+    expect(routeCalls).toBe(2)
+
+    // Unchanged again: no wb route, nothing said
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-change', lastUserInput: 'next', stepIdx: 2,
+    }, deps)).toEqual({})
+    expect(routeCalls).toBe(2)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a transient wb route failure keeps the prior Roles and never ping-pongs the next turn', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const routesDir = join(home, '.config', 'workbench')
+    mkdirSync(routesDir, { recursive: true })
+    const routesFile = join(routesDir, 'routes.json')
+    writeFileSync(routesFile, JSON.stringify({
+      roles: { significant: { via: 'api', api: 'acme/model-a' } },
+    }), 'utf8')
+    let routeCalls = 0
+    let failing = false
+    let routeOut = 'significant: acme/model-a'
+    const deps = makeDeps(home, {
+      run: async (args) => {
+        if (args.length === 1 && args[0] === 'route') {
+          routeCalls++
+          return failing ? { ok: false, out: '' } : { ok: true, out: routeOut }
+        }
+        return { ok: false, out: '' }
+      },
+    })
+
+    const enter = textsOf(await handleHook('PreInvocation', {
+      conversationId: 'conv-fail', lastUserInput: '/workbench', stepIdx: 0,
+    }, deps))
+    expect(enter).toContain(ROUTES_NOTE('significant: acme/model-a'))
+
+    // routes.json changes but wb route times out: the prior Roles stand, nothing injected, and
+    // routesRaw stays on model-a's text so a later turn still sees the file as changed
+    writeFileSync(routesFile, JSON.stringify({
+      roles: { significant: { via: 'api', api: 'acme/model-b' } },
+    }), 'utf8')
+    routeOut = 'significant: acme/model-b'
+    failing = true
+    const failed = await handleHook('PreInvocation', {
+      conversationId: 'conv-fail', lastUserInput: 'next', stepIdx: 1,
+    }, deps)
+    expect(failed).toEqual({})
+    expect(textsOf(failed).some((m) => m.includes('routes.json exists'))).toBe(false)
+    expect(routeCalls).toBe(2)
+
+    // A second failure is quiet too: prior stays prior, no ping-pong
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-fail', lastUserInput: 'next', stepIdx: 2,
+    }, deps)).toEqual({})
+    expect(routeCalls).toBe(3)
+
+    // The very next ordinary turn retries (routesRaw still names model-a, so the file reads as
+    // changed), injecting the updated Roles once, with no /compact needed
+    failing = false
+    const back = textsOf(await handleHook('PreInvocation', {
+      conversationId: 'conv-fail', lastUserInput: 'continue', stepIdx: 3,
+    }, deps))
+    expect(back).toEqual([ROUTES_NOTE('significant: acme/model-b')])
+
+    // And the turn after is quiet: no flip back to the fallback string, no more wb route
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-fail', lastUserInput: 'continue', stepIdx: 4,
+    }, deps)).toEqual({})
+    expect(routeCalls).toBe(4)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a wb route failure on /workbench entry says the fallback once and heals without a ping-pong', async () => {
+  // #2003's review: !prior keeps routesRaw undefined, so repeated failures don't flip, and the
+  // first success on a later ordinary turn heals to the real Roles and locks in the raw text
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const routesDir = join(home, '.config', 'workbench')
+    mkdirSync(routesDir, { recursive: true })
+    writeFileSync(join(routesDir, 'routes.json'), JSON.stringify({
+      roles: { significant: { via: 'api', api: 'acme/model-a' } },
+    }), 'utf8')
+    let routeCalls = 0
+    let failing = true
+    const deps = makeDeps(home, {
+      run: async (args) => {
+        if (args.length === 1 && args[0] === 'route') {
+          routeCalls++
+          return failing ? { ok: false, out: '' } : { ok: true, out: 'significant: acme/model-a' }
+        }
+        return { ok: false, out: '' }
+      },
+    })
+
+    const enter = textsOf(await handleHook('PreInvocation', {
+      conversationId: 'conv-heal', lastUserInput: '/workbench', stepIdx: 0,
+    }, deps))
+    expect(enter).toContain(ROUTES_NOTE('routes.json exists (run `wb route` to inspect)'))
+    expect(routeCalls).toBe(1)
+
+    // entry says the fallback, so an unchanged file on an ordinary turn runs wb route again; it
+    // fails again, the fallback stands, nothing is injected
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-heal', lastUserInput: 'next', stepIdx: 1,
+    }, deps)).toEqual({})
+    expect(routeCalls).toBe(2)
+
+    // It answers now (still no change to routes.json): the real Roles are injected once and the
+    // raw text is kept
+    failing = false
+    const healed = textsOf(await handleHook('PreInvocation', {
+      conversationId: 'conv-heal', lastUserInput: 'next', stepIdx: 2,
+    }, deps))
+    expect(healed).toEqual([ROUTES_NOTE('significant: acme/model-a')])
+
+    // Then it is quiet: the raw is compared to the unchanged file, so no more wb route
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-heal', lastUserInput: 'next', stepIdx: 3,
+    }, deps)).toEqual({})
+    expect(routeCalls).toBe(3)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

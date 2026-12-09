@@ -137,6 +137,7 @@ interface ConvState {
   lastStepIdx: number
   resumed?: boolean
   said: Said
+  routesRaw?: string
   tasksSig: string
   away: boolean
 }
@@ -260,6 +261,7 @@ function readModesFile(deps: ModeDeps, path: string): ModesFile {
         },
         tasksSig: typeof c.tasksSig === 'string' ? c.tasksSig : '',
         away: c.away === true,
+        ...(typeof c.routesRaw === 'string' ? { routesRaw: c.routesRaw } : {}),
       }
     }
   }
@@ -346,11 +348,26 @@ function openRuns(deps: ModeDeps, home: string): string[] {
   return out.sort()
 }
 
-async function readRoutesText(deps: ModeDeps): Promise<string> {
-  const text = deps.read(routesPath(deps.env))
-  if (!routesSaid(text)) return ''
+// The roles' summary, from `wb route` only when `routes.json` changed on disk (or a fresh start
+// or /compact asks): a spawn every turn was ~1s of wb per message (#2003). `raw` is what was read
+// then, kept so the next turn can tell an unchanged file without running wb. A transient failure
+// keeps what was said before: the fallback once told (`routes.json exists…`) differs from a
+// succeeded `wb route` and made tellPlan emit routesChanged on each flip (#2003).
+async function readRoutesText(
+  deps: ModeDeps,
+  prev: { readonly routesRaw?: string; readonly prevRoutesSaid: string; readonly forceFresh: boolean },
+): Promise<{ readonly text: string; readonly raw: string | undefined }> {
+  const raw = deps.read(routesPath(deps.env))
+  if (!routesSaid(raw)) return { text: '', raw: raw ?? '' }
+  const prior = prev.prevRoutesSaid && !prev.prevRoutesSaid.startsWith(SOLO_MARK) ? prev.prevRoutesSaid : ''
+  if (!prev.forceFresh && prev.routesRaw !== undefined && raw === prev.routesRaw && prior) {
+    return { text: prior, raw }
+  }
   const r = await deps.run(['route'], { timeout: checkHookTimeout(HOOK_CMD_MS) })
-  return r.ok && r.out ? r.out : 'routes.json exists (run `wb route` to inspect)'
+  if (r.ok && r.out) return { text: r.out, raw }
+  return prior
+    ? { text: prior, raw: prev.routesRaw }
+    : { text: 'routes.json exists (run `wb route` to inspect)', raw: undefined }
 }
 
 async function checkAway(deps: ModeDeps, home: string, conversationId: string): Promise<boolean> {
@@ -525,7 +542,12 @@ export async function handleHook(
   const codingRaw = !solo ? String(json(deps.read(join(home, 'coding.json'))).mode ?? '') : ''
   const coding = codingRaw in CODING_RULES ? codingRaw : 'decide'
   const workflows = !solo && json(deps.read(join(home, 'workflows.json'))).deepmode === 'on' ? 'on' : 'off'
-  const routesVal = solo ? SOLO_MARK + solo.said : await readRoutesText(deps)
+  const forceFreshRoutes = isFirstActivation || isPostCompact || isResumed || activatedNow
+    || prev.said.routes.startsWith(SOLO_MARK)
+  const routesRead: { text: string; raw: string | undefined } = solo
+    ? { text: SOLO_MARK + solo.said, raw: prev.routesRaw }
+    : await readRoutesText(deps, { routesRaw: prev.routesRaw, prevRoutesSaid: prev.said.routes, forceFresh: forceFreshRoutes })
+  const routesVal = routesRead.text
   const want: Said = { notes, wakeOff, coding, routes: routesVal, workflows }
 
   const tasks = openTasks(deps, home, conversationId, cwd)
@@ -619,6 +641,7 @@ export async function handleHook(
 
   const nextCheckpoint = Math.max(prev.lastCheckpointStep, checkpointStep)
   const nextStepIdx = stepIdx ?? prev.lastStepIdx
+  const nextRoutesRaw = routesRead.raw
   const stateChanged =
     !wasInMode
     || injectSteps.length > 0
@@ -627,6 +650,7 @@ export async function handleHook(
     || !!prev.resumed
     || away !== prev.away
     || tasksSig !== prev.tasksSig
+    || nextRoutesRaw !== prev.routesRaw
 
   if (stateChanged) {
     const nextModes = modesPlan(file.modes, [conversationId], now, true).modes
@@ -636,6 +660,7 @@ export async function handleHook(
       said: nextSaid,
       tasksSig,
       away,
+      ...(nextRoutesRaw !== undefined ? { routesRaw: nextRoutesRaw } : {}),
     }
     writeModesFile(deps, modesPath, nextModes, file.conversations)
   }

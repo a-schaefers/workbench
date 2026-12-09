@@ -29520,6 +29520,36 @@ class Setup(Base):
         for mid in cli.models.discover():
             self.assertNotIn(mid.split("/")[-1], tail + "\n".join(lines))  # names no model
 
+    def test_setup_computes_first_run_before_it_names_first_run_2003(self):
+        # #2003: first_run ran after "first run:" printed, so a ~5s of probes left that heading bare
+        # on the terminal. The checklist must be computed first, then printed right under it.
+        home = Path(self.tmp.name) / "home"
+        os.environ["HOME"] = str(home)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        home.mkdir(parents=True, exist_ok=True)
+        trace: list[str] = []
+
+        def first_run_traced(*a, **k):
+            trace.append("first_run")
+            return ["ok  a checklist line for #2003"]
+
+        class Traced(io.StringIO):
+            def write(self, s):
+                trace.append(s)
+                return super().write(s)
+
+        traced = Traced()
+        with mock.patch.object(cli, "first_run", side_effect=first_run_traced), \
+                redirect_stdout(traced), self.assertRaises(SystemExit) as e:
+            cli.main(["setup", "--no-service"])
+        out = traced.getvalue()
+        self.assertEqual(e.exception.code, 0, out)
+        # first_run ran before "first run:" was ever written to the terminal
+        first_heading = next(i for i, s in enumerate(trace) if "first run:" in s)
+        self.assertIn("first_run", trace[:first_heading])
+        # and the heading is followed immediately by the checklist lines, no blank line
+        self.assertIn("\nfirst run:\nok  a checklist line for #2003\n", out)
+
     def test_setup_ends_saying_where_the_web_app_is_while_it_is_on_1355(self):
         # #1355's punch list: setup printed no word of the web app; its last line before doctor
         # says where its link is, for the driver this setup is for (the story's `link.where`)
