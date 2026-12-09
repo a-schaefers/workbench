@@ -1,5 +1,6 @@
 // Workbench slash commands for Antigravity CLI (`agy`, #1981):
-// `/workbench-quit`, `/workbench-quit-and-hand-back`, `/workbench-models`, `/workbench-update`.
+// `/workbench-quit`, `/workbench-quit-and-hand-back`, `/workbench-models`, `/workbench-update`,
+// `/workbench-status` (#2002).
 // Handled inside `PreInvocation` for root conversations only (ignoring subagents and synthetic
 // wakes, #1325). Every synchronous `wb` call stays strictly below `HOOK_BUDGET_MS` (25 s < agy's
 // 30 s hook timeout): `wb stop --all` and `wb takeover --all` cap at `STOP_TAKEOVER_MS` (20 s,
@@ -14,6 +15,7 @@ export const QUIT = 'workbench-quit'
 export const HAND_BACK = 'workbench-quit-and-hand-back'
 export const MODELS = 'workbench-models'
 export const UPDATE = 'workbench-update'
+export const STATUS = 'workbench-status'
 export const STOP_TAKEOVER_MS = 20_000
 export const HOOK_CMD_MS = 5_000
 
@@ -24,7 +26,7 @@ export function checkHookTimeout(ms: number | undefined): number {
   return ms
 }
 
-export type BuiltinCommandName = typeof QUIT | typeof HAND_BACK | typeof MODELS | typeof UPDATE
+export type BuiltinCommandName = typeof QUIT | typeof HAND_BACK | typeof MODELS | typeof UPDATE | typeof STATUS
 
 export interface SubagentMetaPayload {
   readonly rootConversationId?: unknown
@@ -130,7 +132,56 @@ export const UPDATE_PROMPT_NOTE = (wbCmd: string): string =>
   + `(WaitMsBeforeAsync: 10000), report what changed in a couple of lines, and tell the user to `
   + `start or resume a new \`agy\` session if the plugin was updated.`
 
-const BUILTIN_CMD_RE = /^\/(?:workbench:)?(workbench-quit|workbench-quit-and-hand-back|workbench-models|workbench-update)(?:\s+([\s\S]*))?$/
+// A task's name exactly as store.NAME_RE takes one: never an option, a path or a second word.
+const TASK_NAME_RE = /^[a-z0-9][a-z0-9-]{0,47}$/
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+const json = <T extends object = Record<string, unknown>>(text: string | undefined): Partial<T> => {
+  try {
+    const v = JSON.parse((text ?? '').trim())
+    return isObj(v) ? v as Partial<T> : {}
+  } catch {
+    return {}
+  }
+}
+
+// The web app's URL has its token in it (`#token=…`): never fetched or quoted here, as the note
+// is a transcript row the web chat and `wb logs` read (#2002).
+export const STATUS_LINK_NOTE =
+  'Web app & Settings: see the link on the bottom status line (or run `wb server url` in your own terminal).'
+
+export const STATUS_NOTE = (opts: {
+  readonly mode: 'on' | 'off'
+  readonly deep: 'on' | 'off'
+  readonly task?: string
+  readonly failed: boolean
+  readonly why?: 'failed' | 'timeout'
+  readonly out: string
+}): string => {
+  const shown = opts.task ? ` for \`${opts.task}\`` : ''
+  const lines = [
+    `[workbench] The user ran /${STATUS}: Workbench mode is ${opts.mode}, deepmode is ${opts.deep}.`,
+  ]
+  if (opts.failed) {
+    lines.push(
+      opts.why === 'timeout'
+        ? `\`wb status\`${shown} timed out after ${Math.round(HOOK_CMD_MS / 1000)} s, so the open tasks may be out of date:`
+        : `\`wb status\`${shown} failed, so the open tasks may be out of date:`,
+      opts.out || '(no output)',
+    )
+  } else {
+    lines.push(`\`wb status${opts.task ? ` ${opts.task}` : ''}\`:`, opts.out || 'no open tasks')
+  }
+  lines.push(
+    'Display a concise status summary to the user: the open tasks, what each subagent is doing, '
+    + 'and what needs them. Do not run `wb status` again; the output above is current.',
+    STATUS_LINK_NOTE,
+  )
+  return lines.join('\n')
+}
+
+const BUILTIN_CMD_RE = /^\/(?:workbench:)?(workbench-quit|workbench-quit-and-hand-back|workbench-models|workbench-update|workbench-status)(?:\s+([\s\S]*))?$/
 
 export function parseBuiltinCommand(lastUserInput: string): { readonly name: BuiltinCommandName; readonly args: string } | null {
   const m = BUILTIN_CMD_RE.exec(lastUserInput.trim())
@@ -221,6 +272,34 @@ export async function handleBuiltinCommand(
       deps.writeAtomic(path, JSON.stringify({ ...st, offered_at: deps.now() / 1000 }))
     } catch { /* scout still runs */ }
     return { handled: true, command: name, leaveMode: false, notes: [SCOUT_NOTE] }
+  }
+
+  if (name === STATUS) {
+    // The mode read here is the note's alone: this command never activates or leaves mode.
+    const modes = json<{ modes?: unknown }>(deps.read(join(deps.home, 'agy-modes.json')))
+    const mode = isObj(modes.modes) && typeof modes.modes[deps.conversationId] === 'number' ? 'on' : 'off'
+    const deep = json<{ deepmode?: string }>(deps.read(join(deps.home, 'workflows.json'))).deepmode === 'on' ? 'on' : 'off'
+    // Anything but a task's own name (an option such as `--all`, a path, two words) runs bare.
+    const task = TASK_NAME_RE.test(parsed.args) ? parsed.args : undefined
+    const { ok, out, timedOut } = await deps.run(task ? ['status', task] : ['status'], {
+      session: deps.conversationId,
+      cwd: deps.cwd,
+      timeout: checkHookTimeout(HOOK_CMD_MS),
+    })
+    const said = out.trim()
+    return {
+      handled: true,
+      command: name,
+      leaveMode: false,
+      notes: [STATUS_NOTE({
+        mode,
+        deep,
+        ...(task ? { task } : {}),
+        failed: !ok,
+        ...(!ok ? { why: timedOut ? 'timeout' as const : 'failed' as const } : {}),
+        out: said,
+      })],
+    }
   }
 
   const found = findWb({}, deps.env ?? process.env)

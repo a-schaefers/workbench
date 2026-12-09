@@ -617,6 +617,15 @@ export const COMMAND_SKILLS: readonly CommandSkill[] = [
       + 'report the result concisely, and remind the user to start or resume a new `agy` session if '
       + 'the plugin was updated.\n',
   },
+  {
+    name: 'workbench-status',
+    description: 'Check open Workbench tasks, subagent progress, and Workbench mode status.',
+    body:
+      'Follow the `[workbench]` instructions injected for `/workbench-status`: `PreInvocation` has '
+      + 'already run `wb status` (or reported its failure) and named Workbench mode and deepmode '
+      + 'state. Do not run `wb status` again; summarize the open tasks and their subagents concisely '
+      + 'in a few lines. The web app and Settings link is on the bottom status line.\n',
+  },
 ]
 
 export function renderCommandSkill(skill: CommandSkill): string {

@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { runCli } from '../cli.ts'
 import {
   HOST_LINES,
   REMOVED_HOST_PATTERNS,
@@ -41,6 +42,29 @@ const offenders = (bad: RegExp, target: Record<string, string> = ALL_RENDERED): 
 
 const headingsOf = (md: string): string[] =>
   md.split('\n').filter((l) => /^#{1,3} /.test(l)).map((l) => l.trim())
+
+test('render-commands writes every command skill, /workbench-status among them, each user-invoked only', async () => {
+  const scratchBase = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
+  mkdirSync(scratchBase, { recursive: true })
+  const outDir = mkdtempSync(join(scratchBase, 'wb-agy-commands-'))
+  try {
+    expect(await runCli(['render-commands', outDir])).toBe(0)
+    const names = readdirSync(outDir).sort()
+    expect(names).toEqual(['deepmode', 'workbench-deepmode', 'workbench-models', 'workbench-quit',
+      'workbench-quit-and-hand-back', 'workbench-status', 'workbench-update'])
+    const status = readFileSync(join(outDir, 'workbench-status', 'SKILL.md'), 'utf8')
+    expect(status).toContain('name: workbench-status')
+    expect(status).toContain('disable-model-invocation: true')
+    expect(status).toContain('Follow the `[workbench]`')
+    expect(status.toLowerCase()).toContain('do not run `wb status` again')
+    for (const n of names) {
+      const text = readFileSync(join(outDir, n, 'SKILL.md'), 'utf8')
+      expect(text).toContain('disable-model-invocation: true')
+    }
+  } finally {
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})
 
 test('Claude Code copy of every skill file is the file itself, byte for byte', () => {
   for (const f of FILES) {

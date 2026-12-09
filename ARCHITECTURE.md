@@ -16703,11 +16703,12 @@ with zero npm dependencies and strict ES2023 types checked via
   < 400 lines) with an on-demand `## Procedure references` index and three core slices
   (`planning-and-roles.md`, `spec-and-dispatch.md`, `review-and-finish.md`), plus all 15 rendered
   `references/<name>.md` files (every reference file < 40,000 bytes and < 700 lines).
-  `COMMAND_SKILLS`, `renderCommandSkill`, and `renderFlowSkill` (`skill.ts`) render the six
+  `COMMAND_SKILLS`, `renderCommandSkill`, and `renderFlowSkill` (`skill.ts`) render the seven
   lightweight command skills (`workbench-quit`, `workbench-quit-and-hand-back`, `deepmode`,
-  `workbench-deepmode`, `workbench-models`, `workbench-update`) and eligible flow slash skills with
-  `disable-model-invocation: true` and concise bodies directing the driver to follow the
-  `[workbench]` message injected by `PreInvocation` without repeating `wb` side effects.
+  `workbench-deepmode`, `workbench-models`, `workbench-update`, `workbench-status`) and eligible
+  flow slash skills with `disable-model-invocation: true` and concise bodies directing the driver
+  to follow the `[workbench]` message injected by `PreInvocation` without repeating `wb` side
+  effects.
   `agy-plugin/test/skill.test.ts` pins `hostLineMatches` (zero `0`s), size/line limits,
   `REMOVED_HOST_PATTERNS`, and the content-completeness & order invariant (every `#`, `##`, and
   `###` heading appears in exact source order across the four slices and reassembling them equals
@@ -16731,8 +16732,8 @@ with zero npm dependencies and strict ES2023 types checked via
 
 - **Slash commands, deepmode/keywords, and flow commands** (`commands.ts`, `deep.ts`, `flows.ts`, `mode.ts`, #1981):
   - **Built-in slash commands** (`commands.ts`): `/workbench-quit`, `/workbench-quit-and-hand-back`,
-    `/workbench-models`, and `/workbench-update` are handled inside `PreInvocation` for root
-    conversations (`agy-plugin/test/commands.test.ts`), with every synchronous in-hook `wb` call
+    `/workbench-models`, `/workbench-update`, and `/workbench-status` are handled inside
+    `PreInvocation` for root conversations (`agy-plugin/test/commands.test.ts`), with every synchronous in-hook `wb` call
     strictly below `HOOK_BUDGET_MS = 25_000` (`checkHookTimeout`). `/workbench-quit` runs
     `wb stop --all --park-waiting` (`STOP_TAKEOVER_MS = 20_000`): on `ok === true`, it removes the
     conversation from `agy-modes.json`, calls `quitHostChat` (standby + `listener --drop`), and
@@ -16747,7 +16748,16 @@ with zero npm dependencies and strict ES2023 types checked via
     stamps `$WB_HOME/scout.json` `offered_at` and injects `SCOUT_NOTE`, and `/workbench-update`
     never waits on `wb update` inside the hook — it injects `UPDATE_PROMPT_NOTE` instructing the
     driver to run `wb update` via `run_command`, both working whether mode is active or not without
-    activating mode.
+    activating mode. `/workbench-status` (#2002) gives the user the subagents' state in a host with
+    no panel: it runs `wb status` (or `wb status <name>` for an argument shaped as a task's name,
+    `store.NAME_RE`; an option such as `--all`, a path or two words runs bare, so it passes nothing
+    of the user's to wb) within `HOOK_CMD_MS`, reads `agy-modes.json` and `workflows.json` for the
+    mode and deepmode states in the note's own words, and injects `STATUS_NOTE` telling the driver
+    that state, wb's output, and to summarize it without running `wb status` again. It works in or
+    out of mode and never activates or leaves mode. **It never fetches the web app's URL or its
+    token** (`wb chat url`, `wb server url`, `chat-token`): the note is a transcript row the web chat
+    and `wb logs` read, so it instead points at the status line's link, or `wb server url` in the
+    user's own terminal.
   - **Deepmode & keywords** (`deep.ts`, `agy-plugin/test/deep.test.ts`): imports `keywords` and
     `onlyToggles` directly from `mod/hooks/keywords.ts` (held to `tests/fixtures/keywords.json`).
     `/deepmode [on|off]` and `/workbench-deepmode [on|off]` work in or out of mode without
@@ -16915,10 +16925,26 @@ with zero npm dependencies and strict ES2023 types checked via
     `scanTasks` + `owns` (using pure-FS `findGitRoot`), updates `recordDriverBeat` (`effort` + `conversation_title`)
     when `hostPid` is known, caches `wb chat url --json` (`LINK_CACHE_MS = 15_000`) and `wb route --json`
     (`CAP_CACHE_MS = 10_000`, only while `apiWorking` or cached `spent > 0`) in `$WB_HOME/agy-statusline.json`,
-    and emits 1–2 ANSI lines fitted to `terminal_width` reusing `mod/hooks/modeline.ts` (`modeline`, `soloOf`),
-    `mod/hooks/core.ts` (`openCounts`), and `mod/hooks/tasks.ts` (`MARK`, `stageOf`, `bar`, `apiWorking`). The bar's
-    name is `AGY_MODELINE`, the story's `modeline` from `mod/hooks/story.ts`'s `AGY` (`Workbench`): never the mod's
-    `MODELINE`, which said `Claude's Workbench` in `agy` (#2001).
+    and emits ANSI lines fitted to `terminal_width` reusing `mod/hooks/modeline.ts` (`modeline`, `soloOf`),
+    `mod/hooks/core.ts` (`openCounts`), `mod/hooks/tasks.ts` (`MARK`, `stageOf`, `placeOf`, `bar`, `apiWorking`),
+    and `opencode-plugin/pane-view.ts` (`spinAt`). Line 1 is the modeline (`[deepcode]`/`[solo]` badges,
+    `[web chat]`, the web app link), whose name is `AGY_MODELINE`, the story's `modeline` from `mod/hooks/story.ts`'s
+    `AGY` (`Workbench`): never the mod's `MODELINE`, which said `Claude's Workbench` in `agy` (#2001); line 2 is the
+    open tasks' phase counts, each open task's compact glyph, name and stage, and the API day cap, all fitted to the width.
+  - **Live subagent rows** (`renderTaskDetails`, `MAX_TASK_DETAIL_LINES = 3`, `DETAIL_MIN_COLS = 48`, #2002):
+    with an open task and `cols >= 48`, up to three rows follow line 2, working tasks (`running`, `testing`,
+    `asking`) first, then `review`/`stuck`/`failed`, then `queued`. Each is `glyph · name · stage · GPU or
+    API <provider> · model · ctx N% · N tools · $x.xx · what wb last said` (the spinner while running, the
+    phase's colour throughout; a passing review's redundant last line is dropped). Fields drop from the right
+    as `cols` narrows — the last line and `+N more` first, then the spend, the tools and the context, then the
+    model and the provider's name, then the stage — so a row with no room at all is left out, never wrapped.
+    More open tasks than rows puts a dim `+N more (/workbench-status)` on the last row while it fits. Every
+    line has `visibleWidth(line) <= cols` and no newline inside it.
+  - **Why no panel or splash**: `agy 1.5.21`'s plugins bundle only `rules`, `skills`, `hooks` and
+    `mcpServers`, and its one TUI surface is `settings.json`'s multi-line `statusLine`; there is no plugin
+    API for a side panel, sidebar, or splash animation (as OpenCode's TUI has, *The OpenCode plugin*). This
+    plugin never fakes one: subagent visibility is the status line's rows above, `/workbench-status` in the
+    conversation, and the web app's link on line 1.
 - **Install, update, doctor & agent isolation** (`workbench/agyplugin.py`, `wb setup --agy [--uninstall]`, #1979, #1983):
   - `agyplugin.make_copy` exports committed `HEAD:agy-plugin` (excluding `test/`, preserving `0o755` on
     `bin/{run,pretool-fast,wb-agy-wait,statusline}`) plus every transitive relative TypeScript dependency under
@@ -16931,9 +16957,9 @@ with zero npm dependencies and strict ES2023 types checked via
     copy (never a plain directory under `~/.gemini/config/plugins/`, which `agy --sandbox` blocks inside
     `run_command`).
   - **User-directory ownership guard & `settings.json` `statusLine` wiring**: `agyplugin.install` (`wb setup --agy`) renders `/workbench` via
-    `bin/run render-skill`, renders the six command skills (`workbench-quit`,
-    `workbench-quit-and-hand-back`, `deepmode`, `workbench-deepmode`, `workbench-models`,
-    `workbench-update`) plus eligible flow slash skills (`runs.flow_rows()`, `where != "repo"`,
+    `bin/run render-skill`, renders the seven command skills (`MANAGED_SKILLS`' slash skills:
+    `workbench-quit`, `workbench-quit-and-hand-back`, `deepmode`, `workbench-deepmode`,
+    `workbench-models`, `workbench-update`, `workbench-status`) plus eligible flow slash skills (`runs.flow_rows()`, `where != "repo"`,
     `/^[a-z][a-z0-9-]{0,31}$/`, not colliding with `MANAGED_SKILLS`) via `bin/run render-commands`
     with `.workbench-skill.json` (`{"managed_by": "workbench", ...}`), configures `"statusLine"` in
     `~/.gemini/antigravity-cli/settings.json` (`{"type": "command", "command": "~/.gemini/config/plugins/workbench/bin/statusline", "stack_with_default": true}`)
@@ -16990,11 +17016,12 @@ Every duty, where the shared part lives, and how each host does it:
 | Its words | `workbench/story.py` (`DRIVERS`, `HOSTS`), copied by `scripts/gen_story.py` | `mod/hooks/story.ts` | the same file | the same file |
 | Wake on a notice, once | the kernel (`noticePlan`, `rewakePlan`), `wb ack`, `wb wait` | `mod/hooks/register.tsx` | `opencode-plugin/notices.ts` | `agy-plugin/notices.ts` (`Stop` hook) and `agy-plugin/bin/wb-agy-wait` (`agy-waiters/<conversation>.json`, #1977) |
 | Keep the mode across a compaction | the kernel (`modesPlan`, `tellPlan`) | the mod | the plugin | `agy-plugin/mode.ts` (#1975) |
-| Slash commands, keywords & flows | `mod/hooks/keywords.ts`, `mod/hooks/flows.ts`, `runs.flow_rows` | `mod/hooks/register.tsx` | `opencode-plugin/{commands,deep,flows}.ts` | `agy-plugin/{commands,deep,flows}.ts` (`PreInvocation`) & `skill.ts` `render-commands` (#1981) |
+| Slash commands, keywords & flows | `mod/hooks/keywords.ts`, `mod/hooks/flows.ts`, `runs.flow_rows` | `mod/hooks/register.tsx` | `opencode-plugin/{commands,deep,flows}.ts` | `agy-plugin/{commands,deep,flows}.ts` (`PreInvocation`) & `skill.ts` `render-commands` (#1981); `workbench-status` (#2002) |
 | Say the driver is alive | `wb driver beat`, `store.heartbeats` | none: its pid, `claude_pid` | `opencode-plugin/driver.ts` | `agy-plugin/driver.ts`: `drivers/agy-<tag>-<pid>.json` (`--tool agy`), `agy-driver.json` 30 s throttle + MCP refresh, entry notes & advisory pin, host-PID `_owner_gone` (#1980) |
 | The web chat | `chat.listener`, `wb chat thread` (`<host>:<session>`, #1704) | the mod | `opencode-plugin/chat.ts` | `agy-plugin/chat.ts`, `wb wait --chat` (#1978) |
 | Run headless | `schedule.py`, `headless.py` | `claude -p` | `opencode run` | `agy -p` (#1982) |
-| Status line | `mod/hooks/{core,modeline,tasks}.ts` (`openCounts`) | `mod/hooks/register.tsx` | `opencode-plugin/pane-view.ts` | `agy-plugin/bin/statusline` + `agy-plugin/statusline.ts` (#1983) |
+| Say what the subagents do | the tasks' `task.json`/`status.json` (`mod/hooks/tasks.ts` `stageOf`, `placeOf`) | the Tasks view and the panel (`mod/hooks/register.tsx`) | `opencode-plugin/pane.tsx` (panel, sidebar, splash) | `agy-plugin/statusline.ts` live rows (`renderTaskDetails`, #2002) and `/workbench-status` (#2002): `agy 1.5.21` has no panel or splash API |
+| Status line | `mod/hooks/{core,modeline,tasks}.ts` (`openCounts`) | `mod/hooks/register.tsx` | `opencode-plugin/pane-view.ts` | `agy-plugin/bin/statusline` + `agy-plugin/statusline.ts` (#1983, #2002) |
 | Install, check | `wb doctor` | `claude plugin install workbench@workbench` | `wb setup --opencode` (`ocplugin.py`) | `wb setup --agy` (`agyplugin.py`, #1979, #1983) |
 
 Rules every host keeps:
@@ -17005,6 +17032,10 @@ Rules every host keeps:
   nothing, rather than allowing it.
 - **The user's files are theirs.** `wb setup --<host>` never overwrites them; where it can't do a
   step for the user, the README quickstart says the step.
+- **No fake panes.** Where a host CLI exposes no plugin panel, sidebar or splash surface, the plugin
+  meets subagent visibility with what the host has: its status line (here `agy 1.5.21`'s multi-line
+  `statusLine`, rows a task), a slash command (`/workbench-status`, `wb status` in the conversation),
+  and the web app's link — never a pane drawn outside the host's own API.
 - **Tests on a fake model.** CI runs the host against a fake (`tests/fake_opencode.py` for
   OpenCode, `tests/fake_gemini.py` for `agy`), never a paid key; a check against the live host is a release-checklist item.
 - **Docs in the same commit.** A section here (*The <host> plugin*), its rows in *Couplings*, its
