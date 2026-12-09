@@ -929,6 +929,36 @@ class TestPidNamespace(unittest.TestCase):
             self.assertIsNone(chat.listener(), "a stale foreign-pidns server claim with no beat stops listening")
         self.assertEqual(store.Task(t.name).status.get("phase"), "running")
 
+    def test_thread_register_stamps_pidns_and_live_host_preserves_foreign_pidns(self):
+        """Issue #2040: a thread's host pid can't be judged from another PID namespace of this
+        machine's, as another machine's can't: `chat.thread_register` stamps the host's `pidns`
+        (so `chat.live_host` keeps a foreign host live and wb never runs its conversation again),
+        omitted where there is none (macOS), and `store.other_pidns` reads a thread's row."""
+        host_ns = self.host_ns or "pid:[host]"
+        foreign = self._foreign_ns()
+        with mock.patch.object(store, "pidns", return_value=host_ns):
+            self.assertEqual(chat.thread_register("agy", "conv-pidns-1", self.pid, cwd=str(self.home)),
+                             ("agy:conv-pidns-1", "open"))
+        self.assertEqual(chat.thread_record("agy:conv-pidns-1")["pidns"], host_ns)
+        with mock.patch.object(store, "pidns", return_value=None):
+            chat.thread_register("agy", "conv-pidns-2", self.pid, cwd=str(self.home))
+        self.assertNotIn("pidns", chat.thread_record("agy:conv-pidns-2"), "no namespace to read (macOS)")
+        with mock.patch.object(store, "pidns", return_value=host_ns):
+            chat.thread_register("agy", "conv-pidns-3", self.pid, cwd=str(self.home))
+        rec = {**chat.thread_record("agy:conv-pidns-3"), "dispatch": "hermes", "headless": True}
+        with mock.patch.object(store, "pidns", return_value=foreign), \
+                mock.patch.object(chat, "_alive", return_value=False):
+            self.assertTrue(store.other_pidns(rec), "its pidns is reachable now that the row carries it")
+            self.assertTrue(chat.live_host(rec), "a foreign namespace's host is never gone here")
+            self.assertFalse(chat.dispatched(rec), "so wb runs no turn over it (it isn't unhosted)")
+        with mock.patch.object(store, "pidns", return_value=host_ns), \
+                mock.patch.object(chat, "_alive", return_value=False):
+            self.assertFalse(chat.live_host(rec), "in its own namespace, a dead pid is a dead host")
+            self.assertTrue(chat.dispatched(rec), "and wb runs it again")
+        # a terminal went: wb's `dispatch` row drops the host's pidns (both from the row and from the fold)
+        chat._handed_back(rec, store.now() + 1)
+        self.assertNotIn("pidns", chat.thread_record("agy:conv-pidns-3"), "HOST_FIELDS drops it on fold too")
+
     def test_a_visible_task_of_this_namespace_is_never_reaped_by_a_foreign_pidns_alone(self):
         """A guard on what the unsharing tests above prove, for a sandbox that denies `unshare`
         (skipping them): the fixture's `pidns` is this machine's own, so it is no another

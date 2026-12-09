@@ -3893,11 +3893,12 @@ def owed_note(task) -> str:
 THREADS = "threads.jsonl"
 # `profile`, `opened_via` and `opened_key`: a sandboxed conversation's (the plan's 4.1, 2026-12-07), the
 # conversation's own and never a process's, so a fold over any later row keeps them (sandboxed, sandbox_may)
-THREAD_FIELDS = ("session", "pid", "start", "events", "events_start", "machine", "cwd", "repo", "follows",
+THREAD_FIELDS = ("session", "pid", "start", "pidns", "events", "events_start", "machine", "cwd", "repo", "follows",
                  "title", "headless", "by", "dispatch", "created", "profile", "opened_via", "opened_key")
 PROCESS_FIELDS = ("events", "events_start", "headless", "by")  # the process's, not the conversation's
 # A host gone from a thread wb runs again (#1748): a `dispatch` row drops the last process's pid
-HOST_FIELDS = ("pid", "start", "events", "events_start")
+# (and its `pidns`: an unknown namespace would say nothing of the next host's either, #2040)
+HOST_FIELDS = ("pid", "start", "pidns", "events", "events_start")
 # A thread `wb chat thread attach` stood by (no pid: no terminal has registered yet) is held for
 # the terminal this long; after it, with no host, wb runs it again (#1748: the resume still launching)
 STANDBY_GRACE = 120
@@ -4093,7 +4094,9 @@ def _thread_register(driver: str, session: str, pid: int, events: int | None, cw
         raise ValueError("a session id and a pid")
     start = _started(pid)
     cwd = cwd or os.getcwd()
-    fields = {"driver": driver, "session": session, "pid": pid, "start": start, "machine": store.machine(),
+    fields = {"driver": driver, "session": session, "pid": pid, "start": start,
+              **({"pidns": ns} if (ns := store.pidns()) else {}),
+              "machine": store.machine(),
               "cwd": cwd, "repo": _repo(cwd), "title": (title or "")[:200], "headless": headless, "by": by}
     if driver == "claude" and events:
         fields.update(events=events, events_start=_started(events))
@@ -4556,7 +4559,8 @@ def live_host(t: dict | None) -> bool:
     if not isinstance(t, dict):
         return False
     if t.get("pid"):
-        if t.get("machine") not in (None, store.machine()):
+        if t.get("machine") not in (None, store.machine()) or store.other_pidns(t):
+            # its pid can't be judged here, as another machine's can't (#2040, #2017)
             return True
         if not _alive(t["pid"], t.get("start")):
             return False
