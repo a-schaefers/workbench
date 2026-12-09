@@ -658,7 +658,7 @@ export async function handleHook(
   if (newTurn) recordTurnBoundary(conversationId, transcriptPath || undefined, chatDeps)
   const inbound = await deliverInboundChat(
     conversationId,
-    { howDefault: 'into', hasUserInput: newTurn && !!lastUserInput && !activatedNow, transcriptPath: transcriptPath || undefined },
+    { howDefault: 'into', hasUserInput: !!lastUserInput && !activatedNow, transcriptPath: transcriptPath || undefined },
     chatDeps,
   )
   // a later invocation of a `/compact` turn in mode re-sends the context it just showed (#2035)
