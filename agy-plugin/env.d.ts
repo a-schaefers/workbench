@@ -217,6 +217,22 @@ declare module 'node:child_process' {
   ): { readonly status: number | null; readonly stdout: string; readonly stderr: string }
 }
 
+// Darwin's KERN_PROCARGS2 is read in-process (#2018): no python3 stub to spawn.
+declare module 'bun:ffi' {
+  export type Pointer = number & { readonly __ptr?: unique symbol }
+  export const FFIType: {
+    readonly ptr: 'ptr'
+    readonly u32: 'u32'
+    readonly u64: 'u64'
+    readonly i32: 'i32'
+  }
+  export function ptr(data: ArrayBufferView): Pointer
+  export function dlopen<S extends Record<string, { readonly args: readonly string[]; readonly returns: string }>>(
+    path: string,
+    symbols: S,
+  ): { readonly symbols: { readonly [K in keyof S]: (...args: any[]) => any } }
+}
+
 declare module 'bun:test' {
   interface Matchers {
     toBe(expected: unknown): void

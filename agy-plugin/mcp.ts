@@ -12,6 +12,7 @@
 //   `<stem>.<conversationId>.json` right before spawning `wb` (unlinking in `finally`).
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { dlopen, FFIType, ptr } from 'bun:ffi'
 import {
   chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync,
 } from 'node:fs'
@@ -224,15 +225,31 @@ export const PS_ARGS_DARWIN = ['-ww', '-o', 'ppid=,comm=,args=', '-p'] as const
 // Darwin's sysctl [CTL_KERN, KERN_PROCARGS2, pid]: argc, the executable path, NUL padding, argv, then
 // environ (`runner.py`'s partition: the path's NUL is argv[0]'s and argv starts right after it, the
 // zeros that follow are only padding before argv[1]).
-const KERN_PROCARGS2_PY = [
-  'import ctypes, os, sys',
-  'buf = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))',
-  'size = ctypes.c_size_t(len(buf))',
-  'mib = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))',
-  'if ctypes.CDLL(None).sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:',
-  '    sys.exit(1)',
-  'sys.stdout.buffer.write(buf[:size.value])',
-].join('\n')
+const KERN_PROCARGS2 = 49 // sys/sysctl.h
+const KERN_PROCARGS2_MAX = 4 * 1024 * 1024
+
+// libSystem's `sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen)`.
+export type DarwinSysctl = (mib: Int32Array, oldp: Uint8Array | null, oldlenp: BigUint64Array) => number
+
+let darwinSysctl: DarwinSysctl | null | undefined
+
+// In-process `bun:ffi`, never a spawned interpreter: on macOS without Xcode's Command Line Tools, an
+// unpinned `python3` stub pops Apple's "install developer tools" dialog on every gated call (#2018).
+export function getDarwinSysctl(): DarwinSysctl | null {
+  if (darwinSysctl !== undefined) return darwinSysctl
+  darwinSysctl = null
+  if (process.platform !== 'darwin') return darwinSysctl
+  try {
+    const lib = dlopen('/usr/lib/libSystem.B.dylib', {
+      sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
+    })
+    darwinSysctl = (mib, oldp, oldlenp) =>
+      Number(lib.symbols.sysctl(ptr(mib), 3, oldp ? ptr(oldp) : null, ptr(oldlenp), null, 0))
+  } catch {
+    darwinSysctl = null
+  }
+  return darwinSysctl
+}
 
 export function parseKernProcargs2(buf: Uint8Array, littleEndian: boolean = endianness() === 'LE'): string[] | null {
   if (buf.byteLength < 5) return null
@@ -255,22 +272,24 @@ export function parseKernProcargs2(buf: Uint8Array, littleEndian: boolean = endi
   return out.length === argc && out[0]!.length > 0 ? out : null
 }
 
-export function readDarwinProcArgs(pid: number): string[] | null {
-  let raw: Uint8Array | undefined
-  for (const py of ['python3', '/usr/bin/python3']) {
-    try {
-      // No `encoding`, so execFileSync answers the bytes.
-      raw = execFileSync(py, ['-I', '-c', KERN_PROCARGS2_PY, String(pid)], {
-        timeout: 2000,
-        maxBuffer: 2 * 1024 * 1024,
-      })
-      break
-    } catch {
-      raw = undefined
-    }
-  }
-  if (!raw) return null
-  try { return parseKernProcargs2(raw) } catch { return null }
+// Two `sysctl` calls: the size, then the bytes into a buffer with room to spare (the process may
+// grow between the calls, `size` comes back smaller than what was offered).
+export function readDarwinProcArgs(
+  pid: number,
+  sysctl: DarwinSysctl | null = getDarwinSysctl(),
+): string[] | null {
+  if (!sysctl || !Number.isInteger(pid) || pid <= 1) return null
+  const mib = new Int32Array([1, KERN_PROCARGS2, pid])
+  const size = new BigUint64Array(1)
+  if (sysctl(mib, null, size) !== 0) return null
+  const need = Number(size[0]!)
+  if (!(need >= 5 && need <= KERN_PROCARGS2_MAX)) return null
+  const buf = new Uint8Array(need + 4096)
+  size[0] = BigInt(buf.byteLength)
+  if (sysctl(mib, buf, size) !== 0) return null
+  const got = Number(size[0]!)
+  if (!(got >= 5 && got <= buf.byteLength)) return null
+  try { return parseKernProcargs2(buf.subarray(0, got)) } catch { return null }
 }
 
 export function findHostAgy(
