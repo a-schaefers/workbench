@@ -5,9 +5,9 @@ TypeScript dependency under `mod/` and `opencode-plugin/` into an immutable dire
 `~/.local/share/workbench/agy-plugin/<key>/agy-plugin`, pins `bin/wb` and active `WB_*` path
 variables into `mcp_config.json` and `wb-env.sh`, symlinks `~/.gemini/config/plugins/workbench`
 to that copy (`agy --sandbox` blocks `~/.gemini/config/plugins/` inside `run_command` while
-allowing `~/.local/share/workbench/agy-plugin/...`), and renders `/workbench` plus the six
-lightweight slash-command skills into `~/.gemini/config/skills/` only after a pre-flight
-ownership guard verifies no user-authored skill would be overwritten.
+allowing `~/.local/share/workbench/agy-plugin/...`), and renders `/workbench` plus the seven
+lightweight slash-command skills (`MANAGED_SKILLS`) into `~/.gemini/config/skills/` only after a
+pre-flight ownership guard verifies no user-authored skill would be overwritten.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ MANAGED_SKILLS = (
     "workbench-deepmode",
     "workbench-models",
     "workbench-update",
+    "workbench-status",
 )
 
 _FLOW_COMMAND_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")

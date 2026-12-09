@@ -7,9 +7,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { dirname, join, relative, resolve } from 'node:path'
 import { ACTIVE, NEEDS, openCounts, owns } from '../mod/hooks/core.ts'
 import { DEEP_BADGE, MODELINE, SOLO_BADGE, linkDown, modeline, soloOf, type Link } from '../mod/hooks/modeline.ts'
-import { MARK, apiWorking, bar, clip, stageOf } from '../mod/hooks/tasks.ts'
+import { MARK, apiWorking, bar, clip, placeOf, stageOf } from '../mod/hooks/tasks.ts'
 import { SESSION_RE } from '../opencode-plugin/consent.ts'
 import { capOf, linkOf, scanTasks, type Cap, type Files, type PaneTask } from '../opencode-plugin/pane.ts'
+import { spinAt } from '../opencode-plugin/pane-view.ts'
 import { recordDriverBeat, type DriverDeps, type DriverRun } from './driver.ts'
 import { findHostAgy } from './mcp.ts'
 import { sessionRunner, wbHome, type SessionRun } from './wb.ts'
@@ -18,6 +19,11 @@ export const STATUSLINE_CACHE_FILE = 'agy-statusline.json'
 export const LINK_CACHE_MS = 15_000
 export const CAP_CACHE_MS = 10_000
 export const STATUSLINE_RUN_MS = 1_500
+// The live per-task rows under the compact summary (#2002): `agy 1.5.21` draws one `statusLine`
+// block and no panel, so this strip is the subagent visibility, three tasks to a line count.
+export const MAX_TASK_DETAIL_LINES = 3
+// Narrower than this, line 2's badges are all there is room for: never a detail row.
+export const DETAIL_MIN_COLS = 48
 
 export interface StatusLineInput {
   readonly conversation_id?: string
@@ -320,6 +326,126 @@ function renderLine2(openTasks: readonly PaneTask[], cap: Cap | null, cols: numb
   return parts.map((p) => p.ansi).join(`${DIM} · ${RESET}`)
 }
 
+// Working tasks first, then the ones needing Claude, then the queued: the order the user reads
+const DETAIL_RANK: Readonly<Record<string, number>> = { running: 0, testing: 0, asking: 0, review: 1, stuck: 1, failed: 1 }
+
+function detailOrder(list: readonly PaneTask[]): PaneTask[] {
+  const rank = (t: PaneTask) => DETAIL_RANK[t.phase] ?? 2
+  return [...list].sort((a, b) => rank(a) - rank(b) || a.createdAt - b.createdAt)
+}
+
+// What wb's last line said, as one line: a review whose tests passed says it with the stage's `✓`,
+// and the runner's "tests passed: … reviews next" / "done: … ready for review" would only repeat
+// the stage (mod/hooks/tasks.ts's rule)
+const detailLast = (t: PaneTask): string => {
+  const said = t.last.replace(/\s+/g, ' ').trim()
+  if (t.phase === 'review' && (t.tests === 'pass' || /(?:reviews next|ready for review)$/.test(said))) return ''
+  return said
+}
+
+function detailMeters(t: PaneTask): string[] {
+  const out: string[] = []
+  if (t.window > 0 && t.ctxUsed > 0) out.push(`ctx ${Math.round((t.ctxUsed / t.window) * 100)}%`)
+  if (t.tools > 0) out.push(`${t.tools} tools`)
+  if (typeof t.spend === 'number') out.push((t.est && t.spend ? '≈' : '') + plainUsd(t.spend))
+  return out
+}
+
+const plainWidth = (s: string): number => [...s].length
+
+// The row's parts, joined by ` · `, as text and as styled text: what the fitting measures
+interface DetailParts {
+  readonly glyph: string
+  readonly name: string
+  readonly col: string
+  readonly stage: string
+  readonly where: string
+  readonly model: string
+  readonly meters: readonly string[]
+  readonly last: string
+  readonly more: string
+}
+
+const partsWidth = (p: DetailParts): number => {
+  const all = [p.glyph, p.name, p.stage, p.where, p.model, ...p.meters, p.last, p.more].filter((s) => s)
+  return all.reduce((n, s) => n + plainWidth(s), 0) + 3 * Math.max(0, all.length - 1)
+}
+
+/** One live row a task (#2002, the Tasks view's facts in a host with no panel):
+ * `✻ name round 2 · GPU · label · ctx 12% · 3 tools · $0.02 · what it last said`: the meters at the
+ * right, `last` filling the middle; narrower, `last` is the first to go, then `+N more`, then the
+ * meters from the right (the spend, the tools, the context), then the model and the provider's
+ * name, then the stage. ``more`` is the dim `+N more (/workbench-status)` at the right's end,
+ * kept only while the row still fits. */
+function renderDetail(t: PaneTask, cols: number, nowMs: number, more = 0): string {
+  const short = cols < 72
+  const st = stageOf(t, short)
+  const label = (t.label || t.model.split('/').at(-1) || '').replace(/\s+/g, ' ')
+  const col = phaseAnsi(t.phase)
+  // MARK has no running glyph (its spinner is the Tasks view's): this host's `spinAt`
+  const glyph = t.phase === 'running' ? spinAt(nowMs) : (MARK[t.phase] || '●')
+  // `placeOf` says `GPU` or `API <provider>`; the provider's room goes before the model's
+  const whereFull = placeOf(t, false)
+  const whereShort = placeOf(t, true)
+  const moreText = more > 0 ? `+${more} more (/workbench-status)` : ''
+  const base: DetailParts = {
+    glyph, name: t.name, col, stage: st.text, where: whereFull, model: label,
+    meters: detailMeters(t), last: detailLast(t), more: moreText,
+  }
+  // What goes, in order: `last` and `+N more` first, then the spend, the tools and the context
+  // (from the right), then `last`'s room at all, then the model and the provider's name.
+  const variants: DetailParts[] = [{ ...base }]
+  const steps: ((p: DetailParts) => DetailParts)[] = [
+    (p) => ({ ...p, more: '' }),
+    (p) => ({ ...p, last: '' }),
+    (p) => ({ ...p, meters: p.meters.slice(0, -1) }),
+    (p) => ({ ...p, meters: p.meters.slice(0, -1) }),
+    (p) => ({ ...p, meters: [] }),
+    (p) => ({ ...p, model: '' }),
+    (p) => ({ ...p, where: whereShort }),
+    (p) => ({ ...p, where: '' }),
+    (p) => ({ ...p, stage: '' }),
+  ]
+  for (const step of steps) {
+    const next = step(variants.at(-1)!)
+    if (partsWidth(next) < partsWidth(variants.at(-1)!)) variants.push(next)
+  }
+  // a task whose name alone outgrows the row (beyond `DETAIL_MIN_COLS` only with a long name):
+  // its one part, as fitLine cuts it
+  const pick = variants.find((v) => partsWidth(v) <= cols) ?? {
+    ...base, last: '', meters: [], model: '', where: '', stage: '', more: '',
+    name: clip(t.name, Math.max(1, cols - plainWidth(glyph) - 3)),
+  }
+  const seg = (text: string, ansi: string): Segment => ({ plain: text, ansi: text ? ansi : '' })
+  const segs = [
+    seg(pick.glyph, `${pick.col}${pick.glyph}${RESET}`),
+    seg(pick.name, `${BOLD}${pick.name}${RESET}`),
+    seg(pick.stage, `${pick.col}${pick.stage}${RESET}`),
+    seg(pick.where, `${DIM}${pick.where}${RESET}`),
+    seg(pick.model, `${DIM}${pick.model}${RESET}`),
+    ...pick.meters.map((m) => seg(m, `${DIM}${m}${RESET}`)),
+    seg(pick.last, `${DIM}${pick.last}${RESET}`),
+    seg(pick.more, `${DIM}${pick.more}${RESET}`),
+  ].filter((s) => s.plain)
+  return segs.map((s) => s.ansi).join(`${DIM} · ${RESET}`)
+}
+
+/** The live rows under line 2: at most MAX_TASK_DETAIL_LINES tasks (#2002), none on a narrow
+ * terminal, the rest summed as `+N more` on the last. */
+export function renderTaskDetails(openTasks: readonly PaneTask[], cols: number, nowMs: number): string[] {
+  if (openTasks.length === 0 || cols < DETAIL_MIN_COLS) return []
+  const shown = detailOrder(openTasks).slice(0, MAX_TASK_DETAIL_LINES)
+  const more = openTasks.length - shown.length
+  return shown.map((t, i) => renderDetail(t, cols, nowMs, i === shown.length - 1 ? more : 0))
+}
+
+/** One line as `agy` draws it: its cells at most ``cols``, never a newline inside. */
+function fitLine(line: string, cols: number): string {
+  const one = line.replace(/[\r\n]+/g, ' ')
+  if (visibleWidth(one) <= cols) return one
+  return `${DIM}${clip(stripAnsi(one), cols)}${RESET}`
+}
+
 export async function renderStatusLine(
   input: StatusLineInput,
   deps: StatusLineDeps = defaultStatusLineDeps(),
@@ -432,7 +558,11 @@ export async function renderStatusLine(
   const deep = json<{ deepmode?: string }>(deps.read(join(deps.home, 'workflows.json'))).deepmode === 'on'
   const solo = soloOf(deps.read(join(deps.home, 'subagents.json')), nowMs / 1000) !== null
 
-  const line1 = renderLine1(link, cols, deep, solo, away)
-  const line2 = renderLine2(openTasks, cap, cols)
-  return line2 ? `${line1}\n${line2}` : line1
+  const lines = [
+    renderLine1(link, cols, deep, solo, away),
+    renderLine2(openTasks, cap, cols),
+    ...renderTaskDetails(openTasks, cols, nowMs),
+  ]
+  // `agy` counts a row's cells: nothing here wraps, and never one line becomes two
+  return lines.filter((l) => l !== '').map((l) => fitLine(l, cols)).join('\n')
 }
