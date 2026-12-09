@@ -7,7 +7,7 @@ import { PaneData, type Files, type PaneTask } from '../../opencode-plugin/pane.
 import type { Run } from '../../opencode-plugin/driver.ts'
 import { FACE } from '../../mod/hooks/apprentice.ts'
 import { focusOf } from '../../mod/hooks/tasks.ts'
-import { agyModeOn, defaultPaneDeps, renderPaneFrame, renderSplashFrame, runPane, THEME, type PaneDeps } from '../pane.ts'
+import { agyModeOn, defaultPaneDeps, ENTER, LEAVE, renderPaneFrame, renderSplashFrame, runPane, THEME, type PaneDeps } from '../pane.ts'
 
 // `wb pane`, Workbench's own side panel for agy (#2002), under Bun: `bun test agy-plugin/test`.
 // The page is drawn without a terminal, so the tests hold each frame's rows, the keyboard's moves
@@ -484,4 +484,179 @@ test('wb pane\'s interactive page says Workbench mode as --once does, drawn by d
   expect(off).toContain('No delegated tasks.')
   expect(off).not.toContain('Workbench mode is on.')
   expect(off).not.toContain('Ask Antigravity')
+})
+
+// an interactive `wb pane`, driven by chunks as a terminal sends them (#2015): `send` feeds stdin,
+// `out` holds everything written, `alive` is false once runPane returned, and `frame()` the last
+// Tasks page drawn, its visible lines (`\x1b[H` starts each)
+const drive = async (opts: { files?: Files, lines?: readonly { s: string; t: string }[], rows?: number, cols?: number } = {}) => {
+  let out = ''
+  let send: ((chunk: string) => void) | undefined
+  let alive = true
+  const waiters = new Set<() => void>()
+  // the last frame drawn, as its visible rows: each line's clear-to-the-right gone, its cursor
+  // home split (a frame of `\x1b[K`-ended lines)
+  const frame = () => {
+    const parts = out.split('\x1b[?2026h\x1b[H')
+    if (parts.length < 2) return []
+    const rows = (parts[parts.length - 1] ?? '').replace(/\x1b\[\?2026l[\s\S]*$/, '').split('\r\n').map(r => r.replace(/\x1b\[K$/, ''))
+    return plain(rows)
+  }
+  const notify = () => { for (const w of [...waiters]) w() }
+  const waitFor = (pred: (rows: string[]) => boolean) => new Promise<void>((resolve, reject) => {
+    if (pred(frame())) return resolve()
+    const timer = setTimeout(() => { waiters.delete(check); reject(new Error('timed out waiting for pane frame')) }, 2000)
+    const check = () => {
+      if (pred(frame())) { clearTimeout(timer); waiters.delete(check); resolve() }
+    }
+    waiters.add(check)
+  })
+  const code = runPane(['--no-splash', '--session', 'c1', '--cols', String(opts.cols ?? 80), '--rows', String(opts.rows ?? 28)], {
+    env: { HOME: HOME, WB_HOME: HOME }, home: HOME, now: () => NOW,
+    run: async (args: readonly string[]) => args[0] === 'watch'
+      ? { code: 0, stdout: (opts.lines ?? [{ s: 'agent', t: `${args[1]} line` }]).map(l => JSON.stringify(l)).join('\n') + '\n', stderr: '' }
+      : { code: 1, stdout: '', stderr: '' },
+    files: opts.files ?? files({ 'fix-it': [SPEC, STATUS], 'agy-one': [{ ...SPEC, name: 'agy-one' }, STATUS] }),
+    write: s => { out += s; notify() }, isTTY: () => true, stderr: () => {},
+    rawMode: () => {}, onResize: () => {}, onSignal: () => {}, splash: () => false,
+    input: listener => { send = listener },
+  }).then(c => { alive = false; notify(); return c })
+  const firstLine = opts.lines?.[opts.lines.length - 1]?.t ?? 'fix-it line'
+  await waitFor(rows => rows.some(r => r.includes(firstLine)))
+  return { code, send: (s: string) => send?.(s), frame, waitFor, alive: () => alive, out: () => out }
+}
+const SPEC = { name: 'fix-it', session: 'conv-1', cwd: '/p', created_at: NOW / 1000 - 60 }
+const STATUS = { phase: 'running', updated_at: NOW / 1000, last: 'Writing x' }
+
+test('the pane takes mouse reporting on entry and turns it off before it leaves (#2015)', async () => {
+  expect(ENTER).toContain('\x1b[?1000h')
+  expect(ENTER).toContain('\x1b[?1006h')
+  expect(LEAVE).toContain('\x1b[?1006l')
+  expect(LEAVE).toContain('\x1b[?1000l')
+  // off before the alternate screen goes: the terminal never reports a mouse outside the pane
+  expect(LEAVE.indexOf('\x1b[?1006l')).toBeLessThan(LEAVE.indexOf('\x1b[?1049l'))
+  expect(LEAVE.indexOf('\x1b[?1000l')).toBeLessThan(LEAVE.indexOf('\x1b[?1049l'))
+  const p = await drive()
+  expect(p.out().startsWith(ENTER)).toBe(true)
+  expect(p.out()).toContain(ENTER)
+  p.send('q')
+  expect(await p.code).toBe(0)
+  expect(p.out().endsWith(LEAVE)).toBe(true)
+})
+
+// a transcript long enough for several pages at the driven size, sticky at its end
+const LONG = Array.from({ length: 80 }, (_, i) => ({ s: 'out', t: `n${i}` }))
+const longFiles = (): Files => ({
+  dirs: path => (path === `${HOME}/tasks` ? ['fix-it'] : []),
+  read: path => {
+    if (path === `${HOME}/tasks/fix-it/task.json`) return JSON.stringify(SPEC)
+    if (path === `${HOME}/tasks/fix-it/status.json`) return JSON.stringify(STATUS)
+    return undefined
+  },
+})
+
+test('the wheel scrolls the history 3 rows a notch and back, clamped, its release never (#2015)', async () => {
+  const p = await drive({ files: longFiles(), lines: LONG, rows: 30, cols: 70 })
+  const bounds = renderPaneFrame({
+    tasks: await new PaneData(HOME, async () => ({ code: 1, stdout: '', stderr: '' }), () => NOW, longFiles()).tasks(),
+    link: LINK, lines: LONG, followed: 'fix-it', picked: 'fix-it', view: 'transcript', rows: 30, cols: 70, tick: 0,
+    scrollFromBottom: 0,
+  })
+  // a page or more of 80 lines: the wheel has somewhere to go, and the end to come back to
+  expect(bounds.viewport).toBeGreaterThan(6)
+  expect(bounds.maxScroll).toBe(80 - bounds.viewport)
+  // the history's rows, top to bottom: `n<k>` the first, `n<l>` the last
+  const shown = (): { top: number; bottom: number; count: number } => {
+    const ns = p.frame().map(l => /^n(\d+)\s*$/.exec(l.trimEnd())?.[1]).filter((n): n is string => n !== undefined).map(Number)
+    return { top: ns[0] ?? -1, bottom: ns[ns.length - 1] ?? -1, count: ns.length }
+  }
+  const end = shown()
+  expect(end).toEqual({ top: 79 - bounds.viewport + 1, bottom: 79, count: bounds.viewport })
+  // a release is no notch: the end stays where it was
+  p.send('\x1b[<64;10;10m')
+  expect(shown()).toEqual(end)
+  // each notch up is three rows: the newest three go, the rows above come in
+  p.send('\x1b[<64;10;10M')
+  expect(shown()).toEqual({ top: end.top - 3, bottom: end.bottom - 3, count: end.count })
+  p.send('\x1b[<64;10;10M')
+  expect(shown()).toEqual({ top: end.top - 6, bottom: end.bottom - 6, count: end.count })
+  // a wheel report with modifiers is still a notch up
+  p.send('\x1b[<68;10;10M')
+  expect(shown()).toEqual({ top: end.top - 9, bottom: end.bottom - 9, count: end.count })
+  // more notches than there are rows stop at the top, never past it
+  for (let i = 0; i < 100; i++) p.send('\x1b[<64;10;10M')
+  expect(shown()).toEqual({ top: 0, bottom: bounds.viewport - 1, count: bounds.viewport })
+  // and down three rows a notch, from the top, back to the end and no further
+  p.send('\x1b[<65;10;10M')
+  expect(shown()).toEqual({ top: 3, bottom: bounds.viewport + 2, count: bounds.viewport })
+  p.send('\x1b[<69;10;10M') // the down wheel with a modifier too
+  expect(shown()).toEqual({ top: 6, bottom: bounds.viewport + 5, count: bounds.viewport })
+  for (let i = 0; i < 100; i++) p.send('\x1b[<65;10;10M')
+  expect(shown()).toEqual(end)
+  p.send('q')
+  expect(await p.code).toBe(0)
+})
+
+test('a left press on a task\'s row follows that task; its release and a row without one do not (#2015)', async () => {
+  const p = await drive({ rows: 30, cols: 70 })
+  const rows = p.frame()
+  // the task list's top row: its first name starts that task's own row
+  const rowOf = (name: string) => rows.findIndex(l => l.includes(name)) + 1 // y is 1-based
+  const fix = rowOf('fix-it')
+  const agy = rowOf('agy-one')
+  expect(fix).toBeGreaterThan(0)
+  expect(agy).toBeGreaterThan(fix)
+  const sep = (name: string) => p.frame().findIndex(l => l.startsWith(`── ${name} · transcript`))
+  expect(sep('fix-it')).toBeGreaterThan(-1)
+  // a release over agy-one's row is no press
+  p.send(`\x1b[<0;10;${agy}m`)
+  expect(sep('fix-it')).toBeGreaterThan(-1)
+  expect(sep('agy-one')).toBe(-1)
+  // a press on a row without a task (the transcript's own rows) leaves the task as it was
+  p.send(`\x1b[<0;10;${sep('fix-it') + 1}M`)
+  p.send(`\x1b[<0;10;27M`)
+  expect(sep('fix-it')).toBeGreaterThan(-1)
+  expect(sep('agy-one')).toBe(-1)
+  // a left press on agy-one's second row (the last row of the task list, y = agy + 1) follows agy-one
+  // at once (off-by-one `y` would miss the end of `taskRows`), and its transcript is read after
+  p.send(`\x1b[<0;10;${agy + 1}M`)
+  expect(sep('agy-one')).toBeGreaterThan(-1)
+  expect(sep('fix-it')).toBe(-1)
+  await p.waitFor(r => r.join('\n').includes('agy-one line'))
+  expect(p.frame().join('\n')).toContain('agy-one line')
+  // and back to fix-it's first row (y = 1, where `y - 2` would underflow): modifier still counts
+  p.send(`\x1b[<4;10;${fix}M`)
+  expect(sep('fix-it')).toBeGreaterThan(-1)
+  expect(sep('agy-one')).toBe(-1)
+  await p.waitFor(r => r.join('\n').includes('fix-it line'))
+  expect(p.frame().join('\n')).toContain('fix-it line')
+  p.send('q')
+  expect(await p.code).toBe(0)
+})
+
+test('a mouse report is never a key: one holding \'q\' neither quits nor is read as one (#2015)', async () => {
+  const p = await drive({ files: longFiles(), lines: LONG, rows: 30, cols: 70 })
+  const at = (line: string) => p.frame().findIndex(l => l.trimEnd() === line)
+  expect(at('n79')).toBeGreaterThan(-1)
+  // X10's three bytes after `ESC [ M` (or one cut short): a column's own byte is `32` over it, so
+  // 81 is `'q'`, and each of these reports the places `'q'` can land in
+  for (const report of ['\x1b[M q!', '\x1b[M !q', '\x1b[Mq!!', '\x1b[M q']) p.send(report)
+  // a malformed or cut-short SGR report, its column or its button `'q'`
+  for (const report of ['\x1b[<0;q;1M', '\x1b[<0;81;1q', '\x1b[<0;81']) p.send(report)
+  expect(p.alive()).toBe(true) // none of them quit it
+  // a report beside a scroll in one chunk: the report is consumed whole, the scroll counted
+  const before = p.frame()
+  p.send('\x1b[<0;q;1M\x1b[<64;10;10M\x1b[M !q')
+  expect(p.frame().find(l => /^n\d+$/.test(l.trimEnd()))).toBe(`n${Number(before.find(l => /^n\d+$/.test(l.trimEnd()))!.slice(1)) - 3}`)
+  expect(p.alive()).toBe(true)
+  // a real key beside a report reaches the page: `j` down a row, the report ignored
+  const scrolled = p.frame()
+  p.send('\x1b[Mq!!j')
+  const after = p.frame()
+  expect(after.findIndex(l => l.trimEnd() === `n${79 - 3}`)).toBe(scrolled.findIndex(l => l.trimEnd() === `n${79 - 3}`) - 1)
+  expect(p.alive()).toBe(true)
+  // and a real `q`, alone, ends it
+  p.send('q')
+  expect(await p.code).toBe(0)
+  expect(p.alive()).toBe(false)
 })
