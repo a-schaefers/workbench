@@ -20,6 +20,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Callable, NamedTuple
@@ -424,9 +425,74 @@ def make_copy(root: Path | None = None) -> tuple[Path, str] | None:
     return _make_copy_with_tree(root)
 
 
+def _lsof_cwds(run_lsof: Callable[[], str] | None = None) -> list[Path]:
+    """Every process's working directory on macOS, from `lsof -a -d cwd -Fn`'s `n` lines (#2016).
+
+    `lsof` exits `1` when it could not inspect another user's PIDs, yet still prints every readable
+    cwd on `stdout`: its output is read whatever the exit status. A `(deleted)` or unreadable
+    (`(readlink: …)`) target is skipped, as `/proc/<pid>/cwd`'s equivalent is.
+    """
+    if run_lsof is None:
+        def run_lsof() -> str:
+            return subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn"], capture_output=True,
+                                  text=True, timeout=5, stdin=subprocess.DEVNULL,
+                                  check=False).stdout
+    try:
+        out = run_lsof()
+    except (OSError, subprocess.SubprocessError):
+        return []
+    cwds: list[Path] = []
+    for line in out.splitlines():
+        if not line.startswith("n"):
+            continue
+        raw = line[1:]
+        if not os.path.isabs(raw) or raw.endswith(" (deleted)") or " (readlink:" in raw:
+            continue
+        cwds.append(Path(os.path.realpath(raw)))
+    return cwds
+
+
+def _proc_cwds(proc_root: Path = Path("/proc"),
+               run_lsof: Callable[[], str] | None = None) -> list[Path]:
+    """Every process's working directory: `/proc/<pid>/cwd` on Linux, `lsof` on macOS (#2016).
+
+    Empty where neither is available or readable. A `run_lsof` given is always used, for the tests.
+    """
+    if run_lsof is not None or (not proc_root.is_dir() and sys.platform == "darwin"):
+        return _lsof_cwds(run_lsof)
+    try:
+        pids = [e for e in proc_root.iterdir() if e.name.isdigit()]
+    except OSError:
+        return []
+    cwds: list[Path] = []
+    for entry in pids:
+        try:
+            raw = os.readlink(entry / "cwd")
+        except (PermissionError, OSError):
+            continue
+        if raw.endswith(" (deleted)") or not os.path.isabs(raw):
+            continue
+        cwds.append(Path(os.path.realpath(raw)))
+    return cwds
+
+
+def _live_copy_roots(cdir_resolved: Path) -> set[Path]:
+    """The copy directories under ``cdir_resolved`` a live process's `cwd` still points into (#2016).
+
+    `wb update` deleted the snapshot an open `agy` session and its stdio MCP server sat in, so
+    their next file read failed; a copy with a process inside it is kept until that process exits.
+    """
+    live: set[Path] = set()
+    for cwd in _proc_cwds():
+        if cwd != cdir_resolved and cwd.is_relative_to(cdir_resolved):
+            live.add(cdir_resolved / cwd.relative_to(cdir_resolved).parts[0])
+    return live
+
+
 def _prune_copies(keep: set[Path]) -> None:
-    """Remove old copies under `copies_dir()` not in ``keep``."""
-    keep_resolved = {k.resolve() for k in keep}
+    """Remove old copies under `copies_dir()` not in ``keep`` nor held open by a live process."""
+    cdir_resolved = copies_dir().resolve()
+    keep_resolved = {k.resolve() for k in keep} | _live_copy_roots(cdir_resolved)
     try:
         candidates = list(copies_dir().iterdir())
     except OSError:
