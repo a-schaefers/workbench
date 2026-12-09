@@ -251,6 +251,6 @@ declare module 'bun:test' {
     toHaveLength(expected: number): void
     toThrow(expected?: unknown): void
   }
-  export function test(name: string, body: () => unknown): void
+  export function test(name: string, body: () => unknown, timeout?: number): void
   export function expect(value: unknown): Matchers & { readonly not: Matchers }
 }

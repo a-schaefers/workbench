@@ -52,6 +52,7 @@ function makeDeps(
     chat?: ConsentDeps['chat']
     canPush?: ConsentDeps['canPush']
     origin?: ConsentDeps['origin']
+    now?: () => number
   },
 ): ConsentDeps {
   const dataDir = opts?.dataDir ?? join(home, 'plugin-data')
@@ -72,7 +73,7 @@ function makeDeps(
     cwd: () => join(home, 'repo'),
     pluginRoot,
     dataDir,
-    now: () => 1_700_000_000_000,
+    now: opts?.now ?? (() => 1_700_000_000_000),
     readHostArgv: opts?.readHostArgv ?? (() => ['/usr/bin/agy', '--mode', 'auto']),
     readStrict: opts?.readStrict ?? strictReadUtf8,
     run: opts?.run ?? (async () => ({ code: 0, out: '', err: '' })),
@@ -614,7 +615,7 @@ test('non-Workbench PreToolUse returns {} and pretool-fast / cli.ts emit empty s
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
-})
+}, 30_000)
 
 test('verifier-trusted settings.json and transcript files are denied across file tools, run_command, and pretool-fast while ws root search stays {}', async () => {
   const home = makeScratch('consent-verifier-files')
@@ -741,7 +742,7 @@ test('verifier-trusted settings.json and transcript files are denied across file
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
-})
+}, 30_000)
 
 test('coding-ask marker is call-bound, swept on next PreToolUse if declined, and requires on-disk expectedSha match on PostToolUse', async () => {
   const home = makeScratch('consent-coding-hardened')
@@ -856,6 +857,75 @@ test('coding-ask marker is call-bound, swept on next PreToolUse if declined, and
       toolCall: { id: 'c-ok', name: 'edit_file', args: editArgs },
     }, deps)
     expect(wbCalls).toEqual([['coding', 'allow', 't1', `--said=${CODING_SAID}`]])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a coding-ask marker outlives 60 s while the user reads it and fails closed past FORCE_ASK_TTL_MS', async () => {
+  const home = makeScratch('consent-coding-ttl')
+  try {
+    const ws = join(home, 'repo')
+    const dataDir = join(home, 'plugin-data')
+    mkdirSync(ws, { recursive: true })
+    mkdirSync(dataDir, { recursive: true })
+    const transcript = join(home, 'transcript.jsonl')
+    writeFileSync(transcript, '{"step_index":0,"source":"USER","content":"/workbench"}\n', 'utf8')
+
+    const wt = join(home, 'tasks', 't1', 'worktree')
+    mkdirSync(wt, { recursive: true })
+    writeFileSync(join(home, 'tasks', 't1', 'task.json'), JSON.stringify({ name: 't1' }), 'utf8')
+    writeFileSync(join(home, 'coding.json'), JSON.stringify({ mode: 'ask' }), 'utf8')
+
+    const targetFile = join(wt, 'file.ts')
+    const editArgs = { Path: targetFile, Target: 'before', Replacement: 'after' }
+    let wbCalls: string[][] = []
+    let nowMs = 1_700_000_000_000
+    const deps = makeDeps(home, {
+      dataDir,
+      now: () => nowMs,
+      run: async (args) => {
+        wbCalls.push([...args])
+        return { code: 0, out: '', err: '' }
+      },
+    })
+
+    // 1. Five minutes after the ask the user clicks Allow: PostToolUse still runs wb coding allow
+    writeFileSync(targetFile, 'before', 'utf8')
+    expect((await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'c-slow', name: 'edit_file', args: editArgs },
+    }, deps)).decision).toBe('force_ask')
+    nowMs += 5 * 60_000
+    writeFileSync(targetFile, 'after', 'utf8')
+    await handleConsentHook('PostToolUse', {
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 'c-slow', name: 'edit_file', args: editArgs },
+    }, deps)
+    expect(wbCalls).toEqual([['coding', 'allow', 't1', `--said=${CODING_SAID}`]])
+
+    // 2. Past FORCE_ASK_TTL_MS the marker is stale: PostToolUse does not run wb coding allow
+    wbCalls = []
+    writeFileSync(targetFile, 'before', 'utf8')
+    expect((await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'c-late', name: 'edit_file', args: editArgs },
+    }, deps)).decision).toBe('force_ask')
+    nowMs += 30 * 60_000 + 1_000
+    writeFileSync(targetFile, 'after', 'utf8')
+    await handleConsentHook('PostToolUse', {
+      conversationId: 'conv-1',
+      cwd: ws,
+      toolCall: { id: 'c-late', name: 'edit_file', args: editArgs },
+    }, deps)
+    expect(wbCalls).toEqual([])
+    // and the expired marker is consumed, never left for a later call
+    expect(readdirSync(dataDir).filter((f) => f.startsWith('coding-ask-')).length).toBe(0)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

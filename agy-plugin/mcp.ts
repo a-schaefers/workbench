@@ -6,7 +6,8 @@
 // - Binds `0700` `$PLUGIN_DATA` / `0600` `$PLUGIN_DATA/gate.sock` (or `gate-<hostPid>.sock` when
 //   another live window already owns `gate.sock`) so `PreToolUse` registers `{key, conversationId,
 //   cwd, gated, approval}` in memory only, clearing any stale/forged ticket on every PreToolUse
-//   re-evaluation, cross-conversation collision, or PostToolUse error.
+//   re-evaluation, cross-conversation collision, or PostToolUse error, and a conversation's
+//   unconsumed `gated: true` tickets on `PreInvocation` and `Stop` (`{op: 'clear_gated'}`, #2021).
 // - On MCP `tools/call`, atomically consumes the matching live registration (computed with
 //   `stripToolSummary` + recursively sorted keys), failing closed if absent, and only writes
 //   `<stem>.<conversationId>.json` right before spawning `wb` (unlinking in `finally`).
@@ -40,6 +41,10 @@ import { findWb, wbEnv, wbHome } from './wb.ts'
 
 export const DEFAULT_PLUGIN_ROOT = fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, '')
 export const TICKET_TTL_MS = 60_000
+// A `gated: true` ticket waits in the user's own prompt for a yes: reading it may take minutes,
+// and the ticket must outlive that read, so its lifetime is the worktree `coding-ask` marker's
+// (#2021). `PreInvocation` and `Stop` clear any left unconsumed.
+export const FORCE_ASK_TTL_MS = 30 * 60_000
 export const HOOK_DRY_MS = 4_000
 export const GATE_SOCK_TIMEOUT_MS = 10_000
 export const KILL_GRACE_MS = 2_000
@@ -74,7 +79,12 @@ export interface PingReq {
   readonly op: 'ping'
 }
 
-export type GateReq = PreToolReq | ClearReq | PingReq
+export interface ClearGatedReq {
+  readonly op: 'clear_gated'
+  readonly conversationId: string
+}
+
+export type GateReq = PreToolReq | ClearReq | PingReq | ClearGatedReq
 
 export interface Ran {
   readonly code: number
@@ -94,6 +104,8 @@ export interface McpDeps {
   readonly now: () => number
   readonly read: (path: string) => string | undefined
   readonly stat: (path: string) => { readonly size: number; readonly mtimeMs: number } | undefined
+  /** `gated: true` tickets' lifetime: the user's prompt may take minutes to read and answer (#2021) */
+  readonly gatedTtlMs?: number
   readonly list: (dir: string) => string[]
   readonly unlink: (path: string) => void
   readonly run: RunWb
@@ -598,8 +610,14 @@ export class McpBroker {
   private readonly tickets = new Map<string, Ticket>()
   private readonly inflight = new Map<string, { readonly token: symbol; readonly conversationId: string }>()
   private readonly specByName = new Map(SPECS.map((s) => [s.name, s]))
+  private readonly gatedTtlMs: number
 
-  constructor(private readonly d: McpDeps, private readonly ttlMs: number = TICKET_TTL_MS) {}
+  constructor(
+    private readonly d: McpDeps,
+    private readonly ttlMs: number = TICKET_TTL_MS,
+  ) {
+    this.gatedTtlMs = d.gatedTtlMs ?? FORCE_ASK_TTL_MS
+  }
 
   private prune(now: number): void {
     for (const [k, t] of this.tickets) {
@@ -703,6 +721,19 @@ export class McpBroker {
     this.inflight.delete(k)
   }
 
+  // agy skips PostToolUse on a Deny, so a prompt the user denied leaves its `gated: true` ticket
+  // unconsumed for the rest of FORCE_ASK_TTL_MS: the conversation's next turn clears it (#2021).
+  // Unprompted tickets and other conversations' are left alone: theirs are still live.
+  clearGated(conversationId: string): void {
+    if (!SESSION_RE.test(conversationId)) return
+    for (const [k, t] of this.tickets) {
+      if (t.gated && t.conversationId === conversationId) this.tickets.delete(k)
+    }
+    for (const [k, r] of this.inflight) {
+      if (r.conversationId === conversationId) this.inflight.delete(k)
+    }
+  }
+
   // Only used by tests/inspection; never trusts or skips PreToolUse registration.
   hasTicket(toolName: string, args: unknown): boolean {
     this.prune(this.d.now())
@@ -801,7 +832,7 @@ export class McpBroker {
         gated: true,
         approvalName: 'route-ok.json',
         approval: q.approval,
-        expiresAt: this.d.now() + this.ttlMs,
+        expiresAt: this.d.now() + this.gatedTtlMs,
       }, { decision: 'force_ask', reason })
     }
 
@@ -882,7 +913,7 @@ export class McpBroker {
           gated: true,
           approvalName: 'send-ok.json',
           approval: { slug, title, body_file: file, body, draft, anyway },
-          expiresAt: this.d.now() + this.ttlMs,
+          expiresAt: this.d.now() + this.gatedTtlMs,
         }, { decision: 'force_ask', reason: question })
       }
 
@@ -924,7 +955,7 @@ export class McpBroker {
                 gated: true,
                 approvalName: 'upstream-ok.json',
                 approval: { ids: posts.map((p) => String(p.row.id)) },
-                expiresAt: this.d.now() + this.ttlMs,
+                expiresAt: this.d.now() + this.gatedTtlMs,
               }, { decision: 'force_ask', reason: question })
             }
           }
@@ -1086,6 +1117,9 @@ export async function startGateSocket(
             } else if (req.op === 'clear') {
               broker.clear(String(req.toolName ?? ''), req.args)
               resp = { ok: true }
+            } else if (req.op === 'clear_gated') {
+              broker.clearGated(String(req.conversationId ?? ''))
+              resp = { ok: true }
             } else if (req.op === 'pretool') {
               resp = await broker.pretool(req, { isCanceled })
               if (isCanceled()) {
@@ -1185,6 +1219,19 @@ export async function queryGateSocket<T = GateDecision>(
     if (got !== null) return got
   }
   return null
+}
+
+/** Clears this conversation's unconsumed `gated: true` tickets from the live MCP server, if one runs
+ * (`PreInvocation` and `Stop`, #2021). No socket file on disk: nothing to ask, no connect at all. */
+export async function clearGatedTickets(
+  env: Record<string, string | undefined>,
+  conversationId: string,
+  hostPid?: number,
+): Promise<void> {
+  if (!SESSION_RE.test(conversationId)) return
+  const dir = gateDir(env)
+  if (!socketCandidates(dir, hostPid).some((p) => existsSync(p))) return
+  await queryGateSocket(dir, { op: 'clear_gated', conversationId }, { hostPid, timeoutMs: 1500 }).catch(() => null)
 }
 
 // --- JSON-RPC 2.0 stdio transport (NDJSON + Content-Length framing)

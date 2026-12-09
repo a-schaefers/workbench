@@ -13,11 +13,14 @@ import {
   waiterFilePath,
   type NoticesDeps,
 } from '../notices.ts'
-import { McpBroker, defaultMcpDeps, type McpDeps } from '../mcp.ts'
+import { McpBroker, defaultMcpDeps, startGateSocket, type McpDeps } from '../mcp.ts'
 import { createPathResolver, type PathFs } from '../../opencode-plugin/paths.ts'
 
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 const WAIT_BIN = join(PLUGIN_ROOT, 'bin', 'wb-agy-wait')
+const PAID_LIMIT = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../tests/fixtures/route_dry_run.json', import.meta.url)), 'utf8'),
+) as { route_paid_limit_normal: unknown }
 
 function makeScratch(tag: string): string {
   const base = process.env.TMPDIR || join(process.env.HOME || '.', '.cache', 'wb-scratch')
@@ -601,6 +604,58 @@ test('continuationActive: true, USER_CANCELED, WB_TASK, and WB_AGY_WAKE=off retu
     )).toEqual({})
 
     expect(calls).toBe(0)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('Stop clears a denied force_ask ticket for the conversation over gate.sock, on a canceled turn too', async () => {
+  const home = makeScratch('notices-clear-gated')
+  const gate = join(home, 'agy-gate')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const env = { HOME: home, WB_HOME: home, WB_AGY_GATE_DIR: gate }
+    const mcpDeps: McpDeps = {
+      ...defaultMcpDeps(env),
+      env,
+      now: () => 1_700_000_000_000,
+      asks: async () => null,
+      run: async (args) => (
+        args.includes('--dry-run')
+          ? { code: 0, out: JSON.stringify(PAID_LIMIT.route_paid_limit_normal), err: '' }
+          : { code: 0, out: 'ok', err: '' }
+      ),
+    }
+    const broker = new McpBroker(mcpDeps)
+    const server = await startGateSocket(broker, { dataDir: gate })
+    try {
+      const register = (conversationId: string, args: Record<string, unknown>) => broker.pretool({
+        op: 'pretool', toolName: 'mcp_workbench_wb_route', args, conversationId, cwd: repo, promptable: { ok: true },
+      })
+      const mine = { args: ['trivial', 'm-canceled'] }
+      const theirs = { args: ['trivial', 'm-running'] }
+
+      // The user cancels the turn at the prompt: the ticket was never consumed
+      expect((await register('conv-1', mine)).decision).toBe('force_ask')
+      expect((await register('conv-2', theirs)).decision).toBe('force_ask')
+      expect(await handleStopHook(
+        { conversationId: 'conv-1', cwd: repo, terminationReason: 'USER_CANCELED' },
+        makeNoticesDeps(home, { env }),
+      )).toEqual({})
+      expect(broker.hasTicket('route', mine)).toBe(false)
+      expect(broker.hasTicket('route', theirs)).toBe(true)
+
+      // A normal end clears it too
+      expect((await register('conv-1', mine)).decision).toBe('force_ask')
+      expect(await handleStopHook(
+        { conversationId: 'conv-1', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+        makeNoticesDeps(home, { env }),
+      )).toEqual({})
+      expect(broker.hasTicket('route', mine)).toBe(false)
+    } finally {
+      await server.close()
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

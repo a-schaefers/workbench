@@ -16837,7 +16837,7 @@ with zero npm dependencies and strict ES2023 types checked via
     `--sandbox` unlike `$HOME/.gemini/antigravity-cli/plugin_data`, while both `gateDir` and
     `$PLUGIN_DATA` are guarded in `PreToolUse`) and binds `gate.sock` (`0600`, or
     `gate-<hostPid>.sock` if another live `agy` server already answers `ping` on `gate.sock`). Every `mcp_workbench_wb_*` `PreToolUse` clears any stale/forged ticket immediately before validating `SESSION_RE`, synchronously reserves the key in `inflight` before any `await` so concurrent or cross-conversation identical-arg calls deny both sides, cancels without storing a ticket if the hook socket client disconnects or times out (`HOOK_DRY_MS = 4_000` < `GATE_SOCK_TIMEOUT_MS = 10_000` and `STOP_TAKEOVER_MS = 20_000` < `HOOK_BUDGET_MS = 25_000` < `agy`'s 30 s hook timeout; hung `wb` children receive `SIGTERM` then `SIGKILL` after `KILL_GRACE_MS = 2_000`), and registers
-    `{key, conversationId, cwd, gated, approval}` in process memory ONLY (`TICKET_TTL_MS = 60_000` ms: the total window from when `PreToolUse` registers a `force_ask` prompt until the user clicks `Yes`; after 60 s the ticket expires and `tools/call` refuses, requiring a fresh prompt), with `PostToolUse` errors also sending `{op: 'clear'}`. Gated
+    `{key, conversationId, cwd, gated, approval}` in process memory ONLY (`TICKET_TTL_MS = 60_000` ms for an unprompted (`gated: false`) ticket: the window from its `PreToolUse` until its `tools/call`; `FORCE_ASK_TTL_MS = 30 * 60_000` ms (30 min) for a `gated: true` `force_ask` ticket, whose window is the user's own prompt and the time they take to read it, #2021; after either the ticket expires and `tools/call` refuses, requiring a fresh prompt), with `PostToolUse` errors also sending `{op: 'clear'}`. `agy` skips `PostToolUse` on a Deny, so a denied `force_ask` ticket is unconsumed: `PreInvocation` and `Stop` (`mode.ts`, `notices.ts`) send `{op: 'clear_gated', conversationId}` (`clearGatedTickets`, only when a `gate.sock` file exists on disk; a 1.5 s timeout, errors ignored) and the server's `clearGated` deletes that conversation's `gated: true` tickets and in-flight registrations, never another conversation's nor a `gated: false` one. Gated
     calls (`route`, `start --model`, `settings_set` when `gatedChange` asks, `patch_send` in `ask`,
     `upstream send` in `daily`/`ask`) check `wb chat away` and fresh skip-permissions
     verification, returning `{"decision": "force_ask", "reason": ...}` with `wb`'s exact change
@@ -16880,7 +16880,8 @@ with zero npm dependencies and strict ES2023 types checked via
     `commandTouchesVerifierFiles`), `routes.json`/`*-ok*.json`/`upstream*.json`, `local_only`
     lifts (unless user approves `force_ask`), `codingGate` worktree edits (`ask` writes a
     call-bound `coding-ask-<sha256(conversationId,callId,toolName,canonicalArgs)>.json` marker with
-    `expectedSha` and `60_000` ms expiry, swept on every `PreToolUse`, and `PostToolUse` runs
+    `expectedSha` and `FORCE_ASK_TTL_MS` expiry (30 min, #2021: the user's prompt awaits their read),
+    swept on every `PreToolUse`, and `PostToolUse` runs
     `wb coding allow` only when `!error`, binding/expiry match, and the file's on-disk SHA-256
     matches `expectedSha`), `ask_question` while away, `call_mcp_tool` targeting `wb`,
     and raw outward `gh`/`git push`/`wb upstream send --now`/GitHub MCP writes (`shell.ts`,
