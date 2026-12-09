@@ -3,9 +3,10 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MODELINE } from '../../mod/hooks/modeline.ts'
 import { readDriverState, recordDriverBeat } from '../driver.ts'
+import { modeline } from '../../mod/hooks/modeline.ts'
 import {
+  AGY_MODELINE,
   CAP_CACHE_MS,
   LINK_CACHE_MS,
   STATUSLINE_CACHE_FILE,
@@ -138,7 +139,10 @@ test('bin/statusline fast sh path exits 0 silently under < 25ms when inactive, W
       env: { ...env, BUN_BE_BUN: '1' },
     })
     expect(resActive.status).toBe(0)
-    expect(stripAnsi(resActive.stdout)).toContain(MODELINE)
+    const plainActive = stripAnsi(resActive.stdout)
+    expect(AGY_MODELINE).toBe('Workbench')
+    expect(plainActive).toContain(AGY_MODELINE)
+    expect(plainActive).not.toContain("Claude's")
 
     // 5. Not in agy-modes.json (after /workbench-quit) BUT open running/review task -> forwards & prints!
     writeTask(home, 'open-1', { session: 'conv-open', driver: { tool: 'agy' } }, { phase: 'review', tests: { ok: true } })
@@ -149,7 +153,8 @@ test('bin/statusline fast sh path exits 0 silently under < 25ms when inactive, W
     })
     expect(resOpen.status).toBe(0)
     const plainOpen = stripAnsi(resOpen.stdout)
-    expect(plainOpen).toContain(MODELINE)
+    expect(plainOpen).toContain(AGY_MODELINE)
+    expect(plainOpen).not.toContain("Claude's")
     expect(plainOpen).toContain('1 review')
     expect(plainOpen).toContain('open-1')
   } finally {
@@ -180,7 +185,13 @@ test('renderStatusLine renders 1-line modeline with deepcode/solo/away badges fi
       expect(lines.length).toBe(1)
       expect(visibleWidth(lines[0]!)).toBeLessThanOrEqual(width)
       expect(stripAnsi(lines[0]!)).toContain('[•_•]')
+      // agy says the story's Workbench, never Claude Code's Claude's Workbench (#2001); a narrow
+      // bar keeps only the link (modeline.ts's rule), so the name is where it fits
+      expect(stripAnsi(lines[0]!)).not.toContain("Claude's")
+      if (modeline({ state: 'up', url: 'http://localhost:8090/#token=tok' }, width, AGY_MODELINE).bar.includes(AGY_MODELINE))
+        expect(stripAnsi(lines[0]!)).toContain(AGY_MODELINE)
     }
+    expect(AGY_MODELINE).toBe('Workbench')
 
     // deepmode: on -> [deepcode]
     writeFileSync(join(home, 'workflows.json'), JSON.stringify({ deepmode: 'on' }), 'utf8')
