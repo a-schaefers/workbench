@@ -322,6 +322,42 @@ test('rule changes midway (coding.json, notes.md, workflows.json, subagents.json
   }
 })
 
+test('under WB_SCHEDULE or WB_HEADLESS a PreInvocation returns {} with no agy-modes.json and no wb call', async () => {
+  // #2022: a headless `agy -p` turn's `/workbench` is nobody's entry, and its `wb` calls (deepmode,
+  // chat thread, chat listener, driver) acted for the placeholder conversation the index never lists
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const calls: string[][] = []
+    let writeCount = 0
+    const base = makeDeps(home, {
+      env: { WB_SCHEDULE: 'nightly' },
+      run: async (args) => {
+        calls.push([...args])
+        return args[0] === 'deepmode' ? { ok: true, out: 'deepmode on' } : { ok: true, out: '' }
+      },
+    })
+    for (const mark of [{ WB_SCHEDULE: 'nightly' }, { WB_HEADLESS: 'agy:placeholder' }]) {
+      const deps: ModeDeps = {
+        ...base,
+        env: { HOME: home, WB_HOME: home, ...mark },
+        writeAtomic: (p, c) => { writeCount++; base.writeAtomic(p, c) },
+      }
+      const out = await handleHook('PreInvocation', {
+        conversationId: 'conv-headless',
+        lastUserInput: '/workbench\ndeepmode on',
+      }, deps)
+      expect(out).toEqual({})
+    }
+    expect(writeCount).toBe(0)
+    expect(existsSync(join(home, 'agy-modes.json'))).toBe(false)
+    // deepmode, chat thread, chat listener, driver: none of them spawns in the hook's first guard
+    expect(calls).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('WB_TASK set returns {} immediately without reading or writing agy-modes.json', async () => {
   const home = makeScratch()
   try {

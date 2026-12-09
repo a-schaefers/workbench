@@ -454,7 +454,7 @@ export async function renderStatusLine(
   input: StatusLineInput,
   deps: StatusLineDeps = defaultStatusLineDeps(),
 ): Promise<string> {
-  if (deps.env.WB_TASK) return ''
+  if (deps.env.WB_TASK || deps.env.WB_HEADLESS || deps.env.WB_SCHEDULE) return ''
   const cid = String(input.conversation_id ?? input.conversationId ?? '').trim()
   if (!cid || !SESSION_RE.test(cid)) return ''
 

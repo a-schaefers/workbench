@@ -14,7 +14,7 @@ if [ -f "$DIR/wb-env.sh" ]; then
   . "$DIR/wb-env.sh"
 fi
 
-if [ -n "${WB_TASK:-}" ]; then
+if [ -n "${WB_TASK:-}${WB_HEADLESS:-}${WB_SCHEDULE:-}" ]; then
   exit 0
 fi
 

@@ -500,7 +500,9 @@ export function startListenerLifecycle(opts: ListenerLifecycleOpts): {
   readonly stop: () => Promise<void>
 } {
   const hostPid = opts.hostPid
-  if (!hostPid || hostPid <= 0) {
+  // a headless `agy -p` turn is no host to hold the listener for, and its stdio EOF must never
+  // run `wb chat listener --drop`, which would release the user's live conversation (#2022)
+  if (opts.env.WB_TASK || opts.env.WB_HEADLESS || opts.env.WB_SCHEDULE || !hostPid || hostPid <= 0) {
     return { renewOnce: async () => {}, stop: async () => {} }
   }
   const read = opts.read ?? defaultRead
