@@ -11672,7 +11672,13 @@ tmux (`chat._wbs`, 2026-12-05) (each turn is the user's spend, and it holds the 
   `--model`/`--effort`); Turn 1 omits `-r`, captures `conversation_id` via
   `headless._agy_capture_session` (writing an `alias` row and updating `chat/headless/index.json`),
   and Turn 2+ passes `-r <conversation_id>`; `headless._agy_outcome` uses `schedule.agy_outcome` so
-  soft-denied actions fail closed (`outcome: "error"`, never `"ran"`). Asks are never
+  soft-denied actions fail closed (`outcome: "error"`, never `"ran"`). `wb attach` and `wb chat thread
+  attach` wait for a running first turn and read the thread again before they name the command, so
+  they resume `-r <conversation_id>`; still the placeholder id (a first turn ended by `--stop`, or
+  never one that captured `agy`'s own), a headless one is handed back to wb and refused with "no
+  Antigravity conversation exists … yet; run this again once its first turn ends" (`cli._agy_uncaptured`,
+  `cli._attach_hand_back`, `headless.redispatch(..., now=True)`, #2042; an interactive `agy:<id>` conversation,
+  whose id is agy's, is no such thread). Asks are never
   approved by wb: with the web's answers off they are refused at once (Claude's `dontAsk`; OpenCode
   rejects an unmatched ask without `--auto`), on they wait for the user on the page (below); Claude's
   `permission_denials` go in the turn's `denied`. An agent's request is never the user's yes: the

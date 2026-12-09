@@ -16,6 +16,7 @@ import textwrap
 import threading
 import time
 import unittest
+import uuid
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
@@ -169,21 +170,41 @@ FAKE_TMUX = textwrap.dedent(f"""\
     """)
 
 
+# an `agy` that never runs one either (#2042): each call logged (`--help` included), a turn prints
+# the JSON schedule.agy_outcome reads, its `conversation_id` the one FAKE_AGY_CONVERSATION names
+# (the fake's first turn), and waits for FAKE_AGY_GATE when set, before it says anything
+FAKE_AGY = textwrap.dedent(f"""\
+    #!{sys.executable}
+    import json, os, sys, time
+    d = os.environ["FAKE_AGY_DIR"]
+    with open(os.path.join(d, "calls.jsonl"), "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\\n")
+    if "--help" in sys.argv:
+        sys.exit(0)
+    if "-p" in sys.argv and os.environ.get("FAKE_AGY_GATE"):
+        while not os.path.exists(os.path.join(d, "gate")):
+            time.sleep(0.005)
+    name = os.environ.get("FAKE_AGY_CONVERSATION") or "366b2aa0-655f-49d6-965c-8599bf02d984"
+    print(json.dumps({{"conversation_id": name, "status": "SUCCESS", "response": "Done: agy.",
+                      "num_turns": 1, "usage": {{"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}}}))
+    """)
+
+
 def without_real_drivers(path: str, shadow: Path) -> str:
-    """``path`` with no real `claude`, `opencode` or `tmux` on it: a directory holding one is replaced by
-    ``shadow``'s links to everything else in it, so only the fakes ever run (#1711: a test of
-    #1710's let the real claude run through PATH once its fake was gone; #1748's PR 5: no test
-    starts a real tmux server)."""
+    """``path`` with no real `claude`, `opencode`, `tmux` or `agy` on it: a directory holding one is
+    replaced by ``shadow``'s links to everything else in it, so only the fakes ever run (#1711: a
+    test of #1710's let the real claude run through PATH once its fake was gone; #1748's PR 5: no
+    test starts a real tmux server; #2042: none a real `agy`)."""
     out = []
     for i, d in enumerate(path.split(os.pathsep)):
-        if not any(os.access(os.path.join(d or ".", x), os.X_OK) for x in ("claude", "opencode", "tmux")):
+        if not any(os.access(os.path.join(d or ".", x), os.X_OK) for x in ("claude", "opencode", "tmux", "agy")):
             out.append(d)
             continue
         alt = shadow / str(i)
         alt.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             for e in os.scandir(d):
-                if e.name not in ("claude", "opencode", "tmux"):
+                if e.name not in ("claude", "opencode", "tmux", "agy"):
                     with contextlib.suppress(OSError):
                         (alt / e.name).symlink_to(e.path)
         out.append(str(alt))
@@ -201,6 +222,12 @@ class FakeDrivers(Served):
         self.bin.mkdir()
         (self.bin / "claude").write_text(FAKE_CLAUDE)
         (self.bin / "claude").chmod(0o755)
+        (self.bin / "agy").write_text(FAKE_AGY)  # #2042: its turn's JSON, the conversation id it names
+        (self.bin / "agy").chmod(0o755)
+        self.agy_dir = tmp / "agy-calls"
+        self.agy_dir.mkdir()
+        os.environ.update(FAKE_AGY_DIR=str(self.agy_dir), FAKE_AGY_CONVERSATION=str(uuid.uuid4()))
+        os.environ.pop("FAKE_AGY_GATE", None)  # a test's own (#2042): never one left set to hold a turn
         # keep_awake's Windows side on WSL (#777): a turn starts one, and the real powershell.exe
         # reads the pipe that ends with the turn only after its start-up and Add-Type, cold up to
         # past tearDown's 15 s (the nightly's wsl job, run 47361350863, 2026-12-04: a process's
@@ -1402,6 +1429,208 @@ class WbAttach(FakeDrivers):
         self.assertTrue(out.rstrip().endswith(f" -s {sid}"), out)
         self.assertTrue(out.splitlines()[-1].startswith(f"cd {repo} && "))
 
+
+
+class AgyAttach(FakeDrivers):
+    """An Antigravity headless conversation's way back (#2042): its first turn (`agy -p`, the
+    placeholder id in wb's roster) names agy's own conversation when it ends, and `wb attach` and
+    `wb chat thread attach` resume that one, never the placeholder; a thread whose first turn
+    recorded none is refused and handed back to wb. The fake `agy` is FakeDrivers'."""
+
+    def tearDown(self):
+        # a turn handed back or started in the test waits on the gate: opened, it ends at once, and
+        # the next test never inherits FAKE_AGY_GATE
+        with contextlib.suppress(OSError):
+            (self.agy_dir / "gate").write_text("")
+        os.environ.pop("FAKE_AGY_GATE", None)
+        super().tearDown()
+
+    def agy(self) -> list[list[str]]:
+        f = self.agy_dir / "calls.jsonl"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def first_turn(self, text="one") -> tuple[str, str, str]:
+        """A dispatching token's agy conversation whose first turn runs until FAKE_AGY_GATE: its
+        thread (agy:<placeholder>), the conversation id the fake names when it ends, and the token."""
+        os.environ["FAKE_AGY_GATE"] = "1"
+        tok = chat.agent_add("hermes", dispatch="agy")
+        code, got = self.send({"text": text, "repo": self.app}, tok)
+        self.assertEqual(code, 200)
+        tid = got["thread"]
+        deadline = time.time() + 30
+        while not (any("-p" in a for a in self.agy())
+                   and (store.read_json(headless.thread_dir(tid) / "turn.json", {}) or {}).get("child")) \
+                and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(any("-p" in a for a in self.agy()))
+        return tid, os.environ["FAKE_AGY_CONVERSATION"], tok
+
+    def end_first_turn(self, tid) -> None:
+        (self.agy_dir / "gate").write_text("")
+        self.settled(tid)
+
+    def attach(self, *argv, tty: bool = False) -> tuple[str, str, int]:
+        out, err = io.StringIO(), io.StringIO()
+        if tty:
+            out.isatty = lambda: True  # type: ignore[method-assign]
+        code = 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                cli.main(["attach", *argv])
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else 1
+        return out.getvalue(), err.getvalue(), code
+
+    def thread_attach(self, tid) -> tuple[str, str, int]:
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                cli.main(["chat", "thread", "attach", tid])
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else 1
+        return out.getvalue(), err.getvalue(), code
+
+    def test_agy_attach_turn1_prints_the_conversation_captured_when_the_first_turn_ended(self):
+        tid, cid, _ = self.first_turn()
+        placeholder = tid.partition(":")[2]
+        self.assertEqual(chat.thread_record(tid)["session"], placeholder)       # before its turn ends
+        got: dict = {}
+
+        def attach():
+            got["out"], got["err"], got["code"] = self.attach(tid, "--print", "--wait", "60")
+        th = threading.Thread(target=attach)
+        th.start()
+        try:
+            deadline = time.time() + 10
+            while not chat.attaching(chat.thread_record(tid)) and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(chat.attaching(chat.thread_record(tid)), "it stood the thread by")
+            # it waits for the turn that began (taken by the driver, which runs it under the gate)
+            self.assertTrue(headless.running(tid))                              # it waits for Turn 1
+        finally:
+            self.end_first_turn(tid)
+            th.join(60)
+        self.assertEqual(got["code"], 0, got["err"])
+        self.assertEqual(chat.thread_record(tid)["session"], cid)               # _agy_capture_session's alias
+        self.assertNotEqual(cid, placeholder)
+        last = got["out"].splitlines()[-1]
+        self.assertEqual(last, f"cd {self.app} && {self.bin}/agy --settings "
+                               f"'{{\"toolPermission\":\"request-review\"}}' -r {cid}")
+        self.assertNotIn(placeholder, last)
+
+    def test_agy_attach_turn1_execs_the_conversation_captured_when_the_first_turn_ended(self):
+        tid, cid, _ = self.first_turn()
+        placeholder = tid.partition(":")[2]
+        got: dict = {}
+        ran = []
+
+        def attach():
+            with mock.patch.object(sys.stdin, "isatty", lambda: True), \
+                    mock.patch.object(store, "under_model", lambda: False), \
+                    mock.patch.object(os, "execvp", lambda f, a: ran.append(a)):
+                got["out"], got["err"], got["code"] = self.attach(tid, "--wait", "60", tty=True)
+        th = threading.Thread(target=attach)
+        th.start()
+        try:
+            deadline = time.time() + 10
+            while not chat.attaching(chat.thread_record(tid)) and time.time() < deadline:
+                time.sleep(0.05)
+        finally:
+            self.end_first_turn(tid)
+            th.join(60)
+        self.assertEqual(got["code"], 0, got["err"])
+        self.assertEqual(len(ran), 1, ran)
+        self.assertEqual(ran[0][-2:], ["-r", cid])                              # agy's, never the placeholder
+        self.assertNotIn(placeholder, ran[0])
+        self.assertEqual(chat.thread_record(tid)["session"], cid)               # this process hosts it
+
+    def test_agy_attach_turn1_chat_thread_attach_prints_the_conversation_captured_when_it_ended(self):
+        tid, cid, _ = self.first_turn()
+        placeholder = tid.partition(":")[2]
+        got: dict = {}
+
+        def attach():
+            got["out"], got["err"], got["code"] = self.thread_attach(tid)
+        th = threading.Thread(target=attach)
+        th.start()
+        try:
+            deadline = time.time() + 10
+            while not chat.attaching(chat.thread_record(tid)) and time.time() < deadline:
+                time.sleep(0.05)
+        finally:
+            self.end_first_turn(tid)
+            th.join(60)
+        self.assertEqual(got["code"], 0, got["err"])
+        last = got["out"].splitlines()[-1]
+        self.assertEqual(last, f"cd {self.app} && agy -r {cid}")
+        self.assertNotIn(placeholder, last)
+
+    def test_agy_attach_turn1_stopped_refuses_cleanly_and_hands_the_thread_back_to_wb(self):
+        tid, cid, tok = self.first_turn()
+        placeholder = tid.partition(":")[2]
+        code, two = self.send({"text": "two", "thread": tid}, tok)
+        self.assertEqual((code, two["routed"]), (200, "headless"))              # held while Turn 1 runs
+        out, err, code = self.attach(tid, "--stop", "--wait", "30", "--print")
+        self.assertEqual(code, 1)
+        self.assertIn(f"wb attach: no Antigravity conversation exists in {tid} yet; "
+                      "run this again once its first turn ends", err)
+        self.assertNotIn("-r", out)                                             # never `agy -r <placeholder>`
+        self.assertEqual(chat.thread_record(tid)["session"], placeholder)       # never captured by it
+        self.assertTrue(chat.dispatched(chat.thread_record(tid)))               # handed back, never left in standby
+        # handed back, never stranded: the stopped turn is said, and wb's next turn runs what came
+        # mid-turn (the gate still holds it), which records agy's own conversation when it ends
+        stopped = headless.turns(tid)[0]
+        self.assertEqual(stopped["outcome"], "stopped")
+        # wb's next turn began after it (it waits on the gate too; turns.jsonl has none until it ends)
+        deadline = time.time() + 30
+        while not (sum("-p" in a for a in self.agy()) >= 2
+                   and (store.read_json(headless.thread_dir(tid) / "turn.json", {}) or {}).get("child")) \
+                and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(headless.running(tid), headless.turns(tid))             # handed back, never stranded
+        self.assertGreaterEqual(sum("-p" in a for a in self.agy()), 2)
+        # the handed-back second turn, which the gate held, ends and records agy's own conversation
+        (self.agy_dir / "gate").write_text("")
+        self.assertEqual([r["outcome"] for r in self.settled(tid, 2)], ["stopped", "ran"])
+        self.assertEqual(chat.thread_record(tid)["session"], cid)
+        out, err, code = self.attach(tid, "--print")
+        self.assertEqual(code, 0, err)
+        last = out.splitlines()[-1]
+        self.assertEqual(last, f"cd {self.app} && {self.bin}/agy --settings "
+                               f"'{{\"toolPermission\":\"request-review\"}}' -r {cid}")
+        self.assertNotIn(placeholder, last)
+
+    def test_agy_attach_turn1_never_strands_an_uncaptured_thread_in_standby(self):
+        with mock.patch.object(headless, "unavailable", lambda d: ""):
+            t = headless.open_thread(self.app, "hermes", {"dispatch": True, "driver": "agy"})
+        tid = t["thread"]
+        placeholder = tid.partition(":")[2]
+        self.assertTrue(chat.dispatched(chat.thread_record(tid)))
+        out, err, code = self.thread_attach(tid)
+        self.assertEqual(code, 1)
+        self.assertIn(f"wb chat thread attach: no Antigravity conversation exists in {tid} yet; "
+                      "run this again once its first turn ends", err)
+        self.assertNotIn("agy -r", out)
+        self.assertEqual(chat.thread_record(tid)["session"], placeholder)
+        self.assertTrue(chat.dispatched(chat.thread_record(tid)))               # handed back, never left in standby
+        self.assertFalse(any("-r" in a and a[a.index("-r") + 1] == placeholder for a in self.agy()))
+
+    def test_agy_attach_turn1_an_interactive_conversation_is_never_taken_for_an_uncaptured_one(self):
+        cid = str(uuid.uuid4())
+        sid = f"agy:{cid}"
+        self.assertEqual(chat.thread_register("agy", cid, self.proc(), cwd=self.app), (sid, "open"))
+        rec = chat.thread_record(sid)
+        self.assertEqual((rec["session"], rec.get("dispatch"), rec.get("headless")), (cid, None, None))
+        self.assertFalse(cli._agy_uncaptured(rec))
+        with contextlib.chdir(self.app):
+            out, err, code = self.attach("--print")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[-1], f"cd {self.app} && {self.bin}/agy --settings "
+                                               f"'{{\"toolPermission\":\"request-review\"}}' -r {cid}")
+        out, err, code = self.thread_attach(sid)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[-1], f"cd {self.app} && agy -r {cid}")
 
 
 class OpenCodeService(FakeDrivers):

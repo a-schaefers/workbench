@@ -397,15 +397,18 @@ def caller_thread(environ=None) -> dict | None:
     return t if chat.dispatched(t) else None
 
 
-def redispatch(tid: str) -> dict | None:
+def redispatch(tid: str, now: bool = False) -> dict | None:
     """wb runs thread ``tid`` again (#1748): a `dispatch` row when its fold still names a host that
-    has gone (a terminal that exited, a stand-by past STANDBY_GRACE), written under its turn.lock;
-    the thread as it folds after, None when it isn't one wb runs (chat.dispatched)."""
+    has gone (a terminal that exited, a stand-by past STANDBY_GRACE; ``now``: an attach that opened
+    no driver, #2042), written under its turn.lock; the thread as it folds after, None when it
+    isn't one wb runs (chat.dispatched)."""
     d = thread_dir(tid)
     d.mkdir(parents=True, exist_ok=True)
     with store.locked(d / "turn.lock"):
         t = chat.thread_record(tid)
-        if not chat.dispatched(t):
+        own = (isinstance(t, dict) and t.get("state", "on") != "closed"
+               and bool(t.get("dispatch") or t.get("headless"))) if now else chat.dispatched(t)
+        if not own:
             return None
         back = bool(t.get("pid") or t.get("state") != "on" or not t.get("headless"))
         if back:
