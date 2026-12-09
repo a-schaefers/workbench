@@ -1027,8 +1027,31 @@ async function workbenchRefusal($: any, command: string, g: Gate): Promise<strin
   const no = await askToSend($, q.question)
   if (no || !q.approval) return no
   // wb patch send checks this under Claude Code: without it nothing asked the user (patches._approved)
-  await $.fs.write(`${mem.root}/send-ok.json`, JSON.stringify({ ...q.approval, at: (await $.clock.now()) / 1000 })).catch(() => {})
+  await $.fs.write(`${mem.root}/${SEND_OK}`, JSON.stringify({ ...q.approval, at: (await $.clock.now()) / 1000 })).catch(() => {})
   return ''
+}
+
+const SEND_OK = 'send-ok.json' // the dialog's yes to one wb patch send (patches.SEND_OK), in $WB_HOME
+const SEND_OK_OWN = `workbench: not run: ${SEND_OK} is the mod's dialog's to write, on the user's yes to one ` +
+  'wb patch send; no command and no edit writes it.'
+
+// The deny for a write of send-ok.json, with the file tools (``path``) or a Bash or Monitor command,
+// else '': wb patch send under Claude Code takes the file as the user's yes, and a model could write
+// the fields it checks itself. OpenCode's and agy's gates refused it already (APPROVAL); the mod
+// guarded only route-ok.json and the upstream files (the kernel audit, #1992, 2026-12-08)
+async function sendOkRefusal($: any, e: Row, path?: string): Promise<string> {
+  const ok = `${mem.root}/${SEND_OK}`
+  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
+  if (typeof path === 'string') {
+    const abs = absolutePath(path, await routesHome($), cwd)
+    if (abs === ok) return SEND_OK_OWN
+    const real = await realPath($, abs)
+    return real !== abs && real === (await realPath($, ok)) ? SEND_OK_OWN : ''
+  }
+  const tool = String(e.tool ?? '')
+  if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
+  if (!e.command.includes(SEND_OK)) return '' // most calls: no parse
+  return writesTo(e.command, ok, cwd, await routesHome($), mem.root) ? SEND_OK_OWN : ''
 }
 
 // An outward command aimed upstream that is no send of the user's Claude's: a plugins checkout
@@ -5359,13 +5382,15 @@ export const register: Register = (on, options) => {
     const path = field ? (e as any)[field] : undefined
     if (typeof path === 'string') {
       const why = (await codingRefusal($, path)) || (await routesFileRefusal($, path))
-        || (await upstreamFileRefusal($, path)) || (await localOnlyRefusal($, e as Row, path))
+        || (await upstreamFileRefusal($, path)) || (await sendOkRefusal($, e as Row, path))
+        || (await localOnlyRefusal($, e as Row, path))
       if (why) return { deny: why }
     }
     // Nothing goes to workbench upstream without the user's yes to that very command (#1005,
     // sendRefusal): Claude's, a subagent's or another plugin's call alike; Bash, Monitor and the
     // GitHub MCP tools
-    const sending = (await upstreamWriteRefusal($, e as Row)) || (await sendRefusal($, e as Row)) || (await nowRefusal($, e as Row))
+    const sending = (await upstreamWriteRefusal($, e as Row)) || (await sendOkRefusal($, e as Row))
+      || (await sendRefusal($, e as Row)) || (await nowRefusal($, e as Row))
     if (sending) return { deny: sending }
     // No role's API side changes, and no task starts on an API model, without the user's yes in
     // the dialog (#1014, routeRefusal): anyone's call alike

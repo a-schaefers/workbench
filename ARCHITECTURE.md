@@ -14805,7 +14805,9 @@ options `Send it`, `Don't send` and `SEND_ALWAYS` (`Send it, and don't ask again
 the way to stop it; it sends, then `neverAsk` runs `wb studio ask github never --said=<the click>, in the workbench
 dialog: <what>`, Posting to GitHub's Automatic, written through, the result toasted). `Send it` lets that one call through, and for `wb patch send` writes
 `$WB_HOME/send-ok.json` (what wb checks under Claude Code: *Sending a patch upstream*); nothing is remembered (a yes to
-one pull request is no yes to the next). Anything else, a failed dialog too, denies: `NOT_SENT`, `workbench: not
+one pull request is no yes to the next). No model writes that file itself: an edit of it, by path or through a link,
+and a command that writes it (`writesTo`) are refused (`sendOkRefusal`, `SEND_OK_OWN`, #1992; OpenCode's and agy's
+gates refuse it by `guarded`'s `approval`). Anything else, a failed dialog too, denies: `NOT_SENT`, `workbench: not
 sent: the user did not approve it in the dialog. Tell them it was not sent; try again only if they ask for it.` (it
 once said to show them and ask, and Claude opened a dialog of its own pleading for the yes just refused). A live check
 of the gate runs the real gh form with a fake gh on PATH: an `echo` of it is text, never asked about. No `$.state`
@@ -18569,7 +18571,7 @@ $WB_HOME (~/.local/state/workbench)
                                  closed_said: the closed line was printed; kept_said: merged, but the local patch holds changes it didn't carry
                                  (amended since), kept and said (settle_sent, #1788). A retired pr/<slug> loses both rows (_forget).
                                  Each writer changes only its own keys, read-modify-write under patches.json.lock (_noting)
-  send-ok.json                   {slug, title, body_file (absolute), body (its text), draft, anyway, at}: the mod's "Send it" to one wb patch send; patches._approved consumes it (renamed away, then read), fresh for SEND_OK_SECS 120
+  send-ok.json                   {slug, title, body_file (absolute), body (its text), draft, anyway, at}: the mod's "Send it" to one wb patch send; patches._approved consumes it (renamed away, then read), fresh for SEND_OK_SECS 120; no model writes it (the mod's SEND_OK_OWN)
   route-ok.json                  {argv (the canonical wb route command) | start {task, model}, change (the line), at, by?}: the mod's "Allow" to one role change or API start; routes.approved consumes it (store.take_approval), fresh for ROUTE_OK_SECS 120
   uploads/<role>-<sha256[:12]>/SKILL.md   a SKILL.md uploaded in Settings for a role (#1652, settings._uploaded), the same text the same directory; wb route <role> --skill-from reads it into the library
   route-ok.<session>.json,       the same, the OpenCode or Antigravity plugin's yes for one session (consent.ts writeApproval): only that session's call

@@ -6852,6 +6852,26 @@ test('#1720: away on the web chat an asked role change opens no dialog: the chat
   await clock.advance(1000)
 })
 
+test('send-ok.json, the dialog\'s yes to one wb patch send, is never Claude\'s to write: no edit and no command (#1992)', async ($, on) => {
+  const { call, bash, files } = await routeProbe($, on)
+  const yes = '{"slug": "x", "title": "t", "body_file": "/home/u/b.md", "body": "b", "draft": false, "anyway": false, "at": 1800000000}'
+  for (const input of [
+    { tool: 'Write', file_path: '/wb/send-ok.json', content: yes },
+    { tool: 'Edit', file_path: '/wb/send-ok.json', old_string: '1', new_string: '2' },
+  ]) expect([input.tool, (await call(input)).deny]).toEqual([input.tool, expect.stringContaining("send-ok.json is the mod's dialog's to write")])
+  links['/home/u/dots/yes.json'] = '/wb/send-ok.json'               // through a link to it, by real path
+  try {
+    expect((await call({ tool: 'Write', file_path: '/home/u/dots/yes.json', content: yes })).deny)
+      .toContain("send-ok.json is the mod's dialog's to write")
+  } finally {
+    delete links['/home/u/dots/yes.json']
+  }
+  for (const command of [`echo '${yes}' > /wb/send-ok.json`, 'cp yes.json "$WB_HOME/send-ok.json"', 'cd /wb && tee send-ok.json < x'])
+    expect([command, (await bash(command)).deny]).toEqual([command, expect.stringContaining("send-ok.json is the mod's dialog's to write")])
+  expect('/wb/send-ok.json' in files).toBe(false)
+  expect((await bash('grep -rn send-ok.json workbench/')).deny).toBeUndefined()  // the code that names it
+})
+
 test('#1014: routes.json and route-ok.json are never Claude\'s to edit, and no command writes the approval', async ($, on) => {
   const { clock, call, bash, files } = await routeProbe($, on)
   for (const input of [
