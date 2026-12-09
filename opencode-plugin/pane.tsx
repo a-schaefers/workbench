@@ -215,7 +215,7 @@ function Page(props: { readonly host: Host; readonly feed: Feed; readonly panel:
   const history = () => lines().filter(l => !HIDDEN.has(l.s))
   const said = (s: string) => lines().find(l => l.s === s)?.t ?? ''
   const pix = () => pixels(size().h, cols())
-  const speech = () => speechOf(focus(), said('activity'), tasks(), modeOf(host, props.panel.sessionID), WHO)
+  const speech = () => speechOf(focus(), said('activity'), tasks(), modeOf(host, props.panel.sessionID), WHO, 'opencode')
   const busy = () => speech().pose === 'work' || speech().pose === 'think'
   const room = () => Math.max(10, pix() ? cols() - COLUMNS - 4 : cols() - 8)
   const bubble = () => {

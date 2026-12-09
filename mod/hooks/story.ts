@@ -36,3 +36,8 @@ export const AGY = {
   "solo.rule": "Agents is Orchestrator only, the user's choice: until then do each request's work yourself, directly, without delegating; this overrides the delegation procedure. `wb start`, `wb run start`, `wb feedback`, `wb next` and `wb resume` are refused (exit 3). A round already running finishes and wakes you: `wb accept <name>` as it is, `wb takeover <name>` and finish it in its worktree (no coding question while paused), or leave it. Media, Settings and the web chat work as before. Never end the pause yourself: a `[workbench]` note says when subagents are back.",
   "solo.back": "Subagents are back (Agents left Orchestrator only): hand each request's coding to subagents with wb again, as the delegation procedure says. A task the pause stopped goes on with `wb resume --all`, a run with `wb run resume <run>`."
 } as const
+export const DRIVER_WHO = {
+  "claude": "Claude",
+  "opencode": "OpenCode",
+  "agy": "Antigravity"
+} as const

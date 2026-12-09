@@ -309,6 +309,24 @@ test('the one who acts next is named by the host: Claude in Claude Code, Workben
   expect(speechOf(undefined, '', [], true, 'Workbench').more).toBe('Ask Workbench for anything: the coding comes to me.')
 })
 
+test('another host\'s task names its own driver: an agy task reads "Antigravity reviews next" in either pane (#2004)', () => {
+  const review = (driver: string) => ({ name: 'r', phase: 'review', tests: 'pass', last: '', driver }) as const
+  const asking = { name: 'q', phase: 'asking', tests: null, last: '', driver: 'agy' } as const
+  expect(speechOf(review('agy'), '', [], true).more).toBe('Antigravity reviews next.')                 // Claude Code's pane
+  expect(speechOf(asking, '', [], true).say).toBe('I asked Antigravity about q.')
+  expect(speechOf(review('claude'), '', [], true).more).toBe('Claude reviews next.')                   // its own
+  expect(speechOf(review('agy'), '', [], true, 'Workbench', 'opencode').more).toBe('Antigravity reviews next.')
+  expect(speechOf(review('opencode'), '', [], true, 'Workbench', 'opencode').more).toBe('Workbench reviews next.')
+  expect(speechOf(review('claude'), '', [], true, 'Workbench', 'opencode').more).toBe('Claude reviews next.')
+  expect(speechOf(review(''), '', [], true).more).toBe('Claude reviews next.')                         // no driver: the host's
+  // a stopped task's row: its own driver steers it
+  const stuck = { ...G2[1]!, driver: 'agy' }
+  expect(taskRows([stuck], { cols: 71, now: NOW, spin: '✻', followed: '', compact: false }).map(text)[1])
+    .toBe('  ⎿ no output for 10 minutes · Antigravity steers it next')
+  expect(taskRows([stuck], { cols: 71, now: NOW, spin: '✻', followed: '', compact: false, who: 'Workbench', self: 'opencode' }).map(text)[1])
+    .toBe('  ⎿ no output for 10 minutes · Antigravity steers it next')
+})
+
 test('the task followed is the one picked, else the one kept while it runs', () => {
   const list = [fact({ name: 'a' }), fact({ name: 'b', phase: 'review' })]
   expect(focusOf(list, 'a', 'b')?.name).toBe('b')

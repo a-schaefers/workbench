@@ -78,6 +78,10 @@ def host_ts() -> str:
     for driver, name in HOST_NAMES.items():
         table = {k: story.text(k, driver) for k in story.HOST if driver in story.ONLY.get(k, (driver,))}
         out.append(f"export const {name} = {json.dumps(table, indent=2, ensure_ascii=False)} as const\n")
+    # each driver's `who`, keyed as store.driver_of names it: the pane names another host's task's
+    # reviewer by it (#2004)
+    who = {("claude" if d == "claude-code" else d): story.DRIVERS[d]["who"] for d in HOST_NAMES}
+    out.append(f"export const DRIVER_WHO = {json.dumps(who, indent=2, ensure_ascii=False)} as const\n")
     return "".join(out)
 
 

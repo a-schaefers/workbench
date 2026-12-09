@@ -319,7 +319,7 @@ function pageParts(list: WbTask[], watched: WbLive, delegating: boolean, now: nu
   const meta = watched.lines.find(l => l.s === 'meta')
   const routed = watched.lines.find(l => l.s === 'routed') // how its model was chosen (#1016)
   const focus = focusOf(list, watched.task)
-  const sp = speechOf(focus, doing?.t ?? '', list, delegating)
+  const sp = speechOf(focus, doing?.t ?? '', list, delegating, 'Claude', 'claude')
   const busy = sp.pose === 'work' || sp.pose === 'think'
   return {
     rows, capLine, from, history, meta, routed, focus, sp, busy,
@@ -2240,11 +2240,13 @@ const mem = {
 // 2026-12-04): the fence kept others off its work, nothing kept it off theirs.
 type OwnerKeys = { session?: string; repo?: string; cwd?: string; subdir?: string; claude_pid?: number; claude_start?: string; driver?: unknown;
   headless_thread?: unknown }
-// a task's driver as store.driver_of names it: task.json `driver.tool` opencode, else claude with
-// a session, else none (WbTask carries it as scan read it)
-const driverOf = (t: { session?: string; driver?: unknown }): string =>
-  typeof t.driver === 'string' ? t.driver
-    : (t.driver as { tool?: unknown } | null)?.tool === 'opencode' ? 'opencode' : t.session ? 'claude' : ''
+// a task's driver as store.driver_of names it: task.json `driver.tool` opencode or agy, else claude
+// with a session, else none (WbTask carries it as scan read it). An agy task read as Claude's had
+// the pane say "Claude reviews next" of it (#2004)
+const driverOf = (t: { session?: string; driver?: unknown }): string => {
+  const tool = typeof t.driver === 'string' ? t.driver : (t.driver as { tool?: unknown } | null)?.tool
+  return tool === 'opencode' || tool === 'agy' ? tool : typeof t.driver === 'string' ? t.driver : t.session ? 'claude' : ''
+}
 const ownerOf = (t: OwnerKeys) => owns({
   session: String(t.session ?? ''), ids: [...mem.ids], driver: driverOf(t), host: 'claude',
   gone: mem.deadPids.has(pidKey(t)), cwd: String(t.cwd ?? ''), repo: String(t.repo ?? ''),
