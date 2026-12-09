@@ -12272,7 +12272,7 @@ def cmd_attach(a):
     try:
         # this process becomes the conversation's: registered as its host first (exec keeps the pid
         # and its start), so wb runs no turn while it is open and runs it again once it exits
-        chat.thread_register(t["driver"], t["session"] if t["driver"] == "claude" else t["thread"].partition(":")[2],
+        chat.thread_register(t["driver"], t["session"] if t["driver"] in ("claude", "agy") else t["thread"].partition(":")[2],
                              os.getpid(), cwd=cwd, title=t.get("title"))
         os.chdir(cwd)
         os.environ["PWD"] = cwd  # OpenCode's project is $PWD's
@@ -12449,9 +12449,9 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
     if repos and what != "add":
         die("--repo goes with wb server token add <name>")
     if (dispatch and what != "add") or (driver and not dispatch) or (no_boot and not dispatch):
-        die("--dispatch [--driver claude|opencode] [--no-boot] goes with wb server token add <name>")
-    if driver and driver not in ("claude", "opencode"):
-        die("token add --dispatch --driver: claude or opencode")
+        die("--dispatch [--driver claude|opencode|agy] [--no-boot] goes with wb server token add <name>")
+    if driver and driver not in ("claude", "opencode", "agy"):
+        die("token add --dispatch --driver: claude, opencode or agy")
     if (new_under or no_new_under) and store.under_model():
         die(NEW_UNDER_REFUSED)
     if (new_under and what not in ("add", "set")) or (no_new_under and what != "set") or (new_under and no_new_under):
@@ -15313,7 +15313,7 @@ def _server_flags(s, hide: bool) -> None:
                    "reach (again for more; default: any), the one it reaches when it names none")
     s.add_argument("--dispatch", action="store_true", help=hide or "token add: its sends may open a headless "
                    "conversation where none can take them (only you let one; off with a local orchestrator model)")
-    s.add_argument("--driver", choices=["claude", "opencode", "agy"] if hide else ["claude", "opencode"],
+    s.add_argument("--driver", choices=["claude", "opencode", "agy"],
                    help=hide or "token add --dispatch: the driver its "
                    "headless conversations run (default: the one on this PATH, Claude Code when both are)")
     s.add_argument("--new-under", action="append", metavar="DIR", help=hide or "token add --dispatch, token set: a "
@@ -16418,7 +16418,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(f=cmd_backlog)
     s = sub.add_parser("schedule", help="a backlog a driver runs headless on a timer with no session open "
-                       "(claude -p or opencode run), or a flow run: add, list, rm, run now; fire is the timer's")
+                       "(claude -p, opencode run or agy -p), or a flow run: add, list, rm, run now; fire is the timer's")
     ss = s.add_subparsers(dest="action", required=True)
     x = ss.add_parser("add", help="write the timer: a systemd user timer, or a launchd agent on macOS")
     x.add_argument("name")
@@ -16434,7 +16434,7 @@ def parser() -> argparse.ArgumentParser:
                    "'daily 03:00'), or on Linux a systemd OnCalendar")
     x.add_argument("--max-turns", type=int, help=f"the driver's turns a fire may take (default {schedule.TURNS})")
     x.add_argument("--driver", choices=schedule.DRIVERS, help="--file: who runs the backlog headless, claude "
-                   "(claude -p) or opencode (opencode run); default: the driver you run this from, else the "
+                   "(claude -p), opencode (opencode run) or agy (agy -p); default: the driver you run this from, else the "
                    "one on PATH (claude when both)")
     x.add_argument("--unattended", choices=["refuse", "fail"], help="what an ask nobody answers on the web app "
                    "does (refuse, the default: the driver carries on without it; fail: the fire ends)")

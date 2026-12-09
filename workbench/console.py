@@ -550,6 +550,7 @@ PROGRAM_FLAGS: dict[str, frozenset] = {
     "wget": frozenset({"--user"}),
     "wb": frozenset({"-m"}),      # --message's short form
     "claude": frozenset({"-p"}),  # its prompt, when one follows
+    "agy": frozenset({"-p"}),     # its prompt, when one follows
     **dict.fromkeys(("systemctl", "journalctl", "loginctl", "systemd-run", "systemd-inhibit", "launchctl",
                      "python", "opencode", "tmux", "sh", "bash", "zsh", "node", "bun", "ffmpeg", "ffprobe",
                      "nvidia-smi", "ollama", "llama-server", "tar", "rm", "cp", "mv", "ln", "mkdir",

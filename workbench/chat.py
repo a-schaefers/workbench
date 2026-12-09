@@ -4400,7 +4400,7 @@ def resume_command(t: dict | None) -> str | None:
     None for none."""
     if not t or sandboxed(t):  # a terminal would run a sandboxed conversation unsandboxed (4.1, 2026-12-07)
         return None
-    sid = t.get("session") if t["driver"] == "claude" else t["thread"].partition(":")[2]
+    sid = t.get("session") if t["driver"] in ("claude", "agy") else t["thread"].partition(":")[2]
     if not (isinstance(sid, str) and store.SESSION_RE.fullmatch(sid)):
         return None
     cmd = (f"opencode -s {sid}" if t["driver"] == "opencode"

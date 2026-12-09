@@ -22,6 +22,7 @@ three apart: a skip is not a pass. A release may ship with a skip only when its 
   - A job that failed once and passed on its one automatic re-run (`retry-failed`, 2026-12-05)
     counts as green; one that failed twice in a row is fixed or has an issue.
 - [ ] `opencode`: the newest OpenCode, or the break it found has an issue.
+- [ ] `agy`: pinned `agy 1.5.21` (`scripts/install-agy.sh`), `agy-plugin` tests/types, and real `agy` headless integration tests against `tests/fake_gemini.py`.
 - [ ] `chat`, when the web chat changed since the last release.
 
 ## What the README offers
@@ -106,6 +107,7 @@ rest of this section: a skip is recorded with its reason, never a gate.
 | A real NVIDIA GPU workload | | | | | | |
 | A low-VRAM or mixed GPU host | | | | | | |
 | A shared Ollama, with a long request from outside workbench during a task | | | | | | |
+| Live Antigravity CLI (`agy`): `wb schedule add --driver agy` + `wb schedule fire` and a 2-turn headless `agy` thread (`-r <conversation_id>` resume, `wb accept --merge` / `wb route` fail-closed) | | | | | | |
 
 ## Models and long runs
 

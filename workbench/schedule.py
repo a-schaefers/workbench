@@ -87,8 +87,8 @@ The backlog ({file}):
 # first class and a workbench orchestrator may technically be anything"): every fire ran
 # `claude -p`, so a user with OpenCode alone could schedule a flow but no backlog. schedule.json
 # `driver` (absent: claude, as every schedule before it) picks the binary.
-DRIVERS = ("claude", "opencode")
-DRIVER_NAMES = {"claude": "Claude Code", "opencode": "OpenCode"}
+DRIVERS = ("claude", "opencode", "agy")
+DRIVER_NAMES = {"claude": "Claude Code", "opencode": "OpenCode", "agy": "Antigravity"}
 # OpenCode's fire: `opencode run --standalone` (a private server of its own, which takes the
 # fire's config and loads the user's global plugins, as the runner's rounds run) as wb's
 # driver agent, the plugin's `workbench` (agent.ts AGENT: its prompt is the rendered skill), never
@@ -104,6 +104,15 @@ FIRE_ALLOW = ("read", "grep", "glob", "list", "skill", "todowrite", "todoread", 
 FIRE_DENY_READ = ("*.env", "*.env.*")  # the agent's own asks, a prompt nobody answers: refused
 PROMPT_OPENCODE = """\
 A scheduled workbench run, `{name}`, with nobody at the terminal: OpenCode runs headless (opencode run).
+{first} In it, follow the sections *Overnight: a backlog left to run* and *Headless: a scheduled run*.
+You may run wb commands ({wb}) and read files, nothing else.
+The batch: --backlog {batch}. The repository: {repo}.
+The backlog ({file}):
+
+{text}
+"""
+PROMPT_AGY = """\
+A scheduled workbench run, `{name}`, with nobody at the terminal: Antigravity CLI runs headless (agy -p).
 {first} In it, follow the sections *Overnight: a backlog left to run* and *Headless: a scheduled run*.
 You may run wb commands ({wb}) and read files, nothing else.
 The batch: --backlog {batch}. The repository: {repo}.
@@ -677,7 +686,9 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
                f"{s['budget_usd']:g} (-2 for a second that day), its own driver, no orchestrator; the run waits "
                "at its final stage for you (wb run status; wb schedule list shows its runs)", *notes]
     else:
-        how = "claude -p" if s["driver"] == "claude" else "opencode run (the Workbench agent)"
+        how = ("claude -p" if s["driver"] == "claude"
+               else "opencode run (the Workbench agent)" if s["driver"] == "opencode"
+               else "agy -p")
         out = [f"scheduled {name}: {s['at']['said']} · {top} · {path}",
                f"each fire: {how} on the backlog as batch {name}-YYYY-MM-DD (-2 for a second that day), "
                f"wb commands and reading "
@@ -720,8 +731,12 @@ def _env_key_notes() -> list[str]:
 
 def needs(s: dict) -> tuple[str, ...]:
     """What a fire runs, which the unit's PATH must find: a flow's run needs no Claude (#1295),
-    nor does a backlog OpenCode drives (2026-12-02)."""
-    return ("opencode",) if s.get("flow") or driver_of(s) == "opencode" else ("claude", "opencode")
+    nor does a backlog OpenCode or Antigravity drives."""
+    if s.get("flow") or driver_of(s) == "opencode":
+        return ("opencode",)
+    if driver_of(s) == "agy":
+        return ("agy", "opencode")
+    return ("claude", "opencode")
 
 
 def remove(name: str) -> str:
@@ -770,6 +785,11 @@ def summary(row: dict) -> str:
         parts.append(f"OpenCode {o.get('steps', 0)} steps, "
                      f"{_tok(sum(o.get(k) or 0 for k in ('input', 'cache_write', 'cache_read', 'output')))} tokens"
                      + (f", {meter.usd(o['usd'])}" if o.get("usd") else ""))
+    if a := row.get("agy"):  # an Antigravity fire's driver (#1982): its turns and tokens
+        toks = a.get("total")
+        if toks is None:
+            toks = sum(a.get(k) or 0 for k in ("input", "output", "thinking", "cache_read"))
+        parts.append(f"Antigravity {a.get('turns', 0)} turns, {_tok(toks)} tokens")
     return " · ".join(parts)
 
 
@@ -1100,6 +1120,40 @@ def _opencode_first() -> str:
     return FIRST_PLUGIN if plugin_loaded() else FIRST_FILES.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md")
 
 
+def _agy_skill_dir() -> tuple[Path, Path]:
+    """Installed `~/.gemini/config/skills/workbench` + `references/driving.md` when set up, else source tree."""
+    from . import agyplugin
+    installed_dir = agyplugin.skills_dir() / "workbench"
+    if (installed_dir / "SKILL.md").is_file() and (installed_dir / "references" / "driving.md").is_file():
+        return installed_dir, installed_dir / "references" / "driving.md"
+    src_dir = PKG_ROOT / "skill" / "workbench"
+    return src_dir, src_dir / "reference" / "driving.md"
+
+
+def _agy_first() -> str:
+    skill_dir, driving = _agy_skill_dir()
+    return f"First read the /workbench skill, {skill_dir / 'SKILL.md'}, and {driving}."
+
+
+def agy_fire_settings(repo: str, wb: str, env: dict | None = None) -> str:
+    """Scoped `--settings` JSON for headless `agy -p` (#1982): pin `toolPermission` to
+    `request-review` (never the user's own `settings.json` default, which may be `always-proceed`),
+    allow wb, workbench_wb MCP, and reading repo/skill, and deny outward git push and gh. Sets
+    modelProvider=gemini only when GOOGLE_GEMINI_BASE_URL is set (fake_gemini in tests/CI)."""
+    skill_dir, _ = _agy_skill_dir()
+    wbs = list(dict.fromkeys(("wb", wb, str(PKG_ROOT / "bin" / "wb"))))
+    allow = [*(f"command({w})" for w in wbs), *(f"unsandboxed({w})" for w in wbs),
+             "mcp(workbench_wb/*)", f"read_file({repo})", f"read_file({skill_dir})"]
+    doc: dict = {
+        "toolPermission": "request-review",
+        "permissions": {"allow": allow, "deny": ["command(git push)", "command(gh)"]},
+    }
+    src = os.environ if env is None else env
+    if src.get("GOOGLE_GEMINI_BASE_URL"):
+        doc["modelProvider"] = "gemini"
+    return json.dumps(doc, separators=(",", ":"))
+
+
 def _fire_wb(env: dict) -> str:
     """The wb an OpenCode fire's prompt names: `wb` when the fire's PATH finds one, else this copy's
     by its full path (OpenCode's Git install puts none on PATH)."""
@@ -1183,6 +1237,89 @@ def opencode_outcome(code: int, out: str, err: str) -> dict:
     return row
 
 
+def _parse_agy_json(out: str) -> dict | None:
+    """Parse `agy --output-format json` stdout into a dict, or None."""
+    text = (out or "").strip()
+    if not text:
+        return None
+    try:
+        doc = json.loads(text)
+        return doc if isinstance(doc, dict) else None
+    except ValueError:
+        pass
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            doc = json.loads(line)
+            if isinstance(doc, dict):
+                return doc
+        except ValueError:
+            continue
+    return None
+
+
+def _agy_denied_actions(doc: dict | None, err: str) -> list[str]:
+    """Names of auto-denied actions from agy's JSON `denied_actions` or headless stderr."""
+    names: list[str] = []
+    raw = doc.get("denied_actions") if isinstance(doc, dict) else None
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                act = item.get("action") or item.get("display_name") or item.get("tool")
+                if isinstance(act, str) and act.strip():
+                    names.append(act.strip())
+            elif isinstance(item, str) and item.strip():
+                names.append(item.strip())
+    err_text = err or ""
+    if "auto-denied" in err_text or ('required the "' in err_text and "permission that headless mode cannot prompt for" in err_text):
+        if not names:
+            m = re.search(r'required the "([^"]+)" permission', err_text)
+            names.append(m.group(1) if m else "unknown")
+    return list(dict.fromkeys(console.scrub(n)[:80] for n in names if n))
+
+
+def agy_outcome(code: int, out: str, err: str) -> dict:
+    """An Antigravity CLI (`agy -p --output-format json`) outcome (#1982): `agy` usage/turns,
+    `session` (`conversation_id`), and `outcome` ran; or `outcome` error with `denied` and `why`
+    when headless auto-denied any action (even on exit 0 / status SUCCESS)."""
+    doc = _parse_agy_json(out)
+    denied = _agy_denied_actions(doc, err)
+    if doc is None:
+        if denied:
+            return {"outcome": "error", "denied": denied,
+                    "why": f"agy headless auto-denied {', '.join(denied)}: unattended mode cannot prompt"}
+        tail = console.scrub(((err or "").strip() or (out or "").strip())[:4096])[:200]
+        return {"outcome": "error",
+                "why": f"agy -p exited {code} without a JSON result" + (f": {tail}" if tail else "")}
+    usage = doc.get("usage") if isinstance(doc.get("usage"), dict) else {}
+    row: dict = {
+        "agy": {
+            "turns": int(doc.get("num_turns") or 0),
+            "input": int(usage.get("input_tokens") or 0),
+            "output": int(usage.get("output_tokens") or 0),
+            "thinking": int(usage.get("thinking_tokens") or 0),
+            "cache_read": int(usage.get("cache_read_tokens") or 0),
+            "total": int(usage.get("total_tokens") or 0),
+        }
+    }
+    if cid := session_of(doc.get("conversation_id")):
+        row["session"] = cid
+    if denied:
+        row["outcome"] = "error"
+        row["denied"] = denied
+        row["why"] = f"agy headless auto-denied {', '.join(denied)}: unattended mode cannot prompt"
+        return row
+    if code == 0 and doc.get("status") in (None, "SUCCESS"):
+        row["outcome"] = "ran"
+        return row
+    row["outcome"] = "error"
+    msg = doc.get("error") or doc.get("message") or (err or "").strip() or doc.get("status") or f"exit {code}"
+    row["why"] = console.scrub(str(msg)[:4096])[:200]
+    return row
+
+
 # The conversation behind a night's work (#1698, 2026-12-03): a fire's output went to last.json(l),
 # overwritten by the next, and its row kept no session id, so the driver's reasoning about the
 # night's tasks could be neither found nor resumed. The row's `session`, from the driver's own
@@ -1195,10 +1332,13 @@ def session_of(sid) -> str | None:
 
 def resume_line(s: dict, row: dict) -> str | None:
     """The command that resumes a backlog fire's driver session, in the schedule's repo: Claude
-    Code's `claude --resume <id>`, OpenCode's `opencode -s <id>`; None when the row has no session."""
+    Code's `claude --resume <id>`, OpenCode's `opencode -s <id>`, or Antigravity's `agy -r <id>`;
+    None when the row has no session."""
     if not (sid := session_of(row.get("session"))):
         return None
-    cmd = f"opencode -s {sid}" if row.get("driver") == "opencode" else f"claude --resume {sid}"
+    cmd = (f"opencode -s {sid}" if row.get("driver") == "opencode"
+           else f"agy -r {sid}" if row.get("driver") == "agy"
+           else f"claude --resume {sid}")
     return f"cd {shlex.quote(str(_repo_of(s)))} && {cmd}" if s.get("repo") else cmd
 
 
@@ -1215,7 +1355,7 @@ def fire_thread(name: str, s: dict, driver: str, sid) -> str:
     """Record fire ``name``'s driver session ``sid`` as a roster thread: its id, else "" (none
     recorded, or a thread already). Never fails the fire."""
     from . import chat
-    if not (sid := session_of(sid)) or driver not in ("claude", "opencode"):
+    if not (sid := session_of(sid)) or driver not in DRIVERS:
         return ""
     try:
         if store.thread_of(sid):
@@ -1250,6 +1390,9 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
     if driver == "opencode":
         row["driver"] = driver
         exe = _opencode_bin()
+    elif driver == "agy":
+        row["driver"] = driver
+        exe = [found] if (found := shutil.which("agy")) else None
     else:
         exe = [found] if (found := shutil.which("claude")) else None
     text = None
@@ -1278,6 +1421,14 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
                 "--title", f"wb schedule {name}: {batch}", "--", prompt]
         env.update(opencode_fire_env(repo, turns, _fire_wb(env)))
         last = "last.jsonl"
+    elif driver == "agy":
+        wb = _fire_wb(env)
+        prompt = PROMPT_AGY.format(name=name, first=_agy_first(), wb=wb, batch=batch,
+                                   repo=repo, file=s["file"], text=text.strip())
+        p_flag = [f"-p={prompt}"] if prompt.startswith("-") else ["-p", prompt]
+        argv = [*exe, "--settings", agy_fire_settings(repo, wb, env), "--output-format", "json", *p_flag]
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        last = "last.json"
     else:
         from . import headless, permit
         prompt = PROMPT.format(name=name, skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md", batch=batch,
@@ -1302,6 +1453,8 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
                    **(_event_lines(p.stdout or "") if driver == "opencode" and console.verbose() else {}))
         if driver == "opencode":
             row.update(opencode_outcome(p.returncode, p.stdout or "", p.stderr or ""))
+        elif driver == "agy":
+            row.update(agy_outcome(p.returncode, p.stdout or "", p.stderr or ""))
         else:
             try:
                 result, calls = bench._self_result(json.loads(p.stdout))
