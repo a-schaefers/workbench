@@ -34,7 +34,7 @@ import {
   UPSTREAM_AWAY, expandPath, places, postingMode, upstreamFile, upstreamMode,
 } from '../opencode-plugin/gates.ts'
 import { NOW_AWAY, NOW_NAME_POSTS, nowBeside, nowQuestion } from '../mod/hooks/shell.ts'
-import { ANSWER_ARGV, markExplicitReply, startListenerLifecycle } from './chat.ts'
+import { ANSWER_ARGV, markExplicitReply, startListenerLifecycle, threadIdFor } from './chat.ts'
 import { startDriverBeatLifecycle } from './driver.ts'
 import { isWaiterArmed, rearmNote } from './notices.ts'
 import { findWb, wbEnv, wbHome } from './wb.ts'
@@ -706,8 +706,11 @@ export class McpBroker {
       }
       const fullText = files.length ? `${text}\n${files.join('\n')}`.trim() : text
       const textArgs = fullText.length <= ANSWER_ARGV ? [`--text=${fullText}`] : ['--message', '-']
+      // the registered thread, never `agy:<conversationId>`: a headless conversation attached here
+      // answers as `agy:<placeholder>` (#2041)
+      const threadId = threadIdFor(this.d.home(), conversationId, this.d.read)
       return {
-        args: ['chat', 'reply', '--thread', `agy:${conversationId}`, ...textArgs, ...to.map((t) => `--to=${t}`)],
+        args: ['chat', 'reply', '--thread', threadId, ...textArgs, ...to.map((t) => `--to=${t}`)],
         stdin: fullText.length <= ANSWER_ARGV ? undefined : fullText,
         timeout: RUN_MS,
       }

@@ -9,12 +9,18 @@ import {
   LATE_MS,
   agyAddressedTo,
   chatPrompt,
+  deliverInboundChat,
+  finishTurnChat,
   lateNote,
   latestAssistantText,
   normalizeStopErrorCode,
+  parseRegisteredThread,
   readChatState,
   startListenerLifecycle,
   stoppedNote,
+  syncHostRegistration,
+  threadIdFor,
+  type ChatDeps,
 } from '../chat.ts'
 import { defaultConsentDeps, handleConsentHook, type ConsentDeps } from '../consent.ts'
 import { McpBroker, mcpToolSchemas, type McpDeps } from '../mcp.ts'
@@ -162,6 +168,169 @@ test('host-PID listener claim renewal & stdio EOF drop, and zero calls without h
     await lcNone.renewOnce()
     await lcNone.stop()
     expect(noHostCalls).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+function makeChatDeps(home: string, opts?: {
+  cwd?: string
+  hostPid?: number
+  now?: () => number
+  run?: (args: readonly string[], o: { readonly session: string; readonly cwd?: string }) => Promise<{ code: number; out: string }>
+}): ChatDeps {
+  const read = (p: string) => { try { return readFileSync(p, 'utf8') } catch { return undefined } }
+  return {
+    env: { HOME: home, WB_HOME: home },
+    home,
+    cwd: opts?.cwd ?? join(home, 'repo'),
+    hostPid: opts?.hostPid,
+    now: opts?.now ?? (() => 1_700_000_000_000),
+    read,
+    size: (p) => statSync(p, { throwIfNoEntry: false })?.size ?? 0,
+    writeAtomic: (p, content) => writeFileSync(p, content, 'utf8'),
+    run: async (args, o) => (await (opts?.run ?? (async () => ({ code: 0, out: '' })))(args, o)),
+  }
+}
+
+test('an attached headless agy conversation keeps the canonical thread `wb chat thread` printed (#2041)', async () => {
+  const home = makeScratch('chat-attach-')
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const tsSec = Math.floor(nowMs / 1000) - 5
+    const conv = 'conv-real'
+    const headless = 'agy:conv-0000-0000'
+    const said = `--  a headless turn still runs here (since 10:00): typing now forks the conversation; wait, or wb attach --stop\n`
+      + `${headless} attach\n`
+
+    // the parsing itself: the last said line wins, never a fork notice's
+    expect(parseRegisteredThread(said, conv)).toEqual({ thread: headless, matched: true })
+    expect(parseRegisteredThread('agy:conv-a open\r\nagy:conv-b same\r\n', conv)).toEqual({ thread: 'agy:conv-b', matched: true })
+    expect(parseRegisteredThread('ok\n', conv)).toEqual({ thread: `agy:${conv}`, matched: false })
+
+    // a pre-fix cache: the hardcoded `agy:<conv>`, no threadParsed, this host's pid
+    writeFileSync(join(home, 'agy-chat.json'), JSON.stringify({
+      conversations: { [conv]: { thread: `agy:${conv}`, cwd: repo, hostPid: 7777 } },
+    }), 'utf8')
+
+    const ran: string[][] = []
+    const deps = makeChatDeps(home, {
+      cwd: repo,
+      hostPid: 7777,
+      now: () => nowMs,
+      run: async (args) => {
+        ran.push([...args])
+        return { code: 0, out: args[1] === 'thread' ? said : 'ok' }
+      },
+    })
+    await syncHostRegistration(conv, false, deps)
+    const convState = readChatState(home).conversations[conv]
+    expect(convState?.thread).toBe(headless)
+    expect(convState?.threadParsed).toBe(true)
+    expect(threadIdFor(home, conv)).toBe(headless)
+    expect(ran).toContainEqual(['chat', 'thread', '--driver', 'agy', '--session', conv, '--pid', '7777', '--cwd', repo])
+
+    // the next steps on the same host never spawn `wb chat thread` without a new host: the thread is
+    // kept as parsed, so a later `same` is not asked for at each step (wb names an attach once)
+    ran.length = 0
+    await syncHostRegistration(conv, false, makeChatDeps(home, {
+      cwd: repo, hostPid: 7777, now: () => nowMs, run: async (args) => { ran.push([...args]); return { code: 0, out: `agy:${conv} same\n` } },
+    }))
+    await syncHostRegistration(conv, true, makeChatDeps(home, {
+      cwd: repo, hostPid: 7777, now: () => nowMs, run: async (args) => { ran.push([...args]); return { code: 0, out: `agy:${conv} same\n` } },
+    }))
+    expect(ran.filter((a) => a[1] === 'thread')).toEqual([])
+    expect(threadIdFor(home, conv)).toBe(headless)
+
+    // wb naming the conversation's own id (`open`) is parsed too: the next steps ask nothing for it
+    const opened = 'conv-opened'
+    ran.length = 0
+    await syncHostRegistration(opened, false, makeChatDeps(home, {
+      cwd: repo, hostPid: 9999, now: () => nowMs, run: async (args) => { ran.push([...args]); return { code: 0, out: `agy:${opened} open\n` } },
+    }))
+    expect(ran.filter((a) => a[1] === 'thread')).toEqual([
+      ['chat', 'thread', '--driver', 'agy', '--session', opened, '--pid', '9999', '--cwd', repo],
+    ])
+    ran.length = 0
+    await syncHostRegistration(opened, false, makeChatDeps(home, {
+      cwd: repo, hostPid: 9999, now: () => nowMs, run: async (args) => { ran.push([...args]); return { code: 0, out: `agy:${opened} same\n` } },
+    }))
+    expect(ran.filter((a) => a[1] === 'thread')).toEqual([])
+
+    // the service moved, wb never parsed the conversation's own id: it is parsed at once, not trusted as
+    // the old guess (a headless one registered while the service moved is `agy:<placeholder>`)
+    ran.length = 0
+    await syncHostRegistration(opened, false, makeChatDeps(home, {
+      cwd: repo, hostPid: 9998, now: () => nowMs, run: async (args) => { ran.push([...args]); return { code: 0, out: `agy:${opened}-headless attach\n` } },
+    }))
+    expect(readChatState(home).conversations[opened]?.thread).toBe(`agy:${opened}-headless`)
+
+    // an old wb that said nothing keeps the conversation's own id, said again next step
+    const quiet = 'quiet-host'
+    await syncHostRegistration(quiet, false, makeChatDeps(home, {
+      cwd: repo, hostPid: 7777, run: async () => ({ code: 0, out: 'ok' }),
+    }))
+    expect(readChatState(home).conversations[quiet]?.thread).toBe(`agy:${quiet}`)
+    expect(readChatState(home).conversations[quiet]?.threadParsed).toBe(false)
+
+    // b) an inbound message addressed to the canonical thread is delivered as it
+    writeFileSync(join(home, 'chat', 'open.json'), JSON.stringify({
+      messages: {
+        'm-addr': { id: 'm-addr', from: 'user', text: 'for the attached one', thread: headless, ts: tsSec },
+        'm-guess': { id: 'm-guess', from: 'user', text: 'for the guess', thread: `agy:${conv}`, ts: tsSec + 1 },
+      },
+    }), 'utf8')
+    const inbound: string[][] = []
+    const got = await deliverInboundChat(conv, { howDefault: 'now' }, makeChatDeps(home, {
+      cwd: repo, hostPid: 7777, now: () => nowMs, run: async (args) => { inbound.push([...args]); return { code: 0, out: 'ok' } },
+    }))
+    expect(got.claimedIds).toEqual(['m-addr'])
+    expect(inbound).toContainEqual(['chat', 'claim', 'm-addr', '--by', conv, '--thread', headless])
+    expect(inbound).toContainEqual(['chat', 'ack', 'm-addr', '--by', conv, '--how', 'now', '--thread', headless, '--away'])
+    expect(readChatState(home).conversations[conv]?.thread).toBe(headless)
+    expect(readChatState(home).conversations[conv]?.owedIds).toEqual(['m-addr'])
+
+    // c) the turn's answer, its ended, and an abnormal Stop's error row all stamp the canonical thread
+    const transcript = join(home, 'transcript.jsonl')
+    writeFileSync(transcript, [
+      JSON.stringify({ step_index: 0, source: 'USER', type: 'USER_INPUT', content: 'hi' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'All done.' }),
+    ].join('\n') + '\n', 'utf8')
+    writeFileSync(join(home, 'agy-chat.json'), JSON.stringify({
+      conversations: {
+        [conv]: {
+          thread: headless, threadParsed: true, cwd: repo, hostPid: 7777, owedIds: ['m-addr'],
+          turnStartStep: 0, transcriptPath: transcript,
+        },
+      },
+    }), 'utf8')
+    const turn: string[][] = []
+    await finishTurnChat(conv, transcript, makeChatDeps(home, {
+      cwd: repo, hostPid: 7777, now: () => nowMs, run: async (args) => { turn.push([...args]); return { code: 0, out: 'ok' } },
+    }))
+    expect(turn).toContainEqual([
+      'chat', 'reply', '--thread', headless, '--turn-answer', '--if-owed', '--text=All done.', '--to=m-addr',
+    ])
+    expect(turn).toContainEqual(['chat', 'ended', 'm-addr', '--by', conv, '--thread', headless])
+    expect(readChatState(home).conversations[conv]?.owedIds).toEqual([])
+
+    writeFileSync(join(home, 'agy-chat.json'), JSON.stringify({
+      conversations: {
+        [conv]: { thread: headless, threadParsed: true, cwd: repo, hostPid: 7777, owedIds: ['m-err'] },
+      },
+    }), 'utf8')
+    const failed: string[][] = []
+    await finishTurnChat(conv, undefined, makeChatDeps(home, {
+      cwd: repo, hostPid: 7777, now: () => nowMs, run: async (args) => { failed.push([...args]); return { code: 0, out: 'ok' } },
+    }), { normalEnd: false, terminationReason: 'ERROR' })
+    expect(failed).toContainEqual([
+      'chat', 'reply', '--error', 'error', '--text=Antigravity turn ended (ERROR)', '--retry', 'manual',
+      '--thread', headless, '--to=m-err',
+    ])
+    expect(failed).toContainEqual(['chat', 'ended', 'm-err', '--by', conv, '--thread', headless])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -502,6 +671,27 @@ test('mcp_workbench_wb_chat_reply invokes wb chat reply --thread agy:<conv> and 
       cwd: repo,
     }])
     expect(readChatState(home).conversations['conv-z']?.repliedExplicitly).toBe(true)
+
+    // an attached headless conversation answers as the thread wb registered, never `agy:<conv>` (#2041)
+    writeFileSync(join(home, 'agy-chat.json'), JSON.stringify({
+      conversations: { 'conv-w': { thread: 'agy:conv-w-headless', threadParsed: true, cwd: repo, hostPid: 8888 } },
+    }), 'utf8')
+    ran.length = 0
+    expect(await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_chat_reply',
+      args: { text: 'Attached reply', to: ['m-2'] },
+      conversationId: 'conv-w',
+      cwd: repo,
+      promptable: { ok: true },
+    })).toEqual({ decision: 'allow' })
+    expect((await broker.callTool('mcp_workbench_wb_chat_reply', { text: 'Attached reply', to: ['m-2'] })).isError).toBe(false)
+    expect(ran).toEqual([{
+      args: ['chat', 'reply', '--thread', 'agy:conv-w-headless', '--text=Attached reply', '--to=m-2'],
+      session: 'conv-w',
+      cwd: repo,
+    }])
+    expect(readChatState(home).conversations['conv-w']?.repliedExplicitly).toBe(true)
 
     // ask_question while away is denied with SAY['refusal.question']
     let awayFlag = true

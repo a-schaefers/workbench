@@ -11536,7 +11536,10 @@ newest), sessions, pid, start, …, state: on|standby|closed, opened, ts, live}`
   Only a Workbench-agent session registers.
 - **Antigravity (`agy`): one conversation.** Thread `agy:<conversation id>`, registered by `agy-plugin/chat.ts`
   with `--driver agy --session <conv> --pid <hostPid> --cwd <dir>` while the conversation is in workbench mode (`agy-modes.json`),
-  stood by on `/workbench-quit`, and resumed with `agy -r <conv>`.
+  stood by on `/workbench-quit`, and resumed with `agy -r <conv>`. The thread is the canonical `agy:<id>` its
+  registration prints (`<thread> open|alias|attach|same`, the last line after any fork notice), parsed
+  and kept in `agy-chat.json` (`threadParsed`): a headless conversation attached there answers and takes
+  messages as `agy:<placeholder>`, never `agy:<conv>` (`#2041`).
 - A row with no `thread` (before 2.6.3, or by no registered session) is the default conversation's.
 
 **`wb chat thread`** (`cli.chat_thread`, `chat.thread_register`) prints `<thread> open|alias|attach|same`.
@@ -18737,7 +18740,7 @@ $WB_HOME (~/.local/state/workbench)
   merge-offered.json             wb accept's offer to merge every accept, said once ever (#1720): {at}
   update-told.json               the update line the hosts last toasted (UPDATE_TOLD, #1720)
   agy-modes.json                 active Antigravity CLI conversations and per-conversation rule/compaction state (`agy-plugin/mode.ts`, #1975)
-  agy-chat.json                  Antigravity CLI web chat state: active `{conversationId, cwd, hostPid}` and per-conversation `{thread, owedIds, repliedExplicitly, turnStartStep, messagesSize, transcriptPath}` (`agy-plugin/chat.ts`, #1978)
+  agy-chat.json                  Antigravity CLI web chat state: active `{conversationId, cwd, hostPid}` and per-conversation `{thread, threadParsed, owedIds, repliedExplicitly, turnStartStep, messagesSize, transcriptPath}` (`agy-plugin/chat.ts`, #1978; `threadParsed`: `thread` came from `wb chat thread`'s line, #2041)
   agy-waiters/<conversationId>.json   armed background `wb-agy-wait` marker (`{conversation, token, started_at, beat_at}`, zero sandbox PIDs): refreshed every `15` s, token-matched removal on `EXIT`/`INT`/`TERM`/`HUP`, aged out after `45` s (`WAITER_STALE_S`) by `isWaiterArmed` and `PostToolUse` (`agy-plugin/notices.ts`, #1977)
   agy-jobs.json                  last idle background check timestamp (`{checkedAt}`, `JOBS_COOLDOWN_MS`, `agy-plugin/notices.ts`, #1977)
   agy-statusline.json            disk-cached `{link?: {at, value}, cap?: {at, value}}` for `agy-plugin/statusline.ts` (#1983)
