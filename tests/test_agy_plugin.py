@@ -20,7 +20,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import agyplugin, chat, cli, runner, store  # noqa: E402
+from workbench import agyplugin, chat, cli, models, runner, store  # noqa: E402
 
 
 def _scratch_base() -> Path:
@@ -817,7 +817,7 @@ class TestPidNamespace(unittest.TestCase):
     def _foreign_ns(self) -> str:
         """A PID namespace name other than this process's own, to read a record written here as
         another namespace's would be, without `unshare` (the unit tests run where it is denied)."""
-        return "pid:[0]" if self.host_ns != "pid:[0]" else "pid:[1]"
+        return next(ns for ns in ("pid:[0]", "pid:[1]") if ns != self.host_ns and ns != store.pidns())
 
     def _task(self, updated: float, home: Path | None = None) -> store.Task:
         """A running task of this machine as its runner leaves it: a live host pid, a status write
@@ -1023,6 +1023,55 @@ class TestPidNamespace(unittest.TestCase):
             self.assertFalse(runs.driver_alive(runs.Run("r1")))
             self.assertTrue(runs.reap(runs.Run("r1"), quiet=True))
             self.assertEqual(runs.Run("r1").status.get("phase"), "stopped")
+
+    def test_gpu_lease_holders_preserve_foreign_pidns_entries(self):
+        """#2038: a gpu.json entry is another PID namespace's when its `pidns` says so, and is no
+        more dead here than another machine's holder is: its pid only means nothing here. The
+        lease writes its own namespace's, and never takes that entry for its own when its pid
+        collides with its own."""
+        host_ns = self.host_ns or "pid:[host]"
+        foreign = self._foreign_ns()
+        lease = models.GpuLease(None, "t-pidns")
+        with mock.patch.object(store, "pidns", return_value=host_ns):
+            self.assertEqual(lease._entry()["pidns"], host_ns, "the lease's own PID namespace")
+        with mock.patch.object(store, "pidns", return_value=None):  # macOS: no namespace to record
+            self.assertNotIn("pidns", lease._entry())
+        # The lease never takes an entry another namespace wrote, even at its own pid, for its own
+        with mock.patch.object(store, "pidns", return_value=foreign):
+            self.assertTrue(lease._is_me(lease.me, lease._entry()), "its own, in its own namespace")
+        with mock.patch.object(store, "pidns", return_value=host_ns):
+            self.assertFalse(lease._is_me(lease.me, {**lease._entry(), "pidns": foreign}),
+                             "written in the foreign one, its pid here is another holder's")
+        parts = lambda pid, ns, task: {"model": None, "task": task, "pidns": ns}  # noqa: E731
+        path = models.lease_dir() / "gpu.json"
+        me_pid = int(lease.me)
+        store.write_json(path, {lease.me: parts(me_pid, foreign, "t-ours"),  # colliding pid, foreign pidns
+                                "4242": parts(4242, host_ns, "t-host-2"),
+                                "4343": parts(4343, foreign, "t-foreign-dead")})
+        judged = lambda: sorted(h["task"] for h in models.holders().values())  # noqa: E731
+        # Read as the host's: another namespace's entries are live here, judged by no pid of ours,
+        # even one whose pid collides with lease.me; this namespace's dead one (4242) is dropped
+        with mock.patch.object(store, "pidns", return_value=host_ns), \
+                mock.patch.object(models, "_alive", side_effect=lambda p, *a: p == me_pid):
+            self.assertEqual(judged(), ["t-foreign-dead", "t-ours"],
+                             "a dead entry of this namespace's alone is dropped")
+            lease.fh = os.fdopen(models._lease_fd(models.lease_dir() / "gpu.lock"), "r+")
+            lease._leave()
+            self.assertEqual(sorted(store.read_json(path)), sorted([lease.me, "4343"]),
+                             "leaving pops no foreign namespace's entry, even at lease.me, while pruning dead host 4242")
+        # Restore 4242 for the foreign-namespace read: in foreign, 4242 (host_ns) is kept live and 4343 (foreign) is dead
+        store.write_json(path, {lease.me: parts(me_pid, foreign, "t-ours"),
+                                "4242": parts(4242, host_ns, "t-host-2"),
+                                "4343": parts(4343, foreign, "t-foreign-dead")})
+        with mock.patch.object(store, "pidns", return_value=foreign), \
+                mock.patch.object(models, "_alive", return_value=False):
+            self.assertEqual(judged(), ["t-host-2"], "every pid of ours is no process here")
+        with mock.patch.object(store, "pidns", return_value=foreign), \
+                mock.patch.object(models, "_alive", side_effect=lambda p, *a: p in (me_pid, 4242)):
+            self.assertEqual(judged(), ["t-host-2", "t-ours"], "its pids live wherever they're read")
+        with mock.patch.object(store, "pidns", return_value=None), \
+                mock.patch.object(models, "_alive", side_effect=lambda p, *a: p == me_pid):  # macOS: no namespace to compare
+            self.assertEqual(judged(), ["t-ours"], "every entry read by its pid, as before")
 
 
 class TestNoNodeRuntime(unittest.TestCase):

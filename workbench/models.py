@@ -4254,14 +4254,16 @@ def driver_holders(m: Model | None) -> dict:
 
 def holders(home: Path | None = None, pool: str | None = "gpu") -> dict:
     """gpu.json's live entries (a remote server's: ``pool`` gpu-<host>): pid → {model, task,
-    start, uid, user, waiting?, tests? (tests that use the GPU hold it: GpuLease.step_aside)}.
+    start, uid, user, pidns?, waiting?, tests? (tests that use the GPU hold it: GpuLease.step_aside)}.
     ``home``: the lease's directory (lease_dir). ``pool`` None (an API model's, #1015): none,
-    rather than a `None.json` read (the review of #1015, 2026-11-23)."""
+    rather than a `None.json` read (the review of #1015, 2026-11-23). An entry another PID
+    namespace wrote is live here whatever its pid: that pid means nothing in this one (#2038)."""
     if pool is None:
         return {}
     held = store.read_json((home or lease_dir()) / f"{pool}.json", {}) or {}
     return {p: h for p, h in held.items()
-            if p.isdigit() and _alive(int(p), h.get("start"), h.get("uid"))}
+            if p.isdigit() and isinstance(h, dict)
+            and (store.other_pidns(h) or _alive(int(p), h.get("start"), h.get("uid")))}
 
 
 def _fits_beside(m: Model, keep: set, before=None, kept=()) -> bool:
@@ -4344,8 +4346,14 @@ class GpuLease:
             self.waiting_since = store.now()
         return {"model": self.m.id if self.m else None, "task": self.task, "since": self.since,
                 "start": _started(os.getpid()), "uid": os.getuid(), "user": _user(),
+                **({"pidns": ns} if (ns := store.pidns()) else {}),
                 **({"cards": sorted(self.cards)} if self.cards else {}),
                 **({"waiting": True, "waiting_since": self.waiting_since} if waiting else {})}
+
+    def _is_me(self, p: str, h: dict) -> bool:
+        """Whether ``p``'s entry is this lease's own: a pid of another PID namespace that collides
+        with ours is another holder's (#2038)."""
+        return p == self.me and not store.other_pidns(h)
 
     def warn(self, msg: str) -> None:
         """What Claude should see later, not only in status.last (overwritten within moments):
@@ -4372,7 +4380,7 @@ class GpuLease:
         refused, shared, ok, held, drivers = False, None, None, {}, {}
         try:
             with _lease_lock(self.home / f"{self.pool}.admit"):
-                held = {p: h for p, h in self._holders().items() if p != self.me}
+                held = {p: h for p, h in self._holders().items() if not self._is_me(p, h)}
                 refuse = self.m is None and not self.wait
                 if held and refuse and not admits(None, held, self.cards):
                     refused = True
@@ -4442,7 +4450,8 @@ class GpuLease:
         # audit of 1.4). Nobody is admitted meanwhile, and a task let in after it loads again.
         with _lease_lock(self.home / f"{self.pool}.admit"):
             held = self._holders()
-            held.pop(self.me, None)
+            if self.me in held and self._is_me(self.me, held[self.me]):
+                held.pop(self.me, None)
             if unload:
                 self._unload_unshared(held)
             alone = unload and not (self.m and self.m.remote and not same_gpu(self.m))
@@ -4468,7 +4477,7 @@ class GpuLease:
 
         def ahead() -> list[str]:
             return sorted({h.get("task") or "?" for p, h in self._holders().items()
-                           if p != self.me and not h.get("waiting")
+                           if not self._is_me(p, h) and not h.get("waiting")
                            and not (h.get("tests") and (h.get("since") or 0, h.get("task") or "") > mine)})
         if not (others := ahead()):
             return
@@ -4492,7 +4501,8 @@ class GpuLease:
             return
         with _lease_lock(self.home / f"{self.pool}.admit"):
             held = self._holders()
-            held.pop(self.me, None)
+            if self.me in held and self._is_me(self.me, held[self.me]):
+                held.pop(self.me, None)
             self._unload_unshared(held)
 
     def _unload_unshared(self, held: dict) -> None:
@@ -4514,7 +4524,7 @@ class GpuLease:
     def _take_alone(self, held: dict) -> None:
         """Wait for the GPU to itself (marked waiting in gpu.json, so nobody joins the holders
         meanwhile), saying who holds it: the runner's status.last, the pane's line."""
-        others = sorted({h["task"] for p, h in held.items() if p != self.me})
+        others = sorted({h["task"] for p, h in held.items() if not self._is_me(p, h)})
         if others:  # a queued task used to wait in silence, its holder unnamed (the 2026-11-16 audit)
             # by what a sandboxed holder is, never its name (store.holder_name, 2026-12-07)
             self.say(f"waiting for the GPU (held by {', '.join(sorted(set(map(store.holder_name, others))))})")
@@ -4548,7 +4558,7 @@ class GpuLease:
                 w.wait(QUEUE_POLL)
         with _lease_lock(self.home / f"{self.pool}.admit"):
             # nobody else can hold gpu.lock now: any other non-waiting entry is stale
-            self._set({**{p: h for p, h in self._holders().items() if h.get("waiting")},
+            self._set({**{p: h for p, h in self._holders().items() if h.get("waiting") and not self._is_me(p, h)},
                        self.me: self._entry()})
         self.took = "alone"
         self._said("lease taken", how="alone", waited=f"{_tick() - t0:.0f}s")
@@ -4582,7 +4592,7 @@ class GpuLease:
             with _lease_lock(self.home / f"{self.pool}.admit"):
                 held = self._holders()
                 keep = {h["model"] for p, h in held.items()
-                        if p != self.me and not h.get("waiting") and h.get("model")}
+                        if not self._is_me(p, h) and not h.get("waiting") and h.get("model")}
             # a resident driver's model is checked after the load as a holder's is (#1317)
             drivers = {h["model"] for h in driver_holders(self.m).values()}
             before = set(_ollama_loaded(self.m.root)) if (keep or drivers) and self.m.engine == "ollama" \
@@ -4614,7 +4624,8 @@ class GpuLease:
         try:
             with _lease_lock(self.home / f"{self.pool}.admit"):
                 held = self._holders()
-                held.pop(self.me, None)
+                if self.me in held and self._is_me(self.me, held[self.me]):
+                    held.pop(self.me, None)
                 self._set(held)
         finally:
             self.fh.close()  # releases gpu.lock
