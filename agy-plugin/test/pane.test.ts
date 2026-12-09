@@ -608,8 +608,10 @@ test('a left press on a task\'s row follows that task; its release and a row wit
   expect(agy).toBeGreaterThan(fix)
   const sep = (name: string) => p.frame().findIndex(l => l.startsWith(`── ${name} · transcript`))
   expect(sep('fix-it')).toBeGreaterThan(-1)
-  // a release over agy-one's row is no press
+  // a release, a drag/motion report, or an extra side-button press over agy-one's row is no left press
   p.send(`\x1b[<0;10;${agy}m`)
+  p.send(`\x1b[<32;10;${agy}M`)
+  p.send(`\x1b[<128;10;${agy}M`)
   expect(sep('fix-it')).toBeGreaterThan(-1)
   expect(sep('agy-one')).toBe(-1)
   // a press on a row without a task (the transcript's own rows) leaves the task as it was
