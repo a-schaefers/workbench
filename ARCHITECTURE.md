@@ -16864,7 +16864,10 @@ with zero npm dependencies and strict ES2023 types checked via
     `_agent/`, `.gemini/`, `bin/run`, `pretool-fast`, `cli.ts`), or `run_command` with
     shell/interpreter/network/file-mutating tokens or redirections; `PostToolUse` forwards only on
     `mcp_workbench_wb_*`, `call_mcp_tool`, `/tasks/`, `worktree`, `coding`, `wb-agy-wait`, or
-    `agy-waiters`.
+    `agy-waiters`. Like the other wrappers below, it uses `parent_dir()` and a full-path `readlink`
+    fallback (never `dirname`) and sets `PATH` to `/usr/local/bin:/usr/bin:/bin` when it is empty,
+    and it sources the copy's `wb-env.sh` before scanning for `$WB_*` paths, so a hook's
+    environment without the pinned paths still forwards on them (#2036).
   - **Typed `wb` MCP server & per-call ticket broker** (`mcp.ts`, `mcp_config.json`, `./bin/run mcp`):
     exposes 14 eager stdio tools (`start`, `status`, `diff`, `feedback`, `accept`, `discard`,
     `resume`, `wait`, `route`, `settings_set`, `patch_send`, `upstream`, `chat_reply`, `run`) over newline-delimited JSON-RPC 2.0 and
@@ -17088,10 +17091,13 @@ with zero npm dependencies and strict ES2023 types checked via
     (with `copy.json` at `<key>/copy.json` and off-git disk fallback), pinning `WB_BIN`, the TS runtime
     `WB_AGY_RUNTIME` (`agyplugin._ts_runtime`'s first `bun` or `opencode` on `PATH`, absolute but not resolved, so a
     symlink keeps its basename) and active `WB_*` path vars (`store.PATH_VARS`) in `mcp_config.json` (`mcpServers.wb.env`)
-    and `wb-env.sh` (sourced by `bin/run`, `bin/wb-agy-wait`, and `bin/statusline`) and hashing those pinned values
+    and `wb-env.sh` (sourced by `bin/run`, `bin/wb-agy-wait`, `bin/statusline`, and `bin/pretool-fast`) and hashing those pinned values
     (the copy's and `installed.json`'s `runtime`) into `<key>` so different `WB_HOME` installs, or a moved runtime, never
     clobber one another. `bin/run` tries `$WB_AGY_RUNTIME` first (`BUN_BE_BUN=1` when its basename starts with
     `opencode`), so agy's hooks work with no `PATH` at all, then `bun`, then `opencode` on `PATH` (#2019).
+    `bin/{pretool-fast,statusline,wb-agy-wait}` resolve themselves with `parent_dir()` and a full-path `readlink`
+    fallback (never `dirname`) and set `PATH` to `/usr/local/bin:/usr/bin:/bin` when it is empty, so agy's hooks and
+    status line run without one (#2036).
   - Only the new copy and the one it replaced are kept: `agyplugin._prune_copies` skips any copy directory a
     live process's working directory points into (Linux `/proc/*/cwd`, macOS `lsof -a -d cwd -Fn`, whose
     output is read whatever its exit status), so an open session's snapshot survives an update until its process

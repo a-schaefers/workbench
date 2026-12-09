@@ -1,15 +1,33 @@
 #!/bin/sh
 set -eu
+# No PATH to trust: this runs from agy's hooks, which may start without one, so `dirname` is
+# avoided, `readlink` has full paths to be found at, and a bare external utility gets a default
+# PATH (#2036).
+if [ -z "${PATH:-}" ]; then
+  PATH="/usr/local/bin:/usr/bin:/bin"
+  export PATH
+fi
+parent_dir() {
+  case "$1" in
+    */*) [ -n "${1%/*}" ] && printf '%s\n' "${1%/*}" || printf '/\n' ;;
+    *) printf '.\n' ;;
+  esac
+}
 SELF="$0"
 while [ -L "$SELF" ]; do
-  TARGET="$(readlink "$SELF" 2>/dev/null || true)"
+  TARGET="$(readlink "$SELF" 2>/dev/null || /usr/bin/readlink "$SELF" 2>/dev/null || /bin/readlink "$SELF" 2>/dev/null || true)"
   [ -n "$TARGET" ] || break
   case "$TARGET" in
     /*) SELF="$TARGET" ;;
-    *) SELF="$(dirname "$SELF")/$TARGET" ;;
+    *) SELF="$(parent_dir "$SELF")/$TARGET" ;;
   esac
 done
-DIR="$(CDPATH= cd -- "$(dirname "$SELF")/.." && pwd)"
+DIR="$(CDPATH= cd -- "$(parent_dir "$SELF")/.." && pwd)"
+# The pinned $WB_* paths the loop below scans for are in wb-env.sh, which a hook's environment
+# doesn't carry (#2036).
+if [ -f "$DIR/wb-env.sh" ]; then
+  . "$DIR/wb-env.sh"
+fi
 EVENT="${1:-PreToolUse}"
 INPUT="$(cat)"
 

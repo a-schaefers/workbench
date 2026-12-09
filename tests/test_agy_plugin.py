@@ -1151,6 +1151,93 @@ class TestNoNodeRuntime(unittest.TestCase):
         self.assertEqual(body.get("decision"), "deny", deny.stdout)
         self.assertIn("bun or opencode", body.get("reason", ""))
 
+    def test_bin_scripts_handle_empty_path_and_pretool_fast_loads_pinned_wb_env(self):
+        # #2036: agy runs these from hooks and the status line with no PATH at all, and the paths
+        # pretool-fast scans for are only in wb-env.sh, which that environment doesn't carry.
+        marker = self.root_tmp / "cli-ran"
+        runtime = self._runtime_shim(marker=marker)
+        # the pinned wb: `agyplugin.options` pins the clone's own `bin/wb`, so that is where the
+        # fake goes. It records its call and returns at once (a real `bin/wb wait` waits unbounded)
+        wb_marker = self.root_tmp / "wb-called"
+        wb_script = self.repo / "bin" / "wb"
+        wb_script.write_text(
+            "#!/bin/sh\n"
+            f": > {shlex.quote(str(wb_marker))}\n"
+            "exit 0\n"
+        )
+        wb_script.chmod(0o755)
+        # a name no literal glob of pretool-fast's matches (not under this task's `.../tasks/<task>/
+        # worktree/`, which `*/tasks/*` and `*worktree*` do): only wb-env.sh's pinned $WB_ROUTES
+        # forwards it. Pinned without existing: `agyplugin.options` never reads the file.
+        custom_routes = "/opt/my-wb-cfg/r.cfg"
+        install_env = {**self.env, "PATH": f"{runtime.parent}:{self.node_bin}", "WB_ROUTES": custom_routes}
+        with mock.patch.dict(os.environ, install_env, clear=True):
+            agyplugin.install(self.repo)
+        env_sh = (self.home / ".gemini/config/plugins/workbench/wb-env.sh").resolve().read_text()
+        self.assertIn(f"WB_BIN={shlex.quote(str(wb_script))}", env_sh)
+        self.assertIn(f"WB_ROUTES={shlex.quote(custom_routes)}", env_sh)
+        copy = self.home / ".gemini/config/plugins/workbench"
+        # a hook's own environment: no pinned paths and no PATH, and not this run's task marks,
+        # which would silence the status line (as an inherited ANTIGRAVITY_* reads as agy's)
+        env = {k: v for k, v in self.env.items()
+               if k not in ("PATH", "WB_HOME", "WB_ROUTES", "WB_BIN", "WB_AGY_RUNTIME",
+                            "WB_TASK", "WB_HEADLESS", "WB_SCHEDULE")}
+        env["PATH"] = ""
+
+        def run(script: str, payload: str, *args: str) -> subprocess.CompletedProcess[str]:
+            marker.unlink(missing_ok=True)
+            return subprocess.run(
+                [str(copy / "bin" / script), *args],
+                input=payload,
+                capture_output=True,
+                text=True,
+                env=env,
+                cwd=str(self.root_tmp),
+                timeout=30,
+            )
+
+        def forwarded(payload: str) -> subprocess.CompletedProcess[str]:
+            r = run("pretool-fast", payload, "PreToolUse")
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertTrue(marker.exists(), f"not forwarded: {payload}")
+            return r
+
+        r = run("pretool-fast", '{"tool_name":"read_file","tool_input":{"Path":"/tmp/benign.txt"}}',
+                "PreToolUse")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(r.stdout, "")
+        self.assertFalse(marker.exists(), "a read with no guarded path is not forwarded")
+        # the pinned $WB_ROUTES path: pretool-fast's own globs don't match it, so only wb-env.sh's
+        # pinned value forwards it, and cli.ts is there to rule on it rather than bin/run's deny
+        self.assertNotIn("no bun or opencode", forwarded(
+            json.dumps({"tool_name": "edit_file", "tool_input": {"Path": custom_routes}})).stdout)
+
+        (self.wb_home / "agy-modes.json").parent.mkdir(parents=True, exist_ok=True)
+        (self.wb_home / "agy-modes.json").write_text('{"modes":{"conv-on":{"on":true}}}\n')
+        r = run("statusline", '{"conversation_id":"conv-off"}')
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(r.stdout, "")
+        self.assertFalse(marker.exists(), "an inactive conversation draws no status line")
+        r = run("statusline", '{"conversation_id":"conv-on"}')
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(marker.exists(), "an active conversation's status line is cli.ts's")
+
+        marker.unlink(missing_ok=True)
+        waiter = self.wb_home / "agy-waiters" / "conv-wait.json"
+        r = subprocess.run(
+            [str(copy / "bin/wb-agy-wait"), "--timeout", "0"],
+            capture_output=True,
+            text=True,
+            # the fake wb returns at once (a real `wb wait --timeout 0` waits unbounded)
+            env={**env, "ANTIGRAVITY_CONVERSATION_ID": "conv-wait"},
+            cwd=str(self.root_tmp),
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(wb_marker.exists(), "the pinned wb binary is the one wb-agy-wait runs")
+        self.assertFalse(waiter.exists(), "its waiter marker is cleared once wb wait returns")
+
     def test_bin_run_denies_pretooluse_and_rejects_node_only_path(self):
         run_bin = ROOT / "agy-plugin/bin/run"
         called = self.root_tmp / "node-called"
