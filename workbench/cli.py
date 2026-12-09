@@ -12137,6 +12137,32 @@ def _service_took(tid: str, pid: int) -> bool:
     return headless.took_over(tid, pid)
 
 
+def _agy_uncaptured(t: dict) -> bool:
+    """Whether thread ``t`` is a headless Antigravity conversation whose first turn never recorded
+    `agy`'s own conversation id (#2042): its session is still the placeholder it opened with, which
+    no `agy -r` finds. An interactive conversation has the same id in both fields and is no such
+    thread (its id is agy's)."""
+    return t.get("driver") == "agy" and bool(t.get("dispatch") or t.get("headless")) \
+        and t.get("session") == t["thread"].partition(":")[2]
+
+
+def _attach_hand_back(t: dict, taken: bool) -> None:
+    """Hand thread ``t`` back to wb after an attach that opened nothing (#2042) or a driver that
+    didn't start (any driver): what it was asked runs in its next turn, never stranded in standby
+    with no driver."""
+    from . import headless
+    cur = chat.thread_record(t["thread"]) or t
+    mine = taken or cur.get("pid") == os.getpid()
+    if not (mine or t.get("dispatch")):
+        return
+    if headless.redispatch(t["thread"], now=mine) and headless.waiting(t["thread"]):
+        try:
+            headless.start(t["thread"])
+        except (OSError, ValueError) as e:
+            console.say("wb", "attach: the conversation, handed back to wb, did not start its next turn",
+                        thread=t["thread"], err=console.err(e))
+
+
 def _fork_line(tid: str) -> str | None:
     """The fork guard (#1748): a terminal registering a conversation wb's turn still writes (a
     `claude --resume` by hand, past `wb attach`), its one line; the registration already holds wb's
@@ -12171,13 +12197,21 @@ def chat_attach(tid: str | None, wait: float | None) -> None:
         print(TMUX_DETACH)
         print(shlex.join(headless.tmux_attach_argv(name)))
         return
-    if not _attach_take_over(t, headless.ATTACH_WAIT if wait is None else wait, "wb chat thread attach",
-                      "run this again once it ends"):
+    if not (taken := _attach_take_over(t, headless.ATTACH_WAIT if wait is None else wait, "wb chat thread attach",
+                                       "run this again once it ends")):
         _other_host_note(t)
     if name := headless.tmux_hosted(chat.thread_record(tid)):  # came up while it waited (#1772)
         print(TMUX_DETACH)
         print(shlex.join(headless.tmux_attach_argv(name)))
         return
+    t = chat.thread_record(tid) or t  # its first turn may have recorded agy's conversation (#2042)
+    if _agy_uncaptured(t):
+        _attach_hand_back(t, taken)
+        die(f"wb chat thread attach: no Antigravity conversation exists in {t['thread']} yet; "
+            "run this again once its first turn ends")
+    cmd = chat.resume_command(t)
+    if not cmd:
+        die(f"wb chat thread attach: {tid} has no session id a command line carries")
     print(cmd)
 
 
@@ -12316,6 +12350,15 @@ def cmd_attach(a):
         if _attach_tmux(t, name, a, here):
             return
         t = chat.thread_record(t["thread"]) or t
+    # #2042: its first turn, waited for above, may have recorded agy's own conversation id; a
+    # headless one whose never did has none to resume, and goes back to wb rather than stranded
+    if _agy_uncaptured(t):
+        _attach_hand_back(t, taken)
+        die(f"wb attach: no Antigravity conversation exists in {t['thread']} yet; "
+            "run this again once its first turn ends")
+    how = headless.resume_argv(t)
+    if how is None:
+        die(f"wb attach: {t['thread']} has no session id a command line carries")
     cwd, argv = how
     # a project wb made, or any Claude Code hasn't been told to trust (E19: one under a trusted
     # directory still asks), opens at its trust dialog
@@ -12337,15 +12380,11 @@ def cmd_attach(a):
                     driver=t["driver"], argv=console.argv(argv), cwd=console.where(cwd))
         os.execvp(argv[0], argv)
     except (OSError, ValueError) as e:
-        if taken or t.get("dispatch"):  # what waits is wb's again: its next turn takes it
-            if headless.redispatch(t["thread"]) and headless.waiting(t["thread"]):
-                try:
-                    headless.start(t["thread"])
-                except (OSError, ValueError) as e2:
-                    console.say("wb", "attach: the conversation, handed back to wb, did not start its next turn",
-                                thread=t["thread"], err=console.err(e2))
-            console.say("wb", "attach: the driver did not start, so the conversation is wb's again",
-                        thread=t["thread"], err=console.err(e))
+        # the redispatch is not only the uncaptured agy thread's: any driver that didn't start
+        # leaves what waits to wb's next turn, as before #2042 (the review of that change)
+        _attach_hand_back(t, taken)
+        console.say("wb", "attach: the driver did not start, so the conversation is wb's again",
+                    thread=t["thread"], err=console.err(e))
         die(f"wb attach: {argv[0]}: {getattr(e, 'strerror', None) or e}")
 
 
