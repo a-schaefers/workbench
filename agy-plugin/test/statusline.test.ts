@@ -8,15 +8,18 @@ import { readDriverState, recordDriverBeat } from '../driver.ts'
 import {
   CAP_CACHE_MS,
   LINK_CACHE_MS,
+  MAX_TASK_DETAIL_LINES,
   STATUSLINE_CACHE_FILE,
   defaultStatusLineDeps,
   findGitRoot,
   renderStatusLine,
+  renderTaskDetails,
   stripAnsi,
   visibleWidth,
   type StatusLineDeps,
   type StatusLineInput,
 } from '../statusline.ts'
+import { scanTasks } from '../../opencode-plugin/pane.ts'
 
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
 const STATUSLINE_BIN = join(PLUGIN_ROOT, 'bin', 'statusline')
@@ -211,7 +214,7 @@ test('renderStatusLine renders 1-line modeline with deepcode/solo/away badges fi
   }
 })
 
-test('renderStatusLine renders 2-line strip for open tasks + API day cap across terminal widths and respects ownership', async () => {
+test('renderStatusLine stacks live subagent rows under the 2-line strip, fitted to width, owning tasks only', async () => {
   const home = makeScratch('sl-tasks')
   try {
     const nowMs = 1_700_000_000_000
@@ -227,9 +230,16 @@ test('renderStatusLine renders 2-line strip for open tasks + API day cap across 
       conversations: {},
     }), 'utf8')
 
-    // Owned tasks: running (API), review, asking, stuck + another session's task (excluded) + no-session repo task (included)
-    writeTask(home, 'feat-api', { session: 'conv-1', via: 'api', driver: { tool: 'agy' }, created_at: 100 }, { phase: 'running', round: 2 })
-    writeTask(home, 'fix-ui', { session: 'conv-1', via: 'gpu', driver: { tool: 'agy' }, created_at: 200 }, { phase: 'review', tests: { ok: true } })
+    // Owned tasks: running (API) + review, asking, stuck + another session's task (excluded) + no-session repo task (included)
+    writeTask(home, 'feat-api', {
+      session: 'conv-1', via: 'api', provider_name: 'Acme', model: 'acme/coder-pro',
+      driver: { tool: 'agy' }, created_at: 100,
+    }, {
+      session: 'sess-a', phase: 'running', round: 2, live_used: { session: 'sess-a', used: 120_000 }, window: 1_000_000,
+      tools: 14, api: { usd: 0.04, prices: 'provider' }, last: 'editing\nstore.py: the lock order',
+    })
+    writeTask(home, 'fix-ui', { session: 'conv-1', via: 'gpu', driver: { tool: 'agy' }, created_at: 200 },
+      { phase: 'review', tests: { ok: true }, last: 'Antigravity reviews next' })
     writeTask(home, 'ask-q', { session: 'conv-1', via: 'gpu', driver: { tool: 'agy' }, created_at: 300 }, { phase: 'asking' })
     writeTask(home, 'bad-s', { session: 'conv-1', via: 'gpu', driver: { tool: 'agy' }, created_at: 400 }, { phase: 'stuck' })
     writeTask(home, 'near-dir', { session: '', repo, cwd: repo, subdir: '', created_at: 500 }, { phase: 'running', round: 1 })
@@ -237,9 +247,12 @@ test('renderStatusLine renders 2-line strip for open tasks + API day cap across 
 
     const wide = await renderStatusLine({ conversation_id: 'conv-1', cwd: sub, terminal_width: 140 }, makeDeps(home, { now: () => nowMs }))
     const wideLines = wide.split('\n')
-    expect(wideLines.length).toBe(2)
-    expect(visibleWidth(wideLines[0]!)).toBeLessThanOrEqual(140)
-    expect(visibleWidth(wideLines[1]!)).toBeLessThanOrEqual(140)
+    // line 1, line 2, and MAX_TASK_DETAIL_LINES rows (5 open tasks: 3 shown, 2 counted)
+    expect(wideLines.length).toBe(2 + MAX_TASK_DETAIL_LINES)
+    for (const ln of wideLines) {
+      expect(visibleWidth(ln)).toBeLessThanOrEqual(140)
+      expect(ln).not.toContain('\r')
+    }
     const plain2 = stripAnsi(wideLines[1]!)
     expect(plain2).toContain('2 running')
     expect(plain2).toContain('1 asking')
@@ -249,7 +262,36 @@ test('renderStatusLine renders 2-line strip for open tasks + API day cap across 
     expect(plain2).not.toContain('other-conv')
     expect(plain2).toContain('day $1.25/$5')
 
-    for (const w of [80, 48, 28]) {
+    // working tasks first: the API one with its meters and what the subagent is doing now
+    const details = wideLines.slice(2).map(stripAnsi)
+    expect(details[0]).toContain('feat-api')
+    expect(details[0]).toContain('round 2')
+    expect(details[0]).toContain('API Acme')
+    expect(details[0]).toContain('coder-pro')
+    expect(details[0]).toContain('ctx 12%')
+    expect(details[0]).toContain('14 tools')
+    expect(details[0]).toContain('$0.04')
+    // wb's own line break in `last` is one line here, never two
+    expect(details[0]).toContain('editing store.py: the lock order')
+    for (const d of details) expect(d).not.toMatch(/[\r\n]/)
+    expect(details.some((d) => d.includes('ask-q'))).toBe(true)
+    expect(details.some((d) => d.includes('near-dir'))).toBe(true)
+    // a passing review's redundant last line is dropped, and two tasks more than the strip: the rest is counted
+    expect(details.some((d) => d.includes('Antigravity reviews next'))).toBe(false)
+    expect(details.join('\n')).not.toContain('other-conv')
+    expect(details.at(-1)).toContain('+2 more (/workbench-status)')
+
+    for (const w of [80, 60, 48]) {
+      const out = await renderStatusLine({ conversation_id: 'conv-1', cwd: sub, terminal_width: w }, makeDeps(home, { now: () => nowMs }))
+      const lines = out.split('\n')
+      expect(lines.length).toBe(2 + MAX_TASK_DETAIL_LINES)
+      for (const ln of lines) {
+        expect(visibleWidth(ln)).toBeLessThanOrEqual(w)
+        expect(ln).not.toMatch(/[\r\n]/)
+      }
+    }
+    // a narrow terminal keeps the compact 2-line summary
+    for (const w of [47, 28]) {
       const out = await renderStatusLine({ conversation_id: 'conv-1', cwd: sub, terminal_width: w }, makeDeps(home, { now: () => nowMs }))
       const lines = out.split('\n')
       expect(lines.length).toBe(2)
@@ -257,6 +299,74 @@ test('renderStatusLine renders 2-line strip for open tasks + API day cap across 
         expect(visibleWidth(ln)).toBeLessThanOrEqual(w)
       }
     }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('renderTaskDetails ranks working tasks first, counts the overflow on the last row, and drops fields from the right as cols narrow', async () => {
+  const home = makeScratch('sl-detail')
+  try {
+    const nowMs = 1_700_000_125_000
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    // written out of order: a queued task first, then a review, then two working ones
+    writeTask(home, 'queued-a', { session: 'conv-1', via: 'gpu', driver: { tool: 'agy' }, created_at: 1_000 },
+      { phase: 'queued', last: 'waiting for the GPU' })
+    // the runner's real review line says `… reviews next`, which only repeats the stage
+    writeTask(home, 'review-a', { session: 'conv-1', via: 'gpu', driver: { tool: 'agy' }, created_at: 2_000 },
+      { phase: 'review', last: 'tests passed: Antigravity reviews next' })
+    writeTask(home, 'test-a', { session: 'conv-1', via: 'gpu', model: 'acme/coder-small', driver: { tool: 'agy' }, created_at: 3_000 },
+      { phase: 'testing', round: 1 })
+    writeTask(home, 'run-a', {
+      session: 'conv-1', via: 'api', provider_name: 'Acme', model: 'acme/coder-pro',
+      driver: { tool: 'agy' }, created_at: 4_000,
+    }, {
+      session: 's1', phase: 'running', round: 3, live_used: { session: 's1', used: 500_000 }, window: 1_000_000,
+      tools: 7, api: { usd: 0.02, prices: 'provider' }, last: 'running the acceptance command',
+    })
+
+    const base = defaultStatusLineDeps({ HOME: home, WB_HOME: home }, { home })
+    const read = base.read
+    const dirs = base.dirs
+    const tasks = scanTasks(home, nowMs, new Set(), { dirs, read }).filter((t) => t.phase !== 'queued')
+    expect(tasks.map((t) => t.name).sort()).toEqual(['review-a', 'run-a', 'test-a'])
+
+    const wide = renderTaskDetails(tasks, 140, nowMs)
+    expect(wide.length).toBe(MAX_TASK_DETAIL_LINES)
+    // working first (testing, then running), then the review, each row `glyph · name · stage`
+    const names = wide.map((l) => stripAnsi(l).split(' · '))
+    expect(names.map((p) => p[1])).toEqual(['test-a', 'run-a', 'review-a'])
+    expect(names[1]![2]).toBe('round 3')
+    expect(stripAnsi(wide[2]!)).not.toContain('reviews next')
+    expect(stripAnsi(wide[2]!)).toContain('review')
+    expect(stripAnsi(wide[1]!)).toContain('ctx 50%')
+    expect(stripAnsi(wide[1]!)).toContain('7 tools')
+    expect(stripAnsi(wide[1]!)).toContain('$0.02')
+    expect(stripAnsi(wide[1]!)).toContain('running the acceptance command')
+    for (const l of wide) expect(visibleWidth(l)).toBeLessThanOrEqual(140)
+
+    // four open tasks: three rows, and the third says how many more
+    const all = scanTasks(home, nowMs, new Set(), { dirs, read })
+    const more = renderTaskDetails(all, 140, nowMs)
+    expect(more.length).toBe(3)
+    expect(stripAnsi(more.at(-1)!)).toContain('+1 more (/workbench-status)')
+    expect(stripAnsi(more.at(-1)!)).toContain('review-a')
+
+    // narrower, `last` is the first to go and the spend, the tools and the context hold the
+    // right; then the model's last segment before the provider's name does
+    const only = [tasks.find((t) => t.name === 'run-a')!] as const
+    const narrow = stripAnsi(renderTaskDetails(only, 70, nowMs)[0]!)
+    expect(narrow).toContain('API Acme')
+    expect(narrow).toContain('ctx 50%')
+    expect(narrow).toContain('7 tools')
+    expect(narrow).not.toContain('running the acceptance command')
+    for (const w of [70, 50, 48]) {
+      expect(visibleWidth(renderTaskDetails(only, w, nowMs)[0]!)).toBeLessThanOrEqual(w)
+    }
+    // below DETAIL_MIN_COLS there is no strip at all, at 47 as at 20
+    expect(renderTaskDetails(only, 47, nowMs)).toEqual([])
+    expect(renderTaskDetails(only, 20, nowMs)).toEqual([])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

@@ -162,7 +162,7 @@ class AgyPluginSetupTests(unittest.TestCase):
             str(other_wb_home),
         )
 
-        # All 7 managed skills installed with .workbench-skill.json, custom preserved, statusLine configured
+        # All 8 managed skills installed with .workbench-skill.json, custom preserved, statusLine configured
         for name in agyplugin.MANAGED_SKILLS:
             sdir = skills / name
             self.assertTrue((sdir / "SKILL.md").is_file(), name)
@@ -477,6 +477,7 @@ class AgyPluginSetupTests(unittest.TestCase):
         self.assertIn("Do not run `wb stop --all` again", (skills / "workbench-quit/SKILL.md").read_text())
         self.assertIn("Do not run `wb takeover --all` again", (skills / "workbench-quit-and-hand-back/SKILL.md").read_text())
         self.assertIn("run `wb update` via `run_command`", (skills / "workbench-update/SKILL.md").read_text())
+        self.assertIn("Do not run `wb status` again", (skills / "workbench-status/SKILL.md").read_text())
 
         # Valid flow slash skill rendered with marker; conflicting user skill preserved untouched
         flow_skill = skills / "audit-pr"

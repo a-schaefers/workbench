@@ -10,6 +10,8 @@ import {
   HOOK_CMD_MS,
   QUIT,
   SCOUT_NOTE,
+  STATUS,
+  STATUS_LINK_NOTE,
   STOP_TAKEOVER_MS,
   UPDATE,
   checkHookTimeout,
@@ -325,6 +327,121 @@ test('/workbench-models stamps scout.json and /workbench-update delegates wb upd
   }
 })
 
+test('/workbench-status runs wb status in or out of mode without activating or leaving mode, takes a safe task name only, and never leaks the chat token', async () => {
+  const home = makeScratch()
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const calls: Array<{ args: string[]; session?: string; cwd?: string; timeout?: number }> = []
+    const deps = makeDeps(home, {
+      cwd: repo,
+      now: () => 1_700_000_000_000,
+      run: async (args, opts) => {
+        // a chat url answer carries a token in its fragment: it must never reach the note
+        if (args[0] === 'chat' || args[0] === 'server') {
+          return { ok: true, out: '{"url":"http://localhost:8090/#token=SECRET"}' }
+        }
+        calls.push({ args: [...args], session: opts.session, cwd: opts.cwd, timeout: opts.timeout })
+        if (args[1] === '--all') return { ok: false, out: 'wb status: unrecognized option --all' }
+        return { ok: true, out: 'no open tasks\n' }
+      },
+    })
+
+    // 1. Outside mode: works, never activates mode
+    const outMode = await handleHook('PreInvocation', {
+      conversationId: 'conv-status-1',
+      lastUserInput: `/${STATUS}`,
+      cwd: repo,
+      stepIdx: 0,
+    }, deps)
+    const msg = textsOf(outMode)[0] ?? ''
+    expect(msg.startsWith(`[workbench] The user ran /${STATUS}`)).toBe(true)
+    expect(msg).toContain('Workbench mode is off, deepmode is off')
+    expect(msg).toContain('no open tasks')
+    expect(msg).toContain(STATUS_LINK_NOTE)
+    expect(msg).toContain('Do not run `wb status` again')
+    expect(msg).not.toContain('#token=')
+    expect(msg).not.toContain('SECRET')
+    expect(existsSync(join(home, 'agy-modes.json'))).toBe(false)
+    expect(calls).toEqual([{ args: ['status'], session: 'conv-status-1', cwd: repo, timeout: HOOK_CMD_MS }])
+
+    // 2. In mode with deepmode on: mode is told on and stays on
+    seedActiveMode(home, 'conv-status-2', repo, 8101)
+    writeFileSync(join(home, 'workflows.json'), JSON.stringify({ deepmode: 'on' }), 'utf8')
+    calls.length = 0
+    const inMode = await handleHook('PreInvocation', {
+      conversationId: 'conv-status-2',
+      lastUserInput: `/workbench:${STATUS}`,
+      cwd: repo,
+      stepIdx: 2,
+    }, deps)
+    // the status note is among the blocks a turn in mode injects (deepmode's change too)
+    const inMsg = textsOf(inMode).find((m) => m.startsWith(`[workbench] The user ran /${STATUS}`)) ?? ''
+    expect(inMsg).toContain('Workbench mode is on, deepmode is on')
+    const modes = JSON.parse(readFileSync(join(home, 'agy-modes.json'), 'utf8')) as { modes: Record<string, number> }
+    expect(typeof modes.modes['conv-status-2']).toBe('number')
+    expect(calls).toEqual([{ args: ['status'], session: 'conv-status-2', cwd: repo, timeout: HOOK_CMD_MS }])
+
+    // 3. A task's own name is passed through
+    calls.length = 0
+    const named = await handleHook('PreInvocation', {
+      conversationId: 'conv-status-2',
+      lastUserInput: `/${STATUS} foo-1`,
+      cwd: repo,
+      stepIdx: 3,
+    }, deps)
+    expect(textsOf(named).find((m) => m.startsWith(`[workbench] The user ran /${STATUS}`))).toContain('`wb status foo-1`')
+    expect(calls.map((c) => c.args)).toEqual([['status', 'foo-1']])
+
+    // 4. Anything else in the args (an option, a path, two words) runs bare: never passed to wb
+    for (const args of ['--all', 'foo/bar', 'one two', 'Foo']) {
+      calls.length = 0
+      const r = await handleHook('PreInvocation', {
+        conversationId: 'conv-status-2',
+        lastUserInput: `/${STATUS} ${args}`,
+        cwd: repo,
+        stepIdx: 4,
+      }, deps)
+      expect(calls.map((c) => c.args)).toEqual([['status']])
+      expect(textsOf(r).join('\n')).not.toContain(args)
+    }
+    expect(calls.every((c) => c.args[0] === 'status' && c.args.length === 1)).toBe(true)
+    expect(calls.every((c) => typeof c.timeout === 'number' && c.timeout < HOOK_BUDGET_MS)).toBe(true)
+
+    // 5. A zero-exit wb status with nothing to print is no failure: it says there are no open tasks
+    const emptyDeps = makeDeps(home, {
+      cwd: repo,
+      run: async (args) => (args[0] === 'status' ? { ok: true, out: '\n' } : { ok: true, out: '' }),
+    })
+    const empty = await handleHook('PreInvocation', {
+      conversationId: 'conv-status-2',
+      lastUserInput: `/${STATUS}`,
+      cwd: repo,
+      stepIdx: 5,
+    }, emptyDeps)
+    const emptyMsg = textsOf(empty).find((m) => m.startsWith(`[workbench] The user ran /${STATUS}`)) ?? ''
+    expect(emptyMsg).toContain('no open tasks')
+    expect(emptyMsg).not.toContain('`wb status` failed')
+
+    // 6. A failing wb status says so and keeps what it printed as evidence
+    const failDeps = makeDeps(home, {
+      cwd: repo,
+      run: async (args) => (args[0] === 'status' ? { ok: false, out: 'lock busy' } : { ok: true, out: '' }),
+    })
+    const failed = await handleHook('PreInvocation', {
+      conversationId: 'conv-status-2',
+      lastUserInput: `/${STATUS}`,
+      cwd: repo,
+      stepIdx: 5,
+    }, failDeps)
+    const failedMsg = textsOf(failed).find((m) => m.startsWith(`[workbench] The user ran /${STATUS}`)) ?? ''
+    expect(failedMsg).toContain('`wb status` failed')
+    expect(failedMsg).toContain('lock busy')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('every in-hook PreInvocation run stays strictly below pinned HOOK_BUDGET_MS and checkHookTimeout rejects >= HOOK_BUDGET_MS', async () => {
   expect(HOOK_BUDGET_MS).toBe(25_000)
   expect(HOOK_BUDGET_MS).toBeLessThan(30_000)
@@ -376,6 +493,7 @@ test('every in-hook PreInvocation run stays strictly below pinned HOOK_BUDGET_MS
       [5, `/${QUIT}`],
       [6, '/workbench'],
       [7, `/${HAND_BACK}`],
+      [8, `/${STATUS}`],
     ] as const) {
       await handleHook('PreInvocation', {
         conversationId: 'conv-budget',
@@ -481,7 +599,7 @@ test('subagent metadata (#1325) and synthetic [agent]/[workbench] wakes ignore a
       env: { ANTIGRAVITY_SOURCE_METADATA: JSON.stringify({ rootConversationId: 'conv-root' }) },
       run: async (args) => { calls.push([...args]); return { ok: true, out: 'ok' } },
     })
-    for (const cmd of ['/workbench-quit', '/workbench-quit-and-hand-back', '/workbench-models', '/workbench-update', '/audit-pr']) {
+    for (const cmd of ['/workbench-quit', '/workbench-quit-and-hand-back', '/workbench-models', '/workbench-update', '/workbench-status', '/audit-pr']) {
       const r = await handleHook('PreInvocation', {
         conversationId: 'conv-child',
         lastUserInput: cmd,
