@@ -184,7 +184,7 @@ export function entryKey(hostPid: number, conversationId: string): string {
 }
 
 export async function recordDriverBeat(input: BeatInput, deps: DriverDeps): Promise<boolean> {
-  if (deps.env.WB_TASK) return false
+  if (deps.env.WB_TASK || deps.env.WB_HEADLESS || deps.env.WB_SCHEDULE) return false
   if (!SESSION_RE.test(input.conversationId)) return false
   if (!deps.hostPid || !Number.isInteger(deps.hostPid) || deps.hostPid <= 1) return false
 
@@ -255,7 +255,7 @@ export async function collectEntryDriverNotes(
   input: { readonly conversationId: string; readonly modelName?: string; readonly cwd?: string },
   deps: Pick<DriverDeps, 'env' | 'run'>,
 ): Promise<string[]> {
-  if (deps.env.WB_TASK || !SESSION_RE.test(input.conversationId)) return []
+  if (deps.env.WB_TASK || deps.env.WB_HEADLESS || deps.env.WB_SCHEDULE || !SESSION_RE.test(input.conversationId)) return []
   const modelName = String(input.modelName ?? '').trim()
   const cwd = String(input.cwd ?? '').trim() || undefined
   const out: string[] = []
@@ -305,7 +305,7 @@ export function startDriverBeatLifecycle(opts: DriverBeatLifecycleOpts): {
   readonly stop: () => void
 } {
   const hostPid = opts.hostPid
-  if (opts.env.WB_TASK || !hostPid || !Number.isInteger(hostPid) || hostPid <= 1) {
+  if (opts.env.WB_TASK || opts.env.WB_HEADLESS || opts.env.WB_SCHEDULE || !hostPid || !Number.isInteger(hostPid) || hostPid <= 1) {
     return { refreshOnce: async () => false, stop: () => {} }
   }
   const read = opts.read ?? defaultRead

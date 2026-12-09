@@ -208,10 +208,10 @@ Environment (each in ARCHITECTURE.md): paths `WB_HOME`, `WB_MODELS`, `WB_SKILLS`
 `WB_AUDIO`, `WB_VIDEOS`, `WB_SERVICES`, `WB_COMMANDS`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG`, `WB_SAVINGS`, `WB_GPU_DIR`,
 `WB_OPENCODE_CONFIG`, `CLAUDE_CONFIG_DIR`, `WB_SOURCE` (`wb patch init`'s clone, else
 `~/.local/share/workbench/source`), `WB_ROUTES` (the roles; `wb start`'s local-only check reads it), `WB_AGENTS_MD`
-(the user's file for agents; the tests' own), `WB_FLOWS`, `WB_ROLES` (the user's flows and role cards), `WB_STUDIO` (How you work, the paid limit) (relative or `~` allowed: a new
-one joins `store.PATH_VARS`); the mod's `WB_BIN`, `WB_COMPACT_AT` (the OpenCode plugin's too); `WB_ACTOR` (the chat server's wb
-children only: `web` stamps a role change `by: "web"`, `web:<name>` a delegate's, #1724); the agent's `WB_TASK` (ranked first: a call with it
-is the agent's, `store.caller_kind`, #1310), `WB_RUN`,
+(the user's file for agents), `WB_FLOWS`, `WB_ROLES` (flows and role cards), `WB_STUDIO` (How you work, the paid limit) (relative or `~` allowed: a new
+one joins `store.PATH_VARS`); the mod's `WB_BIN`, `WB_COMPACT_AT` (the OpenCode plugin's too), `WB_AGY_RUNTIME`; `WB_ACTOR` (the chat server's wb
+children only: `web` stamps `by: "web"`, `web:<name>` a delegate's, #1724); the agent's `WB_TASK` (ranked first:
+`store.caller_kind`, #1310), `WB_RUN`,
 `WB_USER_PYTHONPATH`; a scheduled fire's `WB_SCHEDULE` (its driver's `wb accept` never merges; a headless thread's `WB_HEADLESS` too: `store.unattended`); `wb shot`'s `WB_SHOT_OUT`, `WB_SHOT_VIEWPORT`;
 the hosts' marks and sessions, `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`, `OPENCODE_SESSION_ID`,
 `ANTIGRAVITY_*`, `AI_AGENT`, `AGENT` (*Hosts*). A driver's `OPENCODE_SESSION_ID`, `OPENCODE`, `AGENT`, `AI_AGENT`, `OPENCODE_TERMINAL`,
