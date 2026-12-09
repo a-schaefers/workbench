@@ -12,6 +12,7 @@ import { MARK, apiWorking, bar, clip, placeOf, printable, stageOf } from '../mod
 import { SESSION_RE } from '../opencode-plugin/consent.ts'
 import { capOf, linkOf, scanTasks, type Cap, type Files, type PaneTask } from '../opencode-plugin/pane.ts'
 import { spinAt } from '../opencode-plugin/pane-view.ts'
+import { defaultPaths, type PathResolver, type ScopePaths } from '../opencode-plugin/paths.ts'
 import { recordDriverBeat, type DriverDeps, type DriverRun } from './driver.ts'
 import { findHostAgy } from './mcp.ts'
 import { sessionRunner, wbHome, type SessionRun } from './wb.ts'
@@ -55,6 +56,8 @@ export interface StatusLineDeps {
   readonly writeAtomic: (path: string, content: string) => void
   readonly run: SessionRun
   readonly driverRun?: DriverRun
+  /** symlink resolution and case-folding for directory ownership (#2020) */
+  readonly paths?: PathResolver
 }
 
 interface StatusLineCache {
@@ -125,6 +128,7 @@ export function defaultStatusLineDeps(
     dirs: defaultDirs,
     writeAtomic: defaultWriteAtomic,
     run: sessionRunner({}, env),
+    paths: defaultPaths,
   }
 }
 
@@ -464,8 +468,13 @@ export async function renderStatusLine(
   const tasks = scanTasks(deps.home, nowMs, new Set(), files)
   const cwd = String(input.cwd ?? '').trim() || deps.cwd()
   const needsDirCheck = inMode && tasks.some((t) => !t.session)
-  const gitRoot = needsDirCheck ? findGitRoot(cwd, deps.exists) : { repo: '', subdir: '' }
-  const here = cwd || gitRoot.repo
+  // `wb start` records realpath'd `cwd`/`repo` (#2020): resolve agy's logical `cwd` and probe the
+  // mount's case-folding only when a session-less task needs the check, never on an ordinary render
+  const paths = deps.paths ?? defaultPaths
+  const realCwd = needsDirCheck ? paths.real(cwd) : cwd
+  const gitRoot = needsDirCheck ? findGitRoot(realCwd, deps.exists) : { repo: '', subdir: '' }
+  const scoped: ScopePaths | undefined = needsDirCheck ? paths.scope(realCwd || gitRoot.repo, deps.env.HOME ?? '') : undefined
+  const here = scoped ? scoped.dir : cwd || gitRoot.repo
 
   const owned = tasks.filter((t) => {
     if (t.session === cid) return true
@@ -480,8 +489,8 @@ export async function renderStatusLine(
       repo: t.repo,
       subdir: t.subdir,
       here,
-      home: deps.env.HOME ?? '',
-      fold: false,
+      home: scoped ? scoped.home : deps.env.HOME ?? '',
+      fold: scoped ? scoped.fold : false,
       taskThread: '',
       sessionThread: '',
       headless: false,
