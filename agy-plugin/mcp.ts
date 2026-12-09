@@ -1,7 +1,7 @@
 // Typed wb MCP server & fail-closed gate ticket broker for Antigravity CLI (#1976).
 // Runs via `./bin/run mcp` (`agy-plugin/mcp_config.json`):
-// - Exposes 13 eager stdio MCP tools (start, status, diff, feedback, accept, discard, resume,
-//   wait, route, settings_set, patch_send, upstream, chat_reply), stripping `additionalProperties: false` so
+// - Exposes 14 eager stdio MCP tools (start, status, diff, feedback, accept, discard, resume,
+//   wait, route, settings_set, patch_send, upstream, chat_reply, run), stripping `additionalProperties: false` so
 //   agy 1.5.21's injected `toolSummary` never fails schema validation.
 // - Binds `0700` `$PLUGIN_DATA` / `0600` `$PLUGIN_DATA/gate.sock` (or `gate-<hostPid>.sock` when
 //   another live window already owns `gate.sock`) so `PreToolUse` registers `{key, conversationId,
@@ -483,12 +483,52 @@ export function mcpToolSchemas(): Array<{ name: string; description: string; inp
         required: ['text'],
       },
     },
+    // `wb run` on the host, never through `run_command`: agy's Linux `--sandbox` hides `~/.config`
+    // (routes.json, commands.json, opencode.json) and the run's detached driver would live inside
+    // the ephemeral sandbox (#2039).
+    {
+      name: 'run',
+      description: 'Run, follow or steer a deep workflow (wb run) on the host, outside agy\'s sandbox: '
+        + '`args` as on `wb run`\'s command line, or `action` (start, status, report, stop, resume/next, '
+        + 'amend, feed, close, flows) with `name` and the flags as fields. A `start` returns at once; a '
+        + 'detached driver does the work.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          args: {
+            type: 'array',
+            items: { type: 'string' },
+            description: "wb run's arguments, as on its command line (e.g. ['flows'], "
+              + "['start', 'audit-1', '--flow', 'audit', '--dry-run'], ['report', 'audit-1'], "
+              + "['stop', 'audit-1'], ['resume', 'audit-1'])",
+          },
+          action: {
+            type: 'string',
+            enum: ['start', 'status', 'report', 'stop', 'resume', 'next', 'amend', 'feed', 'close', 'flows'],
+            description: 'wb run subcommand (start, status, report, stop, resume/next, amend, feed, close, flows)',
+          },
+          name: { type: 'string', description: "the run's kebab-case name" },
+          flow: { type: 'string', description: 'shipped or user flow name (--flow)' },
+          plan: { type: 'string', description: 'flow plan file (--plan)' },
+          param: { type: 'array', items: { type: 'string' }, description: 'flow params K=V (--param)' },
+          flow_args: { type: 'string', description: "a flow slash command's argument line (--args)" },
+          dry_run: { type: 'boolean', description: 'check and estimate without starting (--dry-run)' },
+          repo: { type: 'string', description: 'repository directory (--repo)' },
+          base: { type: 'string', description: 'base commit ref (--base)' },
+          budget_usd: { type: 'number', description: 'run dollar budget (--budget-usd)' },
+          budget_min: { type: 'number', description: 'run GPU minutes budget (--budget-min)' },
+          overnight: { type: 'boolean', description: 'allow running past midnight (--overnight)' },
+          context: { type: 'string', description: 'text every item carries (--context)' },
+          context_file: { type: 'string', description: 'context file (--context-file)' },
+        },
+      },
+    },
   ]
   const byName = new Map<string, { name: string; description: string; inputSchema: object }>()
   for (const t of [...extra, ...fromSpecs]) byName.set(t.name, t)
   const order = [
     'start', 'status', 'diff', 'feedback', 'accept', 'discard', 'resume', 'wait',
-    'route', 'settings_set', 'patch_send', 'upstream', 'chat_reply',
+    'route', 'settings_set', 'patch_send', 'upstream', 'chat_reply', 'run',
   ]
   return order.map((n) => byName.get(n)!)
 }
@@ -693,6 +733,44 @@ export class McpBroker {
       const args = argsOf(input)
       return { args: ['upstream', ...args], timeout: args[0] === 'send' ? SEND_MS : RUN_MS }
     }
+    if (short === 'run') {
+      const rest = argsOf(input)
+      const action = typeof input.action === 'string' ? input.action.trim() : ''
+      if (!action) {
+        if (!rest.length) {
+          throw new Error('wb run needs a subcommand (e.g. start, flows, status, report, stop, resume)')
+        }
+        return { args: ['run', ...rest], timeout: RUN_MS }
+      }
+      const sub = action === 'next' ? 'resume' : action
+      const word = (k: string): string | undefined =>
+        (typeof input[k] === 'string' && (input[k] as string).trim() ? (input[k] as string).trim() : undefined)
+      const flag = (k: string, name: string): string[] => {
+        const v = word(k)
+        return v ? [name, v] : []
+      }
+      const num = (k: string, name: string): string[] => {
+        const v = input[k]
+        return typeof v === 'number' && Number.isFinite(v) ? [`${name}=${v}`] : []
+      }
+      const name = word('name')
+      const params = Array.isArray(input.param) ? input.param.map(String).filter(Boolean) : []
+      const flags = [
+        ...flag('flow', '--flow'),
+        ...flag('plan', '--plan'),
+        ...params.flatMap((p) => ['--param', p]),
+        ...flag('flow_args', '--args'),
+        ...(input.dry_run === true ? ['--dry-run'] : []),
+        ...flag('repo', '--repo'),
+        ...flag('base', '--base'),
+        ...num('budget_usd', '--budget-usd'),
+        ...num('budget_min', '--budget-min'),
+        ...(input.overnight === true ? ['--overnight'] : []),
+        ...flag('context', '--context'),
+        ...flag('context_file', '--context-file'),
+      ]
+      return { args: ['run', sub, ...(name ? [name] : []), ...flags, ...rest], timeout: RUN_MS }
+    }
     if (short === 'chat_reply') {
       const text = String(input.text ?? '').trim()
       const files = Array.isArray(input.files) ? input.files.map(String).filter(Boolean) : []
@@ -783,7 +861,7 @@ export class McpBroker {
     }
 
     const known = this.specByName.has(short)
-      || ['start', 'resume', 'route', 'settings_set', 'patch_send', 'upstream', 'chat_reply'].includes(short)
+      || ['start', 'resume', 'route', 'settings_set', 'patch_send', 'upstream', 'chat_reply', 'run'].includes(short)
     if (!known) {
       return { decision: 'deny', reason: `workbench: unknown tool ${short}` }
     }
@@ -1020,7 +1098,13 @@ export class McpBroker {
         try { markExplicitReply(this.d.home(), entry.conversationId, { read: this.d.read }) } catch { /* ignore */ }
       }
       let text = toolSaid(r, call.soft)
-      if ((short === 'start' || short === 'feedback' || short === 'resume') && this.d.env.WB_AGY_WAKE !== 'off') {
+      // `wb run start|resume|feed` detaches a driver as `wb start` does (#2039): its notices need a
+      // waiter too. A `--dry-run` starts nothing.
+      const ranRun = short === 'run'
+        && ['start', 'resume', 'feed'].includes(call.args[1] ?? '')
+        && !call.args.includes('--dry-run')
+      if ((short === 'start' || short === 'feedback' || short === 'resume' || ranRun)
+        && this.d.env.WB_AGY_WAKE !== 'off') {
         const armed = isWaiterArmed(this.d.home(), entry.conversationId, this.d.now(), {
           read: this.d.read,
           unlink: this.d.unlink,

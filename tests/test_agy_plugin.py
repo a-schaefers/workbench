@@ -77,7 +77,8 @@ class AgyPluginSetupTests(unittest.TestCase):
         self.wb_home = self.root_tmp / "wb-home"
         self.repo = _make_clone_repo(self.root_tmp / "clone")
         self.env = {
-            **os.environ,
+            # an inherited ANTIGRAVITY_AGENT (the suite run from inside agy) would read as a sandbox
+            **{k: v for k, v in os.environ.items() if not k.startswith("ANTIGRAVITY_")},
             "HOME": str(self.home),
             "WB_HOME": str(self.wb_home),
             "XDG_CONFIG_HOME": str(self.home / ".config"),
@@ -390,6 +391,22 @@ class AgyPluginSetupTests(unittest.TestCase):
         self.assertEqual(doc_broken.returncode, 1)
         self.assertIn("BAD agy plugin:", doc_broken.stdout)
 
+    def test_wb_doctor_says_when_agy_sandbox_hides_config(self):
+        """Inside `agy --sandbox`, ~/.config is hidden: doctor says so in one line, rather than reading
+        no routes.json and no commands.json as a broken install (#2039)."""
+        self.wb_home.mkdir(parents=True, exist_ok=True)  # an initialized wb: $WB_HOME exists, ~/.config doesn't
+        # an installed agy setup has ~/.gemini, visible inside --sandbox, while ~/.config is hidden;
+        # the sandbox hides the OPENCODE_CONFIG a task's layer names too
+        (self.home / ".gemini" / "config" / "plugins" / "workbench").mkdir(parents=True)
+        sandboxed = {"ANTIGRAVITY_AGENT": "1", "OPENCODE_CONFIG": "",
+                     "OPENCODE_CONFIG_CONTENT": "", "OPENCODE_MODELS_PATH": ""}
+        seen = self._run_wb("doctor", extra_env=sandboxed)
+        self.assertIn("~/.config/workbench isn't visible here (agy --sandbox hides ~/.config "
+                      "from sandboxed commands): run wb doctor outside the sandbox", seen.stdout)
+        # outside the sandbox the line is not there
+        plain = self._run_wb("doctor")
+        self.assertNotIn("isn't visible here", plain.stdout)
+
     def test_agent_isolation_wb_task_noop_and_driver_env(self):
         # All ANTIGRAVITY_* variables are stripped by runner.DRIVER_ENV
         for var in store.ANTIGRAVITY_ENV:
@@ -565,6 +582,7 @@ class AgyPluginSetupTests(unittest.TestCase):
         flow_md = (flow_skill / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("disable-model-invocation: true", flow_md)
         self.assertIn("wb run start --flow audit-flow", flow_md)
+        self.assertIn("mcp_workbench_wb_run", flow_md)
         marker = json.loads((flow_skill / agyplugin.SKILL_MARKER).read_text())
         self.assertEqual(marker["managed_by"], "workbench")
         self.assertEqual(marker["flow"], "audit-flow")

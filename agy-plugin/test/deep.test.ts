@@ -156,6 +156,9 @@ test('prompt deepmode on|off and deepcode (direct, /workbench entry, and [web ch
     }, deps)
     expect(textsOf(dmOn)).toContain(TOGGLED(true, 'Dynamic workflows (deepmode): On.', true, true))
     expect(textsOf(dmOn)).toContain(WORKFLOWS_RULE)
+    // the rule points wb run at the host-side tool, never the sandbox's run_command (#2039)
+    expect(WORKFLOWS_RULE).toContain('mcp_workbench_wb_run')
+    expect(WORKFLOWS_RULE).toContain('`args: ["flows"]`')
 
     // 3. Combined `deepmode off\ndeepcode rename` (onlyToggles = false) + fallback when --rule fails
     ruleOk = false

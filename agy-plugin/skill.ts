@@ -57,12 +57,16 @@ export const TOOLS_NOTE =
   + '`mcp_workbench_wb_feedback` (the whole text in `text`), `mcp_workbench_wb_accept`, '
   + '`mcp_workbench_wb_discard`, and `mcp_workbench_wb_wait` (or run `wb wait` via `run_command` '
   + 'with `WaitMsBeforeAsync: 500` to wait in the background); use `run_command` for the rest of `wb`. '
-  + 'A role change (`mcp_workbench_wb_route`), a start on an API model (`mcp_workbench_wb_start`) '
+  + 'Deep workflows are `mcp_workbench_wb_run` (`wb run start`, `flows`, `status`, `report`, `stop`, '
+  + '`resume`, `feed`, `amend`, `close`). A role change (`mcp_workbench_wb_route`), a start on an API '
+  + 'model (`mcp_workbench_wb_start`) '
   + 'and a Settings row a role needs (`mcp_workbench_wb_settings_set`) go through those tools, never the '
   + 'shell: they run on the user\'s ask (their words are the yes) and ask them in a confirmation prompt '
   + 'first only where Asking first asks (`wb studio asks`). A patch sent upstream goes through '
   + '`mcp_workbench_wb_patch_send`, as Posting to GitHub says. A `[web chat]` message is answered with '
-  + '`mcp_workbench_wb_chat_reply`.'
+  + '`mcp_workbench_wb_chat_reply`. When `run_command` runs in a sandbox (`--sandbox` hides `~/.config`), '
+  + 'a command that reads `~/.config/workbench` directly (`wb doctor`, `wb bench self`, `wb image`, '
+  + '`wb try`) must run outside the sandbox.'
 
 const wakes = (w: Where): string =>
   w.wakes
@@ -142,7 +146,8 @@ export const HOST_LINES: readonly Rule[] = [
   { from: /With `ultracode` and `deepcode` in one prompt,[\s\S]*?never redoes it\.\n/, to: '', files: SKILL },
   line(
     'Without the mod, wait with `wb wait <run>` run in the background (Bash `run_in_background`), again after each.',
-    'With wakes off (or to follow a run in the background), run `wb wait <run>` via `run_command` with `WaitMsBeforeAsync: 500`, again after each.',
+    '`wb run` in this section is `mcp_workbench_wb_run` (its `args` as on the command line), never `run_command`: agy\'s `--sandbox` hides `~/.config`, so a run started there would see no roles and its driver would die with the sandbox. Wait with `wb wait <run>` via `run_command` with `WaitMsBeforeAsync: 500`, again after each.',
+    '*',
   ),
   // Gated role, start, settings changes
   line(
@@ -640,6 +645,8 @@ export function renderFlowSkill(flow: FlowCommand): string {
   const body =
     `Run Workbench flow \`${flow.flow}\` (\`${usage}\`).\n\n`
     + `Follow the \`[workbench]\` message injected for \`/${flow.command}\`: \`PreInvocation\` provides `
-    + `the exact \`wb run start --flow ${flow.flow}\` command and arguments when Workbench mode is active.\n`
+    + `the exact \`wb run start --flow ${flow.flow}\` command and arguments when Workbench mode is active; `
+    + `run it through \`mcp_workbench_wb_run\` (its \`args\` as on the command line), never \`run_command\` `
+    + `(agy's sandbox hides \`~/.config\`).\n`
   return renderCommandSkill({ name: flow.command, description: desc, body })
 }
