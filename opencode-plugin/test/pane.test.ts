@@ -43,15 +43,19 @@ test('the scan lists each open task with its view facts and owner keys, a closed
   const fs = files({
     'fix-it': [spec('fix-it', { session: 'ses_a', driver: { tool: 'opencode' }, cwd: '/p', repo: '/p', group: 'g', auto_fix: 2 }),
       status(RUNNING, { tools: 3, tok_out: 1200, auto_fixes: 1 })],
+    'agy-it': [spec('agy-it', { session: 'ses_b', driver: { tool: 'agy' }, cwd: '/p', repo: '/p' }),
+      status(RUNNING)],
     'old-one': [spec('old-one'), status(ACCEPTED, { updated_at: NOW / 1000 - 3600 })],
     'new-one': [spec('new-one'), status(ACCEPTED)],
     replay: [spec('replay', { bench: true }), status(RUNNING)],
   }, reads)
   const list = scanTasks(HOME, NOW, gone, fs)
-  expect(list.map(t => t.name)).toEqual(['fix-it', 'new-one'])
+  expect(list.map(t => t.name)).toEqual(['fix-it', 'agy-it', 'new-one'])
   const t = list[0]!
   expect([t.phase, t.session, t.driver, t.cwd, t.group, t.tools, t.tokOut, t.autoFixes, t.autoFixMax])
     .toEqual([RUNNING, 'ses_a', 'opencode', '/p', 'g', 3, 1200, 1, 2])
+  // an Antigravity driver's is `agy`, as store.driver_of names it, never `claude` for its session (#2001)
+  expect([list[1]!.session, list[1]!.driver]).toEqual(['ses_b', 'agy'])
   // closed past the half hour: never read again (the mod's rule, the 2026-11-16 audit)
   expect([...gone]).toEqual(['old-one'])
   reads.length = 0

@@ -6,7 +6,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { ACTIVE, NEEDS, openCounts, owns } from '../mod/hooks/core.ts'
-import { DEEP_BADGE, MODELINE, SOLO_BADGE, linkDown, modeline, soloOf, type Link } from '../mod/hooks/modeline.ts'
+import { DEEP_BADGE, SOLO_BADGE, linkDown, modeline, soloOf, type Link } from '../mod/hooks/modeline.ts'
+import { AGY as SAY } from '../mod/hooks/story.ts'
 import { MARK, apiWorking, bar, clip, placeOf, stageOf } from '../mod/hooks/tasks.ts'
 import { SESSION_RE } from '../opencode-plugin/consent.ts'
 import { capOf, linkOf, scanTasks, type Cap, type Files, type PaneTask } from '../opencode-plugin/pane.ts'
@@ -24,6 +25,9 @@ export const STATUSLINE_RUN_MS = 1_500
 export const MAX_TASK_DETAIL_LINES = 3
 // Narrower than this, line 2's badges are all there is room for: never a detail row.
 export const DETAIL_MIN_COLS = 48
+
+/** The pane's name in agy: the story's `Workbench`, never Claude Code's `Claude's Workbench` (#2001). */
+export const AGY_MODELINE: string = SAY['modeline']
 
 export interface StatusLineInput {
   readonly conversation_id?: string
@@ -209,8 +213,8 @@ function styleHead(head: string): string {
   if (out.startsWith('[•_•] ')) {
     out = `${BOLD_CYAN}[•_•]${RESET} ${out.slice(6)}`
   }
-  if (out.includes(MODELINE)) {
-    out = out.replace(MODELINE, `${BOLD}${MODELINE}${RESET}`)
+  if (out.includes(AGY_MODELINE)) {
+    out = out.replace(AGY_MODELINE, `${BOLD}${AGY_MODELINE}${RESET}`)
   }
   if (out.includes(SOLO_BADGE)) {
     out = out.replace(SOLO_BADGE, `${YELLOW}${SOLO_BADGE}${RESET}`)
@@ -221,7 +225,7 @@ function styleHead(head: string): string {
 }
 
 function renderLine1(link: Link, cols: number, deep: boolean, solo: boolean, away: boolean): string {
-  const ml = modeline(link, cols, MODELINE, deep, solo)
+  const ml = modeline(link, cols, AGY_MODELINE, deep, solo)
   const rawBar = ml.bar
   const sepIdx = rawBar.indexOf(' - ')
   let styled: string

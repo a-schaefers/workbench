@@ -42,6 +42,9 @@ import re
 # agent" when none is known, never a bare "Claude": the orchestrator may be anything (the owner's
 # rule, 2026-12-02); `orchestrator_intro` the same, said the first time, with what it is. The
 # OpenCode workers are "subagents", never a bare "agents" (the owner's unslop request, 2026-12-04).
+# `modeline` the name the host's pane's last row says: `Claude's Workbench` in Claude Code alone,
+# `Workbench` in OpenCode and Antigravity (issue #2001: agy said Claude's); `linkplace` where that
+# host shows the web app's link (`link.where`: Claude Code's pane, OpenCode's panel, agy's status line).
 DRIVERS: dict[str, dict[str, str]] = {
     "claude-code": {"who": "Claude", "app": "Claude Code", "listen": "and run /workbench",
                     "grant": "claude --permission-mode auto", "reply": "`wb chat reply`",
@@ -49,23 +52,30 @@ DRIVERS: dict[str, dict[str, str]] = {
                     "answered": "in the terminal; with the user's Settings row Answer prompts here on, a "
                                 "permission is a card in the chat too, the first answer wins (never Always)",
                     "raised": "here (or a permission on its card in the chat, when the user turned that on in Settings)",
-                    "orchestrator": "Claude Code", "orchestrator_intro": "Claude Code, the orchestrator agent in your terminal,"},
+                    "orchestrator": "Claude Code", "orchestrator_intro": "Claude Code, the orchestrator agent in your terminal,",
+                    "modeline": "Claude's Workbench",
+                    "linkplace": "its link is on the /workbench pane's modeline"},
     "opencode": {"who": "OpenCode", "app": "OpenCode", "listen": "and run /workbench", "grant": "opencode --auto",
                  "reply": "the workbench_chat_reply tool", "prompts": "a permission, a question, an MCP server's form",
                  "answered": "in the terminal; with the user's Settings row Answer prompts here on, a "
                              "permission or a question is a card in the chat too, the first answer wins (never Always)",
                  "raised": "here (or on its card in the chat, when the user turned that on in Settings)",
-                 "orchestrator": "OpenCode", "orchestrator_intro": "OpenCode, the orchestrator agent in your terminal,"},
+                 "orchestrator": "OpenCode", "orchestrator_intro": "OpenCode, the orchestrator agent in your terminal,",
+                 "modeline": "Workbench",
+                 "linkplace": "its link is on the Workbench panel's modeline"},
     "agy": {"who": "Antigravity", "app": "Antigravity CLI", "listen": "and run /workbench",
             "grant": "agy --mode auto", "reply": "the mcp_workbench_wb_chat_reply tool",
             "prompts": "a permission, an ask_question question", "answered": "in the terminal",
             "raised": "here", "orchestrator": "Antigravity CLI",
-            "orchestrator_intro": "Antigravity CLI, the orchestrator agent in your terminal,"},
+            "orchestrator_intro": "Antigravity CLI, the orchestrator agent in your terminal,", "modeline": "Workbench",
+            "linkplace": "its link is on the Workbench status line under the prompt"},
     "any": {"who": "Claude or OpenCode", "app": "Claude Code or OpenCode", "listen": "and run /workbench", "grant": "",
             "reply": "`wb chat reply`", "prompts": "a permission, a question, a plan, an MCP server's form",
             "answered": "in the terminal", "raised": "here",
             "orchestrator": "the orchestrator agent",
-            "orchestrator_intro": "the orchestrator agent in your terminal (Claude Code or OpenCode)"},
+            "orchestrator_intro": "the orchestrator agent in your terminal (Claude Code or OpenCode)",
+            "modeline": "Workbench",
+            "linkplace": "its link is on the pane's modeline"},
 }
 
 # Each sentence once. Keys by family: `purpose` (the chat's first-open line, #1341), `rule.*` (the
@@ -109,6 +119,7 @@ TEXTS: dict[str, str] = {
     # the page says what the tour's Settings slide says, in the same words
     "settings.lead": "These are set by {orchestrator} as it learns what you want. Change anything yourself "
                      "whenever you like; you work on it together.",
+    "modeline": "{modeline}",
     "state.none": "No session is listening: messages wait.",
     "state.idle": "{Who} is listening in {where}.",
     "state.working": "{Who} is working in {where}.",
@@ -129,8 +140,8 @@ TEXTS: dict[str, str] = {
     "receipt.blocked": "Waiting behind the prompt in the terminal",
     "lane": "This chat is a second lane to {who}, not a copy of the terminal: {who} answers here with what "
             "matters, and most work can run from here, more so with {who} run with permissions granted.",
-    "link.where": "Open the web app to message {who} from anywhere and change your settings: its link is on the "
-                  "/workbench pane's modeline, and `wb server url` prints it (the token in it is the key: keep it private).",
+    "link.where": "Open the web app to message {who} from anywhere and change your settings: {linkplace}, and "
+                  "`wb server url` prints it (the token in it is the key: keep it private).",
     "moved.deepmode": "Deepmode is off: in 2.2, on runs every substantive request as a deep workflow (wb run) on "
                       "your agents, within the day cap, so 2.1's Dynamic workflows on didn't carry over. "
                       "/workbench-deepmode on turns it on.",
@@ -230,12 +241,12 @@ HOSTS = ("claude-code", "opencode", "agy")
 ONLY: dict[str, tuple[str, ...]] = {"next.grant": HOSTS, "refusal.question": HOSTS, "refusal.plan": ("claude-code",),
                                     "refusal.consent": HOSTS, "skill.rule": HOSTS, "skill.prompts": HOSTS,
                                     "tasks.pickup": HOSTS, "firstrun.note": HOSTS, "skill.asks": HOSTS,
-                                    "solo.rule": HOSTS, "solo.back": HOSTS}
+                                    "solo.rule": HOSTS, "solo.back": HOSTS, "modeline": HOSTS}
 
 # What the hosts' generated mod/hooks/story.ts carries, filled for each host a key is said for:
 # the mod (register.tsx) and the OpenCode plugin (chat.ts, skill.ts) import it.
 HOST: tuple[str, ...] = ("refusal.question", "refusal.plan", "refusal.consent", "skill.rule", "skill.prompts",
-                         "tasks.pickup", "firstrun.note", "skill.asks", "solo.rule", "solo.back")
+                         "tasks.pickup", "firstrun.note", "skill.asks", "solo.rule", "solo.back", "modeline")
 
 # What the web app's generated story.ts carries: the keys its page reads (`data-story`, app.ts; tour.ts's slides).
 PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "settings.lead", "receipt.blocked", "lane",
