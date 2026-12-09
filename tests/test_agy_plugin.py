@@ -964,10 +964,10 @@ class TestPidNamespace(unittest.TestCase):
         })
         t.set_status(phase="review", round=1, machine=store.machine())
         err = io.StringIO()
-        me = os.getpid()
+        adopter = self.pid
         with mock.patch.object(store, "pidns", return_value=foreign), \
-                mock.patch.object(cli.models, "_alive", side_effect=lambda p, *a: p == me), \
-                mock.patch.object(sys, "argv", ["wb", "adopt", "t-claude", "--pid", str(me), "--session", "claude-s2"]), \
+                mock.patch.object(cli.models, "_alive", side_effect=lambda p, *a: p == adopter), \
+                mock.patch.object(sys, "argv", ["wb", "adopt", "t-claude", "--pid", str(adopter), "--session", "claude-s2"]), \
                 redirect_stderr(err):
             self.assertFalse(cli._owner_gone(t.spec))
             with self.assertRaises(SystemExit) as ctx:
