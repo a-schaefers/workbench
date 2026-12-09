@@ -1235,6 +1235,42 @@ class TestPruneCopiesLiveCwd(unittest.TestCase):
         (root / "not-a-pid").mkdir()
         self.assertEqual(agyplugin._proc_cwds(root), [real.resolve()])
 
+    def test_lsof_cwds_keep_an_open_copy_on_macos(self):
+        # #2016: macOS has no procfs; `lsof -a -d cwd -Fn` names each cwd, and a pid whose cwd it
+        # could not read (`readlink: Permission denied`) is skipped, not fatal.
+        copy_a, copy_b, copy_c = self._copies()
+        out = (f"p101\nn/usr/bin\np202\nn{copy_a / 'agy-plugin'}\n"
+               "p303\nn/proc/303/cwd (readlink: Permission denied)\n")
+
+        expected = [Path("/usr/bin").resolve(), (copy_a / "agy-plugin").resolve()]
+        self.assertEqual(agyplugin._lsof_cwds(lambda: out), expected)
+        fake_cp = subprocess.CompletedProcess(["lsof", "-a", "-d", "cwd", "-Fn"], 1, stdout=out, stderr="")
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(agyplugin.subprocess, "run", return_value=fake_cp) as m_run:
+            self.assertEqual(agyplugin._proc_cwds(Path("/nonexistent-proc")), expected)
+            self.assertEqual(m_run.call_args[0][0], ["lsof", "-a", "-d", "cwd", "-Fn"])
+            self.assertIs(m_run.call_args[1].get("check"), False)
+        # `lsof` prints an unreadable cwd as `n<something> (readlink: …)`: never a path of its own.
+        self.assertEqual(agyplugin._lsof_cwds(
+            lambda: "p404\nn/proc/404/cwd (readlink: Permission denied)\nfcwd\nn/also/deleted (deleted)\n"),
+            [])
+        with mock.patch.object(agyplugin, "_proc_cwds", return_value=agyplugin._lsof_cwds(lambda: out)):
+            agyplugin._prune_copies({copy_c})
+        self.assertTrue(copy_a.is_dir(), "the copy the lsof entry's cwd sits in")
+        self.assertTrue(copy_c.is_dir(), "the copy in keep")
+        self.assertFalse(copy_b.exists(), "unreferenced copies still pruned")
+
+    def test_lsof_cwds_is_empty_when_lsof_fails(self):
+        def missing() -> str:
+            raise FileNotFoundError("lsof")
+        self.assertEqual(agyplugin._lsof_cwds(missing), [])
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(agyplugin._proc_cwds(Path("/nonexistent-proc"), missing), [])
+
+        def slow() -> str:
+            raise subprocess.TimeoutExpired("lsof", 5)
+        self.assertEqual(agyplugin._lsof_cwds(slow), [])
+
     def test_a_nested_cwd_protects_its_top_copy_directory(self):
         copy_a, copy_b, copy_c = self._copies()
         with mock.patch.object(agyplugin, "_proc_cwds",
