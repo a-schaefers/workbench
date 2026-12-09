@@ -402,6 +402,26 @@ test('a delegate\'s token and the tokens\' file are the user\'s too: no shell li
   }
 })
 
+// The words a refused driver session reads say where its agent token may be used (#2009): an MCP
+// server in the host's own config (its stdio calls never pass the shell), never the shell
+test('CHAT_KEY_OWN points a driver session to scripts/mcp_server.py in its host\'s own MCP config, and words it the same in the mod', async () => {
+  for (const part of ['scripts/mcp_server.py', 'WORKBENCH_TOKEN_FILE', '~/.gemini/config/mcp_config.json']) has(CHAT_KEY_OWN, part)
+  // the assignment and its continuation lines (each a string joined by a trailing `+`)
+  const text = (url: URL) => {
+    const src = readFileSync(fileURLToPath(url), 'utf8')
+    const open = src.indexOf('export const CHAT_KEY_OWN')
+    if (open < 0) return ''
+    const rest = src.slice(open).split('\n')
+    const expr = [rest[0]!.replace(/^export const CHAT_KEY_OWN[^=]*?=\s*/, '')]
+    for (let i = 1; /\+\s*$/.test(expr.at(-1)!); i++) expr.push(rest[i]!)
+    return (0, eval)(`(${expr.join('\n')}\n)`) as string
+  }
+  const gates = new URL('../gates.ts', import.meta.url)
+  const mod = new URL('../../mod/hooks/register.tsx', import.meta.url)
+  expect(text(gates)).toBe(CHAT_KEY_OWN)
+  expect(text(mod)).toBe(CHAT_KEY_OWN)
+})
+
 test('the coding gate: decide passes, ask asks once with the form, only refuses, a one-task exception starts', async () => {
   const home = scratch()
   try {

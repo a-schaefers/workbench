@@ -10223,7 +10223,15 @@ client; the server needs no browser.
   token, `chat.TOKEN_FILE_HINT`: a file tool on it or under it, a command naming it) and the clients'
   variables (`$WORKBENCH_TOKEN`, `$WORKBENCH_TOKEN_FILE`, `$CLAUDE_WB_TOKEN`) are refused with
   `CHAT_KEY_OWN`, as the key is: a token read there is used without its `wbu-` in a line (the
-  #1724 review, 2026-12-03). **The self-loop** (the Decision's free safeguard): a user-tier token
+  #1724 review, 2026-12-03). The same refusal is why a session that drives Workbench reaches the
+  chat API with an agent's token (`wba-…`) by running `scripts/mcp_server.py`
+  (`skill/agents/ask-workbench/scripts/mcp_server.py`) as an MCP server in its host's own MCP config
+  (such as `~/.gemini/config/mcp_config.json` on `agy`), with `WORKBENCH_TOKEN_FILE` in that server's
+  `env`: its stdio calls never pass the hosts' shell gate, where an interpreter heredoc could read
+  the file anyway (the shell gate can't tell an agent's token file from a `wbu-` one). `CHAT_KEY_OWN`
+  says so (the #2009 review, 2026-12-08), and the README's `agy` quickstart shows the entry;
+  `wb setup --agy` never writes a token path. **The self-loop** (the Decision's free safeguard): a
+  user-tier token
   used from inside the listening driver (ask_workbench.py run by its shell, with the variables in its
   environment; the MCP server registered in its own session) would make the driver's own words the
   user's and answer its own asks. `/api/health` names, to a user-tier caller from this machine only,
@@ -20966,7 +20974,8 @@ doc needs its own `!/` line).
   `workbench_route`/`workbench_start`/`workbench_settings_set` (the dry run's `approval`) and `workbench_patch_send` (`send-ok`'s).
 - **The web app's key** (#1707): `chat.token_path` and `chat.port` (the token's file, the port) ↔ the mod's `chatKey`
   and gates.ts `chatKeyFile`/`chatPort`; the mod's `chatKeyUse` ↔ gates.ts `chatKeyUse`, the same rule, and
-  `CHAT_KEY_OWN`'s words in both (gates.ts imports nothing of the mod's). **A verb moved between `wb chat` and `wb
+  `CHAT_KEY_OWN`'s words in both (gates.ts imports nothing of the mod's; `opencode-plugin/test/consent.test.ts`
+  reads both files and compares them word for word, #2009). **A verb moved between `wb chat` and `wb
   server`** (`cli.CHAT_VERBS`, `cli.SERVER_VERBS`, 2026-12-04) ↔ both hosts' `chatKeyUse` (either word, then a bare `url` anywhere after it)
   and their quick filter before it (the mod's `chatKeyRefusal`, consent.ts `keyLine`: a `wb server url` line once
   skipped it), `settings.key_for` (`chat` and `server` both read back), and the shipped unit and plist (an old

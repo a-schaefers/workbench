@@ -912,10 +912,12 @@ const realPath = async ($: any, p: string): Promise<string> =>
 // a bearer to the web app's port with it. This stops a mistake and casual misuse, never a determined process: the file is the user's,
 // and their own shell, or a command spelled to slip past these words, still reads it. The OpenCode
 // plugin's gates.ts (chatKeyUse) holds the same rule.
-export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) is the user's alone: no " +
-  'orchestrator reads it, prints it (wb server url) or sends it as a bearer to the web app. Tell ' +
+export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) and ~/.workbench-tokens are the user's: no " +
+  'orchestrator reads them, prints the key (wb server url) or sends it as a bearer from its shell. Tell ' +
   'the user what you wanted done there; they do it in the web app or their own terminal. Another agent ' +
-  'gets a token of its own, which the user makes (wb server token add).'
+  'gets a token of its own (wb server token add); to reach the chat API from a session that drives ' +
+  "Workbench, run scripts/mcp_server.py as an MCP server in the host's own MCP config (such as agy's " +
+  "~/.gemini/config/mcp_config.json) with WORKBENCH_TOKEN_FILE in that server's env."
 export interface ChatKey { file: string; home: string; cwd: string; port: number }
 export const AGENTS_FILE = 'chat-agents.json' // the tokens' hashes, beside the key (chat.agents_path)
 export const TOKENS_DIR = '.workbench-tokens' // in the home: where the Connect page keeps clients' tokens
