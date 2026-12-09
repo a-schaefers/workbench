@@ -973,9 +973,11 @@ export async function handlePreToolUse(
   }
 
   // 2. call_mcp_tool: refuse targeting wb MCP server, gate targeting GitHub MCP server
+  // agy 1.5.21's `call_mcp_tool` schema is PascalCase (`ServerName`, `ToolName`, `Arguments`, the
+  // last an object or a JSON string): read those first, or every real call skipped both gates (#2037)
   if (toolName === 'call_mcp_tool') {
-    const srv = String(args.serverName ?? args.server ?? args.server_name ?? '')
-    const subTool = String(args.toolName ?? args.tool ?? args.name ?? '')
+    const srv = String(args.ServerName ?? args.serverName ?? args.server ?? args.server_name ?? '')
+    const subTool = String(args.ToolName ?? args.toolName ?? args.tool ?? args.name ?? '')
     if (/^(?:workbench[_-]?wb|wb|workbench)$/i.test(srv) || /^mcp_workbench_wb_/i.test(subTool)) {
       return {
         decision: 'deny',
@@ -983,7 +985,12 @@ export async function handlePreToolUse(
       }
     }
     if (/github/i.test(srv) || /github/i.test(subTool)) {
-      const ghInput = isObj(args.arguments) ? args.arguments : args
+      const rawArgs = args.Arguments ?? args.arguments
+      let parsedArgs: unknown = null
+      if (typeof rawArgs === 'string') {
+        try { parsedArgs = JSON.parse(rawArgs) } catch { /* not JSON: fall back to args */ }
+      }
+      const ghInput = isObj(parsedArgs) ? parsedArgs : isObj(rawArgs) ? rawArgs : args
       const ghAction = subTool.replace(/^[^_]*github[^_]*_/i, '')
       const res = await checkGithubMcp(d, conversationId, subTool || srv, ghAction, ghInput, cwd, promptable())
       if (res) return res
