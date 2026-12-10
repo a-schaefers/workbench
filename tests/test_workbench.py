@@ -50144,7 +50144,7 @@ THINK_CATALOG = [
 class ApiThinking(Base):
     """Thinking per task (#1018): an API task runs with thinking off unless its role says on,
     through the catalog's own off variant or wb's `wb-off` in the layer, fixed at wb start and
-    shown from task.json; a GPU task as before."""
+    shown from task.json; a GPU task too, through `wb-off` or `wb-on` (2026-12-10)."""
     catalog = ApiHarness.catalog
     capture = ApiHarness.capture
     real_env = ApiHarness.real_env
@@ -50394,20 +50394,126 @@ class ApiThinking(Base):
                                                        "settings": {"baseURL": "http://h/v1"},
                                                        "models": {"m": {"variants": [wbs]}}}}})
 
-    def test_a_gpu_task_gets_no_variant_whatever_the_roles_thinking(self):
+    def test_a_gpu_task_whose_model_doesnt_reason_gets_no_variant_whatever_the_roles_thinking(self):
+        # a GPU entry that doesn't say it reasons runs as it is: its thinking said, never a variant
         self.start("t-gpu", "ok")
         wait_phase("t-gpu", {"review"})
         task = store.Task("t-gpu")
-        self.assertEqual(task.spec["opencode_model"], task.spec["model"])          # as today
-        self.assertFalse({"thinking", "thinking_shown", "thinking_off"} & set(task.spec))
+        self.assertEqual(task.spec["opencode_model"], task.spec["model"])          # as before
+        self.assertEqual((task.spec["thinking"], task.spec["thinking_shown"]), ("off", runner.THINKING_NOT))
+        self.assertFalse({"thinking_off", "thinking_on", "review_model"} & set(task.spec))
         gpu = self.models.resolve(task.spec["model"])
-        spec = {**task.spec, "thinking": "off"}                     # as #1016 writes it for a GPU role
-        self.assertEqual(runner.with_thinking(gpu, spec), spec)
+        spec = runner.with_thinking(gpu, {**task.spec, "thinking": "on", "thinking_review": "on"})
+        self.assertEqual((spec["opencode_model"], spec["thinking_shown"]), (task.spec["model"], runner.THINKING_NOT))
+        self.assertNotIn("review_model", spec)
         layer = runner.write_config_layer(task).read_text()
         self.assertNotIn("wb-off", layer)
         self.assertEqual(json.loads(layer)["small_model"], task.spec["model"])
         from workbench import results
-        self.assertNotIn("thinking", results.record(task, "discarded"))
+        self.assertEqual(results.record(task, "discarded")["thinking"], "off")
+        self.assertNotIn(runner.THINKING_NOT, transcript.model_line(task, {}))   # its entry's own line
+
+    GPU_ID = "ollama/mimo-v2.6:9b-q8_0"
+
+    def start_gpu(self, name, **role):
+        """wb start --role trivial, the role on the GPU pinned to GPU_ID, whose entry says it
+        reasons (2026-12-10: a GPU task thought as its entry said, whatever the role's thinking)."""
+        path = Path(os.environ["WB_OPENCODE_CONFIG"])
+        cfg = json.loads(path.read_text())
+        cfg["provider"]["ollama"]["models"]["mimo-v2.6:9b-q8_0"]["reasoning"] = True
+        path.write_text(json.dumps(cfg))
+        Path(os.environ["WB_ROUTES"]).write_text(json.dumps({"v": 1, "roles": {
+            "trivial": {"via": "gpu", "gpu": self.GPU_ID, **role}}}))
+        with mock.patch.object(cli, "spawn_runner", lambda t: 0):
+            out = run_wb("start", name, "--spec", str(self.spec), "--repo", str(self.repo), "--role", "trivial")
+        return store.Task(name), out
+
+    def test_a_gpu_role_with_thinking_off_runs_wb_off_at_reasoning_effort_none_from_the_layer(self):
+        task, out = self.start_gpu("t-goff")
+        sp = task.spec
+        self.assertEqual((sp["opencode_model"], sp["thinking"], sp["thinking_shown"], sp["thinking_off"]),
+                         (f"{self.GPU_ID}#wb-off", "off", "thinking off", {"settings": {"reasoningEffort": "none"}}))
+        self.assertFalse({"thinking_on", "review_model"} & set(sp))
+        self.assertNotIn("thinking", out.split("model: ", 1)[1].splitlines()[0])  # off goes unsaid
+        layer = json.loads(runner.write_config_layer(task).read_text())
+        self.assertEqual(layer["provider"]["ollama"]["models"]["mimo-v2.6:9b-q8_0"]["variants"],
+                         {"wb-off": {"reasoningEffort": "none"}})
+        self.assertEqual(layer["small_model"], f"{self.GPU_ID}#wb-off")
+        env = runner.opencode_env(task)
+        self.assertIn('"wb-off":{"reasoningEffort":"none"}', env["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(self.fake_run(task, env)[0], 0)                     # the variant resolves
+
+    def test_a_gpu_role_with_thinking_on_runs_wb_on_at_effort_high_and_says_so(self):
+        task, out = self.start_gpu("t-gon", thinking="on")
+        sp = task.spec
+        self.assertEqual((sp["opencode_model"], sp["thinking"], sp["thinking_shown"], sp["thinking_on"]),
+                         (f"{self.GPU_ID}#wb-on", "on", "thinking on (effort high)",
+                          {"settings": {"reasoningEffort": "high"}}))
+        self.assertNotIn("thinking_off", sp)
+        self.assertIn(" · thinking on (effort high)\n", out)                  # the start line
+        self.assertIn(" · thinking on (effort high) · ", transcript.model_line(task, {}))   # wb watch's
+        layer = json.loads(runner.write_config_layer(task).read_text())
+        self.assertEqual(layer["provider"]["ollama"]["models"]["mimo-v2.6:9b-q8_0"]["variants"],
+                         {"wb-on": {"reasoningEffort": "high"}})
+        env = runner.opencode_env(task)
+        self.assertIn('"wb-on":{"reasoningEffort":"high"}', env["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(self.fake_run(task, env)[0], 0)
+        os.unlink(runner.write_config_layer(task))                           # no layer, no wb-on
+        self.assertNotEqual(self.fake_run(task, {**env, "OPENCODE_CONFIG_CONTENT": "{}"})[0], 0)
+
+    def test_a_gpu_roles_self_review_thinking_runs_that_round_on_wb_on_and_both_variants_go_in_the_layer(self):
+        task, out = self.start_gpu("t-grev", thinking_review="on")
+        sp = task.spec
+        self.assertEqual((sp["opencode_model"], sp["review_model"], sp["thinking_shown"], sp["thinking_review"]),
+                         (f"{self.GPU_ID}#wb-off", f"{self.GPU_ID}#wb-on", "thinking: review only (effort high)", "on"))
+        self.assertEqual((sp["thinking_off"], sp["thinking_on"]), ({"settings": {"reasoningEffort": "none"}},
+                                                                   {"settings": {"reasoningEffort": "high"}}))
+        self.assertIn(" · thinking: review only (effort high)\n", out)
+        layer = json.loads(runner.write_config_layer(task).read_text())
+        self.assertEqual(layer["provider"]["ollama"]["models"]["mimo-v2.6:9b-q8_0"]["variants"],
+                         {"wb-off": {"reasoningEffort": "none"}, "wb-on": {"reasoningEffort": "high"}})
+        content = runner.opencode_env(task)["OPENCODE_CONFIG_CONTENT"]
+        self.assertIn('"variants":{"wb-off":{"reasoningEffort":"none"},"wb-on":{"reasoningEffort":"high"}}', content)
+        task.set_status(round_for="self_review")
+        self.assertEqual(runner.round_model(task), f"{self.GPU_ID}#wb-on")
+        # the user asked for a thinking self-review: on, though the GPU's is learned
+        self.assertEqual(runner.fixed_knobs(task, self.models.resolve(self.GPU_ID)), {"self_review": 1})
+        from workbench import results
+        self.assertEqual(results.record(task, "discarded")["thinking_review"], "on")
+
+    def test_a_gpu_models_own_listed_variants_are_read_as_an_api_models_are(self):
+        M = lambda **cfg: self.models.Model(id="llamacpp/q", provider="llamacpp", name="q",  # noqa: E731
+                                            base_url="http://127.0.0.1:8080/v1", engine="server", label="Q", config=cfg)
+        quick = M(reasoning=True, variants={"quick": {"reasoningEffort": "none"}, "deep": {"reasoningEffort": "high"}})
+        self.assertEqual(runner.with_thinking(quick, {})["opencode_model"], "llamacpp/q#quick")
+        self.assertNotIn("thinking_off", runner.with_thinking(quick, {}))
+        efforts = M(reasoning=True, variants={v: {"reasoningEffort": v} for v in ("none", "low", "high")})
+        self.assertEqual(runner.with_thinking(efforts, {"thinking": "on"})["opencode_model"], "llamacpp/q#high")
+        # a user's own wb-on loses to wb's, as wb-off does
+        mine = M(reasoning=True, variants={"wb-on": {"reasoningEffort": "low"}})
+        self.assertEqual(runner.with_thinking(mine, {"thinking": "on"})["thinking_on"],
+                         {"settings": {"reasoningEffort": "high"}})
+        self.assertEqual(runner.with_thinking(M(reasoning=False), {"thinking": "on"})["opencode_model"], "llamacpp/q")
+
+    def test_every_gpu_start_path_of_a_role_carries_its_thinking_and_self_review_thinking(self):
+        from workbench import routes
+        doc = {"v": 1, "roles": {"trivial": {"via": "gpu", "gpu": routes.AUTO, "thinking": "on",
+                                             "thinking_review": "on", "api": "deepseek/deepseek-flash"}}}
+        Path(os.environ["WB_ROUTES"]).write_text(json.dumps(doc))
+        want = {"via": "gpu", "role": "trivial", "thinking": "on", "thinking_review": "on"}
+        self.assertEqual(routes.resolve("trivial", "trivial", None)[3], want)                 # the router's pick
+        doc["roles"]["trivial"]["gpu"] = self.GPU_ID
+        Path(os.environ["WB_ROUTES"]).write_text(json.dumps(doc))
+        self.assertEqual(routes.resolve("trivial", "trivial", None)[3], want)                 # the pin
+        doc["roles"]["trivial"]["gpu"] = "ollama/gone"
+        Path(os.environ["WB_ROUTES"]).write_text(json.dumps(doc))
+        self.assertEqual(routes.resolve("trivial", "trivial", None)[3], want)                 # a pin gone
+        self.assertEqual(routes.resolve("trivial", "trivial", None, side="gpu")[3], want)     # a run's item
+        gpu = self.models.resolve(self.GPU_ID)
+        self.assertEqual(routes.fallback_routed(routes.read(), "trivial", gpu, "deepseek/deepseek-flash"),
+                         {**want, "fallback": True, "fallback_from": "deepseek/deepseek-flash"})
+        self.assertEqual(cli._routed_keys({**want, "said": "x"}), want)      # task.json's keys, said aside
+        self.assertEqual(routes.resolve("trivial", "trivial", self.GPU_ID)[3], {"via": "gpu", "role": "trivial"})
 
     @unittest.skipUnless(shutil.which("opencode"), "needs the real opencode")
     def test_real_opencode_sends_thinking_disabled_through_wb_off_and_the_catalogs_none(self):
@@ -59015,8 +59121,10 @@ class FallbackMoves(Base):
         st, sp = task.status, task.spec
         self.assertEqual(st["phase"], "review", st.get("last"))
         self.assertEqual((sp["model"], sp["via"], sp["fallback"]), (other, "gpu", True))
-        for key in ("provider", "thinking", "said"):
+        for key in ("provider", "said"):
             self.assertNotIn(key, sp)
+        # the role's thinking, fixed again for the GPU model (2026-12-10: a GPU task's too)
+        self.assertEqual((sp["thinking"], sp["thinking_shown"], sp["opencode_model"]), ("off", runner.THINKING_NOT, other))
         self.assertEqual(len(self.events(task, "load")), 1)              # revived once, then moved
         self.assertTrue(self.events(task, "fallback")[0]["moved"])
         self.assertFalse(runner.catalog_path(task).exists())             # the GPU's: no API catalog

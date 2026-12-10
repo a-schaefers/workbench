@@ -172,8 +172,8 @@ def record(task: store.Task, outcome: str, last_step: dict | None = None, **extr
            **({"landed_steps": landed} if landed else {}),
            "window": st.get("window"),
            **({"weights_id": spec["weights_id"]} if spec.get("weights_id") else {}),  # #726
-           # an API task's thinking, off or on (the weekly check's evidence, #1018); a GPU task
-           # thinks as its OpenCode entry says, so it has none
+           # the task's thinking, off or on (the weekly check's evidence, #1018), either side's
+           # since 2026-12-10; a GPU task from before thought as its OpenCode entry said: none
            **({"thinking": spec["thinking"]} if spec.get("thinking_shown") and spec.get("thinking") else {}),
            # its self-review on the thinking variant: the evidence #1059 asks before recommending it
            **({"thinking_review": "on"} if spec.get("review_model") else {}),

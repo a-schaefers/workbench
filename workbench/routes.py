@@ -3,7 +3,7 @@
 Three fixed roles, `significant` (complex coding), `trivial` and `writing` (prose), each with a
 selector (`via`: gpu or api), its GPU model (`gpu`: an id, or `auto`, the router's pick), its API
 model (`api`: an exact OpenCode id, kept while the role is on the GPU), `thinking` (off or
-on) and `thinking_review` (on: an API task's self-review round alone thinks, #1059). Kept in
+on, either side) and `thinking_review` (on: a task's self-review round alone thinks, #1059). Kept in
 ~/.config/workbench/routes.json (`$WB_ROUTES`), with one day cap (`day_usd`). A missing file or
 role is the GPU, exactly as before roles; a file that can't be read is an error, never "all GPU":
 that would move the user off their API choice without a word.
@@ -148,7 +148,7 @@ BUSY_LINE = "GPU busy: on the role's API model, as you set"  # wb start's line w
 THINKING = ("off", "on")
 # A role's `thinking_review` on (#1059, off by default): with its thinking off, an API task runs the
 # self-review round #1017 turned off for API, that round alone on the model's thinking variant
-# (runner.review_variant). How every view says it; the mod's REVIEW_ONLY the same (Couplings)
+# (runner.review_variant); a GPU task too, its round on wb's wb-on (2026-12-10). How every view says it; the mod's REVIEW_ONLY the same (Couplings)
 REVIEW_ONLY = "thinking: review only"
 AUTO = "auto"  # the GPU model the router picks: today's behaviour, the default
 # who made a role's last change (`by`, `gpu_by`): `opencode`, an OpenCode driver's (#1309);
@@ -973,9 +973,9 @@ def fallback_routed(doc: dict, role: str, m, primary: str) -> dict:
     API model ``primary``: as routes.resolve's for a role on API (on the GPU `via` and `role`),
     with `fallback` and `fallback_from`."""
     from . import models
-    if m.kind != "api":
-        return {"via": "gpu", "role": role, "fallback": True, "fallback_from": primary}
     row = doc["roles"][role]
+    if m.kind != "api":
+        return {**gpu_routed(row, role), "fallback": True, "fallback_from": primary}
     # what the fallback model does with the role's thinking, as busy_routed says it: without it
     # the start line and task.json's route said `thinking off` for a fallback that can't turn
     # thinking off (#1619, 2026-11-27)
@@ -987,8 +987,15 @@ def fallback_routed(doc: dict, role: str, m, primary: str) -> dict:
 
 
 def _review(row: dict) -> dict:
-    """task.json's `thinking_review` for a task of role ``row`` on an API model (#1059)."""
+    """task.json's `thinking_review` for a task of role ``row``, either side (#1059)."""
     return {"thinking_review": "on"} if row.get("thinking_review") == "on" else {}
+
+
+def gpu_routed(row: dict, role: str) -> dict:
+    """task.json's routing keys for a task of role ``row`` on the GPU: `via`, `role`, and the
+    role's `thinking` and `thinking_review`, which runner.with_thinking fixes as an API task's
+    (2026-12-10: they reached API tasks alone, so a GPU role's thinking set on did nothing)."""
+    return {"via": "gpu", "role": role, "thinking": row.get("thinking") or "off", **_review(row)}
 
 
 def fallback_pick(doc: dict, role: str, size: str, stack, name: str | None, primary, tokens: int | None = None,
@@ -1824,7 +1831,7 @@ def summary(doc: dict) -> str:
                 text += ", waits when the GPU is busy"
         if row["thinking"] == "on":
             text += ", thinking on"
-        elif row.get("thinking_review") == "on":  # #1059: kept for API, as thinking is
+        elif row.get("thinking_review") == "on":  # #1059: either side's, as thinking is
             text += f", {REVIEW_ONLY}"
         out.append(text + fb)
     use = doc.get("use", "both")
@@ -1980,8 +1987,9 @@ def model_line(model_id: str, routed: dict) -> str:
 def resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None = None,
             gate: Callable | None = None, tokens: int | None = None, side: str = "roles",
             cached: bool = False) -> tuple:
-    """wb start's model: (model, state, why, routed), `routed` the task.json keys (`via`, `role`;
-    for API `provider`, `provider_name`, `thinking`, `said`, `said_ts`). Refused, with the one
+    """wb start's model: (model, state, why, routed), `routed` the task.json keys (`via`, `role`,
+    the role's `thinking` and `thinking_review` either side, gpu_routed; for API `provider`,
+    `provider_name`, `said`, `said_ts`). Refused, with the one
     line, for what can't run as asked. In order: routes.json must read (never as all GPU); a
     `--model` is taken as asked (an API one through ``gate``; the user's yes is wb start's, last,
     #1104); the role's side
@@ -2046,7 +2054,7 @@ def _resolve(role: str, size: str, wanted: str | None, stack=(), name: str | Non
         except KeyError as e:
             raise Refused(str(e).strip('"'), 1) from None
         if m.kind != "api":
-            return m, models.status(m), "asked for", {"via": "gpu", "role": role}
+            return m, models.status(m), "asked for", {"via": "gpu", "role": role}  # thinking off: with_thinking's default
         if doc["use"] == "gpu":  # before the dialog: the runner would stop it at once (#1213)
             raise Refused(f"{AGENTS_GPU}: {m.id} is an API model. {AGENTS_BACK}, or a GPU model")
         if gate is not None:  # API_RUNS: the dialog's yes is wb start's own, last (#1104)
@@ -2086,14 +2094,14 @@ def _resolve(role: str, size: str, wanted: str | None, stack=(), name: str | Non
                     raise Refused(f"{gone}; known: {known}), and the router has none to pick ({why}): tell the "
                                   "user in one line")
                 return top.model, top.state, (f"{gone}), so the router picked for this task; the pin stays "
-                                              f"(wb route {role} --gpu auto drops it) · {why}"), {"via": "gpu", "role": role}
-            return m, models.status(m), f"the {role} role's GPU model (wb route)", {"via": "gpu", "role": role}
+                                              f"(wb route {role} --gpu auto drops it) · {why}"), gpu_routed(row, role)
+            return m, models.status(m), f"the {role} role's GPU model (wb route)", gpu_routed(row, role)
         # the writing role ranks on its own record (#1025), a coding role on its size's: choose
         # reads that from the role, which also names it in the refusal's API choice (#1024)
         top, why = router.choose(size, stack, name, role=role)
         if top is None:
             raise Refused(why)
-        return top.model, top.state, why, {"via": "gpu", "role": role}
+        return top.model, top.state, why, gpu_routed(row, role)
     mid = row.get("api")
     if not mid:  # only with Agents on API: a role on API of its own has one (normalize)
         raise Refused(no_api_model(role))

@@ -443,13 +443,12 @@ When `wb optimize report`, or a `note:` from `wb start`, offers a window, run `w
 <id>` (a bigger window compacts less, a window all on the GPU writes faster; it adds the window as
 an entry of its own) and say so in one line with its undo, `wb model retire <the new entry>`;
 asked first only where Asking first asks before `settings`.
-Thinking is the user's choice per role, off by default: an API task runs with it off, or as low
-as its model allows without thinking more than its default (`wb watch` says which), fixed for the
-whole task. A GPU model
-thinks as its OpenCode entry says (`wb model add` writes a new Ollama one off; `--thinking`, on). You may recommend thinking on for significant work in chat,
+Thinking is the user's choice per role, off by default, on the GPU or API: a task runs with it
+off, or as low as its model allows without thinking more than its default (`wb watch` says which),
+fixed for the whole task; a GPU model whose entry doesn't reason runs as it is. You may recommend thinking on for significant work in chat,
 when the records show stuck or extra review rounds it might spare; never set it yourself. A role
-saying `thinking: review only` (the user's `--thinking-review on`) runs an API task's self-review,
-that round alone thinking: one more paid round, unmeasured, so never recommend it until records
+saying `thinking: review only` (the user's `--thinking-review on`) runs a task's self-review,
+that round alone thinking: on API one more paid round, unmeasured, so never recommend it until records
 show it spares review rounds.
 
 ## 2. Spec (the most valuable thing you write)

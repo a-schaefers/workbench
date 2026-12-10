@@ -171,10 +171,27 @@ DEEP_SIDES = [("roles", "As each role says (default)", "Each item runs on its ro
 PROGRESS_OFF = ("off", "Off (default)", "{Who} isn't woken while a task runs long.")
 THINK = [("off", "Off (default)", "Faster and cheaper; for tasks started after this."),
          ("on", "On", "Better on hard steps, slower and costs more; for tasks started after this.")]
-# a role's `thinking_review` (#1059): only a role with an API model gets the row
+# A role's thinking on the GPU too (2026-12-10): a GPU model costs no money, so its rows say slower
+# (_think_side picks the set: the side the role's tasks run on, Both the two in one sentence)
+THINK_GPU = [("off", "Off (default)", "Faster; for tasks started after this. A model that doesn't reason "
+              "is unchanged."),
+             ("on", "On", "Better on hard steps, slower; for tasks started after this. A model that doesn't "
+              "reason is unchanged.")]
+THINK_BOTH = [("off", "Off (default)", "Faster, and cheaper on its API model; for tasks started after this."),
+              ("on", "On", "Better on hard steps, slower, and on its API model it costs more; for tasks "
+               "started after this.")]
+# a role's `thinking_review` (#1059), either side
 REVIEW = [("off", "Off (default)", "An API task skips its own review round: {who} reviews its work."),
           ("on", "On", "An API task reviews its own change in one more round, thinking in that round only, "
            "before {who} sees it. It costs more; for tasks started after this.")]
+REVIEW_GPU = [("off", "Off (default)", "A task's own review round, when its model learned to keep one, "
+               "thinks as its coding rounds do."),
+              ("on", "On", "A task reviews its own change in one more round, thinking in that round only, "
+               "before {who} sees it. Slower; for tasks started after this.")]
+REVIEW_BOTH = [("off", "Off (default)", "A task's own review round thinks as its coding rounds do; an API task "
+                "skips it: {who} reviews its work."),
+               ("on", "On", "A task reviews its own change in one more round, thinking in that round only, "
+                "before {who} sees it. Slower, and on its API model it costs more; for tasks started after this.")]
 SIZES = [("all", "Any size (default)", "For roles on Auto, the router may give it any task."),
          ("trivial", "Trivial only", "For roles on Auto, the router gives it trivial coding tasks only."),
          ("significant", "Complex only", "For roles on Auto, the router gives it complex coding tasks only.")]
@@ -634,17 +651,28 @@ def _api_stops(label: str, m: dict | None, current: str, others: list[str], subs
         [line(x["id"], who(x)) for x in rest]
 
 
-def _think_stops(row: dict) -> list:
-    """The pane's thinkStops: each choice a model can't keep says what it does instead (#1263)."""
+def _think_side(row: dict, runs: str, use: str | None) -> str:
+    """The side a role's thinking rows speak for: Every role on's (the Agents switch), else its Runs
+    on (gpu, api or both); a role with no API model runs on the GPU whatever it says."""
+    side = use if use in ("gpu", "api") else runs
+    return side if row.get("api") else "gpu"
+
+
+def _think_stops(row: dict, side: str = "api") -> list:
+    """The pane's thinkStops: each choice a model can't keep says what it does instead (#1263);
+    on the GPU alone THINK_GPU, which no API model's quirks reach."""
+    if side == "gpu":
+        return THINK_GPU
+    base = THINK_BOTH if side == "both" else THINK
     row = {**row, "thinking_review": "off"}  # the coding rounds' thinking alone: its own row says the review's
     off = routes.thinking_said({**row, "thinking": "off"})
     on = routes.thinking_said({**row, "thinking": "on"})
     off_why = ("This model can't turn thinking off, but its lowest effort is still cheaper than On; for "
                "tasks started after this." if off.startswith(LOWEST_SAID) else
                "This model can't turn thinking off, so it isn't cheaper; for tasks started after this.")
-    return [THINK[0] if off.startswith("thinking off") else ("off", f"Off (default): {off}", off_why),
+    return [base[0] if off.startswith("thinking off") else ("off", f"Off (default): {off}", off_why),
             ("on", f"On: {on}", "This model doesn't reason, so this changes nothing; for tasks started "
-             "after this.") if on.startswith("thinking off") else THINK[1]]
+             "after this.") if on.startswith("thinking off") else base[1]]
 
 
 def _cap_row(r: dict, quiet: dict) -> dict:
@@ -1384,14 +1412,18 @@ def _role_rows(name: str, label: str, row: dict, ctx: dict) -> list[dict]:
         out.extend(_describe_rows(name, label, row))
     if not flow and not gen and (g := _gen_row(name, label, row, m)):
         out.append(g)  # hidden while it writes: What it does stands for it
-    # thinking is an API model's alone: a role with none got a switch that did nothing (the web app's
-    # review, 2026-11-26), so its rows come with the model
-    if ctx["api_rows"] and api:
+    # thinking, either side's (2026-12-10: a GPU role's did nothing, and its rows came only with an
+    # API model): drawn for a role with a model to think on, a GPU one or its API one (a switch
+    # with neither did nothing, the web app's review, 2026-11-26), whatever Runs on says
+    if ctx["api_rows"] and api or not ctx["no_gpu"]:
+        side = _think_side(row, runs, use)
         out.append(_choice(f"think-{name}", name, label_of(f"think-{name}"),
-                           _think_stops({"api": None, "thinking": "off", **row}), row.get("thinking") or "off",
-                           more=True, on=api_on, **off))
-        out.append(_choice(f"review-{name}", name, label_of(f"review-{name}"), _named(REVIEW, who),
-                           row.get("thinking_review") or "off", more=True, on=api_on, **off))
+                           _think_stops({"api": None, "thinking": "off", **row}, side), row.get("thinking") or "off",
+                           more=True, on=["api", "both", "gpu"], **off))
+        out.append(_choice(f"review-{name}", name, label_of(f"review-{name}"),
+                           _named({"gpu": REVIEW_GPU, "both": REVIEW_BOTH}.get(side, REVIEW), who),
+                           row.get("thinking_review") or "off", more=True, on=["api", "both", "gpu"], **off))
+    if ctx["api_rows"] and api:
         out.append(_fallback_row(name, label, row, m, **off, **({"on": ["api", "gpu", "both"]} if use == "api" else {})))
     if row.get("custom"):
         out.append(_remove_row(name, label))

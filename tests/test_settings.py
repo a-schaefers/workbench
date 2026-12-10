@@ -118,7 +118,7 @@ class Settings(Rows):
             self.assertIn(want, keys)
         self.assertNotIn("reach", keys)  # the web app listens on localhost only (#1616, 2026-11-27)
         self.assertNotIn("api-spend", keys)  # today's spend is the cap row's note now (#1339)
-        self.assertNotIn("review-writing", keys)  # only a role with an API model (#1059)
+        self.assertIn("review-writing", keys)  # a GPU role's too now (2026-12-10; #1059 drew it with an API model alone)
         self.assertNotIn("chat", keys)   # the web app is always on now
         self.assertNotIn("wake", keys)   # a plugin option, set with /plugin
         for gone in ("record", "live", "every", "price"):  # the pane's Settings dropped them (#1322)
@@ -654,15 +654,49 @@ class Settings(Rows):
         self.assertEqual((settings.needs_said("role-trivial", "both"), settings.needs_said("role-trivial", "gpu"),
                           settings.needs_said("busy", "wait"), settings.needs_said("coding", "ask")), (True, False, True, False))
 
-    def test_a_role_with_no_api_model_has_no_thinking_row_as_it_has_no_self_review_row(self):
-        # the web app's review (2026-11-26): think-<role> was drawn for a role with no API model,
-        # a switch that did nothing; review-<role> already came only with the model (#1059)
-        keys = [r["key"] for r in settings.rows()]
-        self.assertIn("think-trivial", keys)                       # trivial has one
+    def test_a_gpu_role_with_no_api_model_has_thinking_rows_that_say_slower_never_costs_more(self):
+        # 2026-12-10: a role's thinking reached API tasks alone, and its rows came only with an API
+        # model; a GPU task now thinks as its role says (runner.with_thinking), so a GPU role has
+        # both rows, drawn on every Runs on, and a GPU model costs no money
+        by = {r["key"]: r for r in settings.rows()}
+        for name in ("significant", "writing"):
+            think, review = by[f"think-{name}"], by[f"review-{name}"]
+            self.assertEqual((think["on"], review["on"]), (["api", "both", "gpu"], ["api", "both", "gpu"]))
+            says = " ".join(c["says"] for c in think["choices"] + review["choices"])
+            self.assertIn("slower", says)
+            self.assertNotIn("cost", says)
+            self.assertNotIn("API", says)
+            self.assertIn(f"api-{name}", by)                     # its picker stays
+        self.assertEqual(settings._argv(by["think-writing"], "on"), ["route", "writing", "--thinking", "on"])
+
+    def test_a_role_with_no_gpu_model_and_no_api_model_has_no_thinking_row(self):
+        # the web app's review (2026-11-26): a switch that did nothing; with no model on either side
+        # there is still nothing to think
+        real = settings._read_json
+
+        def no_gpu(argv):
+            doc, why = real(argv)
+            return ({**doc, "gpu": []} if argv == ["models", "--json"] and doc else doc), why
+        with mock.patch.object(settings, "_read_json", no_gpu):
+            keys = [r["key"] for r in settings.rows(fresh=True)]
+        self.assertIn("think-trivial", keys)                     # its API model
         for name in ("significant", "writing"):
             self.assertNotIn(f"think-{name}", keys)
             self.assertNotIn(f"review-{name}", keys)
-            self.assertIn(f"api-{name}", keys)                     # its picker stays
+
+    def test_a_role_on_both_says_its_thinking_costs_more_on_its_api_model_alone(self):
+        doc = json.loads(self.routes.read_text())
+        doc["roles"]["trivial"] = {**doc["roles"]["trivial"], "busy": "api"}   # Runs on: Both
+        self.routes.write_text(json.dumps(doc))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        on = next(c for c in by["think-trivial"]["choices"] if c["value"] == "on")
+        self.assertIn("slower, and on its API model it costs more", on["says"])
+        doc["roles"]["trivial"] = {**doc["roles"]["trivial"], "via": "api"}
+        doc["roles"]["trivial"].pop("busy")
+        self.routes.write_text(json.dumps(doc))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual([c["says"] for c in by["review-trivial"]["choices"]][0].split(":")[0],
+                         "An API task skips its own review round")        # API's own, as before
 
     def test_with_no_api_provider_one_line_stands_for_every_api_control_and_the_rows_stay_for_wb_settings(self):
         # the web app's review (2026-11-26): on the GPU-only path six API controls came before the
