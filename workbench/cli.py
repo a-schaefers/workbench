@@ -8746,6 +8746,8 @@ def cmd_models(a):
         print(f"{m.id:34} {('on GPU' if st['resident'] else 'ready' if st['available'] else 'no'):6}"
               f"  {m.label}" + ("" if st["available"] else f"  ({st['why']})"))
         print(f"{'':36}slice: {router.slice(m).line()}")
+        if m.start and (args := models.server_args(m)):  # wb model args
+            print(f"{'':36}server options: {shlex.join(args)}")
         if router.weights_changed(m):  # #726
             print(f"{'':36}weights changed since its record: starting fresh")
         if sp := router.speed_line(m.id):
@@ -8785,7 +8787,7 @@ def cmd_models(a):
 def _models_json() -> dict:
     """`wb models --json`, the pane's GPU and API lists (#1023), from the config, models.json,
     optimize.json and the cached catalog only: no server is asked (a sleeping LAN box held the
-    pane's draw, #705, #819), no catalog rebuilt. `gpu`: [{id, label, window, sizes, cards}],
+    pane's draw, #705, #819), no catalog rebuilt. `gpu`: [{id, label, window, sizes, start, args, cards}],
     cards the numbers of the cards its Ollama sees (models.card_numbers; None when unknown);
     `api`: the models a task runs with (_runs_held: a key stored by /connect, on a package the
     keyhole speaks, #1066, or Ollama cloud), [{id, name, provider, provider_name, window, price
@@ -8795,6 +8797,8 @@ def _models_json() -> dict:
     seen: dict = {}
     gpu = [{"id": m.id, "label": m.label, "window": (m.config.get("limit") or {}).get("context"),
             "sizes": list(m.extra.get("sizes") or []),
+            # whether wb starts its server, and its options (wb model args): never the command itself
+            "start": bool(m.start), "args": models.server_args(m) if m.start else [],
             "cards": models.card_numbers(m.root, seen) if m.engine == "ollama" and not m.remote else None}
            for m in models.discover().values()]
     api, held = [], {}
@@ -10645,6 +10649,40 @@ def _model_rename(old: str, rest: list) -> None:
           "Stats line")
 
 
+def _model_args(mid: str, words: list, clear: bool) -> None:
+    """wb model args: a started server's options (models.json `args`, models.server_args), after
+    its start command, each one word; the change applies at its next load (models.restart_why).
+    Several words are taken as they are; one is a line of shell words (shlex.split), so Settings'
+    text box and a typed `-- "-c 32768 --flash-attn"` are one form. Never an agent's: they run
+    outside its lane, as the start command does."""
+    if store.caller_kind() == "agent" and (words or clear):
+        die("in an agent's shell a model server's options are the user's, never the agent's: nothing changed", 3)
+    try:
+        m = models.resolve(mid)
+    except KeyError as e:
+        die(e.args[0] if e.args else f"no model {mid}", 2)
+    if m.kind == "api" or not m.start:
+        die(f"{m.id} has no start command: wb starts no server for it, so it takes no options "
+            "(wb model add --start sets one)", 2)
+    if not words and not clear:
+        args = models.server_args(m)
+        print(f"{m.id}: server options {shlex.join(args)}" if args else f"{m.id}: no server options")
+        return
+    if clear and words:
+        die("--clear takes no options")
+    if len(words) == 1:
+        try:
+            words = shlex.split(words[0])
+        except ValueError as e:
+            die(f"the options don't parse as shell words ({e}): close the quote", 2)
+    if not words and (m.extra.get("args") is None):
+        print(f"{m.id}: no server options")
+        return
+    models.set_override(m.id, "args", list(words) or None)
+    print(f"{m.id}: server options " + (shlex.join(words) if words else "cleared")
+          + "; they apply when wb next starts it")
+
+
 def cmd_model(a):
     """Add a model to OpenCode's config (pulling it first with --pull), or retire one."""
     # before sizes, which returned first: a flag for another action was accepted and ignored (#602);
@@ -10655,6 +10693,10 @@ def cmd_model(a):
     if a.action != "retire" and a.delete:
         die("--delete goes with wb model retire")
     priced = [a.price_in, a.price_out, a.cache_read, a.cache_write]
+    if a.action == "args":
+        if any(v is not None for v in priced):
+            die("--input, --output, --cache-read and --cache-write go with wb model price")
+        return _model_args(a.id, a.sizes, a.clear)
     if a.action != "price" and (a.clear or any(v is not None for v in priced)):
         die("--input, --output, --cache-read, --cache-write and --clear go with wb model price")
     if a.action == "price":
@@ -16275,11 +16317,13 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(f=cmd_models)
     s = sub.add_parser("model", help="add a model to OpenCode (--pull downloads it), retire one, "
                                      "limit the task sizes it is routed, carry a renamed one's record, "
-                                     "or set an API model's prices to yours")
-    s.add_argument("action", choices=["add", "retire", "sizes", "rename", "price"])
+                                     "set an API model's prices to yours, or the options wb starts "
+                                     "its server with")
+    s.add_argument("action", choices=["add", "retire", "sizes", "rename", "price", "args"])
     s.add_argument("id", help="provider/model (rename: the id it had before)")
     s.add_argument("sizes", nargs="*", help="sizes: the only task sizes it gets (none: all); "
-                   "rename: the id it has now")
+                   "rename: the id it has now; args: after --, its server's options (one quoted "
+                   "string is split as a shell would; none: print them)")
     s.add_argument("--pull", action="store_true", help="add: download it into Ollama first")
     s.add_argument("--url", help="add: the baseURL of the OpenAI-compatible server it runs on "
                    "(e.g. http://127.0.0.1:8080/v1), when OpenCode has no provider for it yet")
@@ -16298,7 +16342,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--output", dest="price_out", type=float, metavar="Y", help="price: its output price")
     s.add_argument("--cache-read", type=float, metavar="Z", help="price: its cache-read price")
     s.add_argument("--cache-write", type=float, metavar="W", help="price: its cache-write price")
-    s.add_argument("--clear", action="store_true", help="price: back to the catalog's (estimates)")
+    s.add_argument("--clear", action="store_true", help="price: back to the catalog's (estimates); "
+                   "args: drop the server options")
     s.set_defaults(f=cmd_model)
     s = sub.add_parser("scout", help="the weekly model check: hardware, installed models, results")
     s.add_argument("--done", action="store_true", help="record that the check was done")

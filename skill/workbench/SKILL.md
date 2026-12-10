@@ -363,6 +363,10 @@ Point the user there, though they shouldn't need it: you change settings for the
 you learn them (*Settings and the Studio are the user's*, below).
 Which sizes a model takes is set with `wb model sizes <id> trivial|significant`: set it when you
 add a model you judge fit only for small work, and otherwise change it only when the user asks.
+A server wb starts itself (models.json `start`) takes its options from `wb model args <id> -- "<options>"`
+(context size, speculative decoding, sampling: the server's own flags, after its start command), set on
+the user's word and said in one line; `--clear` drops them, `wb model args <id>` prints them. They apply
+when wb next starts it, never under a running task; the user sets the same in Settings.
 A newly added model has no record, so the router won't pick it over one with a good record:
 replay the bench on it first (`wb bench run --model <id>`, §6), then give it its first few
 real tasks with `--model` (ones you'd review closely anyway).
