@@ -650,7 +650,8 @@ goes to review. `wb stop` and `wb takeover` print the line after their own and r
 unreadable), nothing is set aside: the tests' result goes on as any round's (auto-fix, then review).
 On by default because a feedback round costs a whole wake (2026-11-18); a model it doesn't help
 learns it off. On an API task it is off (*API self-review*), unless the role's `thinking_review`
-runs it on the thinking variant (*Thinking for the self-review only*).
+runs it on the thinking variant (*Thinking for the self-review only*), which turns it on for a GPU
+task too, learned or not.
 
 **7. The driver is woken** with `runner.summary_text` (*The round report*) and a notice; the runner
 exits. Claude Code's mod delivers it (*Waking the driver, exactly once*), the OpenCode plugin as a
@@ -3978,7 +3979,9 @@ bounds the shell's output, not the built-in `read`, so the probe note says how t
 the task's `opencode_model`, variant and all: `small_model` takes `<id>#<variant>` (checked on 2.3.2;
 pinned to the bare id, the title went to the catalog's lowest variant, and a model with none
 listed would think on the title). `model_pins` reads the id before the `#`. `wb-off`
-(`runner.thinking_layer`, from task.json `thinking_off`) goes under the task's model: a settings
+(`runner.thinking_layer`, from task.json `thinking_off`) and a GPU task's `wb-on` (from
+`thinking_on`) go under the task's model, each one its `opencode_model` or `review_model` names
+(a GPU task whose self-review alone thinks carries both): a settings
 variant in V1 form, `provider.<p>.models.<m>.variants.wb-off`; a body field (DeepSeek's
 `thinking`) on a catalog provider only in V2, `providers.<p>.models.<m>.variants: [{id: "wb-off",
 body}]`, since V1 keeps only keys the package has a setting for (checked 2026-11-23 on 2.3.2: a V1
@@ -3993,7 +3996,7 @@ file, holds), so that provider's whole entry moves to V2 with it (`runner._as_v2
 object as a list, a model's own `provider.api` (the keyhole's base, *The keyhole*) as its
 `settings.baseURL`, the form `keyhole_v2` uses); other providers stay V1 beside it, and V2 variants merge with the catalog's by
 id (its `#high` still resolved).
-`restate_thinking` says it again in `OPENCODE_CONFIG_CONTENT`, as the model's pins are, its
+`restate_thinking` says them again (`runner.RESERVED`) in `OPENCODE_CONFIG_CONTENT`, as the model's pins are, its
 provider moved to V2 there too with only its timeouts (never a key or baseURL). A catalog `none`
 needs nothing in the layer.
 
@@ -6407,9 +6410,33 @@ earlier `reasoning_content` sent back: OpenCode 2.3.2 does (checked), so thinkin
   `thinking off (the model doesn't reason)`.
 
 `runner.with_thinking(m, spec)` fixes it in task.json at `wb start` (`opencode_model` `<id>#<variant>`,
-`thinking`, `thinking_shown`, `thinking_off` for `wb-off`), for an API model only: a GPU task thinks
-as its OpenCode entry says, exactly as before, whatever its role's `thinking` (a new Ollama entry
-`wb model add` writes is off, *Managing the set*, #1187). Nothing after the
+`thinking`, `thinking_shown`, `thinking_off` for `wb-off`, `thinking_on` for `wb-on`), on either side.
+
+**A GPU task's thinking** (2026-12-10; until then a GPU task thought as its OpenCode entry said,
+whatever its role's `thinking`, while the web app drew the role's thinking rows as if it applied).
+`runner._gpu_thinking`: a local model is an OpenCode provider on `@ai-sdk/openai-compatible`, which
+sends the V1 setting `reasoningEffort` as the body's `reasoning_effort`; llama.cpp's server reads it
+per request (`none`/`off` turns thinking off; any other level goes to the chat template, thinking at
+the server's own switch, so one started `--reasoning auto` thinks), and so does Ollama's OpenAI
+endpoint (how a `wb model add` entry's `options.reasoningEffort: none` is off, #1187). So for an
+entry that says it reasons (`reasoning: true`, or `capabilities.reasoning`) and lists no variants of
+its own: off is `wb-off` at `reasoningEffort: none` (`thinking off`), on is wb's own `wb-on`
+(`runner.ON_VARIANT`) at `runner.GPU_EFFORT` `high` (`thinking on (effort high)`): never the bare id,
+whose entry may carry its own `none`. A task on `wb-on` also gets a higher output cap, which the reasoning
+shares with the answer (`runner.thinking_room`, task.json `thinking_on.limit`): the model's
+`limit.output` in the layer and its restatement (`restate_thinking`), `runner.THINK_ROOM` (4) times
+the entry's, never past half the window nor under its own `options.max_tokens`; for the whole task,
+a review-only one's coding rounds too. One Qwen4 step thinking spent all of a 4096 limit
+(2026-12-10); OpenCode 2.4.1 sends no `max_tokens` from a variant. The compaction stays where it
+was: its buffer comes from the entry, and OpenCode compacts against the input limit. An entry that lists variants is read as an API model's (above).
+An entry that doesn't say it reasons runs as it is, `thinking off (the model doesn't reason)`, never
+a variant. The entry's own setting (`wb model add --thinking`, *Managing the set*) is the default a
+task's variant overrides. `routes.resolve`'s GPU side (the pin, the router's pick, a pin gone, a
+run's item, `routes.gpu_routed`), a GPU fallback (`fallback_routed`) and `cli._routed_keys` copy the
+role's `thinking` and `thinking_review` to task.json; a `--model` start, or no role, is off. The start
+line says a GPU task's thinking when it thinks (`model: <why> · thinking on (effort high)`), and
+`transcript.model_line` its `thinking_shown`, but for an entry that doesn't say it reasons, whose
+own settings it reads as before. Nothing after the
 start recomputes it (feedback, next, resume, a handover keep `opencode_model`): a role's thinking
 changed mid-task applies to the next task, since a change mid-task would drop the cache. The layer
 carries it (*What the agent knows*, *The task's thinking variant*); `transcript.model_line` shows
@@ -6419,19 +6446,20 @@ user's config; the dialog, the start line and task.json's `route` say the same l
 said `thinking off` for a model that thinks on its bare id (#1237); so do the roles' own views,
 from the role's `thinks` (`routes.thinking_said`, *Roles*, #1263); results rows keep `thinking` (the weekly check's evidence for recommending it for
 `significant`, in chat only, never set). `wb-off` is reserved: a user's own variant of that name
-loses to wb's in the layer.
+loses to wb's in the layer, and so is `wb-on`.
 
 **Thinking for the self-review only** (#1059, off by default). A role's `thinking_review: on`
 (routes.json; `wb route <role> --thinking-review on|off`, or the web app's `review-<role>` row) is
-copied to an API task's task.json (`routes.resolve`, `busy_routed`, `fallback_routed`,
-`cli._routed_keys`; never a GPU task's, which ignores it as it ignores `thinking`).
+copied to a task's task.json, either side (`routes.resolve`, `busy_routed`, `fallback_routed`,
+`routes.gpu_routed`, `cli._routed_keys`; a GPU task's since 2026-12-10).
 `runner.review_variant(m, thinking, review)` gives the self-review round's `-m` only where the coding
 rounds really don't think (`thinking off`, exactly) and the thinking variant (`_thinking(m, "on")`, a
-listed effort since #1056) does and differs: `with_thinking` writes it as `review_model`
+listed effort since #1056; a GPU model's `wb-on`, *A GPU task's thinking*) does and differs: `with_thinking` writes it as `review_model`
 (`<id>#high` on DeepInfra's Flash) and `thinking_shown` as `thinking: review only (effort high)`
 (`routes.REVIEW_ONLY`). Elsewhere it changes nothing: with thinking on every round thinks already,
 and a model that doesn't reason or can't turn thinking off keeps its line. With a `review_model`,
-`fixed_knobs` runs the self-review round #1017 turned off for API (`self_review` 1), and
+`fixed_knobs` runs the self-review round #1017 turned off for API (`self_review` 1), on a GPU task
+too, whose round is otherwise learned (the user asked for a thinking self-review), and
 `runner.round_model(task)` gives that round (status `round_for` `self_review`, or a round carrying
 it on: `carried_tree`) `review_model` as its `-m`, every other round `opencode_model`; the layer's
 `small_model` stays the off one. The variant changes in place, in the session the coding rounds
@@ -6825,7 +6853,9 @@ Ollama entry whose `/api/show` lists `thinking` gets `options.reasoningEffort: "
 OpenCode sends as the request's `reasoning_effort` (checked on the real one), and the line says
 `thinking off (--thinking for on)`; `--thinking` writes none, and on a re-add takes back a `none`
 (`write_entry` drops an option given as None). A re-add otherwise keeps the entry's thinking, a
-hand-set effort included; other servers get no effort (they may ignore or reject `none`). Decided
+hand-set effort included; other servers get no effort (they may ignore or reject `none`). It is the
+entry's default only: a role's thinking overrides it per task in wb's own `wb-off`/`wb-on` (*A GPU
+task's thinking*). Decided
 under the owner's no-more-thinking-tests instruction, not measured (#1187, 2026-11-24): the records
 can't separate thinking from the 64K entry's memory spill, so it rests on the 2026-11-18 stall,
 `thinking_stall`'s advice and API roles' own default (#1018). `wb remote` registers the same way. Context:
@@ -7205,8 +7235,9 @@ an engine that can't run), the summary and the mod's `routesSummary` `<role> (�
 <kind> --role <role>)` (Couplings), Settings' role card a `gen-<role>` row. Each role stores both sides and the
 selector between them, so flipping never loses the other side's model: `via` (`gpu` or `api`), `gpu`
 (a GPU model's id, or `auto`: the router picks, the default), `api` (an API model's exact OpenCode
-id, kept while the role is on the GPU), `thinking` (`off`, the default, or `on`) and `thinking_review`
-(`on`: an API task's self-review round alone thinks, *Thinking for the self-review only*, #1059;
+id, kept while the role is on the GPU), `thinking` (`off`, the default, or `on`; either side's, *A
+GPU task's thinking*) and `thinking_review`
+(`on`: a task's self-review round alone thinks, *Thinking for the self-review only*, #1059;
 missing is off, and `wb route` writes none for off), and `busy` (`wait` or `api`: its own busy-GPU rule over the
 document's, missing the document's, 2026-12-04, *When the GPU is busy*). One spend cap
 for the day, `day_usd`, set when the first role goes to API: `--day-usd N`, else `DAY_USD_SUGGEST`
@@ -7586,7 +7617,8 @@ The changes (each one exit 3 with one line when refused, writing nothing):
   model yet: wb route <role> <provider/model>`.
 - `wb route <role> <provider/model>` sets the API model and goes to API; `--api <id>` sets it and
   leaves the selector; `--gpu <id|auto>` sets the GPU model (a fragment will do, as `--model`
-  takes one: `models.resolve`; its exact id is what is stored; an API id refused); `--thinking on|off`;
+  takes one: `models.resolve`; its exact id is what is stored; an API id refused); `--thinking on|off`
+  (the role's tasks on either side; a GPU-side change needs no yes);
   `--thinking-review on|off` (#1059: `self-review thinking off → on (thinking: review only (effort high): the
   agent reviews its own change in one more round before review)`, gated as `--thinking` is); `--day-usd N`.
 - `wb route all gpu|api|both` sets the Agents switch (`use`), no role's own selector; `api` with no
@@ -13392,11 +13424,16 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   Anthropic model of the catalog as `claude-code/<its id>`, never on wb's own roles, which coding tasks run on;
   a claude-code value reads as the subscription anywhere, with why it can't run yet, #1895) → `wb route <role> --api <id>`; its Used
   for; under More its skills and upload, `think-<role>` (the pane's `thinkStops`) → `wb route <role> --thinking on|off`
-  and `review-<role>` (`REVIEW`, #1059) → `wb route <role> --thinking-review on|off` (`on` api, both), and
-  `fallback-<role>`, caption Fallback (`_fallback_row`, `on` api: None (default), GPU or an API model on another
-  provider, `other`) → `wb route <role> fallback <value>`, these three only for a role with an API model (thinking is
-  an API model's alone: with none the switch did nothing, the web app's review, 2026-11-26) and with a provider
-  connected or a role's API model, as the *api* group's rows; then Remove for a role of the user's own.
+  and `review-<role>` (#1059) → `wb route <role> --thinking-review on|off` (`on` api, both, gpu: a GPU task's
+  thinking is fixed as an API task's since 2026-12-10, *A GPU task's thinking*), for a role with a GPU model to run
+  on or an API model (with neither the switch did nothing, the web app's review, 2026-11-26); their `says` speak for
+  the side its tasks run on (`settings._think_side`: Every role on's, else its Runs on, the GPU without an API
+  model): `THINK_GPU` and `REVIEW_GPU` on the GPU (slower, never a cost: a GPU model bills nothing), `THINK` (with
+  the API model's own stops, `_think_stops`) and `REVIEW` on API, `THINK_BOTH` and `REVIEW_BOTH` for Both (its
+  API model's cost said apart); and `fallback-<role>`, caption Fallback (`_fallback_row`, `on` api: None (default),
+  GPU or an API model on another provider, `other`) → `wb route <role> fallback <value>`, only for a role with an API
+  model and with a provider connected or a role's API model, as the *api* group's rows; then Remove for a role of
+  the user's own.
 - *shared*: with no API provider (no stored key, no role's API model, the catalog read), first the
   `gpu-only` note, `GPU_ONLY` ("Every role runs on your GPU. To add an API model: /connect in OpenCode, or ask
   <who>."), which stands for every API control: the roles' Runs on rows are `fixed`, and `agents`
@@ -18553,7 +18590,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | Command | Flags | What it does |
 |---|---|---|
 | `wb models` | `--set-default`, `--json`, `--api TEXT` | State, slice, speeds, `bench:`, `size:`, `router.weights_changed`; the ranking, models under `router.EXPLORE_TRIES` marked (*Exploring*); the API section, and `--api TEXT` the catalog ids containing TEXT, at most 30 (*What `wb models` prints*). `--set-default` (a GPU model only): `models.set_default` (refused under `OPENCODE_CONFIG_CONTENT`, #421). `--json` (#1023, the pane's lists, `cli._models_json`, asking no server and rebuilding no catalog): `{gpu: [{id, label, window, sizes, cards}], api: [{id, name, provider, provider_name, window, price {input, output}, prices (catalog\|yours, #1135), free}] (stored keys, or environment keys the keyhole reads (#1189), on a package the keyhole speaks, #1066, Ollama cloud, and OpenCode Zen's keyless free models, #1193, only: `cli._runs_held`), used (API models tasks ran on), free_line, optimize {done_at, models, running}, media {image\|speech\|sfx\|music\|video: {default, engines: [{name, gpu, label?, online, paid}]}} (#1047; a file that doesn't parse leaves its kinds out)}`. |
-| `wb model add <provider/model>` | `--pull`, `--label`, `--context N`, `--url URL`, `--start CMD`, `--stop CMD`, `--thinking` (a new Ollama entry that thinks keeps thinking on; default `options.reasoningEffort: "none"`, #1187; refused on another action, #602) | *Managing the set*: `--url` via `models.add_server_provider` (an existing provider at the same baseURL left as it is, only marked `wsl_url` when at WSL2's Windows host; one marked `wsl_url` at Windows' old address moved to the new one; one for another baseURL refuses; off this machine needs `local: true`; at WSL2's Windows host marked `wsl_url`, followed after a reboot, #1167); `--start`/`--stop` to models.json; refuses Ollama cloud models (API models) without `local: true` (one under a plain name always), unknown contexts, down servers. On Ollama, then the optimize when due (`--  measuring the GPU …`, #1195). |
+| `wb model add <provider/model>` | `--pull`, `--label`, `--context N`, `--url URL`, `--start CMD`, `--stop CMD`, `--thinking` (a new Ollama entry that thinks keeps thinking on; default `options.reasoningEffort: "none"`, #1187; the entry's default, which a role's thinking overrides per task; refused on another action, #602) | *Managing the set*: `--url` via `models.add_server_provider` (an existing provider at the same baseURL left as it is, only marked `wsl_url` when at WSL2's Windows host; one marked `wsl_url` at Windows' old address moved to the new one; one for another baseURL refuses; off this machine needs `local: true`; at WSL2's Windows host marked `wsl_url`, followed after a reboot, #1167); `--start`/`--stop` to models.json; refuses Ollama cloud models (API models) without `local: true` (one under a plain name always), unknown contexts, down servers. On Ollama, then the optimize when due (`--  measuring the GPU …`, #1195). |
 | `wb optimize [start\|estimate\|report\|stop\|apply] [<id>…]` | `--bench`, `--if-due` | *Optimize*; `start` detached, refused while a task holds the GPU, stopped by a task that wants it; `--bench` then runs `wb bench run`; `apply` adds the measured window as its own entry (`optimize.entry_name`; refused when that name exists). |
 | `wb remote <host>` | `--port N` (11434), `--context N`, `--remove` | Provider `ollama-<host>` (WSL2's Windows host: `ollama-windows`, followed to its next address, #1159), `local: true`, its tool models added (IPv6 bracketed, #707); exit 1 when it doesn't answer; `--remove` not while `model`/`small_model` is one (#708). |
 | `wb model retire <id>` | `--delete` | Not OpenCode's `model` or `small_model` (#708); keeps `variant_of`, `replaces` (#723); `--delete` drops Ollama's weights; an API id refused (`cli.API_SIZES`, #1013). |
@@ -19185,9 +19222,9 @@ no other session adopts it while wb runs that conversation, *Always on*), `claud
 machine is never gone here, `cli._gone`, nor checked by the mod's `noteClaude`: two machines adopted each other's tasks,
 #922), `claude_pidns` (a PID namespace of this machine's other than this process's, `store.pidns`: its pid means nothing
 here either, `cli._gone`, #2017; missing on macOS or before it), `base` (full sha), `base_ref`, `base_branch` (where `--merge` lands: `HEAD`'s branch, or `--base` naming a local one; null on a detached HEAD, tag or commit; a run's item takes its run.json's, as the driver passes `--base <sha>`, `cli._start_branch`: one merged into whatever branch was out, #1541),
-`branch`, `model`, `model_label` (`models.task_label`: an API model's names its id, #1078), `opencode_model` (`<id>#<variant>` for an API task's thinking, `runner.with_thinking`), `weights_id` (`models.identity`), `route` (the router's why; an API task's routing line), `via` (`gpu`|`api`; `generator` for a generator role's task, with `generator` `<kind>:<engine>` and `n` its candidates, and none of a model's keys: no router, slice or tuning reads it, #1652: *Roles*) and `role` (#1016, always; `writing`: *The writing role*; a task from before it has neither, and reads as GPU until its next runner writes `via` from its model, `runner.settle_via`, #1111), `handbook` (`writing`: the role's when not wb's base one, #1652, *The writing role*; a task from before #1652 said it by `role` or a custom role's `like`),
+`branch`, `model`, `model_label` (`models.task_label`: an API model's names its id, #1078), `opencode_model` (`<id>#<variant>` for a task's thinking, either side, `runner.with_thinking`), `weights_id` (`models.identity`), `route` (the router's why; an API task's routing line), `via` (`gpu`|`api`; `generator` for a generator role's task, with `generator` `<kind>:<engine>` and `n` its candidates, and none of a model's keys: no router, slice or tuning reads it, #1652: *Roles*) and `role` (#1016, always; `writing`: *The writing role*; a task from before it has neither, and reads as GPU until its next runner writes `via` from its model, `runner.settle_via`, #1111), `handbook` (`writing`: the role's when not wb's base one, #1652, *The writing role*; a task from before #1652 said it by `role` or a custom role's `like`),
 `fallback` (true: on the role's fallback, from the start or moved mid-task, #1196) and `fallback_from` (the role's API model it stands in for),
-`provider`, `provider_name` (the catalog's), `thinking` (`off`|`on`, the role's, default off), `said` (the role's `said`, or `asked for[, approved in the dialog]` for a `--model`), and `said_ts` (the role's `ts`) (API only, fixed at start as `model` is), `thinking_shown` (what it does: `thinking off`, `thinking at its lowest effort (it can't turn off)`, `thinking as the model's default (it lists no lower setting)`…), `thinking_off` (`wb-off`'s `{settings}` or `{body}`, #1018), `thinking_review` (`on`, the role's, #1059) and `review_model` (the self-review round's `-m`, `runner.round_model`; missing: every round on `opencode_model`), `size`, `stack`, `trial`, `backlog`,
+`provider`, `provider_name` (the catalog's), `said` (the role's `said`, or `asked for[, approved in the dialog]` for a `--model`), and `said_ts` (the role's `ts`) (API only, fixed at start as `model` is), `thinking` (`off`|`on`, the role's, default off; either side, since 2026-12-10 a GPU task's too), `thinking_shown` (what it does: `thinking off`, `thinking on (effort high)`, `thinking off (the model doesn't reason)`, `thinking at its lowest effort (it can't turn off)`, `thinking as the model's default (it lists no lower setting)`…), `thinking_off` (`wb-off`'s `{settings}` or `{body}`, #1018), `thinking_on` (a GPU task's `wb-on`, `{settings: {reasoningEffort: high}}`, *A GPU task's thinking*), `thinking_review` (`on`, the role's, #1059) and `review_model` (the self-review round's `-m`, `runner.round_model`; missing: every round on `opencode_model`), `size`, `stack`, `trial`, `backlog`,
 `group` (`--group`: the tasks one request fanned out to, #1048; missing: no group),
 `chat` (the web chat message ids its conversation had in the turn that started it, or still owed an answer, #1705: `cli._chat_asked`, `chat.asked_in`; owed while the task is open and, once closed, until a reply after its newest notice: *Owed answers, on disk*; missing: none) and `asked_by` (the agent of the newest of them; missing: the user's alone),
 `report` (true: a report task, `--report`, #1278), `schema` (its schema's name or file), `tools` (`read`|`none`), `card` (`--card`'s, fixed at
@@ -19318,7 +19355,7 @@ export failed: judged by `live_used`), `stopped {by: "signal"|"provider"|"spend"
 `stack`, `subdir`, `rounds`, `auto_fixes`, `reviews`, `spec_rounds`, `tests_ok`, `minutes` (wall clock, queueing and review included), `tok_in`, `tok_out`, `ran` (`results.ran`: a session
 began or a token was written),
 `failed_before`, `skills_offered`, `skills_loaded`, `skills_rev`, `experiments`, `steps`, `window`, `weights_id`,
-`thinking` (an API task's, `off`|`on`, #1018), `thinking_review` (`on`: its self-review ran on the thinking variant, task.json `review_model`, #1059), `tuned`, `explored`, `tuned_max`, `peak_share`, `self_review_due`, `spec_gaps`, `claude` (`spend.usage`: `{turns,
+`thinking` (`off`|`on`, #1018; a GPU task's too since 2026-12-10, none before), `thinking_review` (`on`: its self-review ran on the thinking variant, task.json `review_model`, #1059), `tuned`, `explored`, `tuned_max`, `peak_share`, `self_review_due`, `spec_gaps`, `claude` (`spend.usage`: `{turns,
 calls, input, cache_write_5m, cache_write_1h, cache_read, output}`: a Claude Code driver's only), `driver` (`claude` or
 `opencode`, `store.driver_of`: whose session drove it; none for a task started from a terminal: `savings` says an
 OpenCode-driven task's tokens unmeasured, never 0, 2026-12-02), `gpu_wh`, `remote_gpu`, `active_minutes`
@@ -20345,7 +20382,8 @@ connections: [{type: "credential", id, label, method: "key"}]}]` per catalog pro
 splits at the first `/` and the first `#` after it: a catalog provider's unknown model is `{"type": "error", "error":
 {"type": "provider.no-route", "message": "Model unavailable: <id>"}}`, an unknown variant (neither the catalog's nor the
 config's `provider.<p>.models.<m>.variants`, V1 or V2, from `OPENCODE_CONFIG` and `OPENCODE_CONFIG_CONTENT`) `Variant
-unavailable for <id>: <v>`, both exit 1 before any step; a config model passes as before. `run --agent <id>` takes
+unavailable for <id>: <v>`, both exit 1 before any step; a config model passes as before, but on wb's own `wb-off`
+or `wb-on` that neither document defines (a GPU task's, *A GPU task's thinking*), the same error. `run --agent <id>` takes
 an agent 2.3.2 has built in or the config makes (`agents.<id>` in `OPENCODE_CONFIG`, then `OPENCODE_CONFIG_CONTENT`;
 `disabled: true` removes it), else `{"type": "error", "error": {"type": "unknown", "message": "Agent not found:
 \"<id>\""}}`, exit 1 (#1290); `FAKE_RUNS` rows record it as `agent`. Every `step_finish` has
@@ -21738,7 +21776,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   dropped "Empty?" lost every task of a second `/workbench`, #1606's review; `test_docs` pins it); core.ts's `freshInstall` ↔ the mod's
   reads (`setup.json`, `tasks/`, `results.jsonl`) and the plugin's (`freshAt`: the same files) ↔
   `cli.setup_done`, `SETUP_DONE` (#1606).
-- **`runner.thinking_variant`** (`THINKING_OFF`, `OFF_VARIANT`, `DEFAULT_EFFORT`, `_no_off_listed`, `_off_form`, the V2 move in `_as_v2`) → `fake_opencode.py`'s variant check (`layer_variants`: V1 and V2, the layer file and the content), `transcript.model_line` (`thinking_shown`), `routes.thinking_of` (the dialog's thinking clause, `cli.start_line`, `routes.model_line` and `routed_line`, #1237), *Thinking off by default*.
+- **`runner.thinking_variant`** (`THINKING_OFF`, `OFF_VARIANT`, `ON_VARIANT`, `RESERVED`, `RESERVED_KEYS`, `GPU_EFFORT`, `_gpu_thinking`, `DEFAULT_EFFORT`, `_no_off_listed`, `_off_form`, the V2 move in `_as_v2`) → `fake_opencode.py`'s variant check (`layer_variants`: V1 and V2, the layer file and the content; a config model's `wb-off`/`wb-on` too), `runner.MODEL_KEYS` (`thinking_on`), `transcript.model_line` (`thinking_shown`), `routes.thinking_of` (the dialog's thinking clause, `cli.start_line`, `routes.model_line` and `routed_line`, #1237), wb start's GPU model line, *Thinking off by default*, *A GPU task's thinking*. A role's `thinking`/`thinking_review` on the GPU (`routes.gpu_routed`, `cli._routed_keys`) ↔ settings.py's `think-<role>`/`review-<role>` rows (`THINK_GPU`, `REVIEW_GPU`, `THINK_BOTH`, `REVIEW_BOTH`, `_think_side`).
 - **A model name** → never in code or the skill: OpenCode's config, the router, the weekly check.
 - **A runner guard** (`out["guard"]`: `repeat`, `errors`, `no_edit`, `round`, `silence`, `think`, `handovers`, `spend`) → `stats.ts`'s `GUARD_WORDS`, *Stats recording*'s list.
 - **Orchestrator only** (2026-12-07, *Roles*): **`routes.admit`** is the one gate: a new path that starts a subagent (a task,

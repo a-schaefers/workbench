@@ -194,7 +194,8 @@ network namespace (`client_netns`). FAKE_LEAVE, a file: `serve --stdio` leaves a
 splits the provider at the first `/` and the variant at the first `#` after it; a catalog
 provider's unknown model is `nokey`'s error, its unknown variant (the catalog's and the config's
 `provider.<p>.models.<m>.variants`, from OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT) `Variant
-unavailable for <id>: <v>`, exit 1. Every `step_finish` carries `part.cost` (USD, from the
+unavailable for <id>: <v>`, exit 1; a config model's (a GPU task's) wb-off or wb-on that neither
+defines, the same. Every `step_finish` carries `part.cost` (USD, from the
 catalog's first price, its context tier past `size`; FAKE_COST for a model with none, else 0) and
 `part.tokens{input, output, reasoning, cache{read, write}}`; `session export` gives each assistant
 message `cost` (FAKE_COST, else 0) and `tokens`, and `info.cost`, `info.tokens` their sums; its
@@ -1121,6 +1122,9 @@ if args and args[0] == "run" and "-m" in args:  # the model: <provider>/<id>[#<v
     state = api_state(provider, mid)  # any model's, in the catalog or not
     if state in API_SCENARIOS:
         scenario = state
+    if not listed and variant in ("wb-off", "wb-on") and variant not in layer_variants(provider, mid):
+        # a config model (a GPU task's, 2026-12-10) on wb's own variant: the layer must define it
+        fail("provider.no-route", f"Variant unavailable for {provider}/{mid}: {variant}")
     if listed:  # a catalog provider's model (a config model passes as before)
         if entry is None:
             scenario = "nokey"

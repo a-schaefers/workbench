@@ -1129,13 +1129,14 @@ def _role_cant_run(m: models.Model, state: dict, routed: dict) -> str | None:
 
 def _routed_keys(routed: dict) -> dict:
     """task.json's routing keys (#1016), fixed at start as `model` is: `via` and `role` always;
-    for API `provider`, `provider_name`, `thinking`, `said` and `said_ts` (when the role has one),
-    an OpenRouter role's `order` (#1021), which the keyhole routes every request by, and `busy`
-    when the busy opt-in sent it there (#1023); `fallback` and `fallback_from` (the role's API model
-    it stands in for) on the role's fallback, either side (#1196); `thinking_review` when the role's
-    is on (#1059: runner.with_thinking gives the task its `review_model`)."""
-    keys = ("via", "role", "fallback", "fallback_from") + (
-        ("provider", "provider_name", "thinking", "said", "said_ts", "order", "busy", "thinking_review")
+    the role's `thinking`, and `thinking_review` when it is on (#1059: runner.with_thinking gives
+    the task its `review_model`), either side (a GPU task's were dropped here until 2026-12-10);
+    for API `provider`, `provider_name`, `said` and `said_ts` (when the role has one), an
+    OpenRouter role's `order` (#1021), which the keyhole routes every request by, and `busy` when
+    the busy opt-in sent it there (#1023); `fallback` and `fallback_from` (the role's API model it
+    stands in for) on the role's fallback, either side (#1196)."""
+    keys = ("via", "role", "fallback", "fallback_from", "thinking", "thinking_review") + (
+        ("provider", "provider_name", "said", "said_ts", "order", "busy")
         if routed.get("via") == "api" else ())
     return {k: routed[k] for k in keys if routed.get(k) is not None}
 
@@ -2632,7 +2633,7 @@ def cmd_start(a):
         **({"weights_id": w} if (w := models.identity(m)) else {}),
         "branch": gitops.branch_name(a.name), "model": m.id, "model_label": models.task_label(m),
         "opencode_model": m.id, "route": why, "size": size, "stack": stack,
-        **_routed_keys(routed),  # via, role; an API model's provider, thinking, said (#1016)
+        **_routed_keys(routed),  # via, role, thinking; an API model's provider, said (#1016)
         # the role's handbook, when not wb's base one (#1652, in #1625's `like` place): its prompt,
         # HANDBOOK.md, and its row no evidence of self-review (routes.handbook_in reads it back)
         **({"handbook": handbook} if handbook else {}),
@@ -2768,8 +2769,11 @@ def cmd_start(a):
     if fixed:
         print(f"note: {fixed}")
     # an API task's ends with today's spend against the cap, or its plan's usage (meter.tail, #1019)
-    print(routes.model_line(m.id, routed) + meter.tail(m) if api else f"model: {why}" if why != "asked for"
-          else f"model: {m.id} (asked for)")
+    # a GPU task's thinking when it thinks, fixed as an API task's (runner.with_thinking, 2026-12-10)
+    gpu_thinks = "" if api else str(task.spec.get("thinking_shown") or "")
+    gpu_thinks = f" · {gpu_thinks}" if gpu_thinks.startswith((runner.THINKING_ON, routes.REVIEW_ONLY)) else ""
+    print(routes.model_line(m.id, routed) + meter.tail(m) if api else f"model: {why}{gpu_thinks}" if why != "asked for"
+          else f"model: {m.id} (asked for){gpu_thinks}")
     _say(routes.BUSY_LINE if routed.get("busy") else "")
     _say(fell)  # on the role's fallback (#1196): what held its API model
     for note in _api_notes(a.name, repo) if api else ():  # #1016, #1021
@@ -5921,7 +5925,7 @@ def _route_show(as_json: bool) -> None:
                     bits.append("waits when the GPU is busy")
             if row["thinking"] == "on":
                 bits.append("thinking on")
-            elif row.get("thinking_review") == "on":  # kept for API, as routes.summary says it (#1059)
+            elif row.get("thinking_review") == "on":  # either side's, as routes.summary says it (#1059)
                 bits.append(routes.REVIEW_ONLY)
         # on API: who sent its code there (the gated change), a GPU pin since never replacing
         # it; on the GPU: the newer of the two records
@@ -10792,7 +10796,8 @@ def cmd_model(a):
             # roles are off by default (#1018). Ollama alone: other servers may ignore or reject
             # reasoning_effort "none". A new entry only: a re-add (a new --context) keeps the
             # thinking the entry has, the user's own effort included, but --thinking takes back
-            # a "none" (None drops the key in write_entry).
+            # a "none" (None drops the key in write_entry). The entry's default only: a role's
+            # thinking, fixed per task in wb's own variant (runner.with_thinking), overrides it.
             if entry["reasoning"] and not a.thinking and name not in prov["models"]:
                 entry["options"]["reasoningEffort"] = "none"
             elif a.thinking and had.get("reasoningEffort") == "none":
@@ -16116,10 +16121,11 @@ def parser() -> argparse.ArgumentParser:
                    "the router picks (the default)")
     s.add_argument("--api", metavar="ID", help="the role's API model, its exact OpenCode id; the "
                    "selector stays as it is")
-    s.add_argument("--thinking", choices=routes.THINKING, help="the role's thinking (off by default)")
+    s.add_argument("--thinking", choices=routes.THINKING, help="the role's thinking, on the GPU or API "
+                   "(off by default)")
     s.add_argument("--thinking-review", choices=routes.THINKING, help="on: with the role's thinking off, "
-                   "an API task reviews its own change in one more round before review, that round alone "
-                   "thinking (off by default, #1059)")
+                   "a task reviews its own change in one more round before review, that round alone "
+                   "thinking, on the GPU or API (off by default, #1059)")
     s.add_argument("--busy", dest="role_busy", choices=routes.BUSY, help="a role: api starts it on its API model "
                    "while the GPU is busy (Settings' Runs on: Both), wait queues it; unset, wb route busy decides")
     s.add_argument("--order", metavar="NAME[,NAME]", help="an OpenRouter role's backends, which every "
@@ -16284,7 +16290,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--context", type=int, help="add: context tokens (default: what Ollama serves "
                    "it, else what the provider's other models use; another server needs it)")
     s.add_argument("--thinking", action="store_true", help="add: an Ollama model that thinks keeps "
-                   "thinking on (default: a new entry's is off, options.reasoningEffort \"none\")")
+                   "thinking on (default: a new entry's is off, options.reasoningEffort \"none\"); the "
+                   "entry's default, which a role's thinking (wb route --thinking) overrides per task")
     s.add_argument("--delete", action="store_true", help="retire: also delete its weights")
     s.add_argument("--input", dest="price_in", type=float, metavar="X", help="price: an API model's "
                    "input price, dollars per 1M tokens, as your provider bills it (models.json cost)")

@@ -1412,7 +1412,7 @@ class Routes(Lines):
         with self.assertRaises(routes.Refused):
             routes.resolve("significant", "significant", "no-such-model-" + tc.ONE_WORD.lower(), name="t-start")
         got = self.detail("routes")
-        self.assertIn(f"resolved role=significant size=significant task=t-start model={m.id} via=gpu "
+        self.assertIn(f"resolved role=significant size=significant task=t-start model={m.id} via=gpu thinking=off "
                       "available=True resident=True", got)
         self.assertIn("start refused role=significant size=significant task=t-start "
                       f"asked_for=no-such-model-{tc.ONE_WORD.lower()} exit=1", got)

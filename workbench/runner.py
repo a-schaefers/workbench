@@ -461,7 +461,7 @@ def write_config_layer(task: store.Task) -> Path:
     buffer = compaction_buffer(cfg)
     model = task.spec.get("opencode_model") or task.spec["model"]
     mine["agents"] = {**(mine.get("agents") or {}), **system_agents(model)}
-    doc = thinking_layer({  # an API task's own thinking variant (#1018)
+    doc = thinking_layer({  # the task's own thinking variants (#1018; a GPU task's too)
         "$schema": "https://opencode.ai/config.json",
         # the keyhole's base and token last: they are the provider's way out (#1012); an API
         # task's capped window and output (#1017) and OpenRouter's routing (#1021) before them
@@ -802,11 +802,15 @@ def fixed_knobs(task: store.Task, m: models.Model) -> dict:
     """The knobs tuning.tune doesn't choose for this task: Claude's --self-review /
     --no-self-review; else, for an API model, self_review off (#1017): a round Claude never
     sees costs money there, so neither the record nor the explore turns it on; on when the
-    role's `thinking_review` gave the task a thinking variant for it (`review_model`, #1059)."""
+    role's `thinking_review` gave the task a thinking variant for it (`review_model`, #1059). A GPU
+    task's is learned, but on with a `review_model` too: the user asked for a thinking self-review,
+    which a learned off would quietly drop (2026-12-10)."""
     own = task.spec.get("self_review")
     if own is not None:
         return {"self_review": int(own)}
-    return {"self_review": int(bool(task.spec.get("review_model")))} if m.kind == "api" else {}
+    if m.kind == "api":
+        return {"self_review": int(bool(task.spec.get("review_model")))}
+    return {"self_review": 1} if task.spec.get("review_model") else {}
 
 
 # The user's own OPENCODE_CONFIG_CONTENT goes under the rules, not away: replaced, the providers,
@@ -6521,8 +6525,8 @@ def provider_remedy(task: store.Task, guard: str, said: str = "") -> str:
 FALLBACK_STOPS = ("quota", *HELD)
 FALLBACK_SAID = "the task moved to its role's fallback"  # the handoff's why, and never an overflow
 # task.json's keys of the model it ran on, which the fallback's replace or drop
-MODEL_KEYS = ("provider", "provider_name", "thinking", "thinking_shown", "thinking_off", "said", "said_ts",
-              "order", "busy", "weights_id", "thinking_review", "review_model")
+MODEL_KEYS = ("provider", "provider_name", "thinking", "thinking_shown", "thinking_off", "thinking_on", "said",
+              "said_ts", "order", "busy", "weights_id", "thinking_review", "review_model")
 
 
 def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, lease=None) -> models.Model | bool | None:
@@ -8709,9 +8713,29 @@ def main():
 # a model that reasons with no variants listed (a config entry's `reasoning: true`), wb's own
 # OFF_VARIANT variant in the layer, as the provider speaks it (THINKING_OFF). A model whose
 # variants have no off position never gets one that thinks more than its bare id (_no_off_listed,
-# the #1018 review): a variant there can turn thinking on that the bare id leaves off. A GPU task
-# gets none of this: it thinks as the user's OpenCode entry says, as before.
+# the #1018 review): a variant there can turn thinking on that the bare id leaves off.
+# A GPU task's is fixed the same way (2026-12-10: a role's thinking set on a GPU role did nothing,
+# as its task thought as the user's OpenCode entry said), _gpu_thinking: a local server on
+# @ai-sdk/openai-compatible sends the V1 setting `reasoningEffort` as `reasoning_effort`, which
+# llama.cpp's server and Ollama's OpenAI endpoint read per request ("none" turns thinking off; any
+# other level thinks at the server's default switch). Off is wb-off at "none", on is wb's own
+# ON_VARIANT at GPU_EFFORT: never the bare id, whose entry may carry `reasoningEffort: "none"`
+# itself (`wb model add`'s Ollama entries, #1187). A GPU entry that doesn't say it reasons: as it is.
 OFF_VARIANT = "wb-off"  # reserved: a user's own variant of that name loses to wb's in the layer
+ON_VARIANT = "wb-on"  # reserved as OFF_VARIANT is: a GPU task's thinking on (or its self-review's)
+RESERVED = (OFF_VARIANT, ON_VARIANT)
+# task.json's key holding each reserved variant's content, which thinking_layer writes in the layer
+RESERVED_KEYS = {OFF_VARIANT: "thinking_off", ON_VARIANT: "thinking_on"}
+GPU_EFFORT = "high"
+# A GPU model's reasoning shares the answer's output cap: OpenCode asks for the entry's
+# `limit.output` (4096 in `wb model add`'s entries), and in the 2026-12-10 trial with thinking on,
+# one step spent all of it reasoning and was cut off. So a task with wb-on raises it: the model's
+# `limit.output` in the layer and its restatement, THINK_ROOM times the entry's, never past half its
+# window nor under its own options.max_tokens. Not a variant setting: OpenCode 2.4.1 sends neither
+# `max_tokens` nor `maxOutputTokens` from one (the server saw 4096 either way; a raised
+# limit.output reached it, 2026-12-10). The compaction stays put: wb writes its buffer from the
+# entry, and OpenCode compacts against the input limit (usable_input), never the output's.
+THINK_ROOM = 4
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")  # lowest first
 # A body field (DeepSeek's `thinking`) on a catalog provider's package goes only in a V2 variant,
 # `providers.<p>.models.<m>.variants: [{id, body}]`: a V1 variant keeps only keys the package has a
@@ -8762,7 +8786,7 @@ def _listed_variants(cfg: dict) -> list[dict]:
     if isinstance(v, dict):
         v = [{"id": k, "settings": s} for k, s in v.items() if isinstance(s, dict)]
     return [x for x in v if isinstance(x, dict) and isinstance(x.get("id"), str)
-            and x["id"] != OFF_VARIANT] if isinstance(v, list) else []
+            and x["id"] not in RESERVED] if isinstance(v, list) else []
 
 
 def _turns_off(v: dict) -> bool:
@@ -8845,6 +8869,46 @@ def _no_off_listed(kind: str, listed: list[dict]) -> tuple[str | None, str, None
     return None, THINKING_DEFAULT, None
 
 
+def _gpu_thinking(m, thinking: str) -> tuple[str | None, str, dict | None]:
+    """_thinking for a GPU model (variant or None, its line, wb's reserved variant or None): its
+    entry's own variants as an API model's are read, else, for an entry that says it reasons,
+    wb-off (\"none\") for off and ON_VARIANT at GPU_EFFORT for on."""
+    got = _thinking(m, thinking)
+    cfg = m.config if isinstance(m.config, dict) else {}
+    if _listed_variants(cfg) or got[1] == THINKING_NOT:
+        return got
+    rcap = (cfg.get("capabilities") if isinstance(cfg.get("capabilities"), dict) else {}).get("reasoning")
+    if cfg.get("reasoning") is not True and not isinstance(rcap, dict):
+        # an entry that doesn't say it reasons (_thinking's "on" reads none listed as the bare id
+        # thinking, true of a catalog model alone)
+        return None, THINKING_NOT, None
+    if thinking != "on":
+        return got
+    return ON_VARIANT, f"{THINKING_ON} (effort {GPU_EFFORT})", {"settings": {"reasoningEffort": GPU_EFFORT},
+                                                                **thinking_room(cfg)}
+
+
+def thinking_room(cfg: dict) -> dict:
+    """wb-on's raised `limit` for a GPU entry (THINK_ROOM: the entry's limit, its output raised), or
+    {} where it would raise nothing (no output limit, or the entry's own options.max_tokens already
+    as high)."""
+    lim = cfg.get("limit") if isinstance(cfg.get("limit"), dict) else {}
+    out, window = lim.get("output"), lim.get("context")
+    if not isinstance(out, int) or isinstance(out, bool) or out <= 0:
+        return {}
+    room = THINK_ROOM * out
+    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+        room = min(room, window // 2)
+    own = (cfg.get("options") if isinstance(cfg.get("options"), dict) else {}).get("max_tokens")
+    floor = own if isinstance(own, int) and not isinstance(own, bool) and own > out else out
+    return {"limit": {**lim, "output": room}} if room > floor else {}
+
+
+def _decider(m):
+    """_thinking for an API model, _gpu_thinking for any other (a Model's kind defaults to gpu)."""
+    return _thinking if getattr(m, "kind", "gpu") == "api" else _gpu_thinking
+
+
 def _off_form(m, off: dict) -> dict:
     """THINKING_OFF's variant for this model: a body field as a V1 setting on a provider of the
     user's config (an npm package, which sends V1 keys in the body), else as it is."""
@@ -8855,40 +8919,50 @@ def _off_form(m, off: dict) -> dict:
 
 
 def thinking_variant(m, thinking: str) -> tuple[str | None, str]:
-    """The variant that gives an API model this thinking ("off" or "on"), or None for the
-    model's default, and the line that says what it does (task.json `thinking_shown`)."""
-    variant, shown, _ = _thinking(m, thinking)
+    """The variant that gives a model this thinking ("off" or "on"), or None for the model's
+    default, and the line that says what it does (task.json `thinking_shown`)."""
+    variant, shown, _ = _decider(m)(m, thinking)
     return variant, shown
 
 
-def review_variant(m, thinking: str, review: str | None) -> tuple[str | None, str]:
-    """The self-review round's `-m` for an API task of a role whose `thinking_review` is
-    ``review`` (#1059), or None, and the task's thinking line. Only where the coding rounds really
-    don't think (THINKING_OFF_LINE) and the thinking variant (_thinking's "on") does and differs:
-    then `routes.REVIEW_ONLY (effort high)`. Else None and the coding rounds' line, as before:
-    thinking on thinks in every round already, and a model that doesn't reason has nothing to
-    turn on."""
-    variant, shown, _ = _thinking(m, thinking)
+def _review(m, thinking: str, review: str | None) -> tuple[str | None, str, dict | None]:
+    """review_variant, with wb's reserved variant for the self-review round (a GPU task's
+    ON_VARIANT) or None."""
+    decide = _decider(m)
+    variant, shown, _ = decide(m, thinking)
     if review != "on" or shown != THINKING_OFF_LINE:
-        return None, shown
-    on, on_shown, _ = _thinking(m, "on")
+        return None, shown, None
+    on, on_shown, mine = decide(m, "on")
     if not on_shown.startswith(THINKING_ON) or on == variant:
-        return None, shown
-    return f"{m.id}#{on}" if on else m.id, routes.REVIEW_ONLY + on_shown.removeprefix(THINKING_ON)
+        return None, shown, None
+    return (f"{m.id}#{on}" if on else m.id, routes.REVIEW_ONLY + on_shown.removeprefix(THINKING_ON),
+            mine if on in RESERVED else None)
+
+
+def review_variant(m, thinking: str, review: str | None) -> tuple[str | None, str]:
+    """The self-review round's `-m` for a task of a role whose `thinking_review` is ``review``
+    (#1059), or None, and the task's thinking line. Only where the coding rounds really don't
+    think (THINKING_OFF_LINE) and the thinking variant ("on") does and differs: then
+    `routes.REVIEW_ONLY (effort high)`. Else None and the coding rounds' line, as before: thinking
+    on thinks in every round already, and a model that doesn't reason has nothing to turn on."""
+    model, said, _ = _review(m, thinking, review)
+    return model, said
 
 
 def with_thinking(m, spec: dict) -> dict:
-    """task.json with an API task's thinking fixed (cmd_start, once): `thinking` (task.json's,
-    which the role sets; default off), `thinking_shown`, `opencode_model` with the variant,
-    `thinking_off`, wb's own variant when one goes in the layer, and `review_model`, the
-    self-review round's (review_variant, #1059). A GPU task's is left as it was."""
-    if getattr(m, "kind", "gpu") != "api":
-        return spec
+    """task.json with a task's thinking fixed (cmd_start, once), an API model's (_thinking) or a
+    GPU model's (_gpu_thinking): `thinking` (task.json's, which the role sets; default off),
+    `thinking_shown`, `opencode_model` with the variant, `thinking_off` and `thinking_on`, wb's
+    own variants (RESERVED_KEYS) when they go in the layer, and `review_model`, the self-review
+    round's (review_variant, #1059)."""
     thinking = "on" if spec.get("thinking") == "on" else "off"
-    variant, shown, off = _thinking(m, thinking)
-    review, said = review_variant(m, thinking, spec.get("thinking_review"))
+    variant, shown, mine = _decider(m)(m, thinking)
+    review, said, rmine = _review(m, thinking, spec.get("thinking_review"))
+    wbs = {**({variant: mine} if mine and variant in RESERVED else {}),
+           **({review.partition("#")[2]: rmine} if review and rmine else {})}
     return {**spec, "opencode_model": f"{m.id}#{variant}" if variant else m.id,
-            "thinking": thinking, "thinking_shown": said, **({"thinking_off": off} if off else {}),
+            "thinking": thinking, "thinking_shown": said,
+            **{RESERVED_KEYS[v]: wbs[v] for v in RESERVED if v in wbs},
             **({"review_model": review} if review else {})}
 
 
@@ -8919,7 +8993,7 @@ def _as_v2(doc: dict, pid: str, mid: str, variant: dict) -> dict:
         found[name] = models._merge(found.get(name) or {}, entry)
     mine = dict(found.get(mid) or {})
     mine["variants"] = [v for v in mine.get("variants") or []
-                        if isinstance(v, dict) and v.get("id") != OFF_VARIANT] + [variant]
+                        if isinstance(v, dict) and v.get("id") != variant["id"]] + [variant]
     found[mid] = mine
     doc["providers"] = {**(doc.get("providers") or {}), pid: {**v2, "models": found}}
     if rest:
@@ -8930,33 +9004,45 @@ def _as_v2(doc: dict, pid: str, mid: str, variant: dict) -> dict:
 
 
 def thinking_layer(doc: dict, spec: dict) -> dict:
-    """The config layer with the task's OFF_VARIANT variant (task.json `thinking_off`) under its
-    model, when its opencode_model names it: a settings variant in V1 form, a body one in V2."""
-    off = spec.get("thinking_off")
-    model, _, variant = str(spec.get("opencode_model") or "").partition("#")
-    if variant != OFF_VARIANT or not isinstance(off, dict) or "/" not in model:
-        return doc
-    pid, _, mid = model.partition("/")
-    if "body" in off:
-        return _as_v2(doc, pid, mid, {"id": OFF_VARIANT, **off})
-    return models._merge(doc, {"provider": {pid: {"models": {mid: {"variants": {
-        OFF_VARIANT: off.get("settings") or {}}}}}}})
+    """The config layer with the task's reserved variants (RESERVED_KEYS: task.json
+    `thinking_off`, `thinking_on`) under its model, each one its opencode_model or review_model
+    names (a GPU task's coding rounds on wb-off and its self-review on wb-on carry both): a
+    settings variant in V1 form, a body one in V2."""
+    done = set()
+    for key in ("opencode_model", "review_model"):
+        model, _, variant = str(spec.get(key) or "").partition("#")
+        mine = spec.get(RESERVED_KEYS.get(variant, ""))
+        if variant in done or not isinstance(mine, dict) or "/" not in model:
+            continue
+        done.add(variant)
+        pid, _, mid = model.partition("/")
+        if "body" in mine:
+            doc = _as_v2(doc, pid, mid, {"id": variant, **mine})
+        else:
+            doc = models._merge(doc, {"provider": {pid: {"models": {mid: {"variants": {
+                variant: mine.get("settings") or {}}, **({"limit": mine["limit"]} if isinstance(
+                    mine.get("limit"), dict) else {})}}}}})  # wb-on's room to think (thinking_room)
+    return doc
 
 
 def restate_thinking(layer: dict, doc: dict) -> dict:
-    """OPENCODE_CONFIG_CONTENT (``doc``) with the layer's OFF_VARIANT variant said again, as the
-    model's pins are (rules_env): the task's model is the layer's small_model. Its provider goes
-    to V2 here too when the layer's did, keeping only its timeouts (never a key or baseURL)."""
+    """OPENCODE_CONFIG_CONTENT (``doc``) with the layer's reserved variants (RESERVED) said again,
+    as the model's pins are (rules_env): the task's model is the layer's small_model. Its provider
+    goes to V2 here too when the layer's did, keeping only its timeouts (never a key or baseURL)."""
     pid, _, mid = str(layer.get("small_model") or "").partition("#")[0].partition("/")
-    v1 = ((((layer.get("provider") or {}).get(pid) or {}).get("models") or {}).get(mid) or {}).get("variants")
-    if isinstance(v1, dict) and OFF_VARIANT in v1:
-        return models._merge(doc, {"provider": {pid: {"models": {mid: {"variants": {OFF_VARIANT: v1[OFF_VARIANT]}}}}}})
+    entry = (((layer.get("provider") or {}).get(pid) or {}).get("models") or {}).get(mid) or {}
+    v1 = entry.get("variants")
+    if isinstance(v1, dict) and (ours := {k: v1[k] for k in RESERVED if k in v1}):
+        # wb-on's raised limit too, over the pins rules_env restated from the entry
+        room = {"limit": entry["limit"]} if ON_VARIANT in ours and isinstance(entry.get("limit"), dict) else {}
+        return models._merge(doc, {"provider": {pid: {"models": {mid: {"variants": ours, **room}}}}})
     v2 = (layer.get("providers") or {}).get(pid) or {}
     mine = [v for v in ((v2.get("models") or {}).get(mid) or {}).get("variants") or []
-            if isinstance(v, dict) and v.get("id") == OFF_VARIANT]
+            if isinstance(v, dict) and v.get("id") in RESERVED]
     if not mine:
         return doc
-    doc = _as_v2(doc, pid, mid, mine[0])
+    for v in mine:
+        doc = _as_v2(doc, pid, mid, v)
     settings = v2.get("settings") if isinstance(v2.get("settings"), dict) else {}
     if timeouts := {k: settings[k] for k in PROVIDER_TIMEOUTS if k in settings}:
         doc["providers"][pid]["settings"] = {**(doc["providers"][pid].get("settings") or {}), **timeouts}

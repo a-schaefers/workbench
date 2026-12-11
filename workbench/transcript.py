@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from . import console, models, store, story
 from .watch import Watcher
-from .runner import INTERRUPT_HEADS, NOTE_HEADS, RERUN, api_task, opencode_bin, speaker
+from .runner import INTERRUPT_HEADS, NOTE_HEADS, RERUN, THINKING_NOT, api_task, opencode_bin, speaker
 
 STYLE = {"claude": "1;38;5;208", "agent": "1;36", "think": "2;3", "tool": "33", "out": "2",
          "ok": "1;32", "bad": "1;31", "sys": "34", "add": "32", "del": "31", "head": "1"}
@@ -641,7 +641,9 @@ def model_line(task: store.Task, data: dict) -> str:
     else:
         think = f"reasoning {effort}" if effort else "reasoning on, default effort"
     ctx = (cfg.get("limit") or {}).get("context")
-    if sp.get("thinking_shown"):  # an API task's, fixed at wb start; never the config's wb-off (#1018)
+    # fixed at wb start (either side); never the config's wb-off (#1018). A GPU entry that doesn't
+    # say it reasons got no variant (2026-12-10): its own settings say more than THINKING_NOT
+    if sp.get("thinking_shown") and not (sp.get("via") != "api" and sp["thinking_shown"] == THINKING_NOT):
         think, variant = sp["thinking_shown"], ""
     return " · ".join(x for x in (sp.get("model_label") or sp.get("model"), think,
                                   variant and f"variant {variant}", f"{ctx // 1024}K context" if ctx else "") if x)
