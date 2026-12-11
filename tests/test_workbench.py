@@ -29235,7 +29235,7 @@ class Setup(Base):
             self.assertEqual([p for p, _ in ocplugin.shared_files(clone)],
                              ["mod/hooks/apprentice.ts", "mod/hooks/core.ts", "mod/hooks/deliver.ts", "mod/hooks/flows.ts", "mod/hooks/guarded.ts",
                               "mod/hooks/kernel.js", "mod/hooks/keywords.ts", "mod/hooks/modeline.ts", "mod/hooks/shell.ts",
-                              "mod/hooks/splash.ts", "mod/hooks/story.ts", "mod/hooks/tasks.ts", "mod/hooks/waiting.ts"])
+                              "mod/hooks/splash.ts", "mod/hooks/story.ts", "mod/hooks/tasks.ts", "mod/hooks/verdicts.ts", "mod/hooks/waiting.ts"])
             code, out = self.setup("--opencode")
             self.assertEqual(code, 0, out)
             first = Path(self.plugins()[0]["package"])

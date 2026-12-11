@@ -263,7 +263,7 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
     }
     if (g.gate === 'cd') {
       const to = g.args[0]
-      // wordPath spells out ~, $HOME and $WB_HOME first, as the mod's writesTo does: `cd "$WB_HOME" && rm
+      // wordPath spells out ~, $HOME and $WB_HOME first, as the mod's guardedShellRefusal does: `cd "$WB_HOME" && rm
       // upstream-repos.json` passed while the literal path was denied (#1782's second review, 2026-12-04);
       // only a word it can't resolve (another variable, a backtick, a glob) leaves the directory unknown
       here = !to ? p.user : to === '-' ? '' : wordPath(to, here, p)

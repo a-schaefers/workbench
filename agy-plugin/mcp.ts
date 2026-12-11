@@ -27,9 +27,12 @@ import {
 } from '../opencode-plugin/tools.ts'
 import {
   BODY_LINES, CANT_SHOW, CONSENT_WAITING, RUN_MS, SEND_MS, SESSION_RE, WAITING_YES,
-  askedFor, gatedChange, parseVerdicts, topicsOf, upstreamOf, writeApproval,
-  type Gated, type Verdicts,
+  upstreamOf, writeApproval,
 } from '../opencode-plugin/consent.ts'
+import {
+  askInputFiles, askedFor, gatedChange, readCachedVerdicts, topicsOf, verdictStatKey, verdictWhy,
+  type Gated, type VerdictCache, type Verdicts,
+} from '../mod/hooks/verdicts.ts'
 import {
   UPSTREAM_AWAY, expandPath, places, postingMode, upstreamFile, upstreamMode,
 } from '../opencode-plugin/gates.ts'
@@ -589,12 +592,12 @@ export function defaultMcpDeps(env: Record<string, string | undefined> = process
   const read = readUtf8
   const home = () => wbHome(env)
   const place = () => places(env, process.cwd())
-  let verdicts: { key: string; got: Verdicts } | undefined
+  const verdicts: { current?: VerdictCache } = {}
 
   const askFiles = () => {
     const p = place()
     const studio = env.WB_STUDIO ? expandPath(env.WB_STUDIO, env, process.cwd()) : join(p.user, '.config', 'workbench', 'studio')
-    return [join(studio, 'studio.json'), join(studio, 'how-you-work.md'), upstreamFile(p), join(p.home, 'coding.json')]
+    return askInputFiles(studio, upstreamFile(p), p.home)
   }
 
   return {
@@ -616,14 +619,8 @@ export function defaultMcpDeps(env: Record<string, string | undefined> = process
       child.stdin.end('')
     }),
     asks: async (session: string) => {
-      const key = askFiles().map((f) => {
-        const st = statSync(f, { throwIfNoEntry: false })
-        return st ? `${st.size}@${st.mtimeMs}` : '-'
-      }).join('|')
-      if (verdicts?.key === key) return verdicts.got
-      const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS })).out)
-      if (got) verdicts = { key, got }
-      return got
+      const key = verdictStatKey(askFiles().map((f) => statSync(f, { throwIfNoEntry: false })))
+      return readCachedVerdicts(verdicts, key, () => run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS }))
     },
     away: async (session: string) => {
       let at = 0
@@ -896,7 +893,8 @@ export class McpBroker {
     const gateWithDry = async (dry: string[], q: Gated | null): Promise<GateDecision> => {
       if (!q) return storeUngated()
       const verdicts = this.d.asks ? await this.d.asks(req.conversationId).catch(() => null) : null
-      const v = askedFor(verdicts, topicsOf(dry, q), q)
+      const topics = topicsOf(dry, q)
+      const v = askedFor(verdicts, topics, q)
       if (!v.ask) return storeUngated()
       if (await this.isAway(req.conversationId)) {
         await this.d.chat?.(req.conversationId, `${CONSENT_WAITING} ${q.change}`).catch(() => {})
@@ -905,7 +903,8 @@ export class McpBroker {
       if (!promptable.ok) {
         return { decision: 'deny', reason: promptable.reason || 'workbench: promptability check failed' }
       }
-      const reason = q.why ? `${q.change}\n(${q.why})` : q.change
+      const why = verdictWhy(verdicts, topics, q)
+      const reason = why ? `${q.change}\n(${why})` : q.change
       return commitTicket({
         key,
         tool: short,

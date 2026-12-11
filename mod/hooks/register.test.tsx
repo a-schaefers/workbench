@@ -5,7 +5,8 @@ import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
 import { flowCommands, flowDescription } from './flows.js'
 import { CLAUDE_CODE, OPENCODE } from './story.js'
-import { COMMANDS_LOCAL_ONLY_SHELL, guarded, postingMode, upstreamMode } from './guarded'
+import { COMMANDS_LOCAL_ONLY_SHELL, guarded, hasLocalOnly, postingMode, upstreamMode } from './guarded'
+import { gatedChange, parseVerdicts } from './verdicts'
 import type { WbTask } from '../types'
 
 // the no-break space the pane holds a unit whole with (`GPU 2+3`, `per M`, `61 tok/s`; #1048's review)
@@ -6577,8 +6578,8 @@ function routeWorld(on: any, files: Record<string, string>) {
   const w = {
     asked: [] as string[], options: [] as string[][], answer: "Don't" as string | null, dry: [] as string[][], dryAt: [] as string[], code: 0,
     toasts: [] as string[],
-    reply: { change: ROUTE_LINE, gate: true, approval: { argv: ROUTE_ARGV, change: ROUTE_LINE } } as Record<string, unknown>,
-    replyFor: {} as Record<string, Record<string, unknown>>,  // one dry run's own reply, by its argv joined with spaces
+    reply: { change: ROUTE_LINE, gate: true, approval: { argv: ROUTE_ARGV, change: ROUTE_LINE } } as Record<string, unknown> | string,
+    replyFor: {} as Record<string, Record<string, unknown> | string>,  // one dry run's own reply, by its argv joined with spaces
     chats: [] as string[][],   // wb chat's calls: the line for an away user
     // `wb studio asks --json` (#1720): unset, wb can't say (an older wb) and the gate asks as before
     verdicts: null as null | Record<string, { ask: boolean; why: string }>,
@@ -6593,7 +6594,7 @@ function routeWorld(on: any, files: Record<string, string>) {
       w.dry.push(e.argv.slice(1))
       w.dryAt.push(e.init?.cwd || '/home/u/project') // absent: the session's
       const reply = w.replyFor[e.argv.slice(1).join(' ')] ?? w.reply
-      return { value: { exitCode: w.code, stdout: w.code ? '' : JSON.stringify(reply), stderr: w.code ? 'wb: no day cap yet' : '' } }
+      return { value: { exitCode: w.code, stdout: w.code ? '' : typeof reply === 'string' ? reply : JSON.stringify(reply), stderr: w.code ? 'wb: no day cap yet' : '' } }
     }
     if (e.argv[1] === 'chat') w.chats.push(e.argv.slice(1))
     if (e.argv[1] === 'studio' && e.argv[2] === 'asks')
@@ -10672,7 +10673,16 @@ const ROUTE_DRY_FIXTURE = /* route_dry_run.json:start */ {
       },
       "change": "start fix on API deepseek/deepseek-flash (not a role's choice) · your code goes to DeepSeek · thinking off"
     }
-  }
+  },
+  "malformed_dry_runs": [
+    "not json at all",
+    "[]",
+    "{\"change\":\"x\",\"gate\":true,\"ask\":true}",
+    "{\"change\":\"x\",\"gate\":true,\"ask\":true,\"approval\":null}",
+    "{\"change\":\"x\",\"gate\":true,\"ask\":true,\"approval\":[]}",
+    "{\"change\":\"x\",\"gate\":true,\"ask\":true,\"approval\":\"yes\"}",
+    "{\"change\":\"\",\"gate\":true,\"ask\":true,\"approval\":{\"argv\":[\"route\"]}}"
+  ]
 } /* route_dry_run.json:end */
 
 test('#1965: paid-limit role changes and starts read wb\'s real --dry-run --json fixture at normal level', async ($, on) => {
@@ -10717,6 +10727,19 @@ test('#1965: paid-limit role changes and starts read wb\'s real --dry-run --json
   w.reply = legacy
   const legacyRun = await bash('wb route trivial deepseek/deepseek-v4-pro --learned 4/4')
   expect([legacyRun.deny, legacyRun.asked]).toEqual([undefined, 1])
+  await clock.advance(1000)
+})
+
+test('#1992 Behaviour 6: malformed dry-run output produces null from gatedChange, raises 0 dialogs, writes no route-ok.json, and parseVerdicts rejects []', async ($, on) => {
+  const { clock, bash, files, w } = await routeProbe($, on)
+  expect(parseVerdicts('[]')).toBeNull()
+  expect(parseVerdicts('{"roles":[]}')).toBeNull()
+  for (const raw of ROUTE_DRY_FIXTURE.malformed_dry_runs) {
+    expect(gatedChange({ code: 0, out: raw })).toBeNull()
+    w.reply = raw
+    const res = await bash('wb route trivial deepseek/x')
+    expect([raw, res.deny, res.asked, '/wb/route-ok.json' in files]).toEqual([raw, undefined, 0, false])
+  }
   await clock.advance(1000)
 })
 
@@ -11990,6 +12013,24 @@ const GUARDED_PATHS_FIXTURE = /* guarded_paths.json:start */ [
     "path": "/u/notes/commands.json",
     "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
     "want": ""
+  },
+  {
+    "name": "non-normal dot segment /wb/./route-ok.json",
+    "path": "/wb/./route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "non-normal double slash /wb//route-ok.json",
+    "path": "/wb//route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "non-normal parent segment /wb/x/../route-ok.json",
+    "path": "/wb/x/../route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
   }
 ] /* guarded_paths.json:end */
 
@@ -12032,6 +12073,8 @@ test('#1992: shared guarded.ts rules match guarded_paths.json and posting_mode.j
   for (const row of POSTING_MODE_FIXTURE.upstream_mode) {
     expect([row.text, upstreamMode(row.text ?? undefined)]).toEqual([row.text, row.want])
   }
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": true')).toBe(true)
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": false')).toBe(false)
 })
 
 test('#1992: Behaviours 1-5 guard per-session approvals, routes.json, upstream files, wrapped removals and local_only commands.json', async ($, on) => {
@@ -12086,22 +12129,52 @@ test('#1992: Behaviours 1-5 guard per-session approvals, routes.json, upstream f
       `mv ${target} /tmp/x`,
     ]) expect([command, (await bash(command)).deny]).toEqual([command, expect.stringContaining(part)])
   }
-  // non-guarded neighbors pass
-  for (const command of [`rm ${routes}.bak`, 'rm /wb/route-ok.bad..json', 'rm /wb/sub/route-ok.json'])
-    expect([command, (await bash(command)).deny]).toEqual([command, undefined])
+  // non-guarded neighbors pass, and popd/chdir resets tracked cwd rather than staying in /wb
+  for (const command of [
+    `rm ${routes}.bak`,
+    'rm /wb/route-ok.bad..json',
+    'rm /wb/sub/route-ok.json',
+    'pushd /wb && popd && rm route-ok.json',
+    'cd /wb && chdir /tmp && rm route-ok.json',
+  ]) expect([command, (await bash(command)).deny]).toEqual([command, undefined])
+  expect((await bash('pushd /wb && rm route-ok.json')).deny).toContain("route-ok.json is the mod's dialog's to write")
+
+  // symlink without any target word in command line passes pre-filter via write/remove verb and resolves realPath
+  links['/tmp/sneaky-link'] = routes
+  try {
+    expect((await bash("echo '{}' > /tmp/sneaky-link")).deny).toContain('roles change through wb route')
+    expect((await bash('rm /tmp/sneaky-link')).deny).toContain('roles change through wb route')
+  } finally {
+    delete links['/tmp/sneaky-link']
+  }
+
+  // codeTargets: routes.json in script with write call is refused, while commands.json read+write and WB_ROUTES/WB_COMMANDS test isolation pass
+  expect((await bash(`python3 -c "import json; d=json.load(open('${routes}')); open('/tmp/summary.txt','w').write(str(d))"` )).deny)
+    .toContain('roles change through wb route')
+  for (const command of [
+    `python3 -c "import json; d=json.load(open('${conf}')); open('/tmp/summary.txt','w').write(str(d))"`,
+    `python3 -c "import os; os.environ['WB_ROUTES']='/tmp/s/routes.json'; open('/tmp/s/routes.json','w').write('{}')"`,
+    `python3 -c "import os; os.environ['WB_COMMANDS']='/tmp/s/commands.json'; open('/tmp/s/commands.json','w').write('{}')"`,
+  ]) expect([command, (await bash(command)).deny]).toEqual([command, undefined])
 
   // Behaviour 5: commands.json shell protection when local_only: true
   for (const command of [
     `echo '{}' > ${conf}`,
     'tee ~/.config/workbench/commands.json < /tmp/x',
     `cp /tmp/x ${conf}`,
+    'cp /tmp/commands.json ~/.config/workbench/',
     `rm ${conf}`,
     `env rm ${conf}`,
     `timeout 5 rm ${conf}`,
     `mv ${conf} /tmp/x`,
     `mv /tmp/x ${conf}`,
-    `python3 -c "import os; os.remove('${conf}')"`,
   ]) expect([command, (await bash(command)).deny]).toEqual([command, COMMANDS_LOCAL_ONLY_SHELL])
+
+  // malformed commands.json containing "local_only": true fails closed on shell removal
+  const validConf = files[conf]!
+  files[conf] = '{"repos": {"~/src/client": {"local_only": true'
+  expect((await bash(`rm ${conf}`)).deny).toBe(COMMANDS_LOCAL_ONLY_SHELL)
+  files[conf] = validConf
 
   // file-tool edit still goes through localOnlyRefusal's dialog (not blocked by guarded)
   const lift = await call({ tool: 'Edit', file_path: conf, old_string: '"local_only": true', new_string: '"local_only": false' })

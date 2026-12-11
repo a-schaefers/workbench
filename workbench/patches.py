@@ -562,6 +562,7 @@ PLUGIN_SHARED = ("mod/hooks/core.ts", "mod/hooks/kernel.js", "mod/hooks/kernel.d
                  "mod/hooks/flows.ts",  # a flow as a slash command, one for both hosts (#1295)
                  "mod/hooks/shell.ts",  # a command line as bash reads it, the upstream gate's, one for both hosts (#1296)
                  "mod/hooks/guarded.ts",  # guarded paths, shell targets, local_only & postingMode, all three hosts (#1992)
+                 "mod/hooks/verdicts.ts",  # dry-run verdict parsing, Asking first cache & topicsOf, all three hosts (#1992)
                  "mod/hooks/deliver.ts",  # addressed delivery, one for both hosts (#1704)
                  "mod/hooks/story.ts",  # the story's host texts and skill blocks, generated, one for both hosts (#1355)
                  "mod/types/wire.d.ts")  # wb's shapes, its readers' types (#1323)

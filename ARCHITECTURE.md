@@ -7940,7 +7940,7 @@ roles name (commands.json's local_only, which keeps them off it, is lifted).`, `
 never a "don't ask again" (a privacy setting the user made, no level waives it); away or with no person, nobody is
 asked and it is refused (`the user is away, so nobody was asked`). OpenCode's plugin asks the same in its form
 (`Gates.lift`, `LOCAL_ASK`). A shell write, removal or move of commands.json while it holds `"local_only": true`
-(`hasLocalOnly`, `COMMANDS_LOCAL_ONLY_SHELL`) is refused across all three hosts (`guardedShellRefusal` / `shellRefusal`).
+(`hasLocalOnly`, `COMMANDS_LOCAL_ONLY_SHELL`: points to the file edit tool instead, and fails closed when malformed JSON contains `"local_only": true`) is refused across all three hosts by command operands and redirects (`guardedShellRefusal` / `shellRefusal`, including directory-destination copies via `writeTargets`).
 
 **OpenRouter** routes to the role's backends alone, enforced by the keyhole (*What the agent knows*, *OpenRouter, routed
 by the keyhole*). `wb route <role> openrouter/<vendor>/<model>` takes `--order <name>[,<name>]`; with none OpenRouter picks
@@ -15035,7 +15035,7 @@ commands, read as above (`runs`: `simpleCommands`, `bash -c` and `eval` inside; 
 `start` and `settings`, and each one's dry-run `args`), each `wb route …` and each
 `wb start … --m…` (any abbreviation of `--model`) is a call (`routeCalls`), and each `wb settings set …` (#1287, a
 `--settings` call; `settings`' own `--json` before `set` too: the review of #1336); a show (`wb route`, `--json`) and a dry run
-change nothing. For each call, one after another (`routeDry`), the mod runs `wb route --dry-run --json <its args>` (a start's as `--start <wb start's
+change nothing. For each call, one after another (`routeDry`, delegating to `mod/hooks/verdicts.ts`'s `gatedChange`, #1992), the mod runs `wb route --dry-run --json <its args>` (a start's as `--start <wb start's
 args>`, parsed there by wb start's own parser: the task's name and an abbreviated `--model` as wb takes them; a
 Settings row's as `wb settings set <key> <value> --dry-run --json`, `settings.dry_run`: its row's own `wb route` dry
 run word for word, a role's selector, API model, thinking or the cap alike (#1336), or nothing gated for a row whose call
@@ -15045,13 +15045,13 @@ a start's in the directory it runs in (`routeCalls`' `at`: `cd` and `pushd` foll
 local-only, or not, by the session's repo, #1125). A `cd` the mod can't resolve (a word with `$` or a backquote, none,
 `-`) and a directory that isn't there (`mkdir x && cd x`) leave the session's: a missing one failed the dry run to
 spawn and the call skipped the dialog. A route's runs in the session's (it reads no directory).
-A dry run that exits non-zero (wb refuses the change itself), prints nothing gated (a GPU model pin, a GPU `--model`, the Agents switch to GPU)
+A dry run that exits non-zero (wb refuses the change itself), prints nothing gated (a GPU model pin, a GPU `--model`, the Agents switch to GPU), prints malformed JSON (including missing or non-object/array `approval`, #1992),
 or can't run lets the call through: wb refuses a gated change under Claude Code without the approval anyway. Else
 Asking first decides (#1720, 2026-12-03, the nagcheck: every API-side change and API start popped a dialog after the
 user had named the model; Claude Code asks no one before running one): the dry run's own `ask` (falling back to `gate` for an older wb, and `why` falling back to `asks`, #1965) when wb gives one (its
-verdict holds the change's cost), else `wb studio asks --json` (`askVerdicts`, kept until a file `studio.ask_inputs`
+verdict holds the change's cost), else `wb studio asks --json` (`askVerdicts`, using `mod/hooks/verdicts.ts`'s `askInputFiles`, `verdictStatKey`, `readCachedVerdicts`, `parseVerdicts`, kept until a file `studio.ask_inputs`
 reads changes size or mtime: studio.json and how-you-work.md in `$WB_STUDIO` or `~/.config/workbench/studio`,
-upstream.json beside routes.json, `$WB_HOME/coding.json`; `topicsAsked`) for the call's topics (the dry run's `topics`,
+upstream.json beside routes.json, `$WB_HOME/coding.json`; `topicsAsked` / `askedFor` via `topicsOf`, `evalAskedFor`, `verdictWhy`) for the call's topics (the dry run's `topics`,
 else `spend` for a start, `roles` for a route or a Settings row); no verdict (an older wb: no `studio asks`) asks as
 before, fail closed. Not asked: the call goes through and its change line is toasted (`workbench: <change>`), no
 approval written (wb decides by the same verdict and refuses one it asks about). Asked:
@@ -15074,12 +15074,12 @@ commands (`ROUTE_TEXT`, `spawns`); a heredoc that only says `wb route cap 9` or 
 (#1364). The file tools
 (`EDIT_FIELDS`: the kernel's `editTools`, Claude Code's rows) on routes.json (`routesPath`: `WB_ROUTES`, else `~/.config/workbench/routes.json`, by real path too) or
 `$WB_HOME/route-ok*.json` are denied (`guardedFileRefusal`, `ROUTES_EDIT` for `routes.json`/`route-ok.json`, `ROUTE_OK_OWN` for `route-ok.<session>.json`), and so is a command that writes, moves or removes `routes.json` or
-`$WB_HOME/route-ok*.json` (`guardedShellRefusal`, `ROUTES_EDIT` / `ROUTE_OK_OWN`; what a command writes or removes is `gateOf`'s `writes` and `removes`, resolved via `writeTargets` / `wordPath`): a redirect onto it, `tee`, `cp`/`mv`/`install`/`ln`/`rsync`
-onto it or into its directory under its name, `rm`/`unlink`/`shred`/`truncate`/`mv` (behind wrappers too), `dd of=`, a shell's fed commands too (`cd` and `pushd` followed; the
-path as written, through `~`, `$HOME` or `$WB_HOME`), or an interpreter's code with a write call (`WRITES_CODE`: Python's
-`open(…, 'w')`, its path built inside too, `os.path.join(…)`, `write_text`, Node's `writeFileSync`, …) and the file in a
+`$WB_HOME/route-ok*.json` (`guardedShellRefusal`, `ROUTES_EDIT` / `ROUTE_OK_OWN`; what a command writes or removes is `gateOf`'s `writes` and `removes`, resolved via `writeTargets` / `wordPath` across all three hosts): a redirect onto it, `tee`, `cp`/`mv`/`install`/`ln`/`rsync`
+onto it or into its directory under its name (`cp /tmp/route-ok.json "$WB_HOME"`), `rm`/`unlink`/`shred`/`truncate`/`mv` (behind wrappers too), `dd of=`, a shell's fed commands too (`cd` and `pushd` followed, `popd`/`chdir` clearing the tracked directory; the
+path as written or through a link, `~`, `$HOME` or `$WB_HOME`), or in the mod an interpreter's code with any write/remove call (`WRITES_CODE` / `REMOVES_CODE`: Python's
+`open(…, 'w')`, its path built inside too, `os.path.join(…)`, `write_text`, `os.remove`, Node's `writeFileSync`, …; so a one-liner naming `routes.json`, `upstream*.json` or `*-ok*.json` and writing any file is refused too, whereas `commands.json` is guarded by shell words/redirects only) and the file in a
 string that is a path (quotes; backquotes only in JavaScript: in Python's text they are Markdown's), with `WB_HOME` or the
-state directory in the code or the call run there. A mention is never a write: a `gh issue create` whose heredoc named
+file's directory in the code or the call run there. A mention is never a write: a `gh issue create` whose heredoc named
 the file was refused as writing it (2026-11-24, #1364), and a `grep` for the name passes; a word the mod can't resolve (another variable, a
 glob) lets the call through. A speed bump, not a wall: a command that builds the path gets past it (*Roles*, the gate).
 
@@ -15593,8 +15593,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       arg starting `--m`, a `--model`) and settings first run wb's dry run (`wb route --dry-run
       --json …`, `--start …`, `wb settings set k v --dry-run --json`); an `ask: true` / `gate: true` answer goes to
       Asking first (#1720, as the mod's: the dry run's own `ask` falling back to `gate`, and `why` falling back to `asks`, #1965, else `wb studio asks --json` as the
-      session, `parseVerdicts`, kept until a file it reads changes size or mtime, for `topicsOf`'s topics,
-      `askedFor`; no verdict asks): not asked, the real call runs at once, no form and no approval, wb's
+      `mod/hooks/verdicts.ts`'s `parseVerdicts` / `readCachedVerdicts` / `verdictStatKey` / `askInputFiles`, kept until a file it reads changes size or mtime, for `topicsOf`'s topics,
+      `askedFor` (re-exported by `consent.ts`, with `dryNeedsAsk` driving the permission hook's dry check); no verdict asks): not asked, the real call runs at once, no form and no approval, wb's
       change line its answer; asked and the user away (`away`: chat/away.json's `at` set and `wb chat
       away` says so), no form: `wb chat reply` with `CONSENT_WAITING` (the story's `refusal.consent`) and
       the change, thrown `WAITING_YES`; asked, a form (`Allow` / `Don't`, and `ALLOW_ALWAYS`, `Allow, and
@@ -15720,7 +15720,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     in its own form at once (`Upstream.askNow`, #1781), and in `ask` the outbox form for a queued pull request to
     another repo (`Upstream.outbox`; *Posting to GitHub*, *The tracked clones' gate*). `upstream-env.d.ts`: what its
     tests use beyond the others' declarations (`symlinkSync`).
-  - `gates.ts`, `words.ts`, `mod/hooks/guarded.ts`: the pure rules `consent.ts` applies (paths: `places`,
+  - `gates.ts`, `words.ts`, `mod/hooks/guarded.ts`, `mod/hooks/verdicts.ts`: the pure rules `consent.ts` applies (paths: `places`,
     `guarded`, `wordPath`, `writeTargets`, `hasLocalOnly`, `COMMANDS_LOCAL_ONLY_SHELL`, `upstreamMode`,
     `postingMode` — imported from `mod/hooks/guarded.ts` and re-exported by `gates.ts` — `taskOfPath`;
     `shellRefusal`, `lineCommands`; `codingMode`; the local_only rules; the patch text's files and
@@ -17061,10 +17061,10 @@ with zero npm dependencies and strict ES2023 types checked via
     `$PLUGIN_DATA` are guarded in `PreToolUse`) and binds `gate.sock` (`0600`, or
     `gate-<hostPid>.sock` if another live `agy` server already answers `ping` on `gate.sock`). Every `mcp_workbench_wb_*` `PreToolUse` clears any stale/forged ticket immediately before validating `SESSION_RE`, synchronously reserves the key in `inflight` before any `await` so concurrent or cross-conversation identical-arg calls deny both sides, cancels without storing a ticket if the hook socket client disconnects or times out (`HOOK_DRY_MS = 4_000` < `GATE_SOCK_TIMEOUT_MS = 10_000` and `STOP_TAKEOVER_MS = 20_000` < `HOOK_BUDGET_MS = 25_000` < `agy`'s 30 s hook timeout; hung `wb` children receive `SIGTERM` then `SIGKILL` after `KILL_GRACE_MS = 2_000`), and registers
     `{key, conversationId, cwd, gated, approval}` in process memory ONLY (`TICKET_TTL_MS = 60_000` ms for an unprompted (`gated: false`) ticket: the window from its `PreToolUse` until its `tools/call`; `FORCE_ASK_TTL_MS = 30 * 60_000` ms (30 min) for a `gated: true` `force_ask` ticket, whose window is the user's own prompt and the time they take to read it, #2021; after either the ticket expires and `tools/call` refuses, requiring a fresh prompt), with `PostToolUse` errors also sending `{op: 'clear'}`. `agy` skips `PostToolUse` on a Deny, so a denied `force_ask` ticket is unconsumed: `PreInvocation` and `Stop` (`mode.ts`, `notices.ts`) send `{op: 'clear_gated', conversationId}` (`clearGatedTickets`, only when a `gate.sock` file exists on disk; a 1.5 s timeout, errors ignored) and the server's `clearGated` deletes that conversation's `gated: true` tickets and in-flight registrations, never another conversation's nor a `gated: false` one. Gated
-    calls (`route`, `start --model`, `settings_set` when `gatedChange` asks, `patch_send` in `ask`,
-    `upstream send` in `daily`/`ask`) check `wb chat away` and fresh skip-permissions
+    calls (`route`, `start --model`, `settings_set` when `mod/hooks/verdicts.ts`'s `gatedChange` asks with a non-array `approval` object, `patch_send` in `ask`,
+    `upstream send` in `daily`/`ask`) check `wb chat away` (using `verdicts.ts`'s `askInputFiles`, `verdictStatKey`, `readCachedVerdicts`, `askedFor`, `topicsOf`, `verdictWhy`, and `dryNeedsAsk` in `consent.ts`) and fresh skip-permissions
     verification, returning `{"decision": "force_ask", "reason": ...}` with `wb`'s exact change
-    line (`q.change`) or prompt text; `*-ok.<conversationId>.json` is NEVER written during
+    line (`q.change`, plus `verdictWhy` when non-empty) or prompt text; `*-ok.<conversationId>.json` is NEVER written during
     `PreToolUse`. On `tools/call`, the matching ticket is atomically consumed (`get` + `delete`),
     refusing immediately (`isError: true`) when absent, expired, already consumed, or mutated so
     `start` never guesses a session; only then is `<stem>.<conversationId>.json` written right
@@ -17344,7 +17344,7 @@ Every duty, where the shared part lives, and how each host does it:
 |---|---|---|---|---|
 | Tell its calls apart | `store.caller_kind`, `store.under_model`; its marks in `runner.DRIVER_ENV`, `chat.CLAUDE_VARS`, `schedule.CLAUDE_MARKS` | `CLAUDECODE=1` | `OPENCODE_SESSION_ID` (`store.opencode_session`) | `ANTIGRAVITY_*` (`store.agy_session`, #1974) |
 | Own its tasks | `cli._owner_keys`, `store.driver_of`, `cli._owner_gone` | `session`, `claude_pid` | `driver.tool: opencode` | `driver.tool: agy`, `runs.py` `session_kind: agy` (#1976, #1977) |
-| Ask before a gated change | `wb route --dry-run --json` (`tests/fixtures/route_dry_run.json`), `store.approval_name`, `store.take_approval` | the mod's dialog, `route-ok.json` | its consent prompt, `route-ok.<session>.json` | `agy-plugin/{consent,mcp}.ts`: `force_ask` + `gate.sock` ticket broker, `route-ok.<conversation>.json` (#1976) |
+| Ask before a gated change | `wb route --dry-run --json` (`tests/fixtures/route_dry_run.json`), `mod/hooks/verdicts.ts` (#1992), `store.approval_name`, `store.take_approval` | the mod's dialog, `route-ok.json` | its consent prompt, `route-ok.<session>.json` | `agy-plugin/{consent,mcp}.ts`: `force_ask` + `gate.sock` ticket broker, `route-ok.<conversation>.json` (#1976) |
 | The `/workbench` procedure | `skill/workbench/` | the files themselves | `opencode-plugin/skill.ts` (`HOST_LINES`) | `agy-plugin/skill.ts`, split for agy's size limits (#1975) |
 | Its words | `workbench/story.py` (`DRIVERS`, `HOSTS`), copied by `scripts/gen_story.py` | `mod/hooks/story.ts` | the same file | the same file |
 | Wake on a notice, once | the kernel (`noticePlan`, `rewakePlan`), `wb ack`, `wb wait` | `mod/hooks/register.tsx` | `opencode-plugin/notices.ts` | `agy-plugin/notices.ts` (`Stop` hook) and `agy-plugin/bin/wb-agy-wait` (`agy-waiters/<conversation>.json`, #1977) |
@@ -19967,7 +19967,7 @@ the answer (the review of #1781, 2026-12-04: a Not now there brought the same pu
 mod's `guardedFileRefusal` and `guardedShellRefusal`, with `gateOf`'s `removes` and `REMOVES_CODE` for an
 interpreter's; `mod/hooks/guarded.ts`'s `guarded` → `upstream`, `TRACKED_FILE`, and `gate.writes`/`gate.removes` in
 `shellRefusal`, which OpenCode's permission hook reaches via `Gates.refusal`'s widened pre-filter for `rm`, `unlink`,
-`shred`, `truncate`, `upstream-repos`, `upstream.json`, `commands.json` and custom basenames: `rm "$WB_HOME/upstream-repos.json"`
+`shred`, `truncate`, `upstream-repos`, `upstream.json` and `commands.json`: `rm "$WB_HOME/upstream-repos.json"`
 passed, #1782; a `cd "$WB_HOME"` before a bare name is followed too): it is the one record whose loss lifts a gate
 (a missing record tracks nothing), so no model untracks a clone, and with it the gate, by editing, removing or moving
 it. A line a host can't read (OpenCode's scan of an interpreter's code) stays the residual it is for upstream.json.
@@ -21586,7 +21586,7 @@ doc needs its own `!/` line).
   which moves it under Spend; **`routes.name_from`** ↔ settings.ts's
   `nameFrom` (the name Add a role shows is the one wb makes; e2e_settings' `docs-fr-2`); and #1280's `/api/settings` shapes ↔ its `load` and `pump` and `e2e_settings.mts`'s
   stand-in; **the change line and `--dry-run --json` wire**
-  (`routes.change`, `cli.start_line`, `cli._route_apply`, `cli._route_start`) → the mod's (`register.tsx`'s `routeDry`/`askedFor`, `types/wire.d.ts`'s `RouteDryJson`) and plugin's (`consent.ts`'s `gatedChange`/`askedFor`) dialogs, which read `wb route … --dry-run --json`'s `ask`/`why` (falling back to `gate`/`asks`, #1965), pinned across Python, `opencode-plugin/test/consent.test.ts`, and `mod/hooks/register.test.tsx`'s inline copy by `tests/fixtures/route_dry_run.json` (an API
+  (`routes.change`, `cli.start_line`, `cli._route_apply`, `cli._route_start`) → `mod/hooks/verdicts.ts` (`gatedChange` requiring a non-empty `change` and a non-null, non-array `approval` object, `parseVerdicts` rejecting arrays, `topicsOf`, `askedFor`, `verdictWhy`, `dryNeedsAsk`, #1992), shared by the mod (`register.tsx`'s `routeDry`/`askedFor`, `types/wire.d.ts`'s `RouteDryJson`), OpenCode (`consent.ts` re-exporting them), and agy (`agy-plugin/{consent,mcp}.ts`), which read `wb route … --dry-run --json`'s `ask`/`why` (falling back to `gate`/`asks`, #1965), pinned across Python, `opencode-plugin/test/consent.test.ts`, `agy-plugin/test/mcp.test.ts`, and `mod/hooks/register.test.tsx`'s inline copy by `tests/fixtures/route_dry_run.json` (an API
 start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --model` stays refused), and
   `route-ok.json`'s `approval` (`cli._route_argv`) ↔ `routes.approved`; **a `wb route` or `wb start` flag** →
   `routeCalls` (`--m` is `--model`'s only prefix among wb start's flags; a new `--m…` flag there breaks that).

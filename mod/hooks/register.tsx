@@ -71,7 +71,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { WbChat, WbLine, WbLive, WbPane, WbSaid, WbTask } from '../types'
-import type { ChatOpen, ListenerClaim, ModelsJson as WbModels, NoticeRow, RouteDryJson, RouteJson as WbRoutes, SettingsHelp, StatusFile, TaskFile } from '../types/wire.js'
+import type { ChatOpen, ListenerClaim, ModelsJson as WbModels, NoticeRow, RouteJson as WbRoutes, SettingsHelp, StatusFile, TaskFile } from '../types/wire.js'
 import { cells, COLUMNS, FACE, MOUTH, ROWS } from './apprentice'
 import type { Pose } from './apprentice'
 import { frameCells, frameCount, packed, plan, SPLASH_MS } from './splash'
@@ -100,6 +100,10 @@ import {
   APPROVAL, COMMANDS_LOCAL_ONLY_SHELL, baseName, dirName, guarded, hasLocalOnly, postingMode,
   upstreamFile, upstreamMode as parseUpstreamMode, wordPath, writeTargets, type Places,
 } from './guarded'
+import {
+  askInputFiles, askedFor as evalAskedFor, gatedChange, readCachedVerdicts, topicsOf,
+  verdictStatKey, verdictWhy, type Gated, type Verdict, type VerdictCache, type Verdicts,
+} from './verdicts'
 export { absolutePath, delegates, mcpAimsUpstream, mentions, originIs, shownCommand, trackedAims, trackedWhere, upstreamAim }
 export type { Aim }
 
@@ -1360,7 +1364,7 @@ export function routeCalls(command: string, cwd = '', home = ''): { calls: strin
   return { calls, hidden, at }
 }
 
-// An interpreter's code that removes a file (a move is WRITES_CODE's already): writesTo's `moves`
+// An interpreter's code that removes a file (a move is WRITES_CODE's already): guardedShellRefusal's codeTargets
 const REMOVES_CODE = /\bos\.(?:remove|unlink)\s*\(|\.unlink\s*\(|\b(?:unlink|rm)(?:Sync)?\s*\(/
 // An interpreter's code that writes a file: Python's, Node's, Perl's, Ruby's, PHP's usual calls
 const WRITES_CODE = new RegExp([
@@ -1468,16 +1472,13 @@ async function guardedShellRefusal($: any, e: Row): Promise<string> {
   const suffix = APPROVAL.source.slice(APPROVAL.source.indexOf('-ok') + 3) // (?:\.[\w-]{1,128})?\.json$
   const stemPat = (stem: string) => `${stem}-ok${suffix.slice(0, -1)}`
   const routesDir = dirName(p.routes)
-  const cmdDir = p.commands ? dirName(p.commands) : ''
-  const codeTargets: { pat: string; dir: string; env?: RegExp; why: () => Promise<string> }[] = [
-    { pat: esc(baseName(p.routes)), dir: routesDir, env: /\bWB_ROUTES\b/, why: async () => ROUTES_EDIT },
+  const codeTargets: { pat: string; dir: string; why: () => Promise<string> }[] = [
+    { pat: esc(baseName(p.routes)), dir: routesDir, why: async () => ROUTES_EDIT },
     { pat: esc(baseName(up)), dir: dirName(up), why: async () => UPSTREAM_OWN },
     { pat: esc(TRACKED), dir: p.home, why: async () => UPSTREAM_OWN },
     { pat: stemPat('upstream'), dir: p.home, why: async () => UPSTREAM_OWN },
     { pat: stemPat('send'), dir: p.home, why: async () => SEND_OK_OWN },
     { pat: stemPat('route'), dir: p.home, why: async () => ROUTE_OK_OWN },
-    ...(p.commands ? [{ pat: esc(baseName(p.commands)), dir: cmdDir, env: /\bWB_COMMANDS\b/,
-      why: async () => (await isLocalOnly()) ? COMMANDS_LOCAL_ONLY_SHELL : '' }] : []),
   ]
   let here = cwd
   let fedHere = cwd
@@ -1515,7 +1516,6 @@ async function guardedShellRefusal($: any, e: Row): Promise<string> {
         if (literal(cmd, item.pat).test(run.code) &&
             (mentions(run.code, item.dir, p.user, p.home)
               || (item.dir === p.home && /\bWB_HOME\b/.test(run.code))
-              || (item.env?.test(run.code) ?? false)
               || at === item.dir)) {
           const why = await item.why()
           if (why) return why
@@ -1678,7 +1678,7 @@ const ROUTES_CHANGED = (said: string, web = false) =>
 // A call's dry run when it prints a gated change (its `change` line and `approval`), else null: a
 // GPU model pin or nothing gated, a refusal (wb refuses the change itself, saying why), or no dry
 // run (wb itself refuses a gated change under Claude Code without route-ok.json)
-async function routeDry($: any, dry: string[], cwd: string): Promise<RouteDryJson | null> {
+async function routeDry($: any, dry: string[], cwd: string): Promise<Gated | null> {
   try {
     // a start's in the directory it runs in: wb start's --repo is `.` unless given (#1125). Only a
     // start's (wb route doesn't read its directory), and only one that exists: a directory the
@@ -1686,9 +1686,7 @@ async function routeDry($: any, dry: string[], cwd: string): Promise<RouteDryJso
     // dialog; the session's is the better guess (the review of #1125, 2026-11-23)
     const there = dry[3] === '--start' && cwd && await $.fs.exists(cwd).catch(() => false) ? { cwd } : {}
     const r = await $.process.run([mem.wb, ...dry], { timeoutMs: 60_000, ...there })
-    if (r.exitCode !== 0) return null
-    const q = JSON.parse(String(r.stdout ?? '')) as RouteDryJson
-    return (q?.gate || q?.ask) && typeof q.change === 'string' && q.change ? q : null
+    return gatedChange({ code: r.exitCode, out: String(r.stdout ?? '') })
   } catch {
     return null
   }
@@ -1699,50 +1697,41 @@ async function routeDry($: any, dry: string[], cwd: string): Promise<RouteDryJso
 // changed (studio.ask_inputs: studio.json, How you work, upstream.json, coding.json; their sizes
 // and times). null when wb can't say (an older wb, a broken install): the gates then ask as they
 // did, never let a change through unasked.
-type Verdict = { ask: boolean; why: string }
 async function askInputs($: any): Promise<string[]> {
   const home = await routesHome($)
   const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
   const given = await $.env.get('WB_STUDIO').catch(() => '')
   const studio = given ? absolutePath(given, home, cwd) : `${home}/.config/workbench/studio`
-  return [`${studio}/studio.json`, `${studio}/how-you-work.md`, await upstreamPath($), `${mem.root}/coding.json`]
+  return askInputFiles(studio, await upstreamPath($), mem.root)
 }
-async function askVerdicts($: any): Promise<Record<string, Verdict> | null> {
+async function askVerdicts($: any): Promise<Verdicts | null> {
   const stats = await Promise.all((await askInputs($)).map(f => $.fs.stat(f).catch(() => undefined)))
-  const key = stats.map((s: any) => s ? `${s.size}@${s.mtimeMs}` : '-').join('|')
-  if (mem.asks && mem.asks.key === key) return mem.asks.got
-  try {
+  const key = verdictStatKey(stats)
+  const cache: { current?: VerdictCache } = mem.asks ? { current: mem.asks } : {}
+  const got = await readCachedVerdicts(cache, key, async () => {
     const r = await $.process.run([mem.wb, 'studio', 'asks', '--json'], { timeoutMs: 30_000 })
-    const doc = r.exitCode === 0 ? JSON.parse(String(r.stdout ?? '')) : null
-    if (!doc || typeof doc !== 'object' || !Object.values(doc).every((v: any) => typeof v?.ask === 'boolean')) return null
-    mem.asks = { key, got: doc }
-    return doc
-  } catch {
-    return null
-  }
+    return { code: r.exitCode, out: String(r.stdout ?? '') }
+  })
+  if (cache.current) mem.asks = cache.current
+  return got
 }
 // Whether the user is asked before ``topics`` (any of them asks), and why: the first that asks,
 // else the first's reason. Unknown (wb can't say) asks, with no reason: no "don't ask again" then
 async function topicsAsked($: any, topics: string[]): Promise<Verdict & { topics: string[]; known: boolean }> {
   const all = await askVerdicts($)
-  if (!all) return { ask: true, why: '', topics, known: false }
-  const got = topics.map(t => all[t]).filter(Boolean) as Verdict[]
-  if (!got.length) return { ask: true, why: '', topics, known: false }
-  const hit = got.find(v => v.ask)
-  return { ask: !!hit, why: (hit ?? got[0]!).why, topics: topics.filter(t => all[t]?.ask), known: true }
+  const v = evalAskedFor(all, topics)
+  return { ...v, why: verdictWhy(all, topics), topics: v.known ? v.topics : topics }
 }
 // A gated dry run's topics: wb's own when it names them (`topics`), else a start's is spending
 // (an API model), a route's and a role's Settings row roles; wb's `ask`, when it gives one, is its
 // verdict with the change's cost in it (the paid limit), and wins. Asked by wb's alone, no topic's
 // verdict asking (over the user's paid limit), no "don't ask again": it would write no line, and a
 // `never ask: spend` would waive the limit they set (the hosts' review, 2026-12-03)
-async function askedFor($: any, args: string[], q: RouteDryJson): Promise<Verdict & { topics: string[]; known: boolean }> {
-  const topics = Array.isArray(q.topics) && q.topics.length ? q.topics.map(String) : args[3] === '--start' ? ['spend'] : ['roles']
-  const v = await topicsAsked($, topics)
-  const ask = typeof q.ask === 'boolean' ? q.ask : q.gate
-  if (typeof ask !== 'boolean') return v
-  const why = q.why ?? q.asks
-  return { ...v, ask, why: String(why ?? v.why), known: v.known && (!ask || v.topics.length > 0) }
+async function askedFor($: any, args: string[], q: Gated): Promise<Verdict & { topics: string[]; known: boolean }> {
+  const all = await askVerdicts($)
+  const topics = topicsOf(args, q)
+  const v = evalAskedFor(all, topics, q)
+  return { ...v, why: verdictWhy(all, topics, q) }
 }
 // The user's "don't ask me about this again", from a dialog's ALLOW_ALWAYS: their line in How you
 // work for each topic that asked (`wb studio ask <topic> never`), their click quoted as --said
@@ -1771,7 +1760,7 @@ async function routeRefusal($: any, e: Row): Promise<string> {
   // each call's dry run: only a gated change needs a call of its own. Two Settings rows nothing
   // gates (`coding ask` and `splash off` in one line) were refused unasked, though only what
   // wb route gates waits for the dialog (the review of #1287, 2026-11-24)
-  const gated: { q: RouteDryJson; v: Awaited<ReturnType<typeof askedFor>> }[] = []
+  const gated: { q: Gated; v: Awaited<ReturnType<typeof askedFor>> }[] = []
   for (const { args, cwd } of live) {
     const q = await routeDry($, args, cwd)
     if (q) gated.push({ q, v: await askedFor($, args, q) })
@@ -2208,7 +2197,7 @@ const mem = {
   sawTurn: false, // the person has used this session: a weekly check may follow
   scoutAsked: false, // the weekly model check was raised in this load
   scoutDue: false, // and its one line is still to say, in the next prompt's context (#1720: no toast)
-  asks: null as null | { key: string; got: Record<string, { ask: boolean; why: string }> }, // Asking first's verdicts (askVerdicts)
+  asks: null as VerdictCache | null, // Asking first's verdicts (askVerdicts)
   updateAsked: false, // `wb update --check --if-due` ran in this load (wb keeps it weekly)
   optimizeAsked: false, // `wb optimize start --if-due` ran in this load (wb says when it's due)
   boundary: false, // one closed since: a moment to make room in Claude's context

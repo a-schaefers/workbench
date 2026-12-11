@@ -132,7 +132,8 @@ export function hasLocalOnly(text: string | undefined): boolean {
 
 export const COMMANDS_LOCAL_ONLY_SHELL =
   'workbench: not run: commands.json holds "local_only": true (keeping API models off a repository), ' +
-  'which only the user lifts; no shell command writes, moves or removes commands.json while local_only is set.'
+  'which only the user lifts; no shell command writes, moves or removes commands.json while local_only is set. ' +
+  'Use the file edit tool on commands.json instead (which asks the user before local_only is lifted), or let the user edit it.'
 
 // Posting to GitHub's mode (upstream.mode, the owner, 2026-11-27): auto, daily (the default:
 // missing or unreadable too, never auto), never; `ask`, the form per send as before, no Settings stop

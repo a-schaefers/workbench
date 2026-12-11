@@ -24,8 +24,8 @@ import {
   type DarwinSysctl,
   type McpDeps,
 } from '../mcp.ts'
-import { handleConsentHook } from '../consent.ts'
-import { defaultConsentDeps, type ConsentDeps } from '../consent.ts'
+import { handleConsentHook, handlePreToolUse, defaultConsentDeps, type ConsentDeps } from '../consent.ts'
+import { gatedChange, parseVerdicts } from '../../mod/hooks/verdicts.ts'
 
 const FIXTURE_PATH = fileURLToPath(new URL('../../tests/fixtures/route_dry_run.json', import.meta.url))
 const FIXTURES = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as {
@@ -35,6 +35,7 @@ const FIXTURES = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as {
   route_paid_limit_normal: { change: string; gate: boolean; ask: boolean; why: string; approval: Record<string, unknown> }
   start_normal: { change: string; gate: boolean; ask: boolean; why: string }
   start_asked: { change: string; gate: boolean; ask: boolean; why: string; approval: Record<string, unknown> }
+  malformed_dry_runs: string[]
 }
 
 function makeScratch(tag: string): string {
@@ -603,6 +604,61 @@ test('tests/fixtures/route_dry_run.json: route_normal_unasked, route_paid_limit_
     expect(observedApprovalDuringWb).not.toBeNull()
     expect((observedApprovalDuringWb as unknown as { change: string }).change).toBe(FIXTURES.route_paid_limit_normal.change)
     expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1992 Behaviour 6: malformed dry-run output allows pass-through without force_ask or route-ok, and parseVerdicts rejects []', async () => {
+  expect(parseVerdicts('[]')).toBeNull()
+  expect(parseVerdicts('{"roles":[]}')).toBeNull()
+  const home = makeScratch('mcp-malformed')
+  try {
+    let rawOut = ''
+    let observedApprovalDuringWb = false
+    const broker = new McpBroker(makeBrokerDeps(home, {
+      asks: async () => FIXTURES.asks_careful,
+      run: async (args) => {
+        if (args.includes('--dry-run')) return { code: 0, out: rawOut, err: '' }
+        observedApprovalDuringWb = existsSync(join(home, 'route-ok.conv-fix.json'))
+        return { code: 0, out: 'applied', err: '' }
+      },
+    }))
+    const ws = join(home, 'repo')
+    mkdirSync(ws, { recursive: true })
+    const cDeps: ConsentDeps = {
+      ...defaultConsentDeps({ HOME: home, WB_HOME: home }),
+      cwd: () => ws,
+      readHostArgv: () => ['/usr/bin/agy', '--mode', 'auto'],
+      asks: async () => FIXTURES.asks_careful,
+      run: async (args) => (args.includes('--dry-run') ? { code: 0, out: rawOut, err: '' } : { code: 0, out: '', err: '' }),
+    }
+    for (const raw of FIXTURES.malformed_dry_runs) {
+      expect(gatedChange({ code: 0, out: raw, err: '' })).toBeNull()
+      rawOut = raw
+      observedApprovalDuringWb = false
+      const dec = await broker.pretool({
+        op: 'pretool',
+        toolName: 'mcp_workbench_wb_route',
+        args: { args: ['trivial', 'm-pro'] },
+        conversationId: 'conv-fix',
+        cwd: ws,
+        promptable: { ok: true },
+      })
+      expect(dec).toEqual({ decision: 'allow' })
+      expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+      const called = await broker.callTool('route', { args: ['trivial', 'm-pro'] })
+      expect(called.isError).toBe(false)
+      expect(observedApprovalDuringWb).toBe(false)
+      expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+      const hookDec = await handlePreToolUse({
+        conversationId: 'conv-fix',
+        cwd: ws,
+        toolCall: { id: 'm-1', name: 'run_command', args: { CommandLine: 'wb route trivial m-pro', Cwd: ws } },
+      }, cDeps)
+      expect(hookDec).toEqual({})
+      expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

@@ -162,5 +162,23 @@
     "path": "/u/notes/commands.json",
     "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
     "want": ""
+  },
+  {
+    "name": "non-normal dot segment /wb/./route-ok.json",
+    "path": "/wb/./route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "non-normal double slash /wb//route-ok.json",
+    "path": "/wb//route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "non-normal parent segment /wb/x/../route-ok.json",
+    "path": "/wb/x/../route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
   }
 ]

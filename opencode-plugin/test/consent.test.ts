@@ -14,7 +14,8 @@ import {
   APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, SEND_VIA_TOOL, VIA_TOOL, lineCommands, localOnlyPatchRefusal, localOnlyRefusal,
   UPSTREAM_AWAY, UPSTREAM_OWN, places, shellRefusal, type Places,
 } from '../gates.ts'
-import { COMMANDS_LOCAL_ONLY_SHELL, guarded, postingMode, upstreamMode } from '../../mod/hooks/guarded.ts'
+import { COMMANDS_LOCAL_ONLY_SHELL, guarded, hasLocalOnly, postingMode, upstreamMode } from '../../mod/hooks/guarded.ts'
+import { dryNeedsAsk } from '../../mod/hooks/verdicts.ts'
 import { simpleWords } from '../words.ts'
 
 // The consent gates on OpenCode's path (#1314, 2026-11-25), under OpenCode's own Bun:
@@ -816,6 +817,36 @@ test('#1965: paid-limit role changes and starts read wb\'s real --dry-run --json
   }
 })
 
+test('#1992 Behaviour 6: malformed dry-run output produces null from gatedChange, opens no form, writes no approval, and parseVerdicts rejects []', async () => {
+  const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../tests/fixtures/route_dry_run.json', import.meta.url)), 'utf8'))
+  expect(parseVerdicts('[]')).toBe(null)
+  expect(parseVerdicts('{"roles":[]}')).toBe(null)
+  const home = scratch()
+  try {
+    let rawOut = ''
+    let asked = 0
+    const d: Deps = {
+      ...deps(home, 'yes', GATED, []),
+      run: async (args) => (args.includes('--dry-run') ? { code: 0, out: rawOut, err: '' } : { code: 0, out: `ran ${args[0]}`, err: '' }),
+      asks: async () => fixture.asks_careful,
+      asker: { ask: async () => { asked++; return 'yes' as const } },
+    }
+    const route = tools(d).find(t => t.name === 'route')!
+    for (const raw of fixture.malformed_dry_runs as string[]) {
+      expect(gatedChange({ code: 0, out: raw, err: '' })).toBe(null)
+      rawOut = raw
+      asked = 0
+      expect(await route.execute({ args: ['trivial', 'x'] }, { sessionID: 'ses_a' })).toEqual({ content: 'ran route' })
+      expect(asked).toBe(0)
+      expect(existsSync(join(home, 'route-ok.ses_a.json'))).toBe(false)
+      expect(await shellRefusal(words(['wb route trivial x']), '/repo', P(home), gateOf,
+        argv => dryNeedsAsk(argv, async () => ({ code: 0, out: raw, err: '' }), async () => fixture.asks_careful))).toBe('')
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('#1720: away, an asked change opens no form: one line in the web chat, and a refusal that waits on nothing', async () => {
   const home = scratch()
   try {
@@ -946,6 +977,8 @@ test('#1992: shared guarded.ts rules match guarded_paths.json and posting_mode.j
   for (const row of postingFix.upstream_mode) {
     expect([row.text, upstreamMode(row.text ?? undefined)]).toEqual([row.text, row.want])
   }
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": true')).toBe(true)
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": false')).toBe(false)
 })
 
 test('#1992: Behaviours 3-5 guard wrapped removals/moves of all guarded files and local_only commands.json via Gates.evaluate', async () => {
@@ -988,6 +1021,19 @@ test('#1992: Behaviours 3-5 guard wrapped removals/moves of all guarded files an
         expect([cmd, e.effect, e.message]).toEqual([cmd, 'deny', why])
       }
     }
+    // directory-destination copies (`writeTargets`) into $WB_HOME under a guarded basename are denied
+    for (const cmd of [`cp /tmp/route-ok.ses_1.json ${home}`, 'cp /tmp/route-ok.ses_1.json "$WB_HOME"']) {
+      const e = await shell(cmd)
+      expect([cmd, e.effect, e.message]).toEqual([cmd, 'deny', APPROVAL_OWN('route-ok.ses_1.json')])
+    }
+    // wb-free paths + relative `rm upstream.json` via workdir passes pre-filter and is denied
+    const cleanG = new Gates(gateDeps(home, 'yes', {
+      places: () => ({ home: '/u/st', routes: '/u/cfg/r.json', commands: '/u/cfg/c.json', user: '/u' }),
+    }))
+    await cleanG.before({ tool: 'shell', sessionID: 'ses_c', id: 'nw1', input: { command: 'rm upstream.json', workdir: '/u/cfg' } })
+    const cleanEv = { ...ev('shell', ['rm upstream.json']), source: { type: 'tool', id: 'nw1' } }
+    await cleanG.evaluate(cleanEv)
+    expect([cleanEv.effect, cleanEv.message]).toEqual(['deny', UPSTREAM_OWN])
     // non-guarded neighbors pass the pre-filter and shellRefusal
     for (const cmd of [`rm ${customRoutes}.bak`, `rm ${join(home, 'route-ok.bad..json')}`, `rm ${routes}`]) {
       expect((await shell(cmd)).effect).toBe('ask')

@@ -299,7 +299,7 @@ export function codeFed(words: string[], i: number, cmd: string, info: Shell): s
 // program that runs text is handed (#1364): a shell's stdin read as commands too (`fed`: inside
 // text another program runs), an interpreter's code kept as text (`code`). `gate`: the kernel's
 // reading of its words and its redirects' files (Kernel.Gate). Shared by upstreamAim, routeCalls
-// and writesTo.
+// and guardedShellRefusal.
 export type Run = { words: string[]; fed: boolean; code?: string; gate: CommandGate }
 export function runs(src: string, fed = false, info: Shell = newShell()): Run[] {
   return simpleCommands(src, info).flatMap(words => {

@@ -14,7 +14,7 @@ import {
 } from '../consent.ts'
 import type { GateDecision } from '../mcp.ts'
 import { APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, UPSTREAM_AWAY, UPSTREAM_NEVER, UPSTREAM_OWN, type Places } from '../../opencode-plugin/gates.ts'
-import { COMMANDS_LOCAL_ONLY_SHELL, guarded, postingMode, upstreamMode } from '../../mod/hooks/guarded.ts'
+import { COMMANDS_LOCAL_ONLY_SHELL, guarded, hasLocalOnly, postingMode, upstreamMode } from '../../mod/hooks/guarded.ts'
 import { AGY as SAY } from '../../mod/hooks/story.ts'
 
 function runHookCmd(
@@ -1102,6 +1102,8 @@ test('#1992: shared guarded.ts rules match guarded_paths.json and posting_mode.j
   for (const row of postingFix.upstream_mode) {
     expect([row.text, upstreamMode(row.text ?? undefined)]).toEqual([row.text, row.want])
   }
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": true')).toBe(true)
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": false')).toBe(false)
 })
 
 test('#1992: Behaviours 3-5 guard wrapped removals/moves of guarded files and local_only commands.json across handlePreToolUse and pretool-fast', async () => {
@@ -1152,6 +1154,10 @@ test('#1992: Behaviours 3-5 guard wrapped removals/moves of guarded files and lo
         expect([cmd, res.decision]).toEqual([cmd, 'deny'])
         expect(res.reason).toContain(part)
       }
+    }
+    // directory-destination copies (`writeTargets`) into $WB_HOME under a guarded basename are denied
+    for (const cmd of [`cp /tmp/route-ok.conv-1.json ${home}`, 'cp /tmp/route-ok.conv-1.json "$WB_HOME"']) {
+      expect(await runCmd(cmd)).toEqual({ decision: 'deny', reason: APPROVAL_OWN('route-ok.conv-1.json') })
     }
     // Behaviour 5: commands.json shell protection when local_only: true
     for (const cmd of [

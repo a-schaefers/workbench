@@ -218,5 +218,14 @@
       },
       "change": "start fix on API deepseek/deepseek-flash (not a role's choice) · your code goes to DeepSeek · thinking off"
     }
-  }
+  },
+  "malformed_dry_runs": [
+    "not json at all",
+    "[]",
+    "{\"change\":\"x\",\"gate\":true,\"ask\":true}",
+    "{\"change\":\"x\",\"gate\":true,\"ask\":true,\"approval\":null}",
+    "{\"change\":\"x\",\"gate\":true,\"ask\":true,\"approval\":[]}",
+    "{\"change\":\"x\",\"gate\":true,\"ask\":true,\"approval\":\"yes\"}",
+    "{\"change\":\"\",\"gate\":true,\"ask\":true,\"approval\":{\"argv\":[\"route\"]}}"
+  ]
 }

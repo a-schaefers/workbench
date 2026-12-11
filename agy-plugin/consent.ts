@@ -16,8 +16,11 @@ import {
 } from '../mod/hooks/shell.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
 import {
-  CONSENT_WAITING, LOCAL_ASK, LOCAL_QUESTION, SESSION_RE, WAITING_YES, askedFor, gatedChange,
-  parseVerdicts, topicsOf, type Verdicts,
+  askInputFiles, dryNeedsAsk, readCachedVerdicts, verdictStatKey,
+  type VerdictCache, type Verdicts,
+} from '../mod/hooks/verdicts.ts'
+import {
+  CONSENT_WAITING, LOCAL_ASK, LOCAL_QUESTION, SESSION_RE, WAITING_YES,
 } from '../opencode-plugin/consent.ts'
 import {
   AGENTS_FILE, APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT,
@@ -147,7 +150,7 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
   const host = findHostAgy()
   const home = () => wbHome(env)
   const place = () => places(env, process.cwd())
-  let verdicts: { key: string; got: Verdicts } | undefined
+  const verdicts: { current?: VerdictCache } = {}
 
   const run: RunWb = mcpWbRunner(env)
 
@@ -160,7 +163,7 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
   const askFiles = () => {
     const p = place()
     const studio = env.WB_STUDIO ? expandPath(env.WB_STUDIO, env, process.cwd()) : join(p.user, '.config', 'workbench', 'studio')
-    return [join(studio, 'studio.json'), join(studio, 'how-you-work.md'), upstreamFile(p), join(p.home, 'coding.json')]
+    return askInputFiles(studio, upstreamFile(p), p.home)
   }
 
   return {
@@ -189,14 +192,8 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
     readHostAgy: () => host,
     queryGate: (dataDir, req) => queryGateSocket(dataDir, req, { hostPid: host?.pid }),
     asks: async (session) => {
-      const key = askFiles().map((f) => {
-        const st = statSync(f, { throwIfNoEntry: false })
-        return st ? `${st.size}@${st.mtimeMs}` : '-'
-      }).join('|')
-      if (verdicts?.key === key) return verdicts.got
-      const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS })).out)
-      if (got) verdicts = { key, got }
-      return got
+      const key = verdictStatKey(askFiles().map((f) => statSync(f, { throwIfNoEntry: false })))
+      return readCachedVerdicts(verdicts, key, () => run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS }))
     },
     away: async (session) => {
       let at = 0
@@ -1169,17 +1166,15 @@ export async function handlePreToolUse(
       dir,
       p,
       gateOf,
-      async (dryArgs, dryCwd) => {
-        const argv = [...dryArgs]
-        const q = gatedChange(await d.run(argv, {
+      (dryArgs, dryCwd) => dryNeedsAsk(
+        dryArgs,
+        (argv) => d.run(argv, {
           session: conversationId,
           cwd: d.exists(dryCwd) ? dryCwd : dir,
           timeout: DRY_MS,
-        }))
-        if (!q) return false
-        const v = d.asks ? await d.asks(conversationId).catch(() => null) : null
-        return askedFor(v, topicsOf(argv, q), q).ask
-      },
+        }),
+        () => (d.asks ? d.asks(conversationId).catch(() => null) : Promise.resolve(null)),
+      ),
       d.real,
       () => effectiveSendMode(d, conversationId, dir),
       d.read,
