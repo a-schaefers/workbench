@@ -12770,7 +12770,7 @@ class UsersMcpServers(Base):
         # note was right there (the 2.1 macOS nightly, 2026-11-25)
         self.servers_in_the_repo()
         with mock.patch.object(lane, "kind", return_value=None):
-            out = _ApiTask.start_api(self, "t-no-landlock", "ok", spawn=False)
+            out = _ApiTask.start_api(self, "t-no-landlock", "ok", "--allow-path", "*", spawn=False)
             self.assertIn("MCP: ", out)
             self.assertNotIn("note: MCP server", out)
             self.assertNotIn("MCP server 'schema' names", self.doctor())
@@ -18265,7 +18265,8 @@ class Lane(Base):
                 "nothing changed: name the directory the task needs instead (--path <dir>)")
         conf.write_text(json.dumps({"hidden": ["~/.private"]}))
         for env in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_x"}, {"AI_AGENT": "x"},
-                    {"WB_SCHEDULE": "night"}, {"WB_HEADLESS": "th-1"}):
+                    {"WB_SCHEDULE": "night"}, {"WB_HEADLESS": "th-1"}, {"ANTIGRAVITY_AGENT": "1"},
+                    {"WB_ACTOR": "web:delegate"}):
             for argv in (("allow", "t-off", "--path", "*"), ("allow", "t-off", "--path", "*", "--always"),
                          ("start", "t-off2", "--spec", str(self.spec), "--repo", str(self.repo),
                           "--model", "mimo", "--allow-path", "*")):
@@ -18274,10 +18275,23 @@ class Lane(Base):
         self.assertEqual(json.loads(conf.read_text()), {"hidden": ["~/.private"]})
         self.assertFalse(store.Task("t-off2").exists)
         self.assertIsNotNone(context.writable(task))
-        # with no hidden list a driver turns a task's lane off as before
+        # with no hidden list, --path '*' is STILL refused to every model, unattended turn, or delegate
         conf.write_text("{}")
-        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
-            self.assertIn("allowed the directory * on t-off", run_wb("allow", "t-off", "--path", "*"))
+        for env in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_x"}, {"AI_AGENT": "x"},
+                    {"WB_SCHEDULE": "night"}, {"WB_HEADLESS": "th-1"}, {"ANTIGRAVITY_AGENT": "1"},
+                    {"WB_ACTOR": "web:delegate"}):
+            for argv in (("allow", "t-off", "--path", "*"), ("allow", "t-off", "--path", "*", "--always"),
+                         ("start", "t-off2", "--spec", str(self.spec), "--repo", str(self.repo),
+                          "--model", "mimo", "--allow-path", "*")):
+                self.assertEqual(refused(*argv, env=env), (f"wb: {cli.LANE_OFF_MODEL_REFUSED}\n", 3), (env, argv))
+        self.assertEqual(context.grants(task).get("paths") or [], [])
+        self.assertEqual(json.loads(conf.read_text()), {})
+        self.assertFalse(store.Task("t-off2").exists)
+        self.assertIsNotNone(context.writable(task))
+        # in the user's own terminal with no hidden list, it succeeds without a hidden-list note
+        out = run_wb("allow", "t-off", "--path", "*")
+        self.assertIn("allowed the directory * on t-off", out)
+        self.assertNotIn("note: the hidden list", out)
         self.assertIsNone(context.writable(task))
         (context.rules_dir(task) / "grants.json").unlink()
         self.assertIsNotNone(context.writable(task))
@@ -18312,6 +18326,59 @@ class Lane(Base):
                           "sandbox-exec: wb doctor)", run_wb("hide"))
             self.assertIn("hidden: ~/.more, on the list, which hides NOTHING here: this machine draws no lane",
                           run_wb("hide", "~/.more"))
+
+    def test_doctor_and_setup_name_what_an_older_landlock_abi_leaves_unconfined(self):
+        # 2026-12-11: Landlock ABIs 1..8 leave UNIX sockets, signals, or local TCP ports unconfined;
+        # `wb doctor` and `wb setup` (`first_run`) disclose those gaps plainly on ABIs 1..8 and
+        # stay clean on 0 (no Landlock) and 9+ (fully scoped).
+        for v in (0, 9, 10):
+            self.assertEqual(lane.unconfined_gap(v), "", v)
+        for v in (1, 3):
+            g = lane.unconfined_gap(v)
+            self.assertIn("UNIX sockets outside the lane", g, v)
+            self.assertIn("abstract UNIX sockets and signals", g, v)
+            self.assertIn("local daemons' TCP ports", g, v)
+        for v in (4, 5):
+            g = lane.unconfined_gap(v)
+            self.assertIn("UNIX sockets outside the lane", g, v)
+            self.assertIn("abstract UNIX sockets and signals", g, v)
+            self.assertNotIn("local daemons' TCP ports", g, v)
+        for v in (6, 8):
+            g = lane.unconfined_gap(v)
+            self.assertIn("UNIX sockets outside the lane", g, v)
+            self.assertNotIn("abstract UNIX sockets and signals", g, v)
+            self.assertNotIn("local daemons' TCP ports", g, v)
+
+        # cli.first_run() at ABI 4, 8, and 9
+        for v in (4, 8, 9):
+            with mock.patch.object(lane, "abi", return_value=v):
+                line = cli.first_run()[-1]
+            if v == 9:
+                self.assertEqual(line, "ok  Landlock ABI 9: each agent writes only inside its task")
+            else:
+                self.assertTrue(line.startswith(f"ok  Landlock ABI {v}: each agent writes only inside its task "
+                                                "(doesn't block "), line)
+                self.assertIn("UNIX sockets outside the lane", line)
+                if v == 4:
+                    self.assertIn("abstract UNIX sockets and signals", line)
+                else:
+                    self.assertNotIn("abstract UNIX sockets and signals", line)
+
+        # wb doctor at ABI 4, 8, and 9
+        ok_probe = types.SimpleNamespace(returncode=1, stderr="PermissionError: denied", stdout="")
+        for v in (4, 8, 9):
+            buf = io.StringIO()
+            with mock.patch.object(lane, "abi", return_value=v), \
+                    mock.patch.object(lane, "held", return_value=True), \
+                    mock.patch.object(cli, "_run_logged", return_value=ok_probe), \
+                    mock.patch.object(cli, "_tcp_refused", return_value=(True, "")), \
+                    redirect_stdout(buf), contextlib.suppress(SystemExit):
+                cli.main(["doctor"])
+            out = buf.getvalue()
+            if v == 9:
+                self.assertNotIn("Landlock ABI 9: doesn't block", out)
+            else:
+                self.assertIn(f"--  Landlock ABI {v}: {lane.unconfined_gap(v)}", out)
 
     def test_wb_doctor_says_each_hidden_list_entry_no_lane_can_honour_and_none_that_is_only_missing(self):
         # 2026-12-06: an entry of the user's hidden list that no lane can honour is said (one
@@ -55208,7 +55275,9 @@ class Privacy(_KeyholeTest):
                                                "<password>p</password></server></servers></settings>")
         with mock.patch.dict(os.environ, {"HOME": str(home)}):
             with mock.patch.object(lane, "kind", return_value=None):    # no Landlock, no Seatbelt
+                Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"paths": ["*"]}))
                 out = self.start_api("t-nl1")
+                Path(os.environ["WB_COMMANDS"]).write_text("{}")
                 self.assertNotIn("can't read", out)
                 self.assertEqual(context.api_hidden_note(store.Task("t-nl1")), "")
             with mock.patch.object(lane, "abi", return_value=6):
@@ -55216,6 +55285,80 @@ class Privacy(_KeyholeTest):
                 self.assertIn("Maven stops on every run", context.api_hidden_note(task))
                 Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"paths": ["*"]}))  # lane off
                 self.assertEqual(context.api_hidden_note(task), "")
+
+    def test_an_api_task_without_a_kernel_sandbox_moves_to_gpu_or_is_refused_unless_the_user_opts_in(self):
+        # 2026-12-11: with no kernel sandbox (lane.kind() is None), API tasks must not run
+        # unconfined by default (`_no_lane_api_gap`): eligible role starts move to the GPU side,
+        # explicit/unmovable API starts exit 3 unless the user opts in (`--allow-path '*'` from
+        # their own terminal or commands.json `"paths": ["*"]`), `_busy_api` stays on the GPU, and
+        # `wb doctor` (`_api_role_lines`) reports the API role as unavailable.
+        ApiHarness.catalog(self)
+        self.routes.write_text(json.dumps({"v": 1, "day_usd": 100, "roles": {}}))
+        os.environ["FAKE_SCENARIO"] = "ok"
+        with mock.patch.object(lane, "kind", return_value=None):
+            # 1. --model <api> and route --dry-run --start exit 3 without opt-in
+            for argv in (("start", "t-nl-m1", "--spec", str(self.spec), "--repo", str(self.repo),
+                          "--model", FLASH),
+                         ("route", "--dry-run", "--json", "--start", "t-nl-m1", "--spec", str(self.spec),
+                          "--repo", str(self.repo), "--model", FLASH)):
+                code, err = self.fails(*argv)
+                self.assertEqual(code, 3, argv)
+                self.assertIn(cli.NO_LANE_API, err, argv)
+            self.assertFalse(store.Task("t-nl-m1").exists)
+
+            # --allow-path '*' is refused under CLAUDECODE=1 in both start and route --dry-run --start
+            with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+                for argv in (("start", "t-nl-m2", "--spec", str(self.spec), "--repo", str(self.repo),
+                              "--model", FLASH, "--allow-path", "*"),
+                             ("route", "--dry-run", "--json", "--start", "t-nl-m2", "--spec", str(self.spec),
+                              "--repo", str(self.repo), "--model", FLASH, "--allow-path", "*")):
+                    code, err = self.fails(*argv)
+                    self.assertEqual(code, 3, argv)
+                    self.assertIn(cli.LANE_OFF_MODEL_REFUSED, err, argv)
+
+            # --allow-path '*' succeeds from the user's own terminal
+            dry = json.loads(run_wb("route", "--dry-run", "--json", "--start", "t-nl-m3", "--spec",
+                                    str(self.spec), "--repo", str(self.repo), "--model", FLASH,
+                                    "--allow-path", "*"))
+            self.assertIn(FLASH, dry["change"])
+            with mock.patch.object(cli, "spawn_runner"):
+                out = run_wb("start", "t-nl-m3", "--spec", str(self.spec), "--repo", str(self.repo),
+                             "--model", FLASH, "--allow-path", "*")
+            self.assertIn("started t-nl-m3", out)
+            self.assertEqual(store.Task("t-nl-m3").spec["via"], "api")
+
+            # 2. API role moves to GPU when a local GPU model exists, else exits 3
+            self.role(via="api", api=FLASH)
+            with mock.patch.object(cli, "spawn_runner"):
+                out = run_wb("start", "t-nl-role", "--spec", str(self.spec), "--repo", str(self.repo))
+            self.assertIn(f"note: {cli.NO_LANE_API}, so this task runs on the GPU (", out)
+            self.assertEqual(store.Task("t-nl-role").spec["via"], "gpu")
+            code, err = self.fails("start", "t-nl-nogpu", "--spec", str(self.spec), "--repo", str(self.repo))
+            self.assertEqual(code, 3)
+            self.assertIn(cli.NO_LANE_API, err)
+            self.assertFalse(store.Task("t-nl-nogpu").exists)
+
+            # 3. _busy_api refuses to move a busy GPU start to API unless commands.json has "paths": ["*"]
+            self.routes.write_text(json.dumps({"v": 1, "day_usd": 100, "busy": "api",
+                                               "roles": {"trivial": {"via": "gpu", "api": FLASH}}}))
+            asked = types.SimpleNamespace(model=None, local_only=False, copy=None, sibling=None, allow_path=None)
+            busy_refusal = cli._busy_api("trivial", asked, self.repo, None)
+            self.assertIsInstance(busy_refusal, str)
+            self.assertIn(cli.NO_LANE_API, busy_refusal)
+            self.conf.write_text(json.dumps({"paths": ["*"]}))
+            self.assertIsInstance(cli._busy_api("trivial", asked, self.repo, None), tuple)
+            self.conf.write_text("{}")
+
+            # 4. _api_role_lines (wb doctor) marks an API role False without opt-in and True with it
+            self.routes.write_text(json.dumps({"v": 1, "day_usd": 100,
+                                               "roles": {"significant": {"via": "api", "api": FLASH}}}))
+            rows = cli._api_role_lines(cli.routes.read())
+            self.assertEqual(len(rows), 1)
+            self.assertIs(rows[0][0], False)
+            self.assertIn(cli.NO_LANE_API, rows[0][1])
+            self.conf.write_text(json.dumps({"paths": ["*"]}))
+            rows = cli._api_role_lines(cli.routes.read())
+            self.assertEqual(rows, [(True, f"significant role: {FLASH} ready")])
 
     def test_an_api_start_names_a_remote_url_that_holds_a_token(self):
         # #1072 (2026-11-23): `git remote -v` in an API lane printed origin's token, or one from
