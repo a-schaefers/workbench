@@ -7835,11 +7835,10 @@ An agent's `WB_TASK`, `CLAUDECODE=1`, an OpenCode driver's id and a generic agen
 on a role's row (#1287) runs this same `wb route` with Claude's environment (`settings.child_env("claude")`), so it
 meets this gate and the same dialog. A flag or an environment variable is no consent, and the
 approval is one-shot, fresh, and bound to the exact command and line. The mod refuses the file tools
-on both files and a Bash command that writes `route-ok.json` (`writesTo`, *The consent gate*), but
-that check is a speed bump, like the one on routes.json: a command that builds the path (a
-variable, a Python script file) still writes an approval wb honours, recording `by:
-dialog`, and Claude writing routes.json through Bash (`cat >`, `sed -i`, `python`) gets past them
-too. What catches either is the `[workbench]` echo (*The mod, inside*): every change reaches the
+and shell writes/removals/moves (`guardedFileRefusal`, `guardedShellRefusal`, `mod/hooks/guarded.ts`, *The consent gate*)
+on `routes.json`, `route-ok*.json`, `send-ok*.json`, `upstream.json`, `upstream-ok*.json` and `upstream-repos.json`;
+a command that builds the path dynamically (another variable, a script file outside the command) can still write an approval wb honours, recording `by:
+dialog`, and gets past them. What catches either is the `[workbench]` echo (*The mod, inside*): every change reaches the
 conversation, and the user's own view of it, as a row.
 
 **`wb start --model <API id>`** runs on the API model since #1016 (`cli.API_RUNS` on; off, it exits
@@ -7940,7 +7939,8 @@ user asked, and they hand-edited the file): `Let API models see <repos>? Its cod
 roles name (commands.json's local_only, which keeps them off it, is lifted).`, `Let API models see it` or `Don't`,
 never a "don't ask again" (a privacy setting the user made, no level waives it); away or with no person, nobody is
 asked and it is refused (`the user is away, so nobody was asked`). OpenCode's plugin asks the same in its form
-(`Gates.lift`, `LOCAL_ASK`). A shell's write isn't seen there, as with routes.json.
+(`Gates.lift`, `LOCAL_ASK`). A shell write, removal or move of commands.json while it holds `"local_only": true`
+(`hasLocalOnly`, `COMMANDS_LOCAL_ONLY_SHELL`) is refused across all three hosts (`guardedShellRefusal` / `shellRefusal`).
 
 **OpenRouter** routes to the role's backends alone, enforced by the keyhole (*What the agent knows*, *OpenRouter, routed
 by the keyhole*). `wb route <role> openrouter/<vendor>/<model>` takes `--order <name>[,<name>]`; with none OpenRouter picks
@@ -15019,9 +15019,9 @@ options `Send it`, `Don't send` and `SEND_ALWAYS` (`Send it, and don't ask again
 the way to stop it; it sends, then `neverAsk` runs `wb studio ask github never --said=<the click>, in the workbench
 dialog: <what>`, Posting to GitHub's Automatic, written through, the result toasted). `Send it` lets that one call through, and for `wb patch send` writes
 `$WB_HOME/send-ok.json` (what wb checks under Claude Code: *Sending a patch upstream*); nothing is remembered (a yes to
-one pull request is no yes to the next). No model writes that file itself: an edit of it, by path or through a link,
-and a command that writes it (`writesTo`) are refused (`sendOkRefusal`, `SEND_OK_OWN`, #1992; OpenCode's and agy's
-gates refuse it by `guarded`'s `approval`). Anything else, a failed dialog too, denies: `NOT_SENT`, `workbench: not
+one pull request is no yes to the next). No model writes, moves or removes that file itself (with or without a session):
+an edit of it, by path or through a link, and a command that writes, moves or removes it are refused (`guardedFileRefusal`,
+`guardedShellRefusal`, `SEND_OK_OWN`, #1992; all three hosts share `mod/hooks/guarded.ts`'s `guarded`). Anything else, a failed dialog too, denies: `NOT_SENT`, `workbench: not
 sent: the user did not approve it in the dialog. Tell them it was not sent; try again only if they ask for it.` (it
 once said to show them and ask, and Claude opened a dialog of its own pleading for the yes just refused). A live check
 of the gate runs the real gh form with a fake gh on PATH: an `echo` of it is text, never asked about. No `$.state`
@@ -15073,9 +15073,9 @@ shell is fed (a `wb settings set` row too, gated or not: it isn't dry-run), or o
 commands (`ROUTE_TEXT`, `spawns`); a heredoc that only says `wb route cap 9` or `wb settings set cap 9` is no call
 (#1364). The file tools
 (`EDIT_FIELDS`: the kernel's `editTools`, Claude Code's rows) on routes.json (`routesPath`: `WB_ROUTES`, else `~/.config/workbench/routes.json`, by real path too) or
-`$WB_HOME/route-ok.json` are denied (`routesFileRefusal`, `ROUTES_EDIT`), and so is a command that writes
-`$WB_HOME/route-ok.json` (`writesTo`, `ROUTE_OK_OWN`; what a command writes is `gateOf`'s `writes`): a redirect onto it, `tee`, `cp`/`mv`/`install`/`ln`/`rsync`
-onto it or into its directory under its name, `dd of=`, a shell's fed commands too (`cd` and `pushd` followed; the
+`$WB_HOME/route-ok*.json` are denied (`guardedFileRefusal`, `ROUTES_EDIT` for `routes.json`/`route-ok.json`, `ROUTE_OK_OWN` for `route-ok.<session>.json`), and so is a command that writes, moves or removes `routes.json` or
+`$WB_HOME/route-ok*.json` (`guardedShellRefusal`, `ROUTES_EDIT` / `ROUTE_OK_OWN`; what a command writes or removes is `gateOf`'s `writes` and `removes`, resolved via `writeTargets` / `wordPath`): a redirect onto it, `tee`, `cp`/`mv`/`install`/`ln`/`rsync`
+onto it or into its directory under its name, `rm`/`unlink`/`shred`/`truncate`/`mv` (behind wrappers too), `dd of=`, a shell's fed commands too (`cd` and `pushd` followed; the
 path as written, through `~`, `$HOME` or `$WB_HOME`), or an interpreter's code with a write call (`WRITES_CODE`: Python's
 `open(…, 'w')`, its path built inside too, `os.path.join(…)`, `write_text`, Node's `writeFileSync`, …) and the file in a
 string that is a path (quotes; backquotes only in JavaScript: in Python's text they are Markdown's), with `WB_HOME` or the
@@ -15217,7 +15217,7 @@ say, `keepMode`'s record, the boundary compaction: `COMPACT_AT` and `MODES_KEEP_
 words, `KEEP_ON_COMPACT` among them, and `firstTask`, a parse, stay in the host). `taskParts`
 stays out (rendering). The gate classifier `gateOf` (with operand readers in internal `Kernel.Gate.Targets`), which every Bash and Monitor gate in
 `register.tsx` reads (`delegates`, `runs`, `upstreamAim`, `sendQuestion`, `routeCalls`,
-`writesTo`), its hand copies deleted (#1325, after #1364; `removes` and `dry` in #1992); and the coding gate's rules,
+`guardedShellRefusal`), its hand copies deleted (#1325, after #1364; `removes` and `dry` in #1992); and the coding gate's rules,
 `codingGate` and `editTools` (`codingRefusal`, `wanted`, `callRows`). What #1325 planned and the entry test
 and the rulings leave out (2026-11-26): the keywords (reading a prompt is parsing: `mod/hooks/keywords.ts`,
 one TypeScript module both hosts import, *Deep workflows*); the weekly check's offer (scout timing is wb's,
@@ -15634,10 +15634,13 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       permission passes, whatever its rules say): a deny with the words, which reach the model.
       `shell`: OpenCode's resources are each simple command's raw text; `simpleWords`
       (`words.ts`: quotes undone, redirects' files apart, a heredoc's body never words) feeds the
-      kernel's `gateOf` (commands, not mentions: #1364's rule), and `shellRefusal` denies a write
-      onto routes.json or an approval file (`ROUTES_EDIT`, `APPROVAL_OWN`), a write onto upstream.json or
-      the daily yes, or a write, removal or move away of upstream-repos.json (`UPSTREAM_OWN`; `gateOf`'s `removes`:
-      rm, unlink, shred, truncate, mv, #1782), `wb patch send` where Posting to GitHub
+      kernel's `gateOf` (commands, not mentions: #1364's rule), and `shellRefusal` denies a write,
+      removal or move away (`gateOf`'s `writes` via `writeTargets` and `removes` via `wordPath`,
+      including behind wrappers; `Consent.refusal`'s pre-filter widens to `rm`, `unlink`, `shred`,
+      `truncate`, `upstream.json`, `commands.json` and custom basenames) of routes.json or an
+      approval file (`ROUTES_EDIT`, `APPROVAL_OWN`), of upstream.json, upstream-ok*.json or
+      upstream-repos.json (`UPSTREAM_OWN`, #1782), or of commands.json while it holds `"local_only":
+      true` (`hasLocalOnly`, `COMMANDS_LOCAL_ONLY_SHELL`), `wb patch send` where Posting to GitHub
       reads as `ask` (`SEND_VIA_TOOL`; `postingMode`, the `github` verdict over upstream.json's mode), and a live `wb route`, `wb start
       --model` or `wb settings set` whose own dry run (as the session) says gated and whose topic
       Asking first asks about (`VIA_TOOL(<tool>)`, `the user asks to see this change first (Asking
@@ -15665,9 +15668,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       edits wait; away, no form: the chat's line and `WAITING_YES`) and on the yes runs `wb coding
       allow <task> --said=…` (`CODING_SAID`), on `Allow, and don't ask again` `wb studio ask coding
       never` and lets it go, and
-      `only` refuses (`ONLY`). Without the kernel beside the plugin (a copy of
-      `opencode-plugin/` alone) the shell gate is wb's alone and a closed coding gate stays
-      closed (`NO_KERNEL`).
+      `only` refuses (`ONLY`).
     - **The web app's key** (#1707, `Gates.keyRefusal`, first in `refusal`): a `shell` line
       (the call's own from `execute.before`, else the resources; one OpenCode couldn't scan too)
       that reads, prints or sends it (gates.ts `chatKeyUse`, the mod's rule: *The web app's
@@ -15684,7 +15685,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       saying so, the web chat told in one line while away, `CONSENT_WAITING` and `LOCAL_QUESTION`, as
       the mod's; #1720); only the user lifts it.
     - **Sends upstream** (`upstream.ts`'s `Upstream`, a second `execute.before` hook after the
-      gates', imported at setup as the kernel is; #1296's row 14).
+      gates', imported at setup; #1296's row 14).
     Nothing runs at import; setup returns a cleanup that ends the bus loop and disposes the RPC.
   - `upstream.ts` (#1296's row 14, 2026-11-26): the mod's consent dialog on the other sends, in
     the same form. On `execute.before` (once a call, before its permission ask, the whole input;
@@ -15719,8 +15720,10 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     in its own form at once (`Upstream.askNow`, #1781), and in `ask` the outbox form for a queued pull request to
     another repo (`Upstream.outbox`; *Posting to GitHub*, *The tracked clones' gate*). `upstream-env.d.ts`: what its
     tests use beyond the others' declarations (`symlinkSync`).
-  - `gates.ts`, `words.ts`: the pure rules `consent.ts` applies (paths: `places`, `guarded`,
-    `taskOfPath`; `shellRefusal`, `lineCommands`; `codingMode`; the local_only rules; the patch text's files and
+  - `gates.ts`, `words.ts`, `mod/hooks/guarded.ts`: the pure rules `consent.ts` applies (paths: `places`,
+    `guarded`, `wordPath`, `writeTargets`, `hasLocalOnly`, `COMMANDS_LOCAL_ONLY_SHELL`, `upstreamMode`,
+    `postingMode` — imported from `mod/hooks/guarded.ts` and re-exported by `gates.ts` — `taskOfPath`;
+    `shellRefusal`, `lineCommands`; `codingMode`; the local_only rules; the patch text's files and
     lines) and the shell splitter, each tested alone. `consent-env.d.ts`: the runtime they and
     `calls.ts` use beyond `env.d.ts`'s (#1314, #1331; chat-env.d.ts's rule).
   - `tools.ts` (#1335; the host-shape decision's "tool schemas replace the command recipes"): the
@@ -19838,7 +19841,7 @@ through `upstream.effective_mode()` (#1720): Asking first's `github` read in, a 
 `studio.set_ask` writes through as `auto`) sending at once, an `always ask` line holding an `auto` back as `ask`,
 Never staying never; Asking first's level `never` makes the default `daily` (or no file) `auto` too, each post said
 in one line (#1720, 2026-12-04). The hosts read it the same: the mod's `upstreamMode` and the OpenCode plugin's
-`postingMode` (gates.ts; read by the post gate's `Upstream.mode`, by the `workbench_patch_send` tool before its form
+`postingMode` (`mod/hooks/guarded.ts`, re-exported by `gates.ts`; read by the post gate's `Upstream.mode`, by the `workbench_patch_send` tool before its form
 and by the shell gate on a `wb patch send`, whose `SEND_VIA_TOOL` it decides, the verdicts read only when a send is
 in the line) keep `never` as written, take any other mode as `auto` where the `github` verdict (`wb studio asks
 --json`: the mod's `askVerdicts`, the plugin's `UpstreamDeps.github` from consent.ts's `asks`) doesn't ask, and
@@ -19862,8 +19865,8 @@ outbox. wb run with `--now` and no yes (no host asked: another driver, no mod or
 `upstream.NOW_UNASKED`, `kept in the outbox, not posted: the user wasn't asked (…)`, exit 0. `queued_line` names it in daily
 mode. An agent posts nothing (`WB_TASK`). The mode is the user's word: their terminal, Settings, or the driver on
 their words (`wb upstream mode` under a model, #1720, logged `by` it; the nagcheck: "stop asking me about GitHub
-posts" had been refused to it and the user sent to Settings); never an agent's call. Both hosts deny an edit or a shell write of `upstream.json` and of the yes
-files (`UPSTREAM_OWN`; the mod's `upstreamFileRefusal`, `upstreamWriteRefusal`; gates.ts's `guarded` → `upstream`).
+posts" had been refused to it and the user sent to Settings); never an agent's call. All three hosts deny an edit, a shell write, removal or move of `upstream.json` and of the yes
+files (`UPSTREAM_OWN`; the mod's `guardedFileRefusal`, `guardedShellRefusal`; `mod/hooks/guarded.ts`'s `guarded` → `upstream`).
 The Settings page lists the outbox (the `outbox` row, while a post waits: `Send all`, `Drop all`), its click the user's
 yes as a terminal command is. A post's body is copied in when it is queued, so the file may change or go; a failed post
 stays with its `error`, and the rest go on. `auto`'s stop says what it covers: `…to GitHub without asking: Workbench, and
@@ -19960,13 +19963,12 @@ on <repo>: <title>`), `From branch <branch> of <dir>`, the title and the body's 
 then runs `wb upstream send <id>` (`upstream.may_send`); a row asked about is not asked again that session (the mod's
 `mem.outboxAsked`, the plugin's `asked`: a form never shown, `none`, is no answer and asks again at the next prompt), a
 no leaving it in the outbox; a row answered in `wb upstream send <id> --now`'s dialog is marked asked there too, whatever
-the answer (the review of #1781, 2026-12-04: a Not now there brought the same pull request up again here). Mid-work there is still no dialog. Both hosts
-deny an edit or a shell write of `upstream-repos.json`, and a shell removal or move of it away (`UPSTREAM_OWN`; the
-mod's `upstreamFileRefusal` and `upstreamWriteRefusal`, matching `upstream(?:-ok|-repos)?\.json`, the latter's
-`writesTo(…, moves)` with `gateOf`'s `removes` and `REMOVES_CODE` for an interpreter's; gates.ts's `guarded` →
-`upstream`, `TRACKED_FILE`, and `gate.removes` in `shellRefusal`, which the permission hook reaches for any
-resource naming `upstream-repos`: `Gates.refusal`'s prefilter skipped rm, unlink, shred and truncate, so `rm
-"$WB_HOME/upstream-repos.json"` passed, #1782; a `cd "$WB_HOME"` before a bare name is followed too): it is the one record whose loss lifts a gate
+the answer (the review of #1781, 2026-12-04: a Not now there brought the same pull request up again here). Mid-work there is still no dialog. All three hosts deny an edit or a shell write, removal or move of `upstream-repos.json` (`UPSTREAM_OWN`; the
+mod's `guardedFileRefusal` and `guardedShellRefusal`, with `gateOf`'s `removes` and `REMOVES_CODE` for an
+interpreter's; `mod/hooks/guarded.ts`'s `guarded` → `upstream`, `TRACKED_FILE`, and `gate.writes`/`gate.removes` in
+`shellRefusal`, which OpenCode's permission hook reaches via `Gates.refusal`'s widened pre-filter for `rm`, `unlink`,
+`shred`, `truncate`, `upstream-repos`, `upstream.json`, `commands.json` and custom basenames: `rm "$WB_HOME/upstream-repos.json"`
+passed, #1782; a `cd "$WB_HOME"` before a bare name is followed too): it is the one record whose loss lifts a gate
 (a missing record tracks nothing), so no model untracks a clone, and with it the gate, by editing, removing or moving
 it. A line a host can't read (OpenCode's scan of an interpreter's code) stays the residual it is for upstream.json.
 
@@ -21319,16 +21321,16 @@ doc needs its own `!/` line).
   and their quick filter before it (the mod's `chatKeyRefusal`, consent.ts `keyLine`: a `wb server url` line once
   skipped it), `settings.key_for` (`chat` and `server` both read back), and the shipped unit and plist (an old
   plist's hash joins `cli.SHIPPED_PLISTS`).
-- **A gate of the mod's** (`routeRefusal`, `sendRefusal`, `codingRefusal`, `routesFileRefusal`, `writesTo`, `localOnlyRefusal`) ↔
+- **A gate of the mod's** (`routeRefusal`, `sendRefusal`, `codingRefusal`, `guardedFileRefusal`, `guardedShellRefusal`, `localOnlyRefusal`) ↔
   the OpenCode plugin's (`opencode-plugin/{consent,gates,upstream,words}.ts`: `shellRefusal`, `guarded`, `localOnlyRefusal`, `Gates`, `Upstream`) ↔
-  the Antigravity plugin's (`agy-plugin/{consent,mcp}.ts`: `handlePreToolUse`, `verifyPromptable`, `McpBroker`), all three hosts reading the shared kernel and shell parser (`mod/hooks/{core,shell,story}.ts`): one rule, three hosts, each a test of its own (the mod's, `opencode-plugin/test/{consent,upstream}.test.ts`, `agy-plugin/test/{consent,mcp}.test.ts`). **The gated directories** (`shell.ts` `gatedWhere`) ↔ `patches.source_dir`
+  the Antigravity plugin's (`agy-plugin/{consent,mcp}.ts`: `handlePreToolUse`, `verifyPromptable`, `McpBroker`), all three hosts reading the shared kernel, shell parser and guarded-path rules (`mod/hooks/{core,shell,guarded,story}.ts`): one rule, three hosts, each a test of its own (the mod's, `opencode-plugin/test/{consent,upstream}.test.ts`, `agy-plugin/test/{consent,mcp}.test.ts`). **The gated directories** (`shell.ts` `gatedWhere`) ↔ `patches.source_dir`
   and Claude Code's plugin layout, read by `register.tsx`'s `gateConf` and `upstream.ts` alike. **The maintainer's
   exemption** (`canPushAll`/`canPush` ↔ `Upstream.maintainer`/`pushes`: every slug, `PUSH_RECHECK_MS` in both).
 - **`upstream-repos.json`** (its writer, `upstream.py`'s `wb upstream track`/`untrack`; its name `shell.ts` `TRACKED`
-  and gates.ts `TRACKED_FILE`; its shape, `{repos: {<real path>: {repo}}}`) ↔ `shell.ts` `trackedWhere`/`trackedAims` ↔
+  and `guarded.ts` `TRACKED_FILE`; its shape, `{repos: {<real path>: {repo}}}`) ↔ `shell.ts` `trackedWhere`/`trackedAims` ↔
   both hosts' second pass and its per-target exemption (the mod's `trackedRefusal`/`mcpTrackedRefusal`, `canPush` of
-  the target's repo; upstream.ts's `Upstream.tracked`/`decide`, `maintainer([repo])`) ↔ both file guards (the mod's
-  `upstreamFileRefusal`/`upstreamWriteRefusal` and its `upstream(?:-ok|-repos)?\.json` pre-check; gates.ts `guarded`;
+  the target's repo; upstream.ts's `Upstream.tracked`/`decide`, `maintainer([repo])`) ↔ all three hosts' file guards (the mod's
+  `guardedFileRefusal`/`guardedShellRefusal`, `guarded.ts` `guarded`, OpenCode's widened `Gates.refusal` pre-check;
   a removal or move: `gateOf`'s `removes` in `Kernel.Gate.Targets`, used by all three hosts)
   ↔ the remotes read ahead (the mod's `remotesOf` ↔ `UpstreamDeps.remotes`, consent.ts's `git remote -v`)
   ↔ `UPSTREAM_OWN`'s words in both. **`UPSTREAM_QUEUE`'s words** (register.tsx ↔ gates.ts) ↔ `wb upstream post pr`'s

@@ -1,0 +1,27 @@
+{
+  "posting_mode": [
+    { "file": "auto",  "ask": true,  "want": "ask" },
+    { "file": "auto",  "ask": false, "want": "auto" },
+    { "file": "auto",  "ask": null,  "want": "auto" },
+    { "file": "daily", "ask": true,  "want": "daily" },
+    { "file": "daily", "ask": false, "want": "auto" },
+    { "file": "daily", "ask": null,  "want": "daily" },
+    { "file": "never", "ask": true,  "want": "never" },
+    { "file": "never", "ask": false, "want": "never" },
+    { "file": "never", "ask": null,  "want": "never" },
+    { "file": "ask",   "ask": true,  "want": "ask" },
+    { "file": "ask",   "ask": false, "want": "auto" },
+    { "file": "ask",   "ask": null,  "want": "ask" }
+  ],
+  "upstream_mode": [
+    { "text": null, "want": "daily" },
+    { "text": "", "want": "daily" },
+    { "text": "not json", "want": "daily" },
+    { "text": "{}", "want": "daily" },
+    { "text": "{\"mode\": \"bogus\"}", "want": "daily" },
+    { "text": "{\"mode\": \"auto\"}", "want": "auto" },
+    { "text": "{\"mode\": \"daily\"}", "want": "daily" },
+    { "text": "{\"mode\": \"never\"}", "want": "never" },
+    { "text": "{\"mode\": \"ask\"}", "want": "ask" }
+  ]
+}

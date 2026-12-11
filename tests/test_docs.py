@@ -962,7 +962,7 @@ class OneCopyOfWbsShapes(unittest.TestCase):
                "mod/hooks/modeline.ts", "opencode-plugin/pane.ts", "opencode-plugin/notices.ts",
                "opencode-plugin/chat.ts", "agy-plugin/chat.ts", "agy-plugin/mode.ts", "agy-plugin/notices.ts")
 
-    def test_the_web_app_the_mod_and_the_opencode_plugin_take_wbs_shapes_from_one_module(self):
+    def test_the_web_app_and_all_three_hosts_take_wbs_shapes_from_one_module(self):
         wire = (ROOT / self.WIRE).read_text()
         names = set(re.findall(r"^export type (\w+)\b", wire, re.M))
         self.assertTrue({"TaskFile", "StatusFile", "NoticeRow", "ChatMsg", "Snapshot", "SettingRow", "RouteJson"} <= names)

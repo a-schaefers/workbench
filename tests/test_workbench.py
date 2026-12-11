@@ -29233,9 +29233,9 @@ class Setup(Base):
         with mock.patch.object(cli, "PKG_ROOT", clone), mock.patch.object(ocplugin, "PKG_ROOT", clone), \
                 mock.patch.object(ocplugin, "DIR", clone / "opencode-plugin"):
             self.assertEqual([p for p, _ in ocplugin.shared_files(clone)],
-                             ["mod/hooks/apprentice.ts", "mod/hooks/core.ts", "mod/hooks/deliver.ts", "mod/hooks/flows.ts", "mod/hooks/kernel.js",
-                              "mod/hooks/keywords.ts", "mod/hooks/modeline.ts", "mod/hooks/shell.ts", "mod/hooks/splash.ts",
-                              "mod/hooks/story.ts", "mod/hooks/tasks.ts", "mod/hooks/waiting.ts"])
+                             ["mod/hooks/apprentice.ts", "mod/hooks/core.ts", "mod/hooks/deliver.ts", "mod/hooks/flows.ts", "mod/hooks/guarded.ts",
+                              "mod/hooks/kernel.js", "mod/hooks/keywords.ts", "mod/hooks/modeline.ts", "mod/hooks/shell.ts",
+                              "mod/hooks/splash.ts", "mod/hooks/story.ts", "mod/hooks/tasks.ts", "mod/hooks/waiting.ts"])
             code, out = self.setup("--opencode")
             self.assertEqual(code, 0, out)
             first = Path(self.plugins()[0]["package"])
@@ -61281,6 +61281,33 @@ class RolesGrow(Base):
                       mod_test, re.DOTALL)
         self.assertIsNotNone(m)
         self.assertEqual(json.loads(m.group(1)), fixture)
+
+    def test_guarded_paths_and_posting_mode_match_the_shared_hosts_fixtures(self):
+        # #1992: shared mod/hooks/guarded.ts rules match Python's upstream.effective_mode / mode
+        # and the marker-pinned copies in mod/hooks/register.test.tsx
+        from workbench import studio, upstream
+        guarded_fix = json.loads((ROOT / "tests/fixtures/guarded_paths.json").read_text())
+        posting_fix = json.loads((ROOT / "tests/fixtures/posting_mode.json").read_text())
+        for row in posting_fix["posting_mode"]:
+            if row["ask"] is None:
+                continue
+            with self.subTest(file=row["file"], ask=row["ask"]):
+                upstream.path().write_text(json.dumps({"mode": row["file"]}))
+                with mock.patch.object(studio, "asks", return_value=(row["ask"], "")):
+                    self.assertEqual(upstream.effective_mode(), row["want"])
+        for row in posting_fix["upstream_mode"]:
+            with self.subTest(text=row["text"]):
+                if row["text"] is None:
+                    upstream.path().unlink(missing_ok=True)
+                else:
+                    upstream.path().write_text(row["text"])
+                self.assertEqual(upstream.mode(), row["want"])
+        mod_test = (ROOT / "mod/hooks/register.test.tsx").read_text()
+        for name, expected in (("guarded_paths.json", guarded_fix), ("posting_mode.json", posting_fix)):
+            m = re.search(rf"/\* {re.escape(name)}:start \*/\s*(.*?)\s*/\* {re.escape(name)}:end \*/",
+                          mod_test, re.DOTALL)
+            self.assertIsNotNone(m, name)
+            self.assertEqual(json.loads(m.group(1)), expected, name)
 
     # --- learning ---
 

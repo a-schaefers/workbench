@@ -5,6 +5,7 @@ import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
 import { flowCommands, flowDescription } from './flows.js'
 import { CLAUDE_CODE, OPENCODE } from './story.js'
+import { COMMANDS_LOCAL_ONLY_SHELL, guarded, postingMode, upstreamMode } from './guarded'
 import type { WbTask } from '../types'
 
 // the no-break space the pane holds a unit whole with (`GPU 2+3`, `per M`, `61 tok/s`; #1048's review)
@@ -11822,4 +11823,294 @@ test("failed turns: one ended at the usage limit posts an error row to the agent
   await clock.advance(2500)
   expect(errors().at(-1)).toEqual(['chat', 'reply', '--error', 'overloaded', "--text=Claude Code couldn't finish the turn (overloaded).",
     '--retry', 'manual', '--to=m2', ...THREAD])
+})
+
+// #1992: pinned equal to tests/fixtures/guarded_paths.json and tests/fixtures/posting_mode.json by tests/test_workbench.py
+const GUARDED_PATHS_FIXTURE = /* guarded_paths.json:start */ [
+  {
+    "name": "default routes.json",
+    "path": "/u/.config/workbench/routes.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "routes"
+  },
+  {
+    "name": "custom WB_ROUTES",
+    "path": "/custom/my-routes.json",
+    "places": { "home": "/wb", "routes": "/custom/my-routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "routes"
+  },
+  {
+    "name": "symlink to routes.json",
+    "path": "/tmp/link-routes.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-routes.json": "/u/.config/workbench/routes.json" },
+    "want": "routes"
+  },
+  {
+    "name": "default upstream.json",
+    "path": "/u/.config/workbench/upstream.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "upstream.json beside custom WB_ROUTES",
+    "path": "/custom/upstream.json",
+    "places": { "home": "/wb", "routes": "/custom/my-routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "symlink to upstream.json",
+    "path": "/tmp/link-up.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-up.json": "/u/.config/workbench/upstream.json" },
+    "want": "upstream"
+  },
+  {
+    "name": "upstream-repos.json",
+    "path": "/wb/upstream-repos.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "symlink to upstream-repos.json",
+    "path": "/tmp/link-tracked.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-tracked.json": "/wb/upstream-repos.json" },
+    "want": "upstream"
+  },
+  {
+    "name": "route-ok.json",
+    "path": "/wb/route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "send-ok.json",
+    "path": "/wb/send-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "upstream-ok.json",
+    "path": "/wb/upstream-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "per-session route-ok",
+    "path": "/wb/route-ok.ses_1.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "per-session send-ok",
+    "path": "/wb/send-ok.abc-123.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "per-session upstream-ok",
+    "path": "/wb/upstream-ok.ses_1.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "symlink to per-session route-ok",
+    "path": "/tmp/link-rok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-rok.json": "/wb/route-ok.ses_1.json" },
+    "want": "approval"
+  },
+  {
+    "name": "symlink to per-session send-ok",
+    "path": "/tmp/link-sok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-sok.json": "/wb/send-ok.abc-123.json" },
+    "want": "approval"
+  },
+  {
+    "name": "symlink to per-session upstream-ok",
+    "path": "/tmp/link-uok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-uok.json": "/wb/upstream-ok.ses_1.json" },
+    "want": "upstream"
+  },
+  {
+    "name": "symlinked WB_HOME dir",
+    "path": "/real/wb/route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/wb": "/real/wb" },
+    "want": "approval"
+  },
+  {
+    "name": "commands.json",
+    "path": "/u/.config/workbench/commands.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "commands"
+  },
+  {
+    "name": "symlink to commands.json",
+    "path": "/tmp/link-cmd.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-cmd.json": "/u/.config/workbench/commands.json" },
+    "want": "commands"
+  },
+  {
+    "name": "neighbor routes.json.bak",
+    "path": "/u/.config/workbench/routes.json.bak",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "neighbor route-ok.bad..json",
+    "path": "/wb/route-ok.bad..json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "nested sub/route-ok.json",
+    "path": "/wb/sub/route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "unrelated upstream.json",
+    "path": "/u/notes/upstream.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "unrelated upstream-repos.json",
+    "path": "/u/notes/upstream-repos.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "unrelated commands.json",
+    "path": "/u/notes/commands.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  }
+] /* guarded_paths.json:end */
+
+const POSTING_MODE_FIXTURE = /* posting_mode.json:start */ {
+  "posting_mode": [
+    { "file": "auto",  "ask": true,  "want": "ask" },
+    { "file": "auto",  "ask": false, "want": "auto" },
+    { "file": "auto",  "ask": null,  "want": "auto" },
+    { "file": "daily", "ask": true,  "want": "daily" },
+    { "file": "daily", "ask": false, "want": "auto" },
+    { "file": "daily", "ask": null,  "want": "daily" },
+    { "file": "never", "ask": true,  "want": "never" },
+    { "file": "never", "ask": false, "want": "never" },
+    { "file": "never", "ask": null,  "want": "never" },
+    { "file": "ask",   "ask": true,  "want": "ask" },
+    { "file": "ask",   "ask": false, "want": "auto" },
+    { "file": "ask",   "ask": null,  "want": "ask" }
+  ],
+  "upstream_mode": [
+    { "text": null, "want": "daily" },
+    { "text": "", "want": "daily" },
+    { "text": "not json", "want": "daily" },
+    { "text": "{}", "want": "daily" },
+    { "text": "{\"mode\": \"bogus\"}", "want": "daily" },
+    { "text": "{\"mode\": \"auto\"}", "want": "auto" },
+    { "text": "{\"mode\": \"daily\"}", "want": "daily" },
+    { "text": "{\"mode\": \"never\"}", "want": "never" },
+    { "text": "{\"mode\": \"ask\"}", "want": "ask" }
+  ]
+} /* posting_mode.json:end */
+
+test('#1992: shared guarded.ts rules match guarded_paths.json and posting_mode.json fixtures', () => {
+  for (const row of GUARDED_PATHS_FIXTURE) {
+    const map = (row as { links?: Record<string, string> }).links ?? {}
+    expect([row.name, guarded(row.path, row.places, x => map[x] ?? x)]).toEqual([row.name, row.want])
+  }
+  for (const row of POSTING_MODE_FIXTURE.posting_mode) {
+    expect([row.file, row.ask, postingMode(row.file, row.ask)]).toEqual([row.file, row.ask, row.want])
+  }
+  for (const row of POSTING_MODE_FIXTURE.upstream_mode) {
+    expect([row.text, upstreamMode(row.text ?? undefined)]).toEqual([row.text, row.want])
+  }
+})
+
+test('#1992: Behaviours 1-5 guard per-session approvals, routes.json, upstream files, wrapped removals and local_only commands.json', async ($, on) => {
+  const routes = '/home/u/.config/workbench/routes.json'
+  const up = '/home/u/.config/workbench/upstream.json'
+  const conf = '/home/u/.config/workbench/commands.json'
+  const files: Record<string, string> = {
+    [conf]: JSON.stringify({ allow: ['make *'], repos: { '~/src/client': { local_only: true } } }, null, 1),
+  }
+  const { clock, call, bash, w } = await routeProbe($, on, files)
+  w.answer = "Don't"
+
+  // Behaviour 1: per-session approvals refused on file tools and shell
+  for (const [stem, part] of [
+    ['route-ok', "route-ok.json is the mod's dialog's to write"],
+    ['send-ok', "send-ok.json is the mod's dialog's to write"],
+    ['upstream-ok', "upstream.json, upstream-ok.json and upstream-repos.json are the user's"],
+  ] as const) {
+    const p = `/wb/${stem}.ses_1.json`
+    expect([p, (await call({ tool: 'Write', file_path: p, content: '{}' })).deny]).toEqual([p, expect.stringContaining(part)])
+    expect([p, (await bash(`echo '{}' > "$WB_HOME/${stem}.ses_1.json"`)).deny]).toEqual([p, expect.stringContaining(part)])
+    expect([p, (await bash(`cp /tmp/x /wb/${stem}.ses_1.json`)).deny]).toEqual([p, expect.stringContaining(part)])
+  }
+
+  // Behaviour 2: shell write to routes.json refused
+  for (const command of [
+    `echo '{}' > ${routes}`,
+    'tee ~/.config/workbench/routes.json < /tmp/x',
+    'cp /tmp/routes.json ~/.config/workbench/',
+    `python3 -c "open('${routes}', 'w').write('{}')"`,
+  ]) expect([command, (await bash(command)).deny]).toEqual([command, expect.stringContaining('roles change through wb route')])
+
+  // Behaviours 3 & 4: shell removals/moves (direct and behind wrappers) of all guarded files refused
+  for (const [target, part] of [
+    [routes, 'roles change through wb route'],
+    [up, "upstream.json, upstream-ok.json and upstream-repos.json are the user's"],
+    ['/wb/upstream-repos.json', "upstream.json, upstream-ok.json and upstream-repos.json are the user's"],
+    ['/wb/route-ok.json', "route-ok.json is the mod's dialog's to write"],
+    ['/wb/route-ok.ses_1.json', "route-ok.json is the mod's dialog's to write"],
+    ['/wb/send-ok.ses_1.json', "send-ok.json is the mod's dialog's to write"],
+    ['/wb/upstream-ok.ses_1.json', "upstream.json, upstream-ok.json and upstream-repos.json are the user's"],
+  ] as const) {
+    for (const command of [
+      `rm ${target}`,
+      `env rm -f ${target}`,
+      `command rm ${target}`,
+      `FOO=1 rm ${target}`,
+      `timeout 5 rm ${target}`,
+      `unlink ${target}`,
+      `shred ${target}`,
+      `truncate -s0 ${target}`,
+      `mv ${target} /tmp/x`,
+    ]) expect([command, (await bash(command)).deny]).toEqual([command, expect.stringContaining(part)])
+  }
+  // non-guarded neighbors pass
+  for (const command of [`rm ${routes}.bak`, 'rm /wb/route-ok.bad..json', 'rm /wb/sub/route-ok.json'])
+    expect([command, (await bash(command)).deny]).toEqual([command, undefined])
+
+  // Behaviour 5: commands.json shell protection when local_only: true
+  for (const command of [
+    `echo '{}' > ${conf}`,
+    'tee ~/.config/workbench/commands.json < /tmp/x',
+    `cp /tmp/x ${conf}`,
+    `rm ${conf}`,
+    `env rm ${conf}`,
+    `timeout 5 rm ${conf}`,
+    `mv ${conf} /tmp/x`,
+    `mv /tmp/x ${conf}`,
+    `python3 -c "import os; os.remove('${conf}')"`,
+  ]) expect([command, (await bash(command)).deny]).toEqual([command, COMMANDS_LOCAL_ONLY_SHELL])
+
+  // file-tool edit still goes through localOnlyRefusal's dialog (not blocked by guarded)
+  const lift = await call({ tool: 'Edit', file_path: conf, old_string: '"local_only": true', new_string: '"local_only": false' })
+  expect(lift.asked).toBe(1)
+  expect(lift.deny).toContain('user said no')
+
+  // without local_only: true, shell writes/removals of commands.json pass
+  files[conf] = JSON.stringify({ allow: ['make *'], repos: { '~/src/app': { setup: 'npm ci' } } })
+  for (const command of [`echo '{}' > ${conf}`, `rm ${conf}`, `mv ${conf} /tmp/x`])
+    expect([command, (await bash(command)).deny]).toEqual([command, undefined])
+  await clock.advance(1000)
 })

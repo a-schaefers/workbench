@@ -12,8 +12,9 @@ import {
 import { consentTui } from '../consent-tui.ts'
 import {
   APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, SEND_VIA_TOOL, VIA_TOOL, lineCommands, localOnlyPatchRefusal, localOnlyRefusal,
-  UPSTREAM_AWAY, places, shellRefusal, type Places,
+  UPSTREAM_AWAY, UPSTREAM_OWN, places, shellRefusal, type Places,
 } from '../gates.ts'
+import { COMMANDS_LOCAL_ONLY_SHELL, guarded, postingMode, upstreamMode } from '../../mod/hooks/guarded.ts'
 import { simpleWords } from '../words.ts'
 
 // The consent gates on OpenCode's path (#1314, 2026-11-25), under OpenCode's own Bun:
@@ -454,8 +455,6 @@ test('the coding gate: decide passes, ask asks once with the form, only refuses,
     expect((await run(gateDeps(home, 'none'))).effect).toBe('ask')
     expect(JSON.parse(readFileSync(join(home, 'tasks', 't1', 'coding.json'), 'utf8')).allowed[0].started).toBe(5)
     expect((await run(gateDeps(home, 'none'))).effect).toBe('ask')              // under way: passes, unasked
-    // without the kernel beside the plugin, a closed gate stays closed
-    expect((await run(gateDeps(home, 'yes', { coding: undefined }))).effect).toBe('deny')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -923,6 +922,96 @@ test('#1720: with no coding choice the coding gate follows the verdict, and don\
     const g = gateDeps(home, 'yes', { asks: async () => VERDICTS('coding'), away: async () => true, chat: async () => {} })
     expect((await run(g)).message).toBe(WAITING_YES("Let the driver edit t1's code now?"))
     expect(g.allowed).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1992: shared guarded.ts rules match guarded_paths.json and posting_mode.json fixtures', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url))
+  const guardedFix = JSON.parse(readFileSync(join(root, 'tests/fixtures/guarded_paths.json'), 'utf8')) as Array<{
+    name: string; path: string; places: Places; links?: Record<string, string>; want: string
+  }>
+  const postingFix = JSON.parse(readFileSync(join(root, 'tests/fixtures/posting_mode.json'), 'utf8')) as {
+    posting_mode: Array<{ file: string; ask: boolean | null; want: string }>
+    upstream_mode: Array<{ text: string | null; want: string }>
+  }
+  for (const row of guardedFix) {
+    const map = row.links ?? {}
+    expect([row.name, guarded(row.path, row.places, x => map[x] ?? x)]).toEqual([row.name, row.want])
+  }
+  for (const row of postingFix.posting_mode) {
+    expect([row.file, row.ask, postingMode(row.file, row.ask)]).toEqual([row.file, row.ask, row.want])
+  }
+  for (const row of postingFix.upstream_mode) {
+    expect([row.text, upstreamMode(row.text ?? undefined)]).toEqual([row.text, row.want])
+  }
+})
+
+test('#1992: Behaviours 3-5 guard wrapped removals/moves of all guarded files and local_only commands.json via Gates.evaluate', async () => {
+  const home = scratch()
+  try {
+    const routes = join(home, 'routes.json')
+    const customRoutes = join(home, 'my-routes.json')
+    const upstream = join(home, 'upstream.json')
+    const tracked = join(home, 'upstream-repos.json')
+    const commands = join(home, 'commands.json')
+    writeFileSync(commands, JSON.stringify({ repos: { '/repo': { local_only: true } } }))
+    const g = new Gates(gateDeps(home, 'yes', {
+      places: () => ({ ...P(home), routes: customRoutes, commands }),
+    }))
+    const shell = async (cmd: string) => {
+      const e = ev('shell', [cmd])
+      await g.evaluate(e)
+      return e
+    }
+    for (const [target, why] of [
+      [customRoutes, ROUTES_EDIT],
+      [upstream, UPSTREAM_OWN],
+      [tracked, UPSTREAM_OWN],
+      [join(home, 'route-ok.ses_1.json'), APPROVAL_OWN('route-ok.ses_1.json')],
+      [join(home, 'send-ok.ses_1.json'), APPROVAL_OWN('send-ok.ses_1.json')],
+      [join(home, 'upstream-ok.ses_1.json'), UPSTREAM_OWN],
+    ] as const) {
+      for (const cmd of [
+        `rm ${target}`,
+        `env rm -f ${target}`,
+        `command rm ${target}`,
+        `FOO=1 rm ${target}`,
+        `timeout 5 rm ${target}`,
+        `unlink ${target}`,
+        `shred ${target}`,
+        `truncate -s0 ${target}`,
+        `mv ${target} /tmp/x`,
+      ]) {
+        const e = await shell(cmd)
+        expect([cmd, e.effect, e.message]).toEqual([cmd, 'deny', why])
+      }
+    }
+    // non-guarded neighbors pass the pre-filter and shellRefusal
+    for (const cmd of [`rm ${customRoutes}.bak`, `rm ${join(home, 'route-ok.bad..json')}`, `rm ${routes}`]) {
+      expect((await shell(cmd)).effect).toBe('ask')
+    }
+    // Behaviour 5: commands.json shell write/removal/move refused when local_only: true
+    for (const cmd of [
+      `echo '{}' > ${commands}`,
+      `cp /tmp/x ${commands}`,
+      `rm ${commands}`,
+      `env rm ${commands}`,
+      `timeout 5 rm ${commands}`,
+      `mv ${commands} /tmp/x`,
+      `mv /tmp/x ${commands}`,
+    ]) {
+      const e = await shell(cmd)
+      expect([cmd, e.effect, e.message]).toEqual([cmd, 'deny', COMMANDS_LOCAL_ONLY_SHELL])
+    }
+    // file-tool edit of commands.json is NOT blocked by guarded (goes through execute.before's localOnlyRefusal)
+    expect((await (async () => { const e = ev('edit', [commands]); await g.evaluate(e); return e })()).effect).toBe('ask')
+    // without local_only: true, shell writes/removals of commands.json pass
+    writeFileSync(commands, JSON.stringify({ repos: { '/repo': { setup: 'npm ci' } } }))
+    for (const cmd of [`echo '{}' > ${commands}`, `rm ${commands}`, `mv ${commands} /tmp/x`]) {
+      expect((await shell(cmd)).effect).toBe('ask')
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

@@ -337,6 +337,23 @@ test('an active Workbench-mode session with no delegated tasks still runs scout 
   ])
 })
 
+test('#1992: a recent waiting task holds optimize off only when delegated in this load', async () => {
+  const mine = world()
+  mine.task('t1', P.review)
+  mine.files[`${HOME}/tasks/t1/acked`] = String(mine.now / 1000 + 10)
+  mine.lane.delegated.add('t1')
+  await mine.lane.ended('ses_drv')
+  await new Promise(r => setTimeout(() => r(undefined), 5))
+  expect(mine.calls.includes('optimize start --if-due')).toBe(false)
+
+  const other = world()
+  other.task('t1', P.review, { driver: { tool: 'claude' } }, 'ses_other')
+  other.files[`${HOME}/tasks/t1/acked`] = String(other.now / 1000 + 10)
+  await other.lane.ended('ses_drv')
+  await new Promise(r => setTimeout(() => r(undefined), 5))
+  expect(other.calls.includes('optimize start --if-due')).toBe(true)
+})
+
 test('#1720: the update line is toasted once per news, by either host (update-told.json)', async () => {
   const news = 'update available: 3 new commit(s); /workbench-update (or wb update) installs it'
   for (const [told, said] of [[news, []], [news.replace('3', '2'), ['update']]] as const) {

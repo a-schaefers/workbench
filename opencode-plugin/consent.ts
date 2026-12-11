@@ -27,20 +27,18 @@
 //   GitHub MCP write aimed at workbench upstream asks in the same form, from execute.before.
 //
 // Nothing runs at import (server.ts's rule): setup builds it. The kernel (mod/hooks/core.ts, the
-// membrane: gateOf, codingGate) is imported at setup and may be missing beside a copy of this
-// directory alone: then the shell gate is wb's own refusal, and an edit in a task's worktree under
-// "Ask me first" or "Only when I say" is refused, never let through unasked.
+// membrane: gateOf, codingGate) comes with every install (package.json's files, ocplugin.shared_files).
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ServerContext } from './host.d.ts'
 import {
-  APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ALWAYS, SEND_ASK, UPSTREAM_AWAY, allowances, codingMode, editedText, guarded, lineCommands,
+  APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ALWAYS, SEND_ASK, UPSTREAM_AWAY, allowances, baseName, codingMode, editedText, guarded, lineCommands,
   localOnlyPatchRefusal, localOnlyRefusal, patchFiles, patchLines, places, postingMode, shellRefusal, taskOfPath, UPSTREAM_OWN, upstreamFile, upstreamMode, wordPath,
   AGENTS_FILE, TOKENS_DIR, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
 } from './gates.ts'
 import { findWb, NAMESPACE_DESCRIPTION, wbEnv } from './wb.ts'
-import { gateOf } from '../mod/hooks/core.ts'
+import { codingGate, gateOf } from '../mod/hooks/core.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { dirOfSession, sessionRoots, START_INPUT, startCall } from './tools.ts'
 import { simpleWords } from './words.ts'
@@ -559,8 +557,8 @@ export interface GateDeps {
   readonly read: (path: string) => string | undefined
   readonly write: (path: string, text: string) => void
   readonly real: (path: string) => string
-  readonly classify: Classify | undefined
-  readonly coding: Coding | undefined
+  readonly classify?: Classify
+  readonly coding?: Coding
   readonly dry: (args: ReadonlyArray<string>, cwd: string, session: string) => Promise<boolean>
   readonly asker: Pick<Asker, 'ask'>
   readonly allow: (task: string, session: string) => Promise<boolean>
@@ -577,9 +575,6 @@ export const LOCAL_QUESTION = 'Let API models see this repo? Its code then goes 
   "(commands.json's local_only, which keeps them off it, is lifted)."
 
 export const CODING_SAID = 'Allow, in the workbench form'
-export const NO_KERNEL = (task: string) => `workbench: not edited: ${task}'s coding gate can't be read here (the ` +
-  'plugin was installed without mod/hooks/core.ts beside it), and the user\'s coding choice keeps it closed. ' +
-  'Run bin/wb setup --opencode in a Workbench clone, or the user lets it through with wb coding allow.'
 
 export class Gates {
   private asking = new Map<string, Promise<string>>() // one form per task at a time: its answer shared
@@ -610,21 +605,20 @@ export class Gates {
     if (key) return key
     if (e.action === 'shell') {
       // a line OpenCode couldn't scan (metadata.reason) is one text: wb's own refusal guards it
-      if (e.metadata?.reason !== undefined || !this.d.classify) return ''
-      // most calls: no parse. upstream-repos names the tracked clones' record, whose removal (rm,
-      // unlink, shred, truncate: gateOf's removes) this skipped, so the check never ran (#1782,
-      // 2026-12-04: rm "$WB_HOME/upstream-repos.json" untracked every clone, the gate with them)
-      if (!e.resources.some(r => /\b(?:wb|workbench|route|start|settings|patch|-ok)\b|routes\.json|upstream-repos|>|\btee\b|\bcp\b|\bmv\b|\bdd\b|\binstall\b|\bln\b|\brsync\b/.test(r))) return ''
-      const session = await this.d.dir(e.sessionID)
+      if (e.metadata?.reason !== undefined) return ''
       const p = this.d.places()
+      const customNames = [baseName(p.routes), baseName(p.commands), baseName(upstreamFile(p))].filter(Boolean)
+      if (!e.resources.some(r => /\b(?:wb|workbench|route|start|settings|patch|tee|cp|mv|dd|install|ln|rsync|rm|unlink|shred|truncate)\b|-ok\b|routes\.json|upstream(?:-repos)?\.json|commands\.json|>/.test(r) || customNames.some(n => r.includes(n)))) return ''
+      const session = await this.d.dir(e.sessionID)
       // the call's own line and workdir (OpenCode tells the model to set workdir over a cd): the
       // cds its scan dropped put back, the commands run from workdir
       const call = this.call(e)
       const dir = call?.workdir ? wordPath(call.workdir, session, p) : session
       const commands = (call ? lineCommands(call.command, e.resources) : e.resources).map(r => simpleWords(r))
-      return shellRefusal(commands, dir, p, this.d.classify,
+      return shellRefusal(commands, dir, p, this.d.classify ?? gateOf,
         (args, cwd) => this.d.dry(args, cwd || session, e.sessionID), this.d.real,
-        () => sendMode({ mode: () => upstreamMode(this.d.read(upstreamFile(p))), asks: this.d.asks }, e.sessionID))
+        () => sendMode({ mode: () => upstreamMode(this.d.read(upstreamFile(p))), asks: this.d.asks }, e.sessionID),
+        this.d.read)
     }
     if (e.action !== 'edit') return ''
     const dir = await this.d.dir(e.sessionID)
@@ -684,12 +678,9 @@ export class Gates {
     const chosen = codingMode(this.d.read(join(p.home, 'coding.json')))
     const v = (this.d.asks ? await this.d.asks(session).catch(() => null) : null)?.coding
     const asks = !v ? '' : v.ask ? 'ask' : 'never'
-    if (!this.d.coding) {
-      return asks === 'ask' || (asks !== 'never' && (chosen === 'ask' || chosen === 'only')) ? NO_KERNEL(task) : ''
-    }
     const file = join(p.home, 'tasks', task, 'coding.json')
     const allowed = allowances(this.d.read(file))
-    const { verdict, open } = this.d.coding({
+    const { verdict, open } = (this.d.coding ?? codingGate)({
       chosen, asks, allowed: allowed.map(x => ({ used: !!x.used, when: !!x.when, started: !!x.started })),
     })
     if (verdict === 'start') {
@@ -809,17 +800,6 @@ const writeText = (path: string, text: string) => {
   renameSync(tmp, path)
 }
 
-// The kernel's membrane, when it is beside this directory (the Git install's files and a clone
-// bring it; a copy of opencode-plugin/ alone doesn't): its gate classifier and coding gate
-export async function kernelGates(): Promise<{ classify?: Classify; coding?: Coding }> {
-  try {
-    const core = await import('../mod/hooks/core.ts') as { gateOf: Classify; codingGate: Coding }
-    return { classify: core.gateOf, coding: core.codingGate }
-  } catch {
-    return {}
-  }
-}
-
 // The server part's consent gates: the tools, the RPC, the form events and the hooks at once.
 // Nothing without the context's rpc, event, session, tool and permission domains (a server too
 // old for them, a test's ctx).
@@ -856,7 +836,6 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
       asker?.event(next.value as OcEvent)
     }
   })()
-  const k = await kernelGates()
   const git = (args: string[], cwd: string) => new Promise<string>(done => {
     const child = execFile('git', ['-C', cwd, ...args], { timeout: 5000, maxBuffer: 1 << 20 },
       (e, stdout) => done(e ? '' : String(stdout ?? '')))
@@ -897,7 +876,7 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
     for (const t of tools(d)) editor.add(t)
   })
   const gates = new Gates({
-    places: place, dir, read: readText, write: writeText, real: realOf, classify: k.classify, coding: k.coding,
+    places: place, dir, read: readText, write: writeText, real: realOf, classify: gateOf, coding: codingGate,
     asker, asks: d.asks, away: d.away, chat: d.chat,
     never: async (session, topics, label, about) => neverAsk(d, await root(session), topics, label, about),
     // a gated change whose topic Asking first asks about (#1720): only that one goes through the tool
@@ -912,8 +891,8 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
   await c.permission.hook('evaluate', e => gates.evaluate(e))
   await c.tool.hook('execute.before', e => gates.before(e))
   // the sends upstream the mod's dialog holds: a gh write, a git push, a GitHub MCP write (#1296's
-  // row 14, upstream.ts), asked in the same form. Imported here, as the kernel is: its line reader
-  // (mod/hooks/shell.ts) sits beside the kernel, and a copy without it keeps the rest of the gates
+  // row 14, upstream.ts), asked in the same form. Imported at setup so a copy without mod/hooks/shell.ts
+  // keeps the rest of the gates
   const up = await import('./upstream.ts').catch(() => undefined)
   if (up) {
     const origin = (cwd: string) => git(['remote', 'get-url', 'origin'], cwd)

@@ -569,6 +569,40 @@ test('tests/fixtures/route_dry_run.json: route_normal_unasked, route_paid_limit_
     expect(observedApprovalDuringWb).not.toBeNull()
     expect((observedApprovalDuringWb as unknown as { change: string }).change).toBe(FIXTURES.start_asked.change)
     expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+
+    // 5. settings_set ungated vs gated -> dry-run checks role change and writes route-ok ONLY on tools/call
+    observedApprovalDuringWb = null
+    dryPayload = FIXTURES.route_normal_unasked
+    const setNorm = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_settings_set',
+      args: { key: 'level', value: 'normal' },
+      conversationId: 'conv-fix',
+      cwd: '/repo',
+      promptable: { ok: true },
+    })
+    expect(setNorm).toEqual({ decision: 'allow' })
+    await broker.callTool('settings_set', { key: 'level', value: 'normal' })
+    expect(observedApprovalDuringWb).toBeNull()
+
+    dryPayload = FIXTURES.route_paid_limit_normal
+    const setAsk = await broker.pretool({
+      op: 'pretool',
+      toolName: 'mcp_workbench_wb_settings_set',
+      args: { key: 'role-trivial', value: 'm-pro', said: 'use m-pro' },
+      conversationId: 'conv-fix',
+      cwd: '/repo',
+      promptable: { ok: true },
+    })
+    expect(setAsk.decision).toBe('force_ask')
+    if (setAsk.decision === 'force_ask') {
+      expect(setAsk.reason).toContain(FIXTURES.route_paid_limit_normal.change)
+    }
+    expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
+    await broker.callTool('settings_set', { key: 'role-trivial', value: 'm-pro', said: 'use m-pro' })
+    expect(observedApprovalDuringWb).not.toBeNull()
+    expect((observedApprovalDuringWb as unknown as { change: string }).change).toBe(FIXTURES.route_paid_limit_normal.change)
+    expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

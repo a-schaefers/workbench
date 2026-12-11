@@ -578,7 +578,7 @@ export function commandTouchesVerifierFiles(
 
   const info = newShell()
   for (const r of runs(command, false, info)) {
-    for (const w of [...r.words, ...(info.writes.get(r.words) ?? []), ...r.gate.removes]) {
+    for (const w of [...r.words, ...(info.writes.get(r.words) ?? [])]) {
       const candidates = [w]
       const eq = w.indexOf('=')
       if (eq >= 0 && eq + 1 < w.length) candidates.push(w.slice(eq + 1))
@@ -1182,6 +1182,7 @@ export async function handlePreToolUse(
       },
       d.real,
       () => effectiveSendMode(d, conversationId, dir),
+      d.read,
     )
     if (shellWhy) {
       return { decision: 'deny', reason: mapToolNames(shellWhy) }

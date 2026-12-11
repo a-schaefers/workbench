@@ -1,0 +1,166 @@
+[
+  {
+    "name": "default routes.json",
+    "path": "/u/.config/workbench/routes.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "routes"
+  },
+  {
+    "name": "custom WB_ROUTES",
+    "path": "/custom/my-routes.json",
+    "places": { "home": "/wb", "routes": "/custom/my-routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "routes"
+  },
+  {
+    "name": "symlink to routes.json",
+    "path": "/tmp/link-routes.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-routes.json": "/u/.config/workbench/routes.json" },
+    "want": "routes"
+  },
+  {
+    "name": "default upstream.json",
+    "path": "/u/.config/workbench/upstream.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "upstream.json beside custom WB_ROUTES",
+    "path": "/custom/upstream.json",
+    "places": { "home": "/wb", "routes": "/custom/my-routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "symlink to upstream.json",
+    "path": "/tmp/link-up.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-up.json": "/u/.config/workbench/upstream.json" },
+    "want": "upstream"
+  },
+  {
+    "name": "upstream-repos.json",
+    "path": "/wb/upstream-repos.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "symlink to upstream-repos.json",
+    "path": "/tmp/link-tracked.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-tracked.json": "/wb/upstream-repos.json" },
+    "want": "upstream"
+  },
+  {
+    "name": "route-ok.json",
+    "path": "/wb/route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "send-ok.json",
+    "path": "/wb/send-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "upstream-ok.json",
+    "path": "/wb/upstream-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "per-session route-ok",
+    "path": "/wb/route-ok.ses_1.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "per-session send-ok",
+    "path": "/wb/send-ok.abc-123.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "approval"
+  },
+  {
+    "name": "per-session upstream-ok",
+    "path": "/wb/upstream-ok.ses_1.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "upstream"
+  },
+  {
+    "name": "symlink to per-session route-ok",
+    "path": "/tmp/link-rok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-rok.json": "/wb/route-ok.ses_1.json" },
+    "want": "approval"
+  },
+  {
+    "name": "symlink to per-session send-ok",
+    "path": "/tmp/link-sok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-sok.json": "/wb/send-ok.abc-123.json" },
+    "want": "approval"
+  },
+  {
+    "name": "symlink to per-session upstream-ok",
+    "path": "/tmp/link-uok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-uok.json": "/wb/upstream-ok.ses_1.json" },
+    "want": "upstream"
+  },
+  {
+    "name": "symlinked WB_HOME dir",
+    "path": "/real/wb/route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/wb": "/real/wb" },
+    "want": "approval"
+  },
+  {
+    "name": "commands.json",
+    "path": "/u/.config/workbench/commands.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": "commands"
+  },
+  {
+    "name": "symlink to commands.json",
+    "path": "/tmp/link-cmd.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "links": { "/tmp/link-cmd.json": "/u/.config/workbench/commands.json" },
+    "want": "commands"
+  },
+  {
+    "name": "neighbor routes.json.bak",
+    "path": "/u/.config/workbench/routes.json.bak",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "neighbor route-ok.bad..json",
+    "path": "/wb/route-ok.bad..json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "nested sub/route-ok.json",
+    "path": "/wb/sub/route-ok.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "unrelated upstream.json",
+    "path": "/u/notes/upstream.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "unrelated upstream-repos.json",
+    "path": "/u/notes/upstream-repos.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  },
+  {
+    "name": "unrelated commands.json",
+    "path": "/u/notes/commands.json",
+    "places": { "home": "/wb", "routes": "/u/.config/workbench/routes.json", "commands": "/u/.config/workbench/commands.json", "user": "/u" },
+    "want": ""
+  }
+]

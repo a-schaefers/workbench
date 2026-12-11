@@ -96,6 +96,10 @@ import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstrea
   nowBeside, nowQuestion, originIs, outwardPlaces, runs, sendsNow, shownCommand, shownInput, spawns, TRACKED, trackedAims,
   trackedWhere, upstreamAim, W } from './shell'
 import type { Aim, Target as TrackedTarget } from './shell'
+import {
+  APPROVAL, COMMANDS_LOCAL_ONLY_SHELL, baseName, dirName, guarded, hasLocalOnly, postingMode,
+  upstreamFile, upstreamMode as parseUpstreamMode, wordPath, writeTargets, type Places,
+} from './guarded'
 export { absolutePath, delegates, mcpAimsUpstream, mentions, originIs, shownCommand, trackedAims, trackedWhere, upstreamAim }
 export type { Aim }
 
@@ -1037,25 +1041,6 @@ const SEND_OK = 'send-ok.json' // the dialog's yes to one wb patch send (patches
 const SEND_OK_OWN = `workbench: not run: ${SEND_OK} is the mod's dialog's to write, on the user's yes to one ` +
   'wb patch send; no command and no edit writes it.'
 
-// The deny for a write of send-ok.json, with the file tools (``path``) or a Bash or Monitor command,
-// else '': wb patch send under Claude Code takes the file as the user's yes, and a model could write
-// the fields it checks itself. OpenCode's and agy's gates refused it already (APPROVAL); the mod
-// guarded only route-ok.json and the upstream files (the kernel audit, #1992, 2026-12-08)
-async function sendOkRefusal($: any, e: Row, path?: string): Promise<string> {
-  const ok = `${mem.root}/${SEND_OK}`
-  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
-  if (typeof path === 'string') {
-    const abs = absolutePath(path, await routesHome($), cwd)
-    if (abs === ok) return SEND_OK_OWN
-    const real = await realPath($, abs)
-    return real !== abs && real === (await realPath($, ok)) ? SEND_OK_OWN : ''
-  }
-  const tool = String(e.tool ?? '')
-  if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
-  if (!e.command.includes(SEND_OK)) return '' // most calls: no parse
-  return writesTo(e.command, ok, cwd, await routesHome($), mem.root) ? SEND_OK_OWN : ''
-}
-
 // An outward command aimed upstream that is no send of the user's Claude's: a plugins checkout
 // whose origin isn't upstream (the line not naming it), a developer's own clone, the maintainer
 async function cleared($: any, aim: Aim, g: Gate): Promise<boolean> {
@@ -1141,21 +1126,11 @@ async function mcpTrackedRefusal($: any, tool: string, input: Row, g: Gate): Pro
 const UPSTREAM_OK = 'upstream-ok.json' // the daily dialog's yes to one Send all (upstream.may_send)
 const upstreamPath = async ($: any) => `${(await routesPath($)).replace(/\/[^/]*$/, '')}/upstream.json`
 async function upstreamMode($: any): Promise<string> {
-  let m = 'daily'
-  try {
-    const got = JSON.parse(await $.fs.read(await upstreamPath($)))?.mode
-    if (['auto', 'daily', 'never', 'ask'].includes(got)) m = got
-  } catch { /* daily */ }
-  // as wb reads it (upstream.effective_mode, #1720): never as set; else `auto` where Asking first
-  // doesn't ask about github (the level Never, 2026-12-04: "not even before GitHub posts", each said
-  // in a line), and Automatic is `ask` where it does: an "always ask: github" line written past `wb
-  // studio ask` (the file edited by hand) left the file at auto, and posts went out unasked (#1763,
-  // 2026-12-04). wb unable to say: the file's
-  if (m === 'never') return m
+  // Posting to GitHub's mode as wb reads it (upstream.effective_mode, #1720, #1763): never as set,
+  // else `auto` where Asking first's `github` doesn't ask, and `ask` where `auto` is asked
+  const m = parseUpstreamMode(await $.fs.read(await upstreamPath($)).catch(() => undefined))
   const github = (await askVerdicts($))?.github
-  if (!github) return m
-  if (github.ask === false) return 'auto'
-  return m === 'auto' ? 'ask' : m
+  return postingMode(m, github ? github.ask : null)
 }
 export const UPSTREAM_QUEUE = 'workbench: not sent: Posting to GitHub is once a day (the user\'s Settings), so ' +
   'nothing waits on them mid-work. Put it in the outbox and keep working: wb upstream post issue --title "…" ' +
@@ -1171,33 +1146,6 @@ export const UPSTREAM_NEVER = 'workbench: not sent: Posting to GitHub is Never (
 export const UPSTREAM_OWN = `workbench: not run: upstream.json, ${UPSTREAM_OK} and ${TRACKED} are the user's (Settings › ` +
   'Posting to GitHub, wb upstream mode in their own terminal, the daily dialog\'s yes; the tracked clones: wb upstream ' +
   'track DIR adds one, only the user\'s own terminal untracks one); no other command and no edit writes them.'
-
-// The deny for an edit of upstream.json, upstream-ok.json or upstream-repos.json (the file tools'
-// path), else '': no model untracks a clone, and with it the gate, by editing the record
-async function upstreamFileRefusal($: any, path: string): Promise<string> {
-  const home = await routesHome($)
-  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
-  const abs = absolutePath(path, home, cwd)
-  const gated = [await upstreamPath($), `${mem.root}/${UPSTREAM_OK}`, `${mem.root}/${TRACKED}`]
-  if (gated.includes(abs)) return UPSTREAM_OWN
-  const real = await realPath($, abs)
-  return real !== abs && (await Promise.all(gated.map(g => realPath($, g)))).includes(real) ? UPSTREAM_OWN : ''
-}
-
-// The deny for a Bash or Monitor command that writes upstream.json, upstream-ok.json or
-// upstream-repos.json, or removes or moves away upstream-repos.json, else ''
-async function upstreamWriteRefusal($: any, e: Row): Promise<string> {
-  const tool = String(e.tool ?? '')
-  if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
-  if (!/upstream(?:-ok|-repos)?\.json/.test(e.command)) return '' // most calls: no parse
-  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
-  const home = await routesHome($)
-  for (const file of [await upstreamPath($), `${mem.root}/${UPSTREAM_OK}`])
-    if (writesTo(e.command, file, cwd, home, mem.root)) return UPSTREAM_OWN
-  // the tracked clones' record: removing it, or moving it away, untracks them all, the gate with them
-  if (writesTo(e.command, `${mem.root}/${TRACKED}`, cwd, home, mem.root, true)) return UPSTREAM_OWN
-  return ''
-}
 
 // The daily dialog (upstream.ask): at the user's first typed turn of the day, once, the posts the
 // outbox holds, Send all or Not today; nothing else ever asks mid-work. wb marks the day asked
@@ -1426,29 +1374,111 @@ const WRITES_CODE = new RegExp([
   String.raw`\bopen\s*\(?\s*(?:my\s+)?\$?\w*\s*,\s*['"]\+?>`,
 ].join('|'))
 
-// Whether a command line writes ``file`` (#1364): a redirect's target, tee's file, a copy's
-// destination (its directory with a source of its name too) or dd's of=, a shell's fed commands'
-// too (Kernel.Gate's `writes`); or an interpreter's code with a write call (WRITES_CODE) and the
-// file in a string that is a path, the file's directory named (as written, `~`, $WB_HOME,
-// `WB_HOME`) or the one it runs in.
-// A word the mod can't resolve (another variable, a glob) is no write, and a mention never is: a
-// gh issue create whose heredoc named route-ok.json was refused as writing it (2026-11-24).
-// `moves`: a removal or a move away counts too (gateOf's `removes`, REMOVES_CODE), for the one
-// record whose loss lifts a gate, upstream-repos.json (the review of PR 2, 2026-12-02)
-export function writesTo(command: string, file: string, cwd: string, home: string, root: string, moves = false): boolean {
-  const name = file.slice(file.lastIndexOf('/') + 1)
-  const dir = file.slice(0, file.lastIndexOf('/')) || '/'
-  const resolve = (w: string, at: string): string => {
-    const v = w.replace(/^\$(?:\{WB_HOME\}|WB_HOME\b)/, root).replace(/^\$(?:\{HOME\}|HOME\b)/, home)
-    if (/[$`*?[]/.test(v) || (v.startsWith('~') && !home) || (!/^[/~]/.test(v) && !at)) return ''
-    return absolutePath(v, home, at)
+async function modPlaces($: any): Promise<Places> {
+  const user = await routesHome($)
+  const routes = await routesPath($)
+  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
+  const given = mem.commandsFile ? '' : await $.env.get('WB_COMMANDS').catch(() => '')
+  const commands = mem.commandsFile || (given ? absolutePath(given, user, cwd) : `${user}/.config/workbench/commands.json`)
+  return { home: mem.root, routes, commands, user }
+}
+
+// The deny for an edit of routes.json, upstream.json, upstream-repos.json, or any approval file
+// (route-ok*.json, send-ok*.json, upstream-ok*.json) with the file tools, else '' (#1992).
+// commands.json falls through to localOnlyRefusal's dialog.
+async function guardedFileRefusal($: any, path: string): Promise<string> {
+  const p = await modPlaces($)
+  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
+  const abs = absolutePath(path, p.user, cwd)
+  const up = upstreamFile(p)
+  const reals = new Map<string, string>()
+  for (const x of new Set([abs, p.home, p.routes, up, p.commands].filter(Boolean))) {
+    reals.set(x, await realPath($, x))
   }
-  const base = (w: string) => w.replace(/\/+$/, '').split('/').pop()
-  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  // backquotes are strings only in JavaScript: in Python's text they are Markdown's (a docs edit
-  // writing "`$WB_HOME/<the file>`" was refused as writing it: the review of #1364, 2026-11-25)
-  const literal = (cmd: string) => new RegExp(/^(?:node|deno|bun)$/.test(cmd)
-    ? `['"\`][^'"\`\\s]*\\b${esc}['"\`]` : `['"][^'"\\s]*\\b${esc}['"]`)
+  const real = (x: string) => reals.get(x) ?? x
+  const kind = guarded(abs, p, real)
+  if (kind === 'routes') return ROUTES_EDIT
+  if (kind === 'upstream') return UPSTREAM_OWN
+  if (kind === 'approval') {
+    const a = baseName(abs), r = baseName(real(abs))
+    if (a.startsWith('send-ok') || r.startsWith('send-ok')) return SEND_OK_OWN
+    return a === ROUTE_OK || r === ROUTE_OK ? ROUTES_EDIT : ROUTE_OK_OWN
+  }
+  return ''
+}
+
+// The deny for a Bash or Monitor command that writes, moves or removes any guarded file
+// (routes.json, upstream.json, upstream-repos.json, {route,send,upstream}-ok*.json, or
+// commands.json while it holds `"local_only": true`), else '' (#1364, #1992).
+async function guardedShellRefusal($: any, e: Row): Promise<string> {
+  const tool = String(e.tool ?? '')
+  if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
+  const command = e.command
+  const p = await modPlaces($)
+  const up = upstreamFile(p)
+  const hasTargetWord = /(?:route|send|upstream)-ok|routes\.json|upstream(?:-repos)?\.json|commands\.json|\bWB_(?:HOME|ROUTES|COMMANDS)\b/.test(command)
+    || command.includes(baseName(p.routes))
+    || (p.commands ? command.includes(baseName(p.commands)) : false)
+    || command.includes(baseName(up))
+  const hasOp = />|\b(?:tee|cp|mv|dd|install|ln|rsync|rm|unlink|shred|truncate)\b/.test(command)
+    || WRITES_CODE.test(command) || REMOVES_CODE.test(command)
+  if (!hasTargetWord && !hasOp) return ''
+  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
+  const reals = new Map<string, string>()
+  const realOf = async (x: string): Promise<string> => {
+    if (!x) return x
+    let r = reals.get(x)
+    if (r === undefined) {
+      r = await realPath($, x)
+      reals.set(x, r)
+    }
+    return r
+  }
+  for (const x of new Set([p.home, p.routes, up, p.commands].filter(Boolean))) await realOf(x)
+  const real = (x: string) => reals.get(x) ?? x
+  let commandsLocalOnly: boolean | undefined
+  const isLocalOnly = async (): Promise<boolean> => {
+    if (commandsLocalOnly === undefined) {
+      let text: string | undefined
+      if (p.commands) {
+        const rp = await realOf(p.commands)
+        text = await $.fs.read(rp).catch(() => undefined)
+        if (text === undefined && rp !== p.commands) text = await $.fs.read(p.commands).catch(() => undefined)
+      }
+      commandsLocalOnly = hasLocalOnly(text)
+    }
+    return commandsLocalOnly
+  }
+  const refusalFor = async (target: string): Promise<string> => {
+    await realOf(target)
+    const kind = guarded(target, p, real)
+    if (kind === 'routes') return ROUTES_EDIT
+    if (kind === 'upstream') return UPSTREAM_OWN
+    if (kind === 'approval') {
+      const a = baseName(target), r = baseName(real(target))
+      return a.startsWith('send-ok') || r.startsWith('send-ok') ? SEND_OK_OWN : ROUTE_OK_OWN
+    }
+    if (kind === 'commands' && await isLocalOnly()) return COMMANDS_LOCAL_ONLY_SHELL
+    return ''
+  }
+  // backquotes are strings only in JavaScript: in Python's text they are Markdown's (#1364)
+  const literal = (cmd: string, pat: string) => new RegExp(/^(?:node|deno|bun)$/.test(cmd)
+    ? `['"\`][^'"\`\\s]*\\b${pat}['"\`]` : `['"][^'"\\s]*\\b${pat}['"]`)
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const suffix = APPROVAL.source.slice(APPROVAL.source.indexOf('-ok') + 3) // (?:\.[\w-]{1,128})?\.json$
+  const stemPat = (stem: string) => `${stem}-ok${suffix.slice(0, -1)}`
+  const routesDir = dirName(p.routes)
+  const cmdDir = p.commands ? dirName(p.commands) : ''
+  const codeTargets: { pat: string; dir: string; env?: RegExp; why: () => Promise<string> }[] = [
+    { pat: esc(baseName(p.routes)), dir: routesDir, env: /\bWB_ROUTES\b/, why: async () => ROUTES_EDIT },
+    { pat: esc(baseName(up)), dir: dirName(up), why: async () => UPSTREAM_OWN },
+    { pat: esc(TRACKED), dir: p.home, why: async () => UPSTREAM_OWN },
+    { pat: stemPat('upstream'), dir: p.home, why: async () => UPSTREAM_OWN },
+    { pat: stemPat('send'), dir: p.home, why: async () => SEND_OK_OWN },
+    { pat: stemPat('route'), dir: p.home, why: async () => ROUTE_OK_OWN },
+    ...(p.commands ? [{ pat: esc(baseName(p.commands)), dir: cmdDir, env: /\bWB_COMMANDS\b/,
+      why: async () => (await isLocalOnly()) ? COMMANDS_LOCAL_ONLY_SHELL : '' }] : []),
+  ]
   let here = cwd
   let fedHere = cwd
   for (const run of runs(command)) {
@@ -1457,20 +1487,43 @@ export function writesTo(command: string, file: string, cwd: string, home: strin
     const cmd = run.gate.word
     if (run.gate.gate === 'cd') {
       const to = run.gate.args[0]
-      const p = to === undefined ? home : to === '-' ? '' : resolve(to, at)
-      if (run.fed) fedHere = p
-      else here = p
+      const next = to === undefined ? p.user : to === '-' ? '' : wordPath(to, at, p)
+      if (run.fed) fedHere = next
+      else here = next
+      continue
+    }
+    if (cmd === 'popd' || cmd === 'chdir') {
+      if (run.fed) fedHere = ''
+      else here = ''
       continue
     }
     for (const t of run.gate.writes) {
-      const p = resolve(t.to, at)
-      if (p === file || (p === dir && t.names.some(n => base(n) === name))) return true
+      for (const target of writeTargets(t, at, p)) {
+        const why = await refusalFor(target)
+        if (why) return why
+      }
     }
-    if (moves && run.gate.removes.some(w => resolve(w, at) === file)) return true
-    if (run.code !== undefined && literal(cmd).test(run.code) && (WRITES_CODE.test(run.code) || (moves && REMOVES_CODE.test(run.code))) &&
-      (mentions(run.code, dir, home, root) || (dir === root && /\bWB_HOME\b/.test(run.code)) || at === dir)) return true
+    for (const w of run.gate.removes) {
+      const target = wordPath(w, at, p)
+      if (target) {
+        const why = await refusalFor(target)
+        if (why) return why
+      }
+    }
+    if (run.code !== undefined && (WRITES_CODE.test(run.code) || REMOVES_CODE.test(run.code))) {
+      for (const item of codeTargets) {
+        if (literal(cmd, item.pat).test(run.code) &&
+            (mentions(run.code, item.dir, p.user, p.home)
+              || (item.dir === p.home && /\bWB_HOME\b/.test(run.code))
+              || (item.env?.test(run.code) ?? false)
+              || at === item.dir)) {
+          const why = await item.why()
+          if (why) return why
+        }
+      }
+    }
   }
-  return false
+  return ''
 }
 
 const routesHome = async ($: any) => (await $.env.get('HOME').catch(() => '')) || mem.home
@@ -1622,17 +1675,6 @@ const ROUTES_NOTE = (r: Routes) => `Roles (the user's, wb route): ${r.said}. ` +
 const ROUTES_CHANGED = (said: string, web = false) =>
   `The roles changed: ${said || DEFAULT_ROUTES}${web ? ' (the user, on the web app)' : ''}. ${ROUTES_RULE}`
 
-// The deny for an edit of routes.json or route-ok.json with the file tools, else ''
-async function routesFileRefusal($: any, path: string): Promise<string> {
-  const home = await routesHome($)
-  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
-  const abs = absolutePath(path, home, cwd)
-  const gated = [await routesPath($), `${mem.root}/${ROUTE_OK}`]
-  if (gated.includes(abs)) return ROUTES_EDIT
-  const real = await realPath($, abs)
-  return real !== abs && (await Promise.all(gated.map(g => realPath($, g)))).includes(real) ? ROUTES_EDIT : ''
-}
-
 // A call's dry run when it prints a gated change (its `change` line and `approval`), else null: a
 // GPU model pin or nothing gated, a refusal (wb refuses the change itself, saying why), or no dry
 // run (wb itself refuses a gated change under Claude Code without route-ok.json)
@@ -1717,9 +1759,8 @@ async function routeRefusal($: any, e: Row): Promise<string> {
   const tool = String(e.tool ?? '')
   if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
   const command = e.command
-  if (!/\b(?:route|start|settings)\b|route-ok\.json/i.test(command)) return '' // most calls: no parse
+  if (!/\b(?:route|start|settings)\b/i.test(command)) return '' // most calls: no parse
   const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
-  if (command.includes(ROUTE_OK) && writesTo(command, `${mem.root}/${ROUTE_OK}`, cwd, await routesHome($), mem.root)) return ROUTE_OK_OWN
   const { calls, hidden, at } = routeCalls(command, cwd, await routesHome($))
   // one that can't be shown: refused only while a dialog would ask; else wb decides (a change it
   // gates without the user's yes it refuses itself, so letting it through loosens nothing)
@@ -1801,8 +1842,8 @@ const marksOf = (text: string, value: string) => (text.match(new RegExp(`"local_
 // decided (#1021's review); since #1255 any entry's `true` holds for its whole repo, and the
 // guard stays, so Claude never writes the user's local_only either way. A text that isn't JSON
 // counts the marks instead. The file is matched by real path, so another spelling of it (`/./`,
-// a linked config directory) is the same file. A shell's write isn't seen here, as with
-// routes.json (#1014's gate).
+// a linked config directory) is the same file. A shell write, removal or move while local_only is
+// set is refused in guardedShellRefusal (#1992).
 async function localOnlyRefusal($: any, e: Row, path: string): Promise<string> {
   if (!mem.commandsFile) return ''
   const file = await realPath($, mem.commandsFile)
@@ -5383,16 +5424,16 @@ export const register: Register = (on, options) => {
     const field = EDIT_FIELDS[e.tool]
     const path = field ? (e as any)[field] : undefined
     if (typeof path === 'string') {
-      const why = (await codingRefusal($, path)) || (await routesFileRefusal($, path))
-        || (await upstreamFileRefusal($, path)) || (await sendOkRefusal($, e as Row, path))
+      const why = (await codingRefusal($, path)) || (await guardedFileRefusal($, path))
         || (await localOnlyRefusal($, e as Row, path))
       if (why) return { deny: why }
     }
+    const guardedWhy = await guardedShellRefusal($, e as Row)
+    if (guardedWhy) return { deny: guardedWhy }
     // Nothing goes to workbench upstream without the user's yes to that very command (#1005,
     // sendRefusal): Claude's, a subagent's or another plugin's call alike; Bash, Monitor and the
     // GitHub MCP tools
-    const sending = (await upstreamWriteRefusal($, e as Row)) || (await sendOkRefusal($, e as Row))
-      || (await sendRefusal($, e as Row)) || (await nowRefusal($, e as Row))
+    const sending = (await sendRefusal($, e as Row)) || (await nowRefusal($, e as Row))
     if (sending) return { deny: sending }
     // No role's API side changes, and no task starts on an API model, without the user's yes in
     // the dialog (#1014, routeRefusal): anyone's call alike
