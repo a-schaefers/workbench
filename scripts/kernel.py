@@ -806,7 +806,7 @@ HOST_SUFFIXES = (".ts", ".tsx", ".js", ".mjs", ".mts", ".cts", ".cjs", ".jsx")
 CORE_RECORD = re.compile(
     r"""(?:\b(?:import|export)\s*(?:type\s*)?\{[^}]*\bkernel\b[^}]*\}\s*from|\bimport\s*\*\s*as\s*[\w$]+\s*from|\brequire\s*\()"""
     r"""\s*['"](?:[^'"]*/)?core(?:\.js|\.ts)?['"]""")
-HOST_DIRS = ("mod", "opencode-plugin", "workbench/chat_static")
+HOST_DIRS = ("mod", "opencode-plugin", "agy-plugin", "workbench/chat_static")
 DEFINES = r"(?m)^\s*(?:export )?(?:async )?(?:function|const|let|var|class) {name}\b"
 
 
@@ -860,15 +860,15 @@ def _host_files(root: Path, d: str):
 def _is_test(f: Path, root: Path) -> bool:
     """A test or a golden: they spell phases and read the kernel's every export, as they must."""
     r = rel(f, root)
-    return ".test." in f.name or r.startswith(("mod/hooks/golden/", "opencode-plugin/test/"))
+    return ".test." in f.name or r.startswith(("mod/hooks/golden/", "opencode-plugin/test/", "agy-plugin/test/"))
 
 
 def phase_literals(root: Path = ROOT) -> list[str]:
     """Phases spelled out where the hosts keep a copy of a phase set. In opencode-plugin/ any phase
-    at all: it reads them from core.ts. In mod/hooks (its tests, goldens and the bundle aside),
-    two phases on one line, or in one bracketed list across lines: a set of phases, which the
-    kernel's tables and phaseOf hold (#1325's M1). One phase alone there is a phase's own words or
-    glyph, which rendering keeps in TypeScript."""
+    at all: it reads them from core.ts. In mod/hooks and agy-plugin (their tests, goldens and the
+    bundle aside), two phases on one line, or in one bracketed list across lines: a set of phases,
+    which the kernel's tables and phaseOf hold (#1325's M1, #1992). One phase alone there is a
+    phase's own words or glyph, which rendering keeps in TypeScript."""
     v = tables_values()
     phases = sorted({*v["active"], *v["needsClaude"], *v["closed"]})
     pat = re.compile(r"""['"`](%s)['"`]""" % "|".join(map(re.escape, phases)))
@@ -877,15 +877,16 @@ def phase_literals(root: Path = ROOT) -> list[str]:
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             if pat.search(line):
                 out.append(f"{rel(f, root)}:{n}")
-    for f in _host_files(root, "mod/hooks"):
-        if _is_test(f, root) or f.name in ("kernel.js", "kernel.d.ts"):
-            continue
-        text = f.read_text(encoding="utf-8")
-        found = {n for n, line in enumerate(text.splitlines(), 1) if len(set(pat.findall(line))) > 1}
-        for m in re.finditer(r"\[[^\[\]]*\]", text):
-            if len(set(pat.findall(m.group(0)))) > 1:
-                found.add(text.count("\n", 0, m.start()) + 1)
-        out += [f"{rel(f, root)}:{n}" for n in sorted(found)]
+    for d in ("mod/hooks", "agy-plugin"):
+        for f in _host_files(root, d):
+            if _is_test(f, root) or f.name in ("kernel.js", "kernel.d.ts"):
+                continue
+            text = f.read_text(encoding="utf-8")
+            found = {n for n, line in enumerate(text.splitlines(), 1) if len(set(pat.findall(line))) > 1}
+            for m in re.finditer(r"\[[^\[\]]*\]", text):
+                if len(set(pat.findall(m.group(0)))) > 1:
+                    found.add(text.count("\n", 0, m.start()) + 1)
+            out += [f"{rel(f, root)}:{n}" for n in sorted(found)]
     return out
 
 

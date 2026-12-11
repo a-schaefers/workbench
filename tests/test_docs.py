@@ -950,15 +950,17 @@ class TypeScriptOrPureScript(unittest.TestCase):
 
 
 class OneCopyOfWbsShapes(unittest.TestCase):
-    """#1323: what wb sends (the task files, notices, the chat's state, settings.py's rows, wb's
-    JSON) is declared once, in mod/types/wire.d.ts. The web app kept its own copy of the chat's
-    shapes, the mod its own of `wb route --json`'s, and the OpenCode plugin read them all as
+    """#1323, #1992: what wb sends (the task files, notices, the chat's state, settings.py's rows,
+    wb's JSON) is declared once, in mod/types/wire.d.ts. The web app kept its own copy of the
+    chat's shapes, the mod its own of `wb route --json`'s, and the OpenCode plugin read them all as
     `Record<string, any>`: a field wb renamed met no type check but the one copy someone
-    remembered. Each of the three takes them from there, and none declares one of them again."""
+    remembered. Each of the four (web app, mod, OpenCode plugin, agy plugin) takes them from there,
+    and none declares one of them again."""
 
     WIRE = "mod/types/wire.d.ts"
     READERS = ("workbench/chat_static/src/types.d.ts", "mod/hooks/register.tsx", "mod/hooks/tasks.ts",
-               "mod/hooks/modeline.ts", "opencode-plugin/pane.ts", "opencode-plugin/notices.ts", "opencode-plugin/chat.ts")
+               "mod/hooks/modeline.ts", "opencode-plugin/pane.ts", "opencode-plugin/notices.ts",
+               "opencode-plugin/chat.ts", "agy-plugin/chat.ts", "agy-plugin/mode.ts", "agy-plugin/notices.ts")
 
     def test_the_web_app_the_mod_and_the_opencode_plugin_take_wbs_shapes_from_one_module(self):
         wire = (ROOT / self.WIRE).read_text()
@@ -968,7 +970,8 @@ class OneCopyOfWbsShapes(unittest.TestCase):
             self.assertTrue(re.search(r"(?:from |import\()'[./a-z]*/wire\.(?:js|d\.ts)'", (ROOT / reader).read_text()),
                             f"{reader} takes no shape from {self.WIRE}")
         files = [ROOT / r for r in ("workbench/chat_static/src/types.d.ts", "mod/types/index.d.ts")]
-        files += sorted((ROOT / "opencode-plugin").glob("*.ts*")) + sorted((ROOT / "mod/hooks").glob("*.ts*"))
+        files += sorted((ROOT / "opencode-plugin").glob("*.ts*")) + sorted((ROOT / "agy-plugin").glob("*.ts*"))
+        files += sorted((ROOT / "mod/hooks").glob("*.ts*"))
         files += sorted((ROOT / "workbench/chat_static/src").glob("*.ts"))
         for f in files:
             for kind, name, body in re.findall(r"^(?:export )?(interface|type) (\w+)\b[^=\n{]*(=?)", f.read_text(), re.M):

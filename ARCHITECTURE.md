@@ -11613,12 +11613,13 @@ StatusFile)`) and `modeline.ts` (`LINK_STATES` from a record keyed by `ChatLink`
 wb adds fails the type check). `types/index.d.ts`, the state atoms, is Claude Code's contract, which
 `claude plugin validate` refuses to see import anything, so its `WbLine` and `WbChat.link` restate
 `WatchLine` and `ChatLink` (or `checking`), and `modeline.ts`'s `WireHeld` holds each pair equal;
-the plugin's `pane.ts`, `notices.ts`, `upkeep.ts`, `chat.ts` and `jobs.ts`, by `import type` (erased
+the OpenCode plugin's `pane.ts`, `notices.ts`, `upkeep.ts`, `chat.ts` and `jobs.ts`, and `agy-plugin`'s
+`chat.ts`, `mode.ts` and `notices.ts`, by `import type` (erased
 before it runs, so OpenCode's Git install needs no `mod/types/` file). Type checks that meet it:
 `web.py build` and `check` (the pages), `web.py tests` (the browser tests), `opencode check -p
-opencode-plugin` (the plugin, and the mod files it imports); `register.tsx` itself only `claude plugin
+opencode-plugin` and `opencode check -p agy-plugin` (the plugins, and the mod files they import); `register.tsx` itself only `claude plugin
 validate` where Claude Code has generated the gitignored `.claude-plugin/types/`, as warnings (CI's has none). `tests/test_docs.py`'s `OneCopyOfWbsShapes` fails when
-one of those readers takes nothing from it, or any of the three declares one of its names again but
+one of those readers takes nothing from it, or any of the four declares one of its names again but
 as its alias.
 
 ### Threads
@@ -15382,19 +15383,20 @@ one shared types module).
   free of `import(`, `require(`, `process.`, `globalThis`, clocks, `Math.random`, `console.`,
   timers, `Intl.`, locale calls, `eval(`, `new Function`, `fetch(`, `Bun.`, `Deno.`; one set of
   exports across BOUNDARY.md, the bundle, the d.ts and the goldens; one importer across `mod/`,
-  `opencode-plugin/` and `workbench/chat_static/` (every `.ts`, `.tsx`, `.js`, `.mjs`, `.mts`, `.cts`,
+  `opencode-plugin/`, `agy-plugin/` and `workbench/chat_static/` (every `.ts`, `.tsx`, `.js`, `.mjs`, `.mts`, `.cts`,
   `.cjs` and `.jsx`, `import`, `from` and `require(`); `core.ts`'s untyped `kernel` record taken
   only by tests and goldens (`kernel.core_record_importers`); no `replaces` name still defined; no phase
-  literal in `opencode-plugin/`, and no phase set in `mod/hooks` outside its tests and goldens (two
+  literal in `opencode-plugin/`, and no phase set in `mod/hooks` or `agy-plugin` outside their tests and goldens (two
   phases on a line or in one bracketed list: `kernel.phase_literals`; one phase alone is its own
   words or glyph); the budgets. So a change to a value Tables copies fails the
   suite until `python3 scripts/kernel.py build` (the toolchain once, with the network).
 - **The goldens** (`mod/hooks/golden/`): one file per module, `export default {module, cases}
   satisfies Golden`, each case `{fn, in, out, why, twin?}` (`in: null`: a value export), listed in
   `golden/index.ts`'s `GOLDENS`; `golden/run.ts`'s `goldenFailures(kernel, GOLDENS)` compares
-  canonical JSON and imports nothing, so both hosts run it: `mod/hooks/kernel.test.ts` under
+  canonical JSON and imports nothing, so all three hosts run it: `mod/hooks/kernel.test.ts` under
   `claude plugin test mod`, `opencode-plugin/test/kernel.test.ts` under `BUN_BE_BUN=1 opencode
-  test opencode-plugin/test` (OpenCode's own Bun; 2.3.0 and 2.4.1 honour it). A case's `twin` names
+  test opencode-plugin/test`, and `agy-plugin/test/kernel.test.ts` under `BUN_BE_BUN=1 opencode
+  test agy-plugin/test` (OpenCode's own Bun; 2.3.0 and 2.4.1 honour it). A case's `twin` names
   the Python that judges the same (`kernel.<name>`: `scripts/kernel.py`'s; `<mod>.<name>`:
   workbench's): `tests/test_kernel.py`'s `Twins` reads the goldens through Bun and calls each twin
   with the case's `in` as keyword arguments (none for a value export), so the goldens and wb agree;

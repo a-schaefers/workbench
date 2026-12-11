@@ -474,6 +474,7 @@ class Checker(unittest.TestCase):
         for f in ("kernel.js", "kernel.d.ts", "core.ts", "register.tsx", "tasks.ts"):
             shutil.copy(ROOT / "mod/hooks" / f, self.root / "mod/hooks" / f)
         shutil.copytree(ROOT / "opencode-plugin", self.root / "opencode-plugin")
+        shutil.copytree(ROOT / "agy-plugin", self.root / "agy-plugin")
         self.assertEqual(kernel.offline_errors(self.root), [], "the copy starts clean")
 
     def tearDown(self):
@@ -587,6 +588,18 @@ class Checker(unittest.TestCase):
     def test_one_phase_alone_in_the_mods_hooks_is_its_own_words(self):
         self.edit("mod/hooks/tasks.ts", "\nexport const ago", "\nconst said = (p: string) => p === 'review' ? 'awaiting review' : p\nexport const ago")
         self.assertNotIn("a phase literal", self.errors())
+
+    def test_agy_plugin_is_held_by_the_membrane_and_phase_set_checks(self):
+        (self.root / "agy-plugin/sneaky.ts").write_text("import * as K from '../mod/hooks/kernel.js'\n")
+        self.assertIn("agy-plugin/sneaky.ts imports kernel.js: only mod/hooks/core.ts does", self.errors())
+        (self.root / "agy-plugin/sneaky.ts").write_text("import { kernel } from '../mod/hooks/core.ts'\n")
+        self.assertIn("agy-plugin/sneaky.ts imports core.ts's untyped kernel record", self.errors())
+        (self.root / "agy-plugin/sneaky.ts").write_text("export const LIVE = ['queued', 'running']\n")
+        self.assertIn("agy-plugin/sneaky.ts:1: a phase literal", self.errors())
+        (self.root / "agy-plugin/sneaky.ts").write_text("export const said = (p: string) => p === 'review' ? 'review' : p\n")
+        self.assertNotIn("agy-plugin/sneaky.ts", self.errors())
+        (self.root / "agy-plugin/test/extra.ts").write_text("import { kernel } from '../../mod/hooks/core.ts'\nexport const S = ['queued', 'running']\n")
+        self.assertNotIn("agy-plugin/test/extra.ts", self.errors())
 
     def test_a_replaced_name_still_defined(self):
         self.edit("kernel/BOUNDARY.md", "mod/hooks/tasks.ts:CLOSED | core.ts;", "mod/hooks/tasks.ts:CLOSED, mod/hooks/core.ts:ACTIVE | core.ts;")
