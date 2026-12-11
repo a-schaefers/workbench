@@ -640,7 +640,7 @@ def start(model_ids: list[str], case_names: list[str], skills: list[str], label:
         raise RuntimeError("no model that can run (wb models)")
     pairs = [(c, m.id) for c in chosen for m in ms
              if model_ids or router.allowed(m, chosen[c].get("size") or "significant")]
-    done = done_keys({m.id: models.identity(m) for m in ms})
+    done = done_keys({m.id: _weights_id(m) for m in ms})
     if pairs and all((c, m, label, rep) in done for c, m in pairs for rep in range(1, repeat + 1)):
         # a driver that skips them all said "N replay(s)" and did nothing (#508)
         console.detail("bench", "nothing to replay: all done already", pairs=len(pairs), repeat=repeat,
@@ -684,10 +684,10 @@ def _done(row: dict) -> bool:
     return row.get("outcome") in ("passed", "failed")
 
 
-def _weights_id(model: str) -> str | None:
+def _weights_id(model: str | models.Model) -> str | None:
     try:
-        m = models.lookup(model)
-        return models.identity(m) if m is not None else None
+        m = models.lookup(model) if isinstance(model, str) else model
+        return models.identity(m) if isinstance(m, models.Model) else None
     except Exception:
         return None
 
