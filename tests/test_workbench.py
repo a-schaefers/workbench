@@ -56266,8 +56266,9 @@ class RoleResolution(Base):
         self.assertEqual(code, 0, err)
         sp = store.Task("t-gpu").spec
         self.assertEqual((sp["via"], sp["role"], sp["size"]), ("gpu", "significant", "significant"))
-        for key in ("provider", "provider_name", "thinking", "said", "said_ts"):
+        for key in ("provider", "provider_name", "said", "said_ts"):
             self.assertNotIn(key, sp)                          # API only
+        self.assertEqual(sp["thinking"], "off")                # either side's since 2026-12-10, off by default
         from workbench import router
         top, why = router.choose("significant", sp["stack"], "t-gpu")
         self.assertEqual((sp["model"], sp["route"]), (top.model.id, why))
