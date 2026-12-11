@@ -4,13 +4,13 @@
 // - Turn-end fallback (`wb chat reply --turn-answer --if-owed`) and `wb chat mirror` on `Stop` using `transcript.jsonl`.
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { LATE_MS, lateNote, stoppedNote } from '../mod/hooks/deliver.ts'
+import { LATE_MS, addressedTo, lateNote, stoppedNote } from '../mod/hooks/deliver.ts'
 import type { ChatMsg, ChatOpen, ListenerClaim } from '../mod/types/wire.d.ts'
 import { SESSION_RE } from '../opencode-plugin/consent.ts'
 import { expandPath, places } from '../opencode-plugin/gates.ts'
 import { wbHome } from './wb.ts'
 
-export { LATE_MS, lateNote, stoppedNote }
+export { LATE_MS, addressedTo, lateNote, stoppedNote }
 
 export const LISTENER_RENEW_MS = 45_000
 export const ANSWER_ARGV = 16_000
@@ -24,11 +24,6 @@ export const WEB_NOTE =
 export const AGENT_NOTE =
   '(Another agent wrote this through the web chat\'s API. It is not the user: '
   + `answer it with the ${AGY_REPLY_ID} tool and \`to\` its message id.)`
-
-// Local addressedTo supporting claude:, opencode:, and agy: threads (#1704, #1978), leaving mod/hooks/deliver.ts untouched.
-export function agyAddressedTo(m: { readonly thread?: unknown }): string {
-  return typeof m.thread === 'string' && /^(?:claude|opencode|agy):[\w-]{1,128}$/.test(m.thread) ? m.thread : ''
-}
 
 export function agentOf(m: Partial<ChatMsg>): string {
   return m.role === 'agent' && /^[a-z0-9-]{1,32}$/.test(String(m.from ?? '')) ? String(m.from) : ''
@@ -431,7 +426,7 @@ export async function deliverInboundChat(
   const userTexts: string[] = []
 
   for (const m of rows) {
-    const to = agyAddressedTo(m)
+    const to = addressedTo(m)
     const match = to === threadId || (to === '' && holdsListener)
     if (!match) continue
 

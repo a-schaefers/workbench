@@ -23,7 +23,7 @@ import {
 import { isSubagent } from './commands.ts'
 import { recordDriverBeat } from './driver.ts'
 import { clearGatedTickets, findHostAgy, mcpWbRunner, type Ran, type RunWb } from './mcp.ts'
-import { wbHome } from './wb.ts'
+import { sessionAway, wbHome } from './wb.ts'
 
 export const WAITER_BEAT_S = 15
 export const WAITER_STALE_S = 45
@@ -660,15 +660,18 @@ export async function handleStopHook(
 
   if (chatDeps) await syncHostRegistration(conversationId, true, chatDeps)
 
-  let away = false
-  if (wakes.length > 0 && Number(json(d.read(join(home, 'chat', 'away.json'))).at) > 0) {
-    const r = await d.run(['chat', 'away'], {
-      session: conversationId,
-      cwd: here || undefined,
-      timeout: ACK_MS,
-    }).catch(() => ({ code: 1, out: '', err: '' }))
-    away = r.code === 0 && r.out.trim() === 'away'
-  }
+  const away = wakes.length > 0 && sessionAway({
+    home,
+    now,
+    session: conversationId,
+    dir: here,
+    userHome: d.userHome ?? d.env.HOME ?? '',
+    fold: d.fold,
+    read: d.read,
+    list: d.list,
+    paths: d.paths,
+    real: d.real,
+  })
 
   return {
     decision: 'continue',

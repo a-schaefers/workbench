@@ -41,7 +41,7 @@ import { NOW_AWAY, NOW_NAME_POSTS, nowBeside, nowQuestion } from '../mod/hooks/s
 import { ANSWER_ARGV, markExplicitReply, startListenerLifecycle, threadIdFor } from './chat.ts'
 import { startDriverBeatLifecycle } from './driver.ts'
 import { isWaiterArmed, rearmNote } from './notices.ts'
-import { findWb, wbEnv, wbHome } from './wb.ts'
+import { findWb, sessionAway, wbEnv, wbHome } from './wb.ts'
 
 export const DEFAULT_PLUGIN_ROOT = fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, '')
 export const TICKET_TTL_MS = 60_000
@@ -115,7 +115,7 @@ export interface McpDeps {
   readonly run: RunWb
   readonly git: (args: readonly string[], cwd: string) => Promise<string>
   readonly asks?: (session: string) => Promise<Verdicts | null>
-  readonly away?: (session: string) => Promise<boolean>
+  readonly away?: (session: string, cwd?: string) => Promise<boolean>
   readonly chat?: (session: string, text: string) => Promise<void>
   readonly mode?: () => string
 }
@@ -622,13 +622,15 @@ export function defaultMcpDeps(env: Record<string, string | undefined> = process
       const key = verdictStatKey(askFiles().map((f) => statSync(f, { throwIfNoEntry: false })))
       return readCachedVerdicts(verdicts, key, () => run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS }))
     },
-    away: async (session: string) => {
-      let at = 0
-      try { at = Number(JSON.parse(read(join(home(), 'chat', 'away.json')) ?? '{}')?.at) || 0 } catch { /* none */ }
-      if (!(at > 0)) return false
-      const r = await run(['chat', 'away'], { session, timeout: HOOK_DRY_MS })
-      return r.code === 0 && r.out.trim() === 'away'
-    },
+    away: async (session: string, cwd?: string) => sessionAway({
+      home: home(),
+      now: Date.now(),
+      session,
+      dir: cwd || process.cwd(),
+      userHome: env.HOME ?? '',
+      read,
+      list: (d) => { try { return readdirSync(d) } catch { return [] } },
+    }),
     chat: async (session: string, text: string) => {
       await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: HOOK_DRY_MS })
     },
@@ -669,8 +671,8 @@ export class McpBroker {
     return postingMode(m, (await this.d.asks(session).catch(() => null))?.github?.ask ?? null)
   }
 
-  private async isAway(session: string): Promise<boolean> {
-    return this.d.away ? await this.d.away(session).catch(() => false) : false
+  private async isAway(session: string, cwd?: string): Promise<boolean> {
+    return this.d.away ? await this.d.away(session, cwd).catch(() => false) : false
   }
 
   private buildCall(short: string, input: Row, cwd: string, conversationId: string): CallSpec {
@@ -896,7 +898,7 @@ export class McpBroker {
       const topics = topicsOf(dry, q)
       const v = askedFor(verdicts, topics, q)
       if (!v.ask) return storeUngated()
-      if (await this.isAway(req.conversationId)) {
+      if (await this.isAway(req.conversationId, req.cwd)) {
         await this.d.chat?.(req.conversationId, `${CONSENT_WAITING} ${q.change}`).catch(() => {})
         return { decision: 'deny', reason: WAITING_YES(q.change) }
       }
@@ -965,7 +967,7 @@ export class McpBroker {
         if ((await this.effectiveSendMode(req.conversationId)) !== 'ask') {
           return storeUngated()
         }
-        if (await this.isAway(req.conversationId)) {
+        if (await this.isAway(req.conversationId, req.cwd)) {
           return { decision: 'deny', reason: UPSTREAM_AWAY }
         }
         if (!promptable.ok) {
@@ -1020,7 +1022,7 @@ export class McpBroker {
               posts.push({ row, body: this.d.read(join(box, `${id}.md`)) ?? '' })
             }
             if (valid && posts.length) {
-              if (await this.isAway(req.conversationId)) {
+              if (await this.isAway(req.conversationId, req.cwd)) {
                 return { decision: 'deny', reason: NOW_AWAY }
               }
               if (!promptable.ok) {

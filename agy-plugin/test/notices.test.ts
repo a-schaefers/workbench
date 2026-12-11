@@ -448,17 +448,19 @@ test('wb ack failure (exit 3 / 1 / 127) returns {} instead of continue; exit 0 d
       ['ack', 't-missed', String(nowMs / 1000)],
     ])
 
+    const rewakeCalls: string[][] = []
     const rewakeRes = await handleStopHook(
       { conversationId: 'conv-1', cwd: repo },
       makeNoticesDeps(home, {
         now: () => nowMs,
         run: async (args) => {
+          rewakeCalls.push([...args])
           if (args[0] === 'ack' && args[1] === 't-missed') return { code: 0, out: 'ok', err: '' }
-          if (args[0] === 'chat' && args[1] === 'away') return { code: 0, out: 'away\n', err: '' }
           return { code: 1, out: '', err: '' }
         },
       }),
     )
+    expect(rewakeCalls).toEqual([['ack', 't-missed', String(nowMs / 1000)]])
     expect((rewakeRes as { decision?: string }).decision).toBe('continue')
     const rwReason = (rewakeRes as { reason?: string }).reason ?? ''
     expect(rwReason).toContain('[workbench] Task `t-missed` was stopped: it got stuck')

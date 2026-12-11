@@ -11,6 +11,9 @@
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseAwayAtMs, readSessionAway } from '../mod/hooks/away.ts'
+import { owns } from '../mod/hooks/core.ts'
+import { createPathResolver, defaultPaths, type PathResolver, type PathStat, type ScopePaths } from './paths.ts'
 
 export type Options = Readonly<Record<string, unknown>> | undefined
 
@@ -67,3 +70,67 @@ export function wbHome(env: Record<string, string | undefined>, cwd: string = pr
 // The one description of the `workbench` tool namespace: chat.ts and consent.ts both declare it,
 // and OpenCode keeps the last call's, so each must say the same (the consent review, 2026-11-25).
 export const NAMESPACE_DESCRIPTION = 'Workbench: delegated coding tasks, the roles, and its web chat'
+
+export interface SessionAwayOpts {
+  readonly home: string
+  readonly now: number
+  readonly session: string
+  readonly host?: 'opencode' | 'agy'
+  readonly dir?: string
+  readonly userHome?: string
+  readonly fold?: boolean
+  readonly read: (path: string) => string | undefined
+  readonly list: (dir: string) => readonly string[]
+  readonly hasPort?: () => boolean
+  readonly real?: (path: string) => string
+  readonly stat?: (path: string) => PathStat | undefined
+  readonly paths?: PathResolver
+}
+
+/** Whether the user is away from the terminal for `opts.session` (#1992): evaluates
+ * `mod/hooks/away.ts`'s `readSessionAway` in-process using the host's `owns` (session match or
+ * sessionless directory ownership). */
+export function sessionAway(opts: SessionAwayOpts): boolean {
+  let scoped: ScopePaths | undefined
+  const paths = opts.paths ?? ((opts.real || opts.stat)
+    ? createPathResolver({ real: opts.real ?? (p => p), stat: opts.stat ?? (() => undefined) })
+    : defaultPaths)
+  const host = opts.host ?? 'opencode'
+  return readSessionAway({
+    home: opts.home,
+    now: opts.now,
+    read: opts.read,
+    list: opts.list,
+    hasPort: opts.hasPort,
+    isMine: (sp) => {
+      if (!!opts.session && sp.session === opts.session) return true
+      if (sp.session || !opts.dir || !(sp.cwd || sp.repo)) return false
+      scoped ??= paths.scope(opts.dir, opts.userHome ?? '')
+      return owns({
+        session: '',
+        ids: [],
+        driver: '',
+        host,
+        gone: false,
+        cwd: String(sp.cwd ?? ''),
+        repo: String(sp.repo ?? ''),
+        subdir: String(sp.subdir ?? ''),
+        here: scoped.dir,
+        home: scoped.home,
+        fold: opts.fold ?? scoped.fold,
+        taskThread: typeof sp.headless_thread === 'string' ? sp.headless_thread : '',
+        sessionThread: '',
+        headless: false,
+      }).mine
+    },
+  })
+}
+
+/** Like `sessionAway`, resolving `dir` lazily only when `chat/away.json` holds a positive time. */
+export async function resolveSessionAway(
+  opts: Omit<SessionAwayOpts, 'dir'> & { readonly dir: () => Promise<string> | string },
+): Promise<boolean> {
+  const home = opts.home.replace(/\/+$/, '')
+  if (!(parseAwayAtMs(opts.read(`${home}/chat/away.json`)) > 0)) return false
+  return sessionAway({ ...opts, dir: await opts.dir() })
+}

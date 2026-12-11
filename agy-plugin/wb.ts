@@ -6,6 +6,11 @@ import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  resolveSessionAway as opencodeResolveSessionAway,
+  sessionAway as opencodeSessionAway,
+  type SessionAwayOpts,
+} from '../opencode-plugin/wb.ts'
 
 export type Options = Readonly<Record<string, unknown>> | undefined
 
@@ -118,4 +123,14 @@ export function sessionRunner(
       child.stdin.end(opts.input ?? '')
     }
   })
+}
+
+export function sessionAway(opts: Omit<SessionAwayOpts, 'host'>): boolean {
+  return opencodeSessionAway({ ...opts, host: 'agy' })
+}
+
+export function resolveSessionAway(
+  opts: Omit<SessionAwayOpts, 'host' | 'dir'> & { readonly dir: () => Promise<string> | string },
+): Promise<boolean> {
+  return opencodeResolveSessionAway({ ...opts, host: 'agy' })
 }

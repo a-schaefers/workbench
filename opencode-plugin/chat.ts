@@ -20,10 +20,11 @@
 // instance's hooks and events feed the one lane (`lane()`), which polls once and dedupes events by
 // id. Nothing runs at import (server.ts's rule): setup builds it.
 import { execFile } from 'node:child_process'
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Registration, ServerContext } from './host.d.ts'
-import { findWb, NAMESPACE_DESCRIPTION, wbEnv, wbHome } from './wb.ts'
+import { nodeFs, type PathStat } from './paths.ts'
+import { findWb, NAMESPACE_DESCRIPTION, resolveSessionAway, wbEnv, wbHome } from './wb.ts'
 import { AGENT } from './agent.ts'
 import type { ChatMsg, ChatOpen, ListenerClaim } from '../mod/types/wire.d.ts'
 import { sameWait, waitingFact, type Waiting } from '../mod/hooks/waiting.ts'
@@ -308,6 +309,13 @@ export interface LaneDeps {
   readonly tail?: (path: string, bytes: number) => string | undefined
   // a warning for the user (the notices' toast, chat()), once per key a load: the mod's warnOnce
   readonly warn?: (key: string, message: string) => void
+  // task listing and session directory lookup for in-process awayNow (#1992)
+  readonly list?: (dir: string) => readonly string[]
+  readonly dir?: (sessionID: string) => Promise<string> | string
+  readonly userHome?: string
+  readonly real?: (path: string) => string
+  readonly stat?: (path: string) => PathStat | undefined
+  readonly fold?: boolean
 }
 
 export class ChatLane {
@@ -1718,11 +1726,28 @@ export class ChatLane {
     }
   }
 
+  private async awayFor(sessionID: string): Promise<boolean> {
+    return resolveSessionAway({
+      home: this.deps.home,
+      now: this.deps.now(),
+      session: sessionID,
+      dir: async () => this.deps.dir
+        ? await this.deps.dir(sessionID)
+        : ((await this.sessions?.get({ sessionID }).catch(() => undefined))?.location?.directory ?? ''),
+      userHome: this.deps.userHome ?? '',
+      fold: this.deps.fold,
+      read: this.deps.read,
+      list: this.deps.list ?? (() => []),
+      real: this.deps.real,
+      stat: this.deps.stat,
+    })
+  }
+
   // A dialog came up (a permission, a form) in the listening session or a child of it: the page
   // says so after NOTICE_AFTER_MS, at once while away (#1340 E)
   async dialogUp(key: string, sid: string, kind: string, tool: string, text: string) {
     if (!this.on || !this.holding || (await this.root(sid)) !== this.listening) return
-    const away = (await this.deps.run(['chat', 'away'], { session: this.listening })).out.trim() === 'away'
+    const away = await this.awayFor(this.listening)
     const now = this.deps.now()
     this.dialogs.set(key, { session: this.listening, kind, tool, text: text.slice(0, 1500), at: now,
       due: now + (away ? 0 : NOTICE_AFTER_MS), id: '', sending: false, done: false })
@@ -1766,7 +1791,7 @@ export class ChatLane {
   async beforeTool(e: { tool: string; sessionID: string }) {
     if (e.tool !== 'question' || !this.on || !this.listening) return
     if ((await this.root(e.sessionID)) !== this.listening) return
-    if ((await this.deps.run(['chat', 'away'], { session: this.listening })).out.trim() === 'away') {
+    if (await this.awayFor(this.listening)) {
       throw new Error(AWAY_QUESTION)
     }
   }
@@ -2062,11 +2087,16 @@ export async function chat(ctx: ServerContext): Promise<(() => Promise<void>) | 
   const c = ctx as unknown as Partial<ChatContext>
   if (!c.session || !c.tool || !c.event) return undefined
   const run = runner(ctx.options)
-  const home = wbHome(wbEnv(ctx.options))
+  const env = wbEnv(ctx.options)
+  const home = wbHome(env)
   const s = lane(() => new ChatLane({
     run, home, pid: process.pid, now: () => Date.now(),
     read: path => { try { return readFileSync(path, 'utf8') } catch { return undefined } },
     size: path => statSync(path, { throwIfNoEntry: false })?.size ?? -1,
+    list: dir => { try { return readdirSync(dir) } catch { return [] } },
+    userHome: env.HOME ?? '',
+    real: nodeFs.real,
+    stat: nodeFs.stat,
     tail,
     // the notices' lane's toast (notices.ts, on globalThis: it imports this module, so no import back)
     warn: (key, message) => ((globalThis as Record<string, unknown>).__workbenchNotices as

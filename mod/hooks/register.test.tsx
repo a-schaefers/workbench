@@ -8583,6 +8583,43 @@ test('#1704: a message sent to this conversation is delivered here though anothe
   expect(JSON.parse(files['/wb/chat/listener.json']).session).toBe('other-key')   // the claim stands as it was
 })
 
+test('#1992: Claude Code\'s listener leaves an agy-addressed message untouched', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  on('process.spawn', async function* () {
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+    return { code: 0, signal: null }
+  })
+  chatOn(files)
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  const calls: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    const a = e.argv.slice(1)
+    calls.push(a)
+    if (a[0] === 'chat' && a[1] === 'thread') return { value: { exitCode: 0, stdout: 'claude:sess-1 open\n', stderr: '' } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  on('tool.call', () => ({ result: { stdout: '' }, text: '' }))
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '', turnId: 't0' })
+  await $.tool.call({ tool: 'Bash', command: 'wb start t --spec s.md' })
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(3000)
+  await clock.advance(3000)
+  const forAgy = { id: 'a-agy', ts: 1_800_000_005, from: 'user', text: 'for Antigravity', thread: 'agy:conv-123' }
+  files['/wb/chat/messages.jsonl'] = JSON.stringify(forAgy) + '\n'
+  files['/wb/chat/open.json'] = JSON.stringify({ asks: {}, messages: { 'a-agy': forAgy } })
+  calls.length = 0
+  await clock.advance(31_000)
+  expect(asked).toEqual([])
+  expect(calls.filter(a => a[0] === 'chat' && a[1] === 'claim')).toEqual([])
+})
+
 // The mirror (#1706): with the user's switch on (`wb chat url --json` says `mirror`), each workbench
 // turn's final answer goes into its conversation through `wb chat mirror`, with messages.jsonl's size
 // at the turn's start (wb posts nothing for a turn that wrote there since) and its turnId; never an

@@ -555,6 +555,7 @@ def is_test(path) -> bool:
 # upstream` named only the mod's commands (#1321, finding 18). PLUGIN_SHARED is what
 # opencode-plugin/ imports from mod/ (tests/test_workbench.py checks it against the imports).
 PLUGIN_SHARED = ("mod/hooks/core.ts", "mod/hooks/kernel.js", "mod/hooks/kernel.d.ts", "mod/hooks/golden/",
+                 "mod/hooks/away.ts",  # in-process away state evaluation across hosts (#1992)
                  "mod/hooks/splash.ts", "mod/hooks/apprentice.ts",  # the splash, one for both hosts (#1333)
                  "mod/hooks/tasks.ts", "mod/hooks/modeline.ts",  # the Tasks view, one for both hosts (#1312)
                  "mod/hooks/keywords.ts",  # deepcode and deepmode typed, one for both hosts (#1278)

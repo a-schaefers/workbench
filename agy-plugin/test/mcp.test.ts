@@ -612,6 +612,8 @@ test('tests/fixtures/route_dry_run.json: route_normal_unasked, route_paid_limit_
 test('#1992 Behaviour 6: malformed dry-run output allows pass-through without force_ask or route-ok, and parseVerdicts rejects []', async () => {
   expect(parseVerdicts('[]')).toBeNull()
   expect(parseVerdicts('{"roles":[]}')).toBeNull()
+  expect(gatedChange({ code: 0, out: JSON.stringify(FIXTURES.route_normal_unasked), err: '' })).toBeNull()
+  expect(gatedChange({ code: 0, out: JSON.stringify({ ...FIXTURES.route_normal_unasked, approval: { argv: ['route'] } }), err: '' })).toBeNull()
   const home = makeScratch('mcp-malformed')
   try {
     let rawOut = ''
@@ -659,6 +661,15 @@ test('#1992 Behaviour 6: malformed dry-run output allows pass-through without fo
       expect(hookDec).toEqual({})
       expect(existsSync(join(home, 'route-ok.conv-fix.json'))).toBe(false)
     }
+    // Positive gated shell `wb route` through handlePreToolUse denies toward mcp_workbench_wb_route
+    rawOut = JSON.stringify(FIXTURES.route_paid_limit_normal)
+    const gatedShell = await handlePreToolUse({
+      conversationId: 'conv-fix',
+      cwd: ws,
+      toolCall: { id: 'm-2', name: 'run_command', args: { CommandLine: 'wb route trivial m-pro', Cwd: ws } },
+    }, { ...cDeps, asks: async () => FIXTURES.asks_normal_with_limit }) as { decision?: string; reason?: string }
+    expect(gatedShell.decision).toBe('deny')
+    expect(gatedShell.reason).toContain('mcp_workbench_wb_route')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

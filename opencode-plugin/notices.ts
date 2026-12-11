@@ -21,7 +21,7 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, renameSync, s
 import { join, resolve } from 'node:path'
 import type { Registration, RpcDefinition, RpcHandlers, ServerContext } from './host.d.ts'
 import { createPathResolver, nodeFs, type PathResolver, type PathStat } from './paths.ts'
-import { findWb, wbEnv, wbHome, type Options } from './wb.ts'
+import { findWb, resolveSessionAway, wbEnv, wbHome, type Options } from './wb.ts'
 import { ACTIVE, NEEDS, NO_ANSWER, WAKE_OPENING, noticePlan, noticesDue, owns, rewakePlan, runNoticePlan, runNoticesDue } from '../mod/hooks/core.ts'
 import type { NoticeRow, StatusFile, TaskFile } from '../mod/types/wire.d.ts'
 import { AGENT } from './agent.ts'
@@ -416,7 +416,17 @@ export class NoticeLane {
   async send(sid: string, id: string, text: string, delivery: 'steer' | 'queue', meta: Row, resume = true): Promise<boolean> {
     if (!this.sessions) return false
     let said = text
-    if (resume && (await this.deps.run(['chat', 'away'], sid)).out.trim() === 'away') said = `${text}\n\n${AWAY_TAIL}`
+    if (resume && await resolveSessionAway({
+      home: this.deps.home,
+      now: this.deps.now(),
+      session: sid,
+      dir: async () => (await this.sessions!.get({ sessionID: sid }).catch(() => undefined))?.location?.directory ?? '',
+      userHome: this.deps.userHome ?? '',
+      fold: this.deps.fold,
+      read: this.deps.read,
+      list: this.deps.list,
+      paths: this.paths,
+    })) said = `${text}\n\n${AWAY_TAIL}`
     // its turn reads the session's blocks at its first step, and no prompt hook runs for a synthetic
     // one: upkeep's read again first, or a review's wake said the task was still running (#1545)
     if (resume) await beforeWake(sid)

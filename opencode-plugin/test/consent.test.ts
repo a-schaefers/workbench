@@ -15,7 +15,7 @@ import {
   UPSTREAM_AWAY, UPSTREAM_OWN, places, shellRefusal, type Places,
 } from '../gates.ts'
 import { COMMANDS_LOCAL_ONLY_SHELL, guarded, hasLocalOnly, postingMode, upstreamMode } from '../../mod/hooks/guarded.ts'
-import { dryNeedsAsk } from '../../mod/hooks/verdicts.ts'
+import { dryNeedsAsk, readCachedVerdicts, type VerdictCache } from '../../mod/hooks/verdicts.ts'
 import { simpleWords } from '../words.ts'
 
 // The consent gates on OpenCode's path (#1314, 2026-11-25), under OpenCode's own Bun:
@@ -821,6 +821,40 @@ test('#1992 Behaviour 6: malformed dry-run output produces null from gatedChange
   const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../tests/fixtures/route_dry_run.json', import.meta.url)), 'utf8'))
   expect(parseVerdicts('[]')).toBe(null)
   expect(parseVerdicts('{"roles":[]}')).toBe(null)
+  expect(gatedChange({ code: 0, out: JSON.stringify(fixture.route_normal_unasked), err: '' })).toBe(null)
+  expect(gatedChange({ code: 0, out: JSON.stringify({ ...fixture.route_normal_unasked, approval: { argv: ['route'] } }), err: '' })).toBe(null)
+
+  // dryNeedsAsk direct coverage (positive, ungated, malformed, unknown asks fallback)
+  expect(await dryNeedsAsk(
+    ['route', '--dry-run', '--json', 'trivial', 'm-pro'],
+    async () => ({ code: 0, out: JSON.stringify(fixture.route_paid_limit_normal) }),
+    async () => fixture.asks_normal_with_limit,
+  )).toBe(true)
+  expect(await dryNeedsAsk(
+    ['route', '--dry-run', '--json', 'trivial', 'm-fast'],
+    async () => ({ code: 0, out: JSON.stringify(fixture.route_normal_unasked) }),
+    async () => fixture.asks_normal_with_limit,
+  )).toBe(false)
+  expect(await dryNeedsAsk(
+    ['route', '--dry-run', '--json', 'trivial', 'm-pro'],
+    async () => ({ code: 0, out: JSON.stringify({ change: 'x', gate: true, approval: { argv: ['route'] } }) }),
+    async () => null,
+  )).toBe(true)
+
+  // readCachedVerdicts: cache hit, key invalidation, and non-zero exit (neither parsed nor cached)
+  const cache: { current?: VerdictCache } = {}
+  let fetches = 0
+  const okFetch = async () => { fetches++; return { code: 0, out: JSON.stringify(VERDICTS('roles')) } }
+  const first = await readCachedVerdicts(cache, '10@100', okFetch)
+  expect([first?.roles?.ask, fetches]).toEqual([true, 1])
+  const second = await readCachedVerdicts(cache, '10@100', okFetch)
+  expect([second?.roles?.ask, fetches]).toEqual([true, 1])
+  const third = await readCachedVerdicts(cache, '12@200', okFetch)
+  expect([third?.roles?.ask, fetches]).toEqual([true, 2])
+  const errCache: { current?: VerdictCache } = {}
+  expect(await readCachedVerdicts(errCache, '10@100', async () => ({ code: 2, out: JSON.stringify(VERDICTS('roles')) }))).toBe(null)
+  expect(errCache.current).toBeUndefined()
+  expect((await readCachedVerdicts(errCache, '10@100', okFetch))?.roles?.ask).toBe(true)
   const home = scratch()
   try {
     let rawOut = ''

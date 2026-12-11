@@ -28,7 +28,7 @@ import {
 import { handleFlowCommand } from './flows.ts'
 import { clearGatedTickets, findHostAgy } from './mcp.ts'
 import { DEFAULT_SKILL_DIR } from './skill.ts'
-import { findWb, sessionRunner, wbHome, type SessionRun } from './wb.ts'
+import { findWb, sessionAway, sessionRunner, wbHome, type SessionRun } from './wb.ts'
 
 export type HookEvent = 'SessionStart' | 'PreInvocation'
 
@@ -520,10 +520,17 @@ async function readRoutesText(
     : { text: 'routes.json exists (run `wb route` to inspect)', raw: undefined }
 }
 
-async function checkAway(deps: ModeDeps, home: string, conversationId: string): Promise<boolean> {
-  if (!(Number(json(deps.read(join(home, 'chat', 'away.json'))).at) > 0)) return false
-  const r = await deps.run(['chat', 'away'], { session: conversationId, timeout: checkHookTimeout(HOOK_CMD_MS) })
-  return r.ok && r.out.trim() === 'away'
+function checkAway(deps: ModeDeps, home: string, conversationId: string, dir: string): boolean {
+  return sessionAway({
+    home,
+    now: deps.now(),
+    session: conversationId,
+    dir,
+    userHome: deps.env.HOME ?? '',
+    read: deps.read,
+    list: deps.list,
+    paths: deps.paths,
+  })
 }
 
 async function readTasksText(
@@ -729,7 +736,7 @@ export async function handleHook(
   const tasks = openTasks(deps, home, conversationId, cwd)
   const runs = openRuns(deps, home)
   const tasksSig = [...tasks.map((t) => `${t.name}:${t.phase}`), ...runs].join(' ')
-  const away = await checkAway(deps, home, conversationId)
+  const away = checkAway(deps, home, conversationId, cwd)
 
   const blocks: string[] = []
   let nextSaid: Said

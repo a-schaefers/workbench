@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import cli, context, runner  # noqa: E402
+from workbench import cli, context, runner, store  # noqa: E402
 
 CLAUDE = (ROOT / "CLAUDE.md").read_text()
 ARCH = (ROOT / "ARCHITECTURE.md").read_text()
@@ -981,6 +981,18 @@ class OneCopyOfWbsShapes(unittest.TestCase):
                     line = re.search(rf"^(?:export )?type {name}\b.*$", f.read_text(), re.M).group(0)
                     self.assertRegex(line, rf"=\s*(?:import\('[^']*types/wire\.js'\)\.)?{name}\s*$",
                                      f"{f.relative_to(ROOT)}: its {name} isn't {self.WIRE}'s")
+
+
+class DeliverThreadRegex(unittest.TestCase):
+    """#1992: mod/hooks/deliver.ts's addressedTo host-prefix alternation stays pinned to store.THREAD_RE."""
+
+    def test_addressed_to_host_prefixes_match_store_thread_re(self):
+        py_m = re.fullmatch(r"\(([^)]+)\):\[\\w-\]\{1,128\}", store.THREAD_RE.pattern)
+        self.assertIsNotNone(py_m, store.THREAD_RE.pattern)
+        deliver = (ROOT / "mod" / "hooks" / "deliver.ts").read_text()
+        ts_m = re.search(r"/\^\(\?:([^)]+)\):\[\\w-\]\{1,128\}\$/", deliver)
+        self.assertIsNotNone(ts_m, "addressedTo regex not found in mod/hooks/deliver.ts")
+        self.assertEqual(ts_m.group(1), py_m.group(1))
 
 
 def ts_strings(code: str) -> list[tuple[int, str]]:

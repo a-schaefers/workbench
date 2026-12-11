@@ -7,7 +7,7 @@ import { AGY as SAY } from '../../mod/hooks/story.ts'
 import {
   AGY_REPLY_ID,
   LATE_MS,
-  agyAddressedTo,
+  addressedTo,
   chatPrompt,
   deliverInboundChat,
   finishTurnChat,
@@ -98,13 +98,13 @@ function makeMcpDeps(home: string, opts?: {
   }
 }
 
-test('agyAddressedTo, lateNote, stoppedNote, and chatPrompt format', () => {
-  expect(agyAddressedTo({ thread: 'claude:abc-1' })).toBe('claude:abc-1')
-  expect(agyAddressedTo({ thread: 'opencode:ses_123' })).toBe('opencode:ses_123')
-  expect(agyAddressedTo({ thread: 'agy:conv-99_a' })).toBe('agy:conv-99_a')
-  expect(agyAddressedTo({ thread: 'other:conv-1' })).toBe('')
-  expect(agyAddressedTo({ thread: 'agy:bad/id' })).toBe('')
-  expect(agyAddressedTo({})).toBe('')
+test('addressedTo, lateNote, stoppedNote, and chatPrompt format', () => {
+  expect(addressedTo({ thread: 'claude:abc-1' })).toBe('claude:abc-1')
+  expect(addressedTo({ thread: 'opencode:ses_123' })).toBe('opencode:ses_123')
+  expect(addressedTo({ thread: 'agy:conv-99_a' })).toBe('agy:conv-99_a')
+  expect(addressedTo({ thread: 'other:conv-1' })).toBe('')
+  expect(addressedTo({ thread: 'agy:bad/id' })).toBe('')
+  expect(addressedTo({})).toBe('')
 
   const now = 1_700_000_000_000
   expect(lateNote(now / 1000 - (LATE_MS / 1000 - 1), now)).toBe('')

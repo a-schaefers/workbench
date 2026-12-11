@@ -36,7 +36,7 @@ import {
   type GateDecision, type GateReq, type Promptable, type Ran, type RunWb,
 } from './mcp.ts'
 import { WAITER_FUTURE_SKEW_S, WAITER_STALE_S, waiterFilePath } from './notices.ts'
-import { wbHome } from './wb.ts'
+import { sessionAway, wbHome } from './wb.ts'
 
 export type HookEvent = 'PreToolUse' | 'PostToolUse'
 export type Row = Record<string, unknown>
@@ -105,7 +105,7 @@ export interface ConsentDeps {
   readonly readHostAgy?: () => { readonly pid: number; readonly argv: readonly string[]; readonly argvExact?: boolean } | null
   readonly queryGate: (dataDir: string, req: GateReq) => Promise<GateDecision | null>
   readonly asks?: (session: string) => Promise<Verdicts | null>
-  readonly away?: (session: string) => Promise<boolean>
+  readonly away?: (session: string, cwd?: string) => Promise<boolean>
   readonly chat?: (session: string, text: string) => Promise<void>
 }
 
@@ -195,13 +195,15 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
       const key = verdictStatKey(askFiles().map((f) => statSync(f, { throwIfNoEntry: false })))
       return readCachedVerdicts(verdicts, key, () => run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS }))
     },
-    away: async (session) => {
-      let at = 0
-      try { at = Number(JSON.parse(readUtf8(join(home(), 'chat', 'away.json')) ?? '{}')?.at) || 0 } catch { /* none */ }
-      if (!(at > 0)) return false
-      const r = await run(['chat', 'away'], { session, timeout: HOOK_DRY_MS })
-      return r.code === 0 && r.out.trim() === 'away'
-    },
+    away: async (session, cwd) => sessionAway({
+      home: home(),
+      now: Date.now(),
+      session,
+      dir: cwd || process.cwd(),
+      userHome: env.HOME ?? '',
+      read: readUtf8,
+      list: (d) => { try { return readdirSync(d) } catch { return [] } },
+    }),
     chat: async (session, text) => {
       await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: HOOK_DRY_MS })
     },
@@ -792,7 +794,7 @@ async function checkUpstreamShell(
       if (aim.send) {
         return { decision: 'deny', reason: mapToolNames(SEND_VIA_TOOL) }
       }
-      if (d.away && (await d.away(session))) {
+      if (d.away && (await d.away(session, dir))) {
         return { decision: 'deny', reason: UPSTREAM_AWAY }
       }
       if (!promptable.ok) {
@@ -827,7 +829,7 @@ async function checkUpstreamShell(
     if (mode !== 'ask') {
       return { decision: 'deny', reason: mode === 'never' ? UPSTREAM_NEVER : mapToolNames(UPSTREAM_QUEUE) }
     }
-    if (d.away && (await d.away(session))) {
+    if (d.away && (await d.away(session, dir))) {
       return { decision: 'deny', reason: UPSTREAM_AWAY }
     }
     if (!promptable.ok) {
@@ -873,7 +875,7 @@ async function checkGithubMcp(
     if (mode !== 'ask') {
       return { decision: 'deny', reason: mode === 'never' ? UPSTREAM_NEVER : mapToolNames(UPSTREAM_QUEUE) }
     }
-    if (d.away && (await d.away(session))) {
+    if (d.away && (await d.away(session, dir))) {
       return { decision: 'deny', reason: UPSTREAM_AWAY }
     }
     if (!promptable.ok) {
@@ -1003,7 +1005,7 @@ export async function handlePreToolUse(
 
   // 4. ask_question while away -> post in web chat instead
   if (toolName === 'ask_question') {
-    if (d.away && (await d.away(conversationId))) {
+    if (d.away && (await d.away(conversationId, cwd))) {
       return { decision: 'deny', reason: SAY['refusal.question'] }
     }
     return {}
@@ -1048,7 +1050,7 @@ export async function handlePreToolUse(
             const nextText = antigravityEditedText(toolName, args, nowText)
             const why = localOnlyRefusal(nowText, nextText)
             if (why) {
-              if (d.away && (await d.away(conversationId))) {
+              if (d.away && (await d.away(conversationId, cwd))) {
                 await d.chat?.(conversationId, `${CONSENT_WAITING} ${LOCAL_QUESTION}`).catch(() => {})
                 return { decision: 'deny', reason: `${why} The user is away, so nobody was asked.` }
               }
@@ -1078,7 +1080,7 @@ export async function handlePreToolUse(
             try { d.writeAtomic(codingFile, JSON.stringify({ allowed })) } catch { /* ignore */ }
           } else if (verdict === 'ask') {
             const q = `Let the driver edit ${task}'s code now?`
-            if (d.away && (await d.away(conversationId))) {
+            if (d.away && (await d.away(conversationId, cwd))) {
               await d.chat?.(conversationId, `${CONSENT_WAITING} ${q}`).catch(() => {})
               return { decision: 'deny', reason: WAITING_YES(q) }
             }

@@ -9,6 +9,7 @@ import { SCOUT_NOTE } from '../commands.ts'
 import { McpBroker, defaultMcpDeps, startGateSocket, type McpDeps } from '../mcp.ts'
 import { TOGGLED } from '../deep.ts'
 import {
+  AWAY_NOTE,
   CODING_DECIDE,
   CODING_RULES,
   HOST_MARKS as UNSET_FOR_PANE,
@@ -1270,6 +1271,93 @@ test('PreInvocation in Workbench mode runs wb scout --if-due when idle and due, 
     }, deps)
     expect(textsOf(reoffered)).toEqual([SCOUT_DUE])
     expect(scoutCalls).toHaveLength(3)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1992 Behaviour 10: PreInvocation evaluates away in-process for >6h sessionless directory-owned tasks and chat/switch.json with zero wb chat away subprocesses', async () => {
+  const home = makeScratch()
+  try {
+    const repo = join(home, 'repo')
+    const other = join(home, 'other')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const t0 = 1_800_000_000_000
+    let nowMs = t0 + 7 * 3600_000
+    const calls: string[][] = []
+    const deps = makeDeps(home, {
+      now: () => nowMs,
+      run: async (args) => {
+        calls.push([...args])
+        if (args[0] === 'status') return { ok: true, out: 'no open tasks' }
+        return { ok: true, out: '' }
+      },
+    })
+
+    // Enter Workbench mode cleanly before testing PreInvocation away transitions
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: '/workbench', stepIdx: 0, invocationNum: 0, initialNumSteps: 2,
+    }, deps)
+
+    const modes = () => JSON.parse(readFileSync(join(home, 'agy-modes.json'), 'utf8')) as {
+      conversations: Record<string, { away: boolean }>
+    }
+
+    // >6h with no open tasks -> not away
+    writeFileSync(join(home, 'chat', 'away.json'), JSON.stringify({ at: t0 / 1000 }), 'utf8')
+    const noTasks = await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 1, invocationNum: 0, initialNumSteps: 4,
+    }, deps)
+    expect(textsOf(noTasks).some((m) => m.includes(AWAY_NOTE))).toBe(false)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    // >6h with a sessionless directory-owned open task -> away (injects AWAY_NOTE)
+    writeTask(home, 'dir-task', { session: '', cwd: repo, repo }, { phase: 'running' })
+    const dirOwned = await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 2, invocationNum: 0, initialNumSteps: 6,
+    }, deps)
+    expect(textsOf(dirOwned).some((m) => m.includes(AWAY_NOTE))).toBe(true)
+    expect(modes().conversations['conv-away']!.away).toBe(true)
+
+    // Parked or another directory -> not away
+    writeTask(home, 'dir-task', { session: '', cwd: repo, repo }, { phase: 'review', parked: true })
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 3, invocationNum: 0, initialNumSteps: 8,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    writeTask(home, 'dir-task', { session: '', cwd: other, repo: other }, { phase: 'review', parked: false })
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 4, invocationNum: 0, initialNumSteps: 10,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    // chat/switch.json {"on": false, "v": 2} -> not away even <6h
+    nowMs = t0 + 10_000
+    writeFileSync(join(home, 'chat', 'switch.json'), JSON.stringify({ on: false, v: 2 }), 'utf8')
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 5, invocationNum: 0, initialNumSteps: 12,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    // Legacy chat/switch.json {"on": false} (no v) without chat/port.json -> away; with port.json -> not away
+    writeFileSync(join(home, 'chat', 'switch.json'), JSON.stringify({ on: false }), 'utf8')
+    const legacyNoPort = await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 6, invocationNum: 0, initialNumSteps: 14,
+    }, deps)
+    expect(textsOf(legacyNoPort).some((m) => m.includes(AWAY_NOTE))).toBe(true)
+    expect(modes().conversations['conv-away']!.away).toBe(true)
+
+    writeFileSync(join(home, 'chat', 'port.json'), JSON.stringify({ port: 8090 }), 'utf8')
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 7, invocationNum: 0, initialNumSteps: 16,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    expect(calls.filter((a) => a[0] === 'chat' && a[1] === 'away')).toEqual([])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

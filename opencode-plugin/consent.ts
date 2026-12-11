@@ -37,7 +37,7 @@ import {
   localOnlyPatchRefusal, localOnlyRefusal, patchFiles, patchLines, places, postingMode, shellRefusal, taskOfPath, UPSTREAM_OWN, upstreamFile, upstreamMode, wordPath,
   AGENTS_FILE, TOKENS_DIR, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
 } from './gates.ts'
-import { findWb, NAMESPACE_DESCRIPTION, wbEnv } from './wb.ts'
+import { findWb, NAMESPACE_DESCRIPTION, resolveSessionAway, wbEnv } from './wb.ts'
 import { codingGate, gateOf } from '../mod/hooks/core.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import {
@@ -813,13 +813,18 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
     const key = verdictStatKey(askFiles().map(f => statSync(f, { throwIfNoEntry: false })))
     return readCachedVerdicts(verdicts, key, () => run(['studio', 'asks', '--json'], { session, timeout: DRY_MS }))
   }
-  // wb's chat.away for the session, only when chat/away.json has a time at all (upkeep.ts's away)
-  const away = async (session: string): Promise<boolean> => {
-    let at = 0
-    try { at = Number(JSON.parse(readText(join(place().home, 'chat', 'away.json')) ?? '{}')?.at) || 0 } catch { /* none */ }
-    if (!(at > 0)) return false
-    const r = await run(['chat', 'away'], { session, timeout: DRY_MS })
-    return r.code === 0 && r.out.trim() === 'away'
+  // In-process away check for the session via mod/hooks/away.ts (#1992)
+  const away = (session: string): Promise<boolean> => {
+    const p = place()
+    return resolveSessionAway({
+      home: p.home,
+      now: Date.now(),
+      session,
+      dir: () => dir(session),
+      userHome: p.user,
+      read: readText,
+      list: (d) => { try { return readdirSync(d) } catch { return [] } },
+    })
   }
   const chat = async (session: string, text: string) => {
     await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: DRY_MS })

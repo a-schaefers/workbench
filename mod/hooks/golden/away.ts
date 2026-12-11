@@ -19,5 +19,8 @@ export default {
     { fn: 'awayNow', in: { webAt: t0, now: t0 + 7 * hour, tasks: [task('running', false)] }, out: false, why: 'another session’s task holds no one away' },
     { fn: 'awayNow', in: { webAt: t0, now: t0 + 7 * hour, tasks: [task('paused')] }, out: false, why: 'a phase no table names holds no one either' },
     { fn: 'awayNow', in: { webAt: 0, now: t0, tasks: [task('running')] }, out: false, why: 'never used the web chat, or back at the terminal since' },
+    { fn: 'awayNow', in: { webAt: t0, now: t0 + 7 * hour, tasks: [task('asking', true, false)] }, out: true, why: 'sessionless directory-owned active task keeps away true past six hours (#1992)' },
+    { fn: 'awayNow', in: { webAt: t0, now: t0 + 7 * hour, tasks: [task('review', true, true)] }, out: false, why: 'sessionless directory-owned parked task holds no one away past six hours (#1992)' },
+    { fn: 'awayNow', in: { webAt: t0, now: t0 + 7 * hour, tasks: [task('review', false, false)] }, out: false, why: 'task owned by another directory holds no one away past six hours (#1992)' },
   ],
 } satisfies Golden
