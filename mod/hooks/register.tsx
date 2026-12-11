@@ -2625,15 +2625,15 @@ export function allowedLine(rows: unknown): string {
   return x.when ? `Claude may, once, if ${x.when}: ${x.edit}` : `Claude may: ${x.edit}`
 }
 
-// At most one line while the check is due: raised since it fell due (by any session, or by
-// /workbench-models), not again until it is done and due once more
+// At most one line while the check is due: raised at most once every SCOUT_EVERY_MS (7 days) from
+// the later of done_at and offered_at; offered_at is stamped only when prompt.context actually
+// delivers the block so closing the terminal before the next prompt doesn't spend the week unseen
 async function scoutIfDue($: any, now: number): Promise<void> {
   const path = `${mem.root}/scout.json`
   const st = await readJson($, path)
   const done = Number(st.done_at ?? 0) * 1000
   const offered = Number(st.offered_at ?? 0) * 1000
-  if (now - done < SCOUT_EVERY_MS || offered >= done + SCOUT_EVERY_MS) return
-  await scoutOffered($, now)
+  if (now - Math.max(done, offered) < SCOUT_EVERY_MS) return
   mem.scoutDue = true
 }
 
@@ -2944,7 +2944,7 @@ async function poll($: any) {
     // another project got the check, spent the day's offer and ignored wake off (#919)
     const quiet = quietForJobs(list, now, mine)
     if ((on || mem.delegated) && mem.wake &&
-      mem.sawTurn && mem.earsOk && !mem.busy && !mem.scoutAsked && quiet &&
+      mem.sawTurn && mem.earsOk && !mem.busy && !mem.scoutAsked && !mem.scoutDue && quiet &&
       now - mem.turnEndedAt >= SCOUT_QUIET_MS) await scoutIfDue($, now)
     if (mem.sawTurn && mem.earsOk && !mem.updateAsked) {
       mem.updateAsked = true
@@ -5697,9 +5697,16 @@ export const register: Register = (on, options) => {
         if (routes.api || routes.picks) blocks.push({ name: 'workbench-routes', text: ROUTES_NOTE(routes) })
       }
     }
-    if (mem.scoutDue) { // said once (#1720): the toast it replaces showed while Claude's work went on
+    if (mem.scoutDue) { // said once (#1720): stamped only on delivery so an unseen poll doesn't spend the week
       mem.scoutDue = false
-      blocks.push({ name: 'workbench-models-due', text: SCOUT_DUE })
+      const now = await $.clock.now()
+      const st = await readJson($, `${mem.root}/scout.json`)
+      const done = Number(st.done_at ?? 0) * 1000
+      const offered = Number(st.offered_at ?? 0) * 1000
+      if (now - Math.max(done, offered) >= SCOUT_EVERY_MS) {
+        await scoutOffered($, now)
+        blocks.push({ name: 'workbench-models-due', text: SCOUT_DUE })
+      }
     }
     const { ok, out: status, aborted } = await runWb($, ['status', ...(await scope($))])
     if (!ok && !aborted) warnOnce($, 'status', `wb status failed: ${brief(status)}; wb doctor`)

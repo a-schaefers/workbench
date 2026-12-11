@@ -734,6 +734,16 @@ export async function beforeWake(sessionID: string, ms = REFRESH_WAIT_MS): Promi
     .map(u => u.learn(sessionID).then(() => u.refresh(sessionID)))), ms)
 }
 
+// Whether any session in this server process is on or has delegated with the Workbench agent
+export function hasActiveMode(): boolean {
+  for (const u of upkeeps()) {
+    for (const s of u.sessions.values()) {
+      if (s.agent === AGENT || s.delegated) return true
+    }
+  }
+  return false
+}
+
 // The server part's setup calls this: the hooks and the event feed; nothing without the kernel,
 // the session hooks or the event stream
 export async function upkeep(host: UpkeepHost, k?: Kernel, io?: Io): Promise<(() => Promise<void>) | undefined> {

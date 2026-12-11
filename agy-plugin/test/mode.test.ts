@@ -16,6 +16,8 @@ import {
   WORKFLOWS_OFF,
   WORKFLOWS_RULE,
   ROUTES_NOTE,
+  SCOUT_DUE,
+  SCOUT_EVERY_MS,
   defaultDeps,
   handleHook,
   latestCheckpointStep,
@@ -1194,6 +1196,80 @@ test('#2035: an unchanged initialNumSteps alone (no invocationNum) marks a mid-t
     expect(await handleHook('PreInvocation', {
       conversationId: 'conv-1', lastUserInput: '/workbench-models', stepIdx: 4, initialNumSteps: 12,
     }, deps)).toEqual({})
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('PreInvocation in Workbench mode runs wb scout --if-due when idle and due, injects SCOUT_DUE for the winner, and re-offers 7 days after an unacted offered_at', async () => {
+  const home = makeScratch()
+  try {
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    let nowMs = 1_800_000_000_000
+    const scoutCalls: string[][] = []
+    let winner = true
+    const deps = makeDeps(home, {
+      now: () => nowMs,
+      run: async (args) => {
+        if (args[0] === 'scout') {
+          scoutCalls.push([...args])
+          if (!winner) return { ok: false, out: 'not due' }
+          writeFileSync(join(home, 'scout.json'), JSON.stringify({ offered_at: nowMs / 1000 }), 'utf8')
+          return { ok: true, out: 'the weekly model check is due: ask your driver to run it' }
+        }
+        return { ok: false, out: '' }
+      },
+    })
+
+    // Enter Workbench mode on turn 0 (does not offer on initial activation)
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-scout', lastUserInput: '/workbench', stepIdx: 0, invocationNum: 0, initialNumSteps: 2,
+    }, deps)
+    expect(scoutCalls).toEqual([])
+
+    // Active task (even another session's) blocks wb scout --if-due
+    writeTask(home, 't-busy', { session: 'conv-other', cwd: '/other' }, { phase: 'running' })
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-scout', lastUserInput: 'status?', stepIdx: 1, invocationNum: 0, initialNumSteps: 4,
+    }, deps)).toEqual({})
+    expect(scoutCalls).toEqual([])
+
+    // Clear active task; mid-turn invocation (invocationNum: 1) still skips it
+    writeTask(home, 't-busy', { session: 'conv-other', cwd: '/other' }, { phase: 'closed' })
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-scout', lastUserInput: 'status?', stepIdx: 2, invocationNum: 1, initialNumSteps: 4,
+    }, deps)).toEqual({})
+    expect(scoutCalls).toEqual([])
+
+    // Lost race (exit 1): no SCOUT_DUE injected
+    winner = false
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-scout', lastUserInput: 'next', stepIdx: 3, invocationNum: 0, initialNumSteps: 6,
+    }, deps)).toEqual({})
+    expect(scoutCalls).toEqual([['scout', '--if-due']])
+
+    // Winner (exit 0): stamps scout.json and injects SCOUT_DUE
+    winner = true
+    const offered = await handleHook('PreInvocation', {
+      conversationId: 'conv-scout', lastUserInput: 'next', stepIdx: 4, invocationNum: 0, initialNumSteps: 8,
+    }, deps)
+    expect(textsOf(offered)).toEqual([SCOUT_DUE])
+    expect(scoutCalls).toEqual([['scout', '--if-due'], ['scout', '--if-due']])
+
+    // Before 7 days pass: scout.json suppresses even calling wb scout --if-due
+    nowMs += SCOUT_EVERY_MS - 60_000
+    expect(await handleHook('PreInvocation', {
+      conversationId: 'conv-scout', lastUserInput: 'next', stepIdx: 5, invocationNum: 0, initialNumSteps: 10,
+    }, deps)).toEqual({})
+    expect(scoutCalls).toHaveLength(2)
+
+    // 7 days after the unacted offered_at: due again
+    nowMs += 60_000
+    const reoffered = await handleHook('PreInvocation', {
+      conversationId: 'conv-scout', lastUserInput: 'next', stepIdx: 6, invocationNum: 0, initialNumSteps: 12,
+    }, deps)
+    expect(textsOf(reoffered)).toEqual([SCOUT_DUE])
+    expect(scoutCalls).toHaveLength(3)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

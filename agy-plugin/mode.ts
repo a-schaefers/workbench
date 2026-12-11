@@ -19,7 +19,7 @@ import {
   type ChatDeps, type ChatRun,
 } from './chat.ts'
 import {
-  HAND_BACK, HOOK_CMD_MS, QUIT, checkHookTimeout, handleBuiltinCommand, isSubagent, isSyntheticWake,
+  HAND_BACK, HOOK_CMD_MS, MODELS, QUIT, checkHookTimeout, handleBuiltinCommand, isSubagent, isSyntheticWake,
 } from './commands.ts'
 import { handleDeepCommand, handleDeepKeywords } from './deep.ts'
 import {
@@ -146,6 +146,11 @@ export const WAKE_OFF_NOTE =
 
 export const TASKS_NOTE = (status: string): string =>
   `Tasks delegated to agents with wb (your Workbench instructions) are open:\n${status}\n${SAY['tasks.pickup']}`
+
+export const SCOUT_EVERY_MS = 7 * 86_400_000
+export const SCOUT_OFFER_PREFIX = 'the weekly model check is due' // cli.SCOUT_OFFER's opening
+export const SCOUT_DUE = `The weekly model check is due (/${MODELS} runs it). Mention it in one line when the ` +
+  'user\'s work reaches a quiet point; run it only when they ask.'
 
 interface ConvState {
   lastCheckpointStep: number
@@ -464,6 +469,35 @@ function openRuns(deps: ModeDeps, home: string): string[] {
   return out.sort()
 }
 
+function hasAnyActiveTask(deps: ModeDeps, home: string): boolean {
+  for (const name of deps.list(join(home, 'tasks'))) {
+    if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(name)) continue
+    const phase = String(json<StatusFile>(deps.read(join(home, 'tasks', name, 'status.json'))).phase ?? '')
+    if (ACTIVE.has(phase)) return true
+  }
+  return false
+}
+
+async function scoutIfDue(
+  deps: ModeDeps,
+  home: string,
+  conversationId: string,
+  dir: string,
+  now: number,
+): Promise<string | null> {
+  if (hasAnyActiveTask(deps, home)) return null
+  const st = json<{ done_at?: unknown; offered_at?: unknown }>(deps.read(join(home, 'scout.json')))
+  const done = Number(st.done_at ?? 0) * 1000
+  const offered = Number(st.offered_at ?? 0) * 1000
+  if (now - Math.max(done, offered) < SCOUT_EVERY_MS) return null
+  const r = await deps.run(['scout', '--if-due'], {
+    session: conversationId,
+    cwd: dir,
+    timeout: checkHookTimeout(HOOK_CMD_MS),
+  })
+  return r.ok && r.out.trim().startsWith(SCOUT_OFFER_PREFIX) ? SCOUT_DUE : null
+}
+
 // The roles' summary, from `wb route` only when `routes.json` changed on disk (or a fresh start
 // or /compact asks): a spawn every turn was ~1s of wb per message (#2003). `raw` is what was read
 // then, kept so the next turn can tell an unchanged file without running wb. A transient failure
@@ -764,6 +798,10 @@ export async function handleHook(
 
   blocks.push(...inbound.prompts, ...cmdOut.notes, ...deepCmdOut.notes, ...deepKwOut.notes)
   if (flowNote) blocks.push(flowNote)
+  if (wasInMode && newTurn && !subagent && !synthetic && !cmdOut.handled && !deepCmdOut.handled) {
+    const scoutNote = await scoutIfDue(deps, home, conversationId, cwd, now)
+    if (scoutNote) blocks.push(scoutNote)
+  }
 
   if (activatedNow) {
     const driverNotes = await collectEntryDriverNotes({ conversationId, modelName, cwd }, driverDeps).catch(() => [])

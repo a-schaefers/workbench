@@ -11,8 +11,8 @@
 // - the automatic optimize: `wb optimize start --if-due`, once a load, quiet; `measuring …` toasted;
 // - 2.1's Dynamic workflows on, which 2.2 reads as deepmode off: `wb deepmode --moved`, once a load
 //   while workflows.json holds 2.1's `mode: on` and no `deepmode`; its one line toasted (#1507);
-// - the weekly model check: `wb scout --if-due`, once a load, in a server that delegated in this
-//   load, wakes on, quiet, a minute after a turn (QUIET_MS: raised at once, it buried the driver's
+// - the weekly model check: `wb scout --if-due`, once a load, in a server that delegated or has an
+//   active Workbench-mode session in this load, wakes on, quiet, a minute after a turn (QUIET_MS: raised at once, it buried the driver's
 //   question, the mod's 2026-11-16 audit); wb's offer line a note the user's next turn reads (a
 //   steer that doesn't resume, as the settings notes: #1720, 2026-12-03, it was a toast, a nag
 //   Claude Code has none of), SCOUT_NOTE (scout.json `offered_at`, which the mod writes too: one
@@ -87,7 +87,7 @@ export class Jobs {
         if (r.code === 0 && r.out.startsWith('measuring')) l.toast('optimize', r.out, '', false)
       }, () => {})
     }
-    if (!this.scoutAsked && quiet && idle && l.deps.wake && l.delegated.size && now - l.turnEndedAt >= QUIET_MS) {
+    if (!this.scoutAsked && quiet && idle && l.deps.wake && (l.delegated.size || await l.hasActiveMode()) && now - l.turnEndedAt >= QUIET_MS) {
       this.scoutAsked = true
       const r = await l.deps.run(['scout', '--if-due'], undefined, JOB_MS)
       const sid = l.typed || l.lastEnded
