@@ -67,6 +67,7 @@ LOCAL_HOSTS = {"localhost", "0.0.0.0", "host.docker.internal"}
 OLLAMA_PORT = hardware.OLLAMA_PORT  # Ollama's default: the guess while its server is down
 START_TIMEOUT = 20 * 60  # a big model server's first start can take minutes
 START_GRACE = 10  # after a start command fails: another process may be bringing the server up
+START_POLL = 5  # seconds between two looks at a starting server
 
 # ---- the operator's log (console.py; the owner, 2026-12-06: two levels, normal and verbose) -----
 # console is imported where a line is said, never at this module's top: completion.live reads
@@ -3096,12 +3097,46 @@ def server_args(m: Model) -> list[str]:
     return [str(x) for x in v if isinstance(x, (str, int, float)) and not isinstance(x, bool)]
 
 
-def launch(m: Model) -> str:
-    """The command line wb runs to start ``m``'s server: its `start`, then its `args` quoted; ""
-    for a model with no start command."""
+# The flags that set a started server's window, as a word followed by its value or `--flag=N`:
+# llama.cpp's (short and long), vLLM's, SGLang's. wb never learns a server's other flags: it only
+# rewrites the value of one of these the user gave (wb optimize's probes and apply, wb model args
+# telling OpenCode the same window: the owner, 2026-12-10, a model served at -c 32768 compacted 9
+# times in a task, and wb could measure only Ollama's windows).
+CONTEXT_FLAGS = ("-c", "--ctx-size", "--max-model-len", "--context-length")
+
+
+def _window_words(args: list[str]):
+    """(index of the value's word, flag, value) for each window flag in ``args``."""
+    for i, a in enumerate(args):
+        flag, eq, val = a.partition("=")
+        if flag in CONTEXT_FLAGS and eq:
+            yield i, flag, val
+        elif a in CONTEXT_FLAGS and i + 1 < len(args):
+            yield i + 1, a, args[i + 1]
+
+
+def window_arg(args: list[str]) -> int | None:
+    """The window a server's options set: its last window flag's value (CONTEXT_FLAGS; a server
+    takes the last), None without one or with a value not a positive whole number (llama.cpp's
+    `-c 0` is the model's own: unknown here)."""
+    vals = [v for _, _, v in _window_words(args)]
+    return int(vals[-1]) if vals and vals[-1].isdigit() and int(vals[-1]) > 0 else None
+
+
+def with_window(args: list[str], window: int) -> list[str]:
+    """``args`` with every window flag's value set to ``window``, each other word as it was."""
+    out = list(args)
+    for i, flag, _ in _window_words(args):
+        out[i] = f"{flag}={window}" if out[i].startswith(flag + "=") else str(window)
+    return out
+
+
+def launch(m: Model, args: list[str] | None = None) -> str:
+    """The command line wb runs to start ``m``'s server: its `start`, then its `args` (or ``args``:
+    wb optimize's, at a window it tries) quoted; "" for a model with no start command."""
     if not m.start:
         return ""
-    args = server_args(m)
+    args = server_args(m) if args is None else args
     return f"{m.start} {shlex.join(args)}" if args else m.start
 
 
@@ -3163,13 +3198,19 @@ def _restart(m: Model, say, warn, why: str) -> bool:
     while not _server_idle(m) and time.monotonic() < deadline:  # never cut off a reply
         time.sleep(5)
     say(f"restarting {m.id}: {why}")
+    return stop_server(m, warn, "its new options apply once it is restarted")
+
+
+def stop_server(m: Model, warn, stays: str) -> bool:
+    """Run ``m``'s stop command and wait until its server no longer answers and its memory is let
+    go: True once it doesn't answer. A restart's, and wb optimize's after each probe; ``stays``
+    ends the warning when it still answers after STOP_SETTLE."""
     if not _run_stop(m, warn):
         return False
     deadline = time.monotonic() + STOP_SETTLE
     while status(m)["resident"]:
         if time.monotonic() >= deadline:
-            warn(f"{m.id}'s server still answers after its stop command: its new options apply "
-                 "once it is restarted")
+            warn(f"{m.id}'s server still answers after its stop command: {stays}")
             return False
         time.sleep(1)
     _note_started(None, m.server)
@@ -3264,41 +3305,48 @@ def _make_resident(m: Model, say, keep, warn) -> float:
         if not m.start:
             raise RuntimeError(f"{m.id} is not running and has no start command")
         say(f"starting {m.id}")
-        cmd = launch(m)  # its options after it, each one word (server_args)
-        p = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-        if con := _verbose():  # the user's own command, as console.argv shows one: it may carry a token
-            con.detail("models", "start command", model=m.id, cmd=con.argv(cmd), pid=getattr(p, "pid", None))
-        began, failed_at = time.monotonic(), None
-        deadline = began + START_TIMEOUT
-        while not (now := status(m))["resident"]:
-            if not now["available"] and time.monotonic() >= began + START_GRACE:
-                raise RuntimeError(f"{m.id}: {now['why']}")  # it answers as something else
-            # a start command that fails at once used to be waited on for 20 min (the 2026-11-16
-            # audit); exit 0 is a start that daemonizes (systemctl start, docker start, cmd &)
-            if failed_at is None and p.poll():
-                failed_at = time.monotonic()
-            if failed_at and time.monotonic() >= failed_at + START_GRACE:
-                # the command as console.argv shows one (a key's or a token's value elided, an
-                # environment's values too): its whole text went into status `last`, the failed
-                # notice and runner.log, and a start command can carry a token (the design of
-                # 2026-12-06; store.write_through's note)
-                raise RuntimeError(f"{m.id}'s start command exited {p.returncode} and nothing "
-                                   f"answers; run it by hand to see why: {_console().argv(cmd)}")
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"{m.id} did not come up within {START_TIMEOUT // 60} min")
-            # the next probe on a clock of its own: p.wait returns at once once the command has
-            # exited, and a start that daemonizes left the loop probing back to back (3,095
-            # requests in 0.8 s: the 2026-11-19 audit)
-            due = min(time.monotonic() + (1 if failed_at else 5), deadline + 0.01)
-            if p.poll() is None:
-                try:
-                    p.wait(timeout=max(due - time.monotonic(), 0))
-                except subprocess.TimeoutExpired:
-                    pass
-            time.sleep(max(due - time.monotonic(), 0))
+        start_server(m, launch(m))  # its options after it, each one word (server_args)
         _note_started(m)  # what it runs with, for restart_why at its next load
     return time.time() - t0
+
+
+def start_server(m: Model, cmd: str) -> None:
+    """Run ``cmd``, the command line that starts ``m``'s server (launch), and wait until the server
+    answers as ``m``: a load's, and wb optimize's probes at each window (their own options). A
+    RuntimeError when the command fails and nothing answers, the port answers as something else,
+    or nothing comes up within START_TIMEOUT."""
+    p = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    if con := _verbose():  # the user's own command, as console.argv shows one: it may carry a token
+        con.detail("models", "start command", model=m.id, cmd=con.argv(cmd), pid=getattr(p, "pid", None))
+    began, failed_at = time.monotonic(), None
+    deadline = began + START_TIMEOUT
+    while not (now := status(m))["resident"]:
+        if not now["available"] and time.monotonic() >= began + START_GRACE:
+            raise RuntimeError(f"{m.id}: {now['why']}")  # it answers as something else
+        # a start command that fails at once used to be waited on for 20 min (the 2026-11-16
+        # audit); exit 0 is a start that daemonizes (systemctl start, docker start, cmd &)
+        if failed_at is None and p.poll():
+            failed_at = time.monotonic()
+        if failed_at and time.monotonic() >= failed_at + START_GRACE:
+            # the command as console.argv shows one (a key's or a token's value elided, an
+            # environment's values too): its whole text went into status `last`, the failed
+            # notice and runner.log, and a start command can carry a token (the design of
+            # 2026-12-06; store.write_through's note)
+            raise RuntimeError(f"{m.id}'s start command exited {p.returncode} and nothing "
+                               f"answers; run it by hand to see why: {_console().argv(cmd)}")
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"{m.id} did not come up within {START_TIMEOUT // 60} min")
+        # the next probe on a clock of its own: p.wait returns at once once the command has
+        # exited, and a start that daemonizes left the loop probing back to back (3,095
+        # requests in 0.8 s: the 2026-11-19 audit)
+        due = min(time.monotonic() + (1 if failed_at else START_POLL), deadline + 0.01)
+        if p.poll() is None:
+            try:
+                p.wait(timeout=max(due - time.monotonic(), 0))
+            except subprocess.TimeoutExpired:
+                pass
+        time.sleep(max(due - time.monotonic(), 0))
 
 
 def _lmstudio_rows(root: str, key: str = "") -> list[dict] | None:
