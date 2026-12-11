@@ -50495,6 +50495,28 @@ class ApiThinking(Base):
                          {"settings": {"reasoningEffort": "high"}})
         self.assertEqual(runner.with_thinking(M(reasoning=False), {"thinking": "on"})["opencode_model"], "llamacpp/q")
 
+    def test_wb_on_raises_a_gpu_entrys_output_cap_so_reasoning_is_not_cut_off(self):
+        # 2026-12-10: with thinking on, one Qwen4 step spent its whole 4096-token limit.output
+        M = lambda **cfg: self.models.Model(id="llamacpp/q", provider="llamacpp", name="q",  # noqa: E731
+                                            base_url="http://127.0.0.1:8080/v1", engine="server", label="Q", config=cfg)
+        q = M(reasoning=True, limit={"context": 32768, "input": 28672, "output": 4096})
+        raised = {"context": 32768, "input": 28672, "output": 16384}
+        self.assertEqual(runner.with_thinking(q, {"thinking": "on"})["thinking_on"],
+                         {"settings": {"reasoningEffort": "high"}, "limit": raised})
+        self.assertEqual(runner.with_thinking(q, {"thinking_review": "on"})["thinking_on"]["limit"], raised)
+        self.assertNotIn("limit", runner.with_thinking(q, {})["thinking_off"])               # off as it was
+        self.assertEqual(runner.thinking_room({"limit": {"context": 16384, "output": 4096}}),
+                         {"limit": {"context": 16384, "output": 8192}})
+        self.assertEqual(runner.thinking_room({"limit": {"output": 4096}, "options": {"max_tokens": 32768}}), {})
+        self.assertEqual(runner.thinking_room({"limit": {"context": 32768}}), {})
+        # in the layer beside wb-on, and restated over the entry's own pins (OpenCode 2.4.1 sends no
+        # variant's max_tokens: only a raised limit.output reached the server, 2026-12-10)
+        spec = {"opencode_model": "llamacpp/q#wb-on", **runner.with_thinking(q, {"thinking": "on"})}
+        layer = runner.thinking_layer({"small_model": "llamacpp/q#wb-on"}, spec)
+        self.assertEqual(layer["provider"]["llamacpp"]["models"]["q"]["limit"], raised)
+        pins = {"provider": {"llamacpp": {"models": {"q": {"limit": {**raised, "output": 4096}}}}}}
+        self.assertEqual(runner.restate_thinking(layer, pins)["provider"]["llamacpp"]["models"]["q"]["limit"], raised)
+
     def test_every_gpu_start_path_of_a_role_carries_its_thinking_and_self_review_thinking(self):
         from workbench import routes
         doc = {"v": 1, "roles": {"trivial": {"via": "gpu", "gpu": routes.AUTO, "thinking": "on",

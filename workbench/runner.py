@@ -8727,6 +8727,15 @@ RESERVED = (OFF_VARIANT, ON_VARIANT)
 # task.json's key holding each reserved variant's content, which thinking_layer writes in the layer
 RESERVED_KEYS = {OFF_VARIANT: "thinking_off", ON_VARIANT: "thinking_on"}
 GPU_EFFORT = "high"
+# A GPU model's reasoning shares the answer's output cap: OpenCode asks for the entry's
+# `limit.output` (4096 in `wb model add`'s entries), and in the 2026-12-10 trial with thinking on,
+# one step spent all of it reasoning and was cut off. So a task with wb-on raises it: the model's
+# `limit.output` in the layer and its restatement, THINK_ROOM times the entry's, never past half its
+# window nor under its own options.max_tokens. Not a variant setting: OpenCode 2.4.1 sends neither
+# `max_tokens` nor `maxOutputTokens` from one (the server saw 4096 either way; a raised
+# limit.output reached it, 2026-12-10). The compaction stays put: wb writes its buffer from the
+# entry, and OpenCode compacts against the input limit (usable_input), never the output's.
+THINK_ROOM = 4
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")  # lowest first
 # A body field (DeepSeek's `thinking`) on a catalog provider's package goes only in a V2 variant,
 # `providers.<p>.models.<m>.variants: [{id, body}]`: a V1 variant keeps only keys the package has a
@@ -8875,7 +8884,24 @@ def _gpu_thinking(m, thinking: str) -> tuple[str | None, str, dict | None]:
         return None, THINKING_NOT, None
     if thinking != "on":
         return got
-    return ON_VARIANT, f"{THINKING_ON} (effort {GPU_EFFORT})", {"settings": {"reasoningEffort": GPU_EFFORT}}
+    return ON_VARIANT, f"{THINKING_ON} (effort {GPU_EFFORT})", {"settings": {"reasoningEffort": GPU_EFFORT},
+                                                                **thinking_room(cfg)}
+
+
+def thinking_room(cfg: dict) -> dict:
+    """wb-on's raised `limit` for a GPU entry (THINK_ROOM: the entry's limit, its output raised), or
+    {} where it would raise nothing (no output limit, or the entry's own options.max_tokens already
+    as high)."""
+    lim = cfg.get("limit") if isinstance(cfg.get("limit"), dict) else {}
+    out, window = lim.get("output"), lim.get("context")
+    if not isinstance(out, int) or isinstance(out, bool) or out <= 0:
+        return {}
+    room = THINK_ROOM * out
+    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+        room = min(room, window // 2)
+    own = (cfg.get("options") if isinstance(cfg.get("options"), dict) else {}).get("max_tokens")
+    floor = own if isinstance(own, int) and not isinstance(own, bool) and own > out else out
+    return {"limit": {**lim, "output": room}} if room > floor else {}
 
 
 def _decider(m):
@@ -8994,7 +9020,8 @@ def thinking_layer(doc: dict, spec: dict) -> dict:
             doc = _as_v2(doc, pid, mid, {"id": variant, **mine})
         else:
             doc = models._merge(doc, {"provider": {pid: {"models": {mid: {"variants": {
-                variant: mine.get("settings") or {}}}}}}})
+                variant: mine.get("settings") or {}}, **({"limit": mine["limit"]} if isinstance(
+                    mine.get("limit"), dict) else {})}}}}})  # wb-on's room to think (thinking_room)
     return doc
 
 
@@ -9003,9 +9030,12 @@ def restate_thinking(layer: dict, doc: dict) -> dict:
     as the model's pins are (rules_env): the task's model is the layer's small_model. Its provider
     goes to V2 here too when the layer's did, keeping only its timeouts (never a key or baseURL)."""
     pid, _, mid = str(layer.get("small_model") or "").partition("#")[0].partition("/")
-    v1 = ((((layer.get("provider") or {}).get(pid) or {}).get("models") or {}).get(mid) or {}).get("variants")
+    entry = (((layer.get("provider") or {}).get(pid) or {}).get("models") or {}).get(mid) or {}
+    v1 = entry.get("variants")
     if isinstance(v1, dict) and (ours := {k: v1[k] for k in RESERVED if k in v1}):
-        return models._merge(doc, {"provider": {pid: {"models": {mid: {"variants": ours}}}}})
+        # wb-on's raised limit too, over the pins rules_env restated from the entry
+        room = {"limit": entry["limit"]} if ON_VARIANT in ours and isinstance(entry.get("limit"), dict) else {}
+        return models._merge(doc, {"provider": {pid: {"models": {mid: {"variants": ours, **room}}}}})
     v2 = (layer.get("providers") or {}).get(pid) or {}
     mine = [v for v in ((v2.get("models") or {}).get(mid) or {}).get("variants") or []
             if isinstance(v, dict) and v.get("id") in RESERVED]

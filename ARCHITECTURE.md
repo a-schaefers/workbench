@@ -6422,7 +6422,13 @@ endpoint (how a `wb model add` entry's `options.reasoningEffort: none` is off, #
 entry that says it reasons (`reasoning: true`, or `capabilities.reasoning`) and lists no variants of
 its own: off is `wb-off` at `reasoningEffort: none` (`thinking off`), on is wb's own `wb-on`
 (`runner.ON_VARIANT`) at `runner.GPU_EFFORT` `high` (`thinking on (effort high)`): never the bare id,
-whose entry may carry its own `none`. An entry that lists variants is read as an API model's (above).
+whose entry may carry its own `none`. A task on `wb-on` also gets a higher output cap, which the reasoning
+shares with the answer (`runner.thinking_room`, task.json `thinking_on.limit`): the model's
+`limit.output` in the layer and its restatement (`restate_thinking`), `runner.THINK_ROOM` (4) times
+the entry's, never past half the window nor under its own `options.max_tokens`; for the whole task,
+a review-only one's coding rounds too. One Qwen4 step thinking spent all of a 4096 limit
+(2026-12-10); OpenCode 2.4.1 sends no `max_tokens` from a variant. The compaction stays where it
+was: its buffer comes from the entry, and OpenCode compacts against the input limit. An entry that lists variants is read as an API model's (above).
 An entry that doesn't say it reasons runs as it is, `thinking off (the model doesn't reason)`, never
 a variant. The entry's own setting (`wb model add --thinking`, *Managing the set*) is the default a
 task's variant overrides. `routes.resolve`'s GPU side (the pin, the router's pick, a pin gone, a
