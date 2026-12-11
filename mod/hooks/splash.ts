@@ -22,9 +22,16 @@ const LOWER = 0x2584
 const SPACE = 0x20
 
 // ---------------------------------------------------------------- colour: WCAG, and the band
+let _linTable: Float64Array | null = null
 const lin = (c8: number) => {
-  const c = c8 / 255
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  if (!_linTable) {
+    _linTable = new Float64Array(256)
+    for (let i = 0; i < 256; i++) {
+      const c = i / 255
+      _linTable[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    }
+  }
+  return _linTable[c8]!
 }
 // Python's round(): half to even. Math.round sends half up, and the frames drifted from forge's.
 const pyRound = (v: number) => {
@@ -38,20 +45,13 @@ const unlin = (v: number) => {
   return pyRound(c * 255)
 }
 const pack = (r: number, g: number, b: number) => (r << 16) | (g << 8) | b
-type RGB = [number, number, number]
-const rgb = (c: number): RGB => [(c >> 16) & 255, (c >> 8) & 255, c & 255]
-const rgbLin = (c: number): RGB => {
-  const [r, g, b] = rgb(c)
-  return [lin(r), lin(g), lin(b)]
-}
 /** WCAG relative luminance. */
-export const lum = (c: number) => {
-  const [r, g, b] = rgbLin(c)
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b
-}
+export const lum = (c: number) =>
+  0.2126 * lin((c >> 16) & 255) + 0.7152 * lin((c >> 8) & 255) + 0.0722 * lin(c & 255)
 /** WCAG contrast ratio. */
 export const ratio = (a: number, b: number) => {
-  const [la, lb] = [lum(a), lum(b)]
+  const la = lum(a)
+  const lb = lum(b)
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
 }
 
@@ -61,32 +61,42 @@ export const LO = 0.105
 export const HI = 0.295
 
 const step = (c: number, d: number) => {
-  const [r, g, b] = rgb(c)
-  const k = (x: number) => Math.max(0, Math.min(255, x + d))
-  return pack(k(r), k(g), k(b))
+  const r = Math.max(0, Math.min(255, ((c >> 16) & 255) + d))
+  const g = Math.max(0, Math.min(255, ((c >> 8) & 255) + d))
+  const b = Math.max(0, Math.min(255, (c & 255) + d))
+  return pack(r, g, b)
 }
 
 /** The colour's hue at luminance `target`: linear RGB scaled, or lifted toward white once a
  * channel would clip. Every colour the splash draws passes through here. */
 function atLum(c: number, target: number): number {
   target = Math.max(LO, Math.min(HI, target))
-  let [r, g, b] = rgbLin(c)
+  let r = lin((c >> 16) & 255)
+  let g = lin((c >> 8) & 255)
+  let b = lin(c & 255)
   let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
   if (l <= 0) { r = g = b = 0; l = 0 }
   const s = l ? target / l : 0
-  let [r2, g2, b2] = [r * s, g * s, b * s]
-  if (Math.max(r2, g2, b2) > 1) { // clip, then mix toward white until the luminance is right
-    [r2, g2, b2] = [Math.min(r2, 1), Math.min(g2, 1), Math.min(b2, 1)]
+  let r2 = r * s
+  let g2 = g * s
+  let b2 = b * s
+  if (r2 > 1 || g2 > 1 || b2 > 1) { // clip, then mix toward white until the luminance is right
+    if (r2 > 1) r2 = 1
+    if (g2 > 1) g2 = 1
+    if (b2 > 1) b2 = 1
     let lo = 0
     let hi = 1
     for (let i = 0; i < 30; i++) {
       const t = (lo + hi) / 2
-      const m = (x: number) => x + t * (1 - x)
-      if (0.2126 * m(r2) + 0.7152 * m(g2) + 0.0722 * m(b2) < target) lo = t
+      const mr = r2 + t * (1 - r2)
+      const mg = g2 + t * (1 - g2)
+      const mb = b2 + t * (1 - b2)
+      if (0.2126 * mr + 0.7152 * mg + 0.0722 * mb < target) lo = t
       else hi = t
     }
-    const m = (x: number) => x + hi * (1 - x)
-    ;[r2, g2, b2] = [m(r2), m(g2), m(b2)]
+    r2 = r2 + hi * (1 - r2)
+    g2 = g2 + hi * (1 - g2)
+    b2 = b2 + hi * (1 - b2)
   }
   let out = pack(unlin(r2), unlin(g2), unlin(b2))
   while (lum(out) > HI) out = step(out, -1) // rounding to 8 bits can step just outside
@@ -95,9 +105,13 @@ function atLum(c: number, target: number): number {
 }
 
 function mix(a: number, b: number, t: number): number {
-  const [ra, rb] = [rgbLin(a), rgbLin(b)]
-  const m = (i: 0 | 1 | 2) => unlin(ra[i] + (rb[i] - ra[i]) * t)
-  return pack(m(0), m(1), m(2))
+  const ra = lin((a >> 16) & 255)
+  const ga = lin((a >> 8) & 255)
+  const ba = lin(a & 255)
+  const rb = lin((b >> 16) & 255)
+  const gb = lin((b >> 8) & 255)
+  const bb = lin(b & 255)
+  return pack(unlin(ra + (rb - ra) * t), unlin(ga + (gb - ga) * t), unlin(ba + (bb - ba) * t))
 }
 
 function ramp(stops: number[], u: number): number {
@@ -272,6 +286,8 @@ export function splashFont(cols: number, rows: number): 'big' | 'small' | null {
   return cols >= 56 && rows >= 24 ? 'big' : 'small'
 }
 
+const _finCache = new Map<string, number[][]>()
+
 /**
  * Lays the splash out for a Raster of cols x rows: forge's design in the rows above the bottom
  * one (forge's last row, under its floor, is where the Tasks page's tabs are), and the bottom row
@@ -304,6 +320,8 @@ export function plan(cols: number, rows: number, target: Target, lines: readonly
     }
   })
   // when each glyph's comet leaves the anvil and when the glyph is born (lands)
+  const finKey = `${font}\0${lines.join('\0')}`
+  const cachedFin = _finCache.get(finKey)
   const per = Math.ceil(glyphs.length / STRIKES.length)
   glyphs.forEach((g, j) => {
     const s = STRIKES[Math.floor(j / per)]!
@@ -312,11 +330,15 @@ export function plan(cols: number, rows: number, target: Target, lines: readonly
     g.born = s + 2 + k
     g.tx = g.x + Math.floor(g.w / 2)
     g.ty = g.y + Math.floor(g.h / 2)
-    // each pixel's final colour, once: lit from above, like metal
-    const stops = g.line === lines.length - 1 ? COOL : WARM
-    g.fin = g.px.map(([x, y]) => atLum(ramp(stops, (x - g.u0) / Math.max(1, g.ul - 1)),
-      0.275 - 0.13 * ((y - g.y) / Math.max(1, g.h - 1))))
+    // each pixel's final colour, once: lit from above, like metal (depends only on font and lines)
+    if (cachedFin) g.fin = cachedFin[j]!
+    else {
+      const stops = g.line === lines.length - 1 ? COOL : WARM
+      g.fin = g.px.map(([x, y]) => atLum(ramp(stops, (x - g.u0) / Math.max(1, g.ul - 1)),
+        0.275 - 0.13 * ((y - g.y) / Math.max(1, g.h - 1))))
+    }
   })
+  if (!cachedFin) _finCache.set(finKey, glyphs.map(g => g.fin))
   // every spark, closed form: (born, x0, y0, vx, vy, life)
   const sparks: Plan['sparks'] = []
   const [sx, sy] = [X0 + 15, Y0 + 11]
@@ -344,23 +366,33 @@ export function plan(cols: number, rows: number, target: Target, lines: readonly
       landed.set(c, Math.min(landed.get(c) ?? Infinity, at))
     }
   }
-  const lit = (k: number) => Array.from({ length: cols }, (_, c) => {
+  const landedCols = Int32Array.from(landed.keys())
+  const landedAt = Int32Array.from(landed.values())
+  const nLanded = landedCols.length
+  const litAt = (c: number, k: number) => {
     let at = Infinity
-    for (const [e, a] of landed) at = Math.min(at, a + Math.ceil(Math.abs(c - e) / k))
+    for (let i = 0; i < nLanded; i++) {
+      const a = landedAt[i]! + Math.ceil(Math.abs(c - landedCols[i]!) / k)
+      if (a < at) at = a
+    }
     return at
-  })
+  }
   // The title keeps its width at any pane width, so one column a frame left a wide pane's bar
   // unlit, and its label unwritten, at the last frame (2026-11-21, review of #963: 23 columns at
   // 100, 121 at 200): the light spreads as fast as it must to fill the row before it slides up.
   // One a frame wherever that is enough, so a 60-column pane plays as it was judged.
   const due = SLIDE[0] - 1
+  const fits = (k: number) => {
+    for (let c = 0; c < cols; c++) if (litAt(c, k) > due) return false
+    return true
+  }
   let [lo, hi] = [1, cols]
   while (lo < hi) {
     const k = (lo + hi) >> 1
-    if (Math.max(...lit(k)) <= due) hi = k
+    if (fits(k)) hi = k
     else lo = k + 1
   }
-  const barAt = lit(lo).map(a => Math.min(a, due))
+  const barAt = Array.from({ length: cols }, (_, c) => Math.min(litAt(c, lo), due))
   const left = Math.min(...glyphs.map(g => g.u0))
   return { cols, rows, big: font === 'big', glyphs, X0, Y0, floorY, sparks, target, ending: null, barAt, left, top: 2 * top }
 }
@@ -553,12 +585,15 @@ export function frameCells(p: Plan, f: number): Uint32Array {
   // into cells: an upper half block, top pixel over bottom
   const out = new Uint32Array(cols * rows * 3)
   for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const [top, bot] = [px[2 * r * cols + c]!, px[(2 * r + 1) * cols + c]!]
-      const o = (r * cols + c) * 3
-      if (top < 0 && bot < 0) out.set([SPACE, DEFAULT, DEFAULT], o)
-      else if (top < 0) out.set([LOWER, bot, DEFAULT], o)
-      else out.set([UPPER, top, bot < 0 ? DEFAULT : bot], o)
+    const r0 = 2 * r * cols
+    const r1 = r0 + cols
+    let o = r * cols * 3
+    for (let c = 0; c < cols; c++, o += 3) {
+      const top = px[r0 + c]!
+      const bot = px[r1 + c]!
+      if (top < 0 && bot < 0) { out[o] = SPACE; out[o + 1] = DEFAULT; out[o + 2] = DEFAULT }
+      else if (top < 0) { out[o] = LOWER; out[o + 1] = bot; out[o + 2] = DEFAULT }
+      else { out[o] = UPPER; out[o + 1] = top; out[o + 2] = bot < 0 ? DEFAULT : bot }
     }
   }
   // the bar the embers make, over everything in its row: each column lit by its first ember (a
@@ -568,10 +603,12 @@ export function frameCells(p: Plan, f: number): Uint32Array {
   // brings them, on the row the bar has become.
   if (p.ending === 'fall') {
     const r = barRow(p, f)
+    const rowOff = r * cols * 3
     for (let c = 0; c < cols; c++) {
       const at = p.barAt[c]!
       if (f < at) continue
-      out.set([SPACE, DEFAULT, f === at ? P.HEAT[0]! : BAR], (r * cols + c) * 3)
+      const o = rowOff + c * 3
+      out[o] = SPACE; out[o + 1] = DEFAULT; out[o + 2] = f === at ? P.HEAT[0]! : BAR
     }
   }
   return out
