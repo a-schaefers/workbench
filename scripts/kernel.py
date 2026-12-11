@@ -310,7 +310,7 @@ def owns_twin(*, session: str, ids: list, driver: str, host: str, gone: bool, cw
     owner's death (`_owner_gone`), the headless conversation scope (`_headless_scope`), the home
     directory and case folding (`store.folds_case`) given rather than read. `claims`: the same,
     the owner gone. A host names the task's driver as store.driver_of does, so `driver` is
-    `opencode`, `claude` with a session, or none without."""
+    `opencode`, `agy`, `claude` with a session, or none without."""
     if headless:
         return {"mine": False, "claims": False}
     from types import SimpleNamespace
@@ -320,8 +320,8 @@ def owns_twin(*, session: str, ids: list, driver: str, host: str, gone: bool, cw
     from workbench import cli, store
     spec = {k: v for k, v in (("session", session), ("cwd", cwd), ("repo", repo),
                               ("subdir", subdir), ("headless_thread", taskThread)) if v}
-    if driver == "opencode":
-        spec["driver"] = {"tool": "opencode"}
+    if driver in ("opencode", "agy"):
+        spec["driver"] = {"tool": driver}
     task = SimpleNamespace(spec=spec, name="twin")
 
     def judge(dead: bool) -> bool:

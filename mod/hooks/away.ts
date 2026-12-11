@@ -48,6 +48,7 @@ export function readSessionAway(opts: SessionAwayOpts): boolean {
   if (!(webAt > 0)) return false
   const hasPort = opts.hasPort ?? (() => opts.read(`${home}/chat/port.json`) !== undefined)
   if (!chatSwitchOn(opts.read(`${home}/chat/switch.json`), hasPort)) return false
+  if (awayNow(webAt, opts.now, [])) return true
   const tasks: { phase: string; parked: boolean; mine: boolean }[] = []
   for (const name of opts.list(`${home}/tasks`)) {
     const st = parseObj<StatusFile>(opts.read(`${home}/tasks/${name}/status.json`))

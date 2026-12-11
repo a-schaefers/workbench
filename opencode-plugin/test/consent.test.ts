@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { codingGate, gateOf } from '../../mod/hooks/core.ts'
+import { NEEDS, codingGate, gateOf } from '../../mod/hooks/core.ts'
 import {
   ALLOW_ALWAYS, ANSWER, Asker, CODING_SAID, CONSENT_WAITING, LOCAL_QUESTION, Consent, Gates, NOT_CHANGED, NOT_SENT, NO_FORM, WAITING_YES, askedFor,
   consent, formFields, gatedChange, parseVerdicts, topicsOf, type Verdicts,
@@ -665,6 +665,48 @@ test('the server part wires the tools, the RPC and both hooks, and nothing witho
   await stop!()
   expect(await consent({ options: {} } as never)).toBeUndefined()
   expect(places({ HOME: '/h' }, '/c').routes).toBe('/h/.config/workbench/routes.json')
+})
+
+test('#1992: consent() resolves a subagent session to its root lead when judging >6h away', async () => {
+  const home = scratch()
+  try {
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    mkdirSync(join(home, 'tasks', 't1', 'worktree'), { recursive: true })
+    writeFileSync(join(home, 'coding.json'), JSON.stringify({ mode: 'ask' }))
+    writeFileSync(join(home, 'chat', 'away.json'), JSON.stringify({ at: Math.floor(Date.now() / 1000) - 7 * 3600 }))
+    writeFileSync(join(home, 'tasks', 't1', 'task.json'), JSON.stringify({
+      name: 't1', session: 'ses_root', driver: { tool: 'opencode' }, cwd: '/elsewhere', repo: '/elsewhere',
+    }))
+    writeFileSync(join(home, 'tasks', 't1', 'status.json'), JSON.stringify({ phase: [...NEEDS][0]! }))
+    const bin = join(home, 'wb')
+    writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "studio" ] && [ "$2" = "asks" ]; then printf '{"coding":{"ask":true,"why":"careful"}}'; exit 0; fi\nexit 0\n`)
+    chmodSync(bin, 0o755)
+    let evaluateHook: ((e: { sessionID: string; action: string; resources: string[]; effect: string; message?: string }) => Promise<void>) | undefined
+    const ctx = {
+      options: { wb: bin, env: { WB_HOME: home, HOME: home } },
+      location: { directory: '/repo' },
+      rpc: { register: async () => ({ dispose: async () => {}, events: { emit: async () => {} } }) },
+      event: { subscribe: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}), return: async () => ({ done: true }) }) }) },
+      session: {
+        get: async ({ sessionID }: { sessionID: string }) => sessionID === 'ses_sub'
+          ? { parentID: 'ses_root', location: { directory: '/repo' } }
+          : { location: { directory: '/repo' } },
+      },
+      tool: { transform: async () => {}, hook: async () => {} },
+      permission: { hook: async (_name: string, cb: typeof evaluateHook) => { evaluateHook = cb } },
+    }
+    const stop = await consent(ctx as never)
+    try {
+      const e = { sessionID: 'ses_sub', action: 'edit', resources: [join(home, 'tasks', 't1', 'worktree', 'a.ts')], effect: 'ask' } as
+        { sessionID: string; action: string; resources: string[]; effect: string; message?: string }
+      await evaluateHook!(e)
+      expect([e.effect, e.message]).toEqual(['deny', WAITING_YES("Let the driver edit t1's code now?")])
+    } finally {
+      await stop!()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 // --- Asking first (#1720, the owner, 2026-12-03: never more annoying than a default Claude Code

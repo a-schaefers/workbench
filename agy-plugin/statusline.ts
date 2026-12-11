@@ -5,16 +5,18 @@
 // `opencode-plugin/pane.ts`, and forwards `model.effort` + `conversation_title` to `driver.ts`.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { ACTIVE, NEEDS, openCounts, owns } from '../mod/hooks/core.ts'
+import { ACTIVE, NEEDS, openCounts } from '../mod/hooks/core.ts'
 import { DEEP_BADGE, SOLO_BADGE, linkDown, modeline, soloOf, type Link } from '../mod/hooks/modeline.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
 import { MARK, apiWorking, bar, clip, placeOf, printable, stageOf } from '../mod/hooks/tasks.ts'
+import type { TaskFile } from '../mod/types/wire.d.ts'
 import { SESSION_RE } from '../opencode-plugin/consent.ts'
 import { capOf, linkOf, scanTasks, type Cap, type Files, type PaneTask } from '../opencode-plugin/pane.ts'
 import { spinAt } from '../opencode-plugin/pane-view.ts'
-import { defaultPaths, type PathResolver, type ScopePaths } from '../opencode-plugin/paths.ts'
+import { defaultPaths, type PathResolver } from '../opencode-plugin/paths.ts'
 import { recordDriverBeat, type DriverDeps, type DriverRun } from './driver.ts'
 import { findHostAgy } from './mcp.ts'
+import { createOwnerChecker } from './owner.ts'
 import { sessionRunner, wbHome, type SessionRun } from './wb.ts'
 
 export const STATUSLINE_CACHE_FILE = 'agy-statusline.json'
@@ -59,11 +61,15 @@ export interface StatusLineDeps {
   readonly read: (path: string) => string | undefined
   readonly exists: (path: string) => boolean
   readonly dirs: (path: string) => string[]
+  readonly list?: (path: string) => readonly string[]
   readonly writeAtomic: (path: string, content: string) => void
   readonly run: SessionRun
   readonly driverRun?: DriverRun
   /** symlink resolution and case-folding for directory ownership (#2020) */
   readonly paths?: PathResolver
+  readonly isPidAlive?: (pid: number, start?: string) => boolean
+  readonly machine?: string
+  readonly pidns?: string
 }
 
 interface StatusLineCache {
@@ -112,6 +118,14 @@ function defaultDirs(path: string): string[] {
   }
 }
 
+function defaultList(path: string): string[] {
+  try {
+    return readdirSync(path)
+  } catch {
+    return []
+  }
+}
+
 function defaultWriteAtomic(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = `${path}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`
@@ -132,6 +146,7 @@ export function defaultStatusLineDeps(
     read: defaultRead,
     exists: (p) => existsSync(p),
     dirs: defaultDirs,
+    list: defaultList,
     writeAtomic: defaultWriteAtomic,
     run: sessionRunner({}, env),
     paths: defaultPaths,
@@ -473,34 +488,40 @@ export async function renderStatusLine(
   const files: Files = { dirs: deps.dirs, read: deps.read }
   const tasks = scanTasks(deps.home, nowMs, new Set(), files)
   const cwd = String(input.cwd ?? '').trim() || deps.cwd()
-  const needsDirCheck = inMode && tasks.some((t) => !t.session)
+  const needsDirCheck = inMode && tasks.some((t) => t.session !== cid && (!t.session || t.driver === 'agy'))
   // `wb start` records realpath'd `cwd`/`repo` (#2020): resolve agy's logical `cwd` and probe the
-  // mount's case-folding only when a session-less task needs the check, never on an ordinary render
+  // mount's case-folding only when a session-less or dead-agy task needs the check, never on an ordinary render
   const paths = deps.paths ?? defaultPaths
   const realCwd = needsDirCheck ? paths.real(cwd) : cwd
   const gitRoot = needsDirCheck ? findGitRoot(realCwd, deps.exists) : { repo: '', subdir: '' }
-  const scoped: ScopePaths | undefined = needsDirCheck ? paths.scope(realCwd || gitRoot.repo, deps.env.HOME ?? '') : undefined
-  const here = scoped ? scoped.dir : cwd || gitRoot.repo
+  const here = realCwd || gitRoot.repo
+  const owner = createOwnerChecker({
+    env: deps.env,
+    home: deps.home,
+    now: nowMs,
+    read: deps.read,
+    list: deps.list ?? defaultList,
+    userHome: deps.env.HOME ?? '',
+    paths,
+    isPidAlive: deps.isPidAlive,
+    machine: deps.machine,
+    pidns: deps.pidns,
+  })
 
   const owned = tasks.filter((t) => {
-    if (t.session === cid) return true
-    if (!inMode) return false
-    return owns({
-      session: t.session,
-      ids: [cid],
-      driver: t.driver,
-      host: 'agy',
-      gone: false,
-      cwd: t.cwd,
-      repo: t.repo,
-      subdir: t.subdir,
-      here,
-      home: scoped ? scoped.home : deps.env.HOME ?? '',
-      fold: scoped ? scoped.fold : false,
-      taskThread: '',
-      sessionThread: '',
-      headless: false,
-    }).mine
+    if (!inMode && t.session !== cid) return false
+    const rawSpec = deps.read(join(deps.home, 'tasks', t.name, 'task.json'))
+    const spec = rawSpec !== undefined
+      ? json<TaskFile>(rawSpec)
+      : {
+          name: t.name,
+          session: t.session,
+          driver: t.driver ? { tool: t.driver } : null,
+          cwd: t.cwd,
+          repo: t.repo,
+          subdir: t.subdir,
+        }
+    return owner.isTaskMine(spec, cid, inMode ? here : '')
   })
   const openTasks = owned.filter((t) => ACTIVE.has(t.phase) || NEEDS.has(t.phase))
   if (!inMode && openTasks.length === 0) return ''

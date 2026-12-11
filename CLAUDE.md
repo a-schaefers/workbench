@@ -163,7 +163,7 @@ version so installs track main; and `skill/workbench/`), OpenCode (`opencode-plu
 `BUN_BE_BUN=1 opencode check -p opencode-plugin`, removed from every task's layer: `"-workbench"`;
 the root `package.json` is its Git install) and Antigravity's CLI (`agy-plugin/`, #1971). The rule
 (#1296): the same outcomes in each, done the host's own way, never one host's design copied onto
-another. `wb` is the system of record; the kernel decides, `story.py` words it (`story.HOSTS`), and
+another. `wb` is the system of record; the kernel decides (`mod/hooks/core.ts`), `mod/hooks/{away,deliver,guarded,verdicts}.ts` share host rules, `story.py` words them (`story.HOSTS`), and
 `skill/workbench/` is rendered per host (`HOST_LINES`), never forked. Each plugin marks its calls
 (`store.caller_kind`, `runner.DRIVER_ENV`); asks the user before a gated change in its own dialog
 and refuses where it can't (`store.approval_name`; a hook that fails open never holds the lock

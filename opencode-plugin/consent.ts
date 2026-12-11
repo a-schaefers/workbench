@@ -813,14 +813,15 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
     const key = verdictStatKey(askFiles().map(f => statSync(f, { throwIfNoEntry: false })))
     return readCachedVerdicts(verdicts, key, () => run(['studio', 'asks', '--json'], { session, timeout: DRY_MS }))
   }
-  // In-process away check for the session via mod/hooks/away.ts (#1992)
-  const away = (session: string): Promise<boolean> => {
+  // In-process away check for the session's root lead via mod/hooks/away.ts (#1992)
+  const away = async (session: string): Promise<boolean> => {
+    const owner = await root(session)
     const p = place()
     return resolveSessionAway({
       home: p.home,
       now: Date.now(),
-      session,
-      dir: () => dir(session),
+      session: owner,
+      dir: () => dir(owner),
       userHome: p.user,
       read: readText,
       list: (d) => { try { return readdirSync(d) } catch { return [] } },
@@ -831,7 +832,7 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
   }
   const d: Deps = { run, git, asker, home: () => place().home, dir, root, read: readText,
     mode: () => upstreamMode(readText(upstreamFile(place()))),
-    asks: async s => asks(await root(s)), away: async s => away(await root(s)), chat: async (s, t) => chat(await root(s), t) }
+    asks: async s => asks(await root(s)), away, chat: async (s, t) => chat(await root(s), t) }
   await c.tool.transform(editor => {
     editor.namespace({ name: NAMESPACE, description: NAMESPACE_DESCRIPTION })
     for (const t of tools(d)) editor.add(t)

@@ -6,11 +6,9 @@ import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import {
-  resolveSessionAway as opencodeResolveSessionAway,
-  sessionAway as opencodeSessionAway,
-  type SessionAwayOpts,
-} from '../opencode-plugin/wb.ts'
+import { parseAwayAtMs, readSessionAway } from '../mod/hooks/away.ts'
+import type { SessionAwayOpts } from '../opencode-plugin/wb.ts'
+import { createOwnerChecker } from './owner.ts'
 
 export type Options = Readonly<Record<string, unknown>> | undefined
 
@@ -125,12 +123,41 @@ export function sessionRunner(
   })
 }
 
-export function sessionAway(opts: Omit<SessionAwayOpts, 'host'>): boolean {
-  return opencodeSessionAway({ ...opts, host: 'agy' })
+export interface AgySessionAwayOpts extends Omit<SessionAwayOpts, 'host'> {
+  readonly isPidAlive?: (pid: number, start?: string) => boolean
+  readonly machine?: string
+  readonly pidns?: string
 }
 
-export function resolveSessionAway(
-  opts: Omit<SessionAwayOpts, 'host' | 'dir'> & { readonly dir: () => Promise<string> | string },
+export function sessionAway(opts: AgySessionAwayOpts): boolean {
+  const owner = createOwnerChecker({
+    home: opts.home,
+    now: opts.now,
+    read: opts.read,
+    list: opts.list,
+    userHome: opts.userHome,
+    fold: opts.fold,
+    paths: opts.paths,
+    real: opts.real,
+    stat: opts.stat,
+    isPidAlive: opts.isPidAlive,
+    machine: opts.machine,
+    pidns: opts.pidns,
+  })
+  return readSessionAway({
+    home: opts.home,
+    now: opts.now,
+    read: opts.read,
+    list: opts.list,
+    hasPort: opts.hasPort,
+    isMine: (sp) => (!sp.session && !opts.dir ? false : owner.isTaskMine(sp, opts.session, opts.dir ?? '')),
+  })
+}
+
+export async function resolveSessionAway(
+  opts: Omit<AgySessionAwayOpts, 'dir'> & { readonly dir: () => Promise<string> | string },
 ): Promise<boolean> {
-  return opencodeResolveSessionAway({ ...opts, host: 'agy' })
+  const home = opts.home.replace(/\/+$/, '')
+  if (!(parseAwayAtMs(opts.read(`${home}/chat/away.json`)) > 0)) return false
+  return sessionAway({ ...opts, dir: await opts.dir() })
 }

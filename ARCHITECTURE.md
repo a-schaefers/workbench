@@ -89,9 +89,10 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   turn, its checked object all that leaves (*The orchestrator's door*). `claude_code.py`: the
   Claude Code subscription as those turns' engine, `claude -p` in OpenCode's place (*Claude Code as a
   sandbox engine*).
-- **The kernel** (`kernel/`, `scripts/kernel.py`; *The kernel*): the pure decisions the mod and
-  the OpenCode plugin must make the same way, in PureScript, compiled into the committed
-  `mod/hooks/kernel.js`. Users install nothing for it; wb never imports it.
+- **The kernel** (`kernel/`, `scripts/kernel.py`; *The kernel*): the pure decisions all three hosts
+  (the Claude Code mod, the OpenCode plugin and the Antigravity plugin) must make the same way, in
+  PureScript, compiled into the committed `mod/hooks/kernel.js`. Users install nothing for it; wb
+  never imports it.
 - **The OpenCode plugin** (`opencode-plugin/`, `ocplugin.py`, the root `package.json`; *The
   OpenCode plugin*): Workbench inside OpenCode (2.2), its server, TUI and RPC parts, installed by
   OpenCode from Git with the wb it runs; never loaded inside an agent's run.
@@ -15196,8 +15197,8 @@ mod` lists hooks, calls and env reads; `claude --debug` shows hook errors.
 
 ## The kernel
 
-The decisions both hosts (the Claude Code mod; the OpenCode plugin, #1296) must make the same way
-are written once in PureScript under `kernel/src` and compiled into one committed ES module,
+The decisions all three hosts (the Claude Code mod, the OpenCode plugin and the Antigravity plugin,
+#1296, #1992) must make the same way are written once in PureScript under `kernel/src` and compiled into one committed ES module,
 `mod/hooks/kernel.js` (#1325, its boundary #1356). `kernel/BOUNDARY.md` is the contract: the
 entry test, `## Exports` (each export's module, decision, what it `replaces`, its consumers), the
 rulings (one gate classifier over a parsed command comes in, by the owner's ruling of 2026-11-25,
@@ -15211,7 +15212,9 @@ read through `core.ts`, their hand copies deleted; `phaseOf` and `openCounts` (#
 `RUNNING`/`waitsOnClaude` and `tasks.ts`'s `WORKING`/`COUNTED` deleted); `owns` and `awayNow` (M2:
 `register.tsx`'s `parts`, `within`, `spotOf`, `near`, `ranHere` and `AWAY_MS` deleted, its `mine`,
 `claim` and `awayNow` adapters gathering the facts); `noticesDue`, `noticePlan`, `rewakePlan` and `quietForJobs`
-(M3 and M4, and #1992: `deliver`'s, `rewake`'s and `quietForJobs`'s decisions, `REWAKE_MAX_MS` deleted; the host keeps the reads,
+(M3 and M4, and #1992: `deliver`'s, `rewake`'s and `quietForJobs`'s decisions, `REWAKE_MAX_MS`,
+`opencode-plugin/jobs.ts:quiet`, `agy-plugin/notices.ts:hasAnyActiveTask` and
+`agy-plugin/mode.ts:hasAnyActiveTask` deleted; each host keeps the reads,
 `wb ack`, the submits and the words); and by the owner's ruling (2026-11-25) the mode machine,
 `tellPlan`, `modesPlan` and `compactPlan` (`unsaid`'s and `prompt.context`'s choice of what to
 say, `keepMode`'s record, the boundary compaction: `COMPACT_AT` and `MODES_KEEP_MS` deleted; the
@@ -15263,7 +15266,10 @@ one shared types module).
   directory, `mem.fold`, the task's driver as `store.driver_of` names it, `taskThread` from
   `headless_thread`, `sessionThread` from `mem.headless`; OpenCode's `NoticeLane`: `headless` when
   the candidate session is managed headless by `headless.py` and not taken over in a live TUI here,
-  #1906); paths compare by whole components, lower case under `fold`. When `headless` is true,
+  #1906; Antigravity's `agy-plugin/owner.ts` across `notices.ts`, `mode.ts`, `statusline.ts` and
+  `wb.ts`: `gone` via host PID/start, `drivers/agy-*.json` heartbeats, `headless_thread` fencing,
+  machine and PID-namespace guards, and `headless` from `chat/headless/index.json` or
+  `agy:<conversationId>`, #1992); paths compare by whole components, lower case under `fold`. When `headless` is true,
   `owns` returns `{mine: false, claims: false}`; when `sessionThread` is non-empty (*The task
   fence*, #1815), it owns and claims only its own thread's tasks (`taskThread == sessionThread`) or
   its own ids', never another's by directory or a gone owner's; a sessionless task with `taskThread`
@@ -15288,7 +15294,8 @@ one shared types module).
   asks, else the phase. The host reads `acked` and `noticed` only for a candidate.
 - **`quietForJobs({now, tasks})`** (`Kernel.Notice`) → whether background jobs may run: no task
   anywhere active, and none of this session's waiting on Claude within `rewakeMaxMs` (12 h,
-  unparked); `register.tsx`'s `quietForJobs` and OpenCode's `jobs.ts` (`tick`) both read it.
+  unparked); `register.tsx`'s `quietForJobs`, OpenCode's `jobs.ts` (`tick`) and Antigravity's
+  `agy-plugin/owner.ts` (`notices.ts`'s `runIdleJobsIfDue` and `mode.ts`'s `scoutIfDue`) all read it.
 - **`tellPlan({first, want, was, known, any, delegating, away})`** → `{say, said}`: what to tell a
   conversation of the rules (`Said`: `{notes, wakeOff, coding, routes, workflows}`). `first` (its
   first message, again after a compaction or /clear): the blocks, in order `mode` (delegating),
@@ -15409,7 +15416,7 @@ one shared types module).
   the Python that judges the same (`kernel.<name>`: `scripts/kernel.py`'s; `<mod>.<name>`:
   workbench's): `tests/test_kernel.py`'s `Twins` reads the goldens through Bun and calls each twin
   with the case's `in` as keyword arguments (none for a value export), so the goldens and wb agree;
-  `tables`' twin is `kernel.tables_values`, `owns`' `kernel.owns_twin` (`cli._scope` on one task). Without Bun (neither `bun` nor `opencode`) Twins skips.
+  `tables`' twin is `kernel.tables_values`, `owns`' `kernel.owns_twin` (`cli._scope` on one task, covering `claude`, `opencode`, and `agy`). Without Bun (neither `bun` nor `opencode`) Twins skips.
 - **`wb patch`**: `.gitattributes` marks `kernel.js` `-merge -diff`, `kernel.d.ts` and
   `Tables.purs` `-merge`, all `linguist-generated`: a rebase that meets one stops with `wb
   update`'s message; take either side, then `build`. `wb patch upstream` names `python3
@@ -16947,10 +16954,15 @@ with zero npm dependencies and strict ES2023 types checked via
   summary spawns `wb route` only when `routes.json`'s text changed on disk (kept per conversation as
   `routesRaw`), on `/workbench`, `/compact`, a resume or after solo: an unchanged file reuses
   `said.routes`, and a `wb route` that fails keeps the prior summary (never the fallback string) so
-  a transient failure causes no `routesChanged` injection and no ping-pong (#2003). A session-less
-  task's directory ownership (`openTasks`, `owns`) resolves agy's `cwd` and `$HOME` and probes
-  their case-folding through `opencode-plugin/paths.ts` (`defaultPaths.scope`), once, on the first
-  session-less task (#2020).
+  (a transient failure causes no `routesChanged` injection and no ping-pong, #2003). Task and run
+  ownership (`openTasks`, `openRuns`, `agy-plugin/owner.ts`) delegates to `owns` with real
+  directory scoping (`opencode-plugin/paths.ts`'s `defaultPaths.scope`), `isOwnerGone` (host PID/start,
+  `drivers/agy-*.json` heartbeats, `headless_thread` fencing, and machine/PID-namespace guards), and
+  `quietForJobs` (`scoutIfDue` holding off `wb scout --if-due` on recent < 12h unparked waiting tasks
+  of this session, #1992 Behaviours 7 & 11; #2020). On `PreInvocation` (`newTurn` in Workbench mode,
+  not subagent/synthetic/built-in command), `consumePendingUpdate` reads `agy-jobs.json`'s
+  `pendingUpdate`, clears it, and if `update-told.json` does not already carry that exact line,
+  injects `[workbench] <line>` and only then stamps `update-told.json` (#1992 Behaviour 8).
   - **One turn, several `PreInvocation` calls** (`newTurn`, #2035): `agy` calls `PreInvocation`
     before *every* LLM invocation of a turn (`invocationNum`/`invocation_num`: `0, 1, 2, …`, with `0`
     omitted under proto3 `omitempty`, and `initialNumSteps`/`initial_num_steps`, the trajectory's
@@ -17140,19 +17152,25 @@ with zero npm dependencies and strict ES2023 types checked via
     `terminationReason` other than `NO_TOOL_CALL`, invalid `conversationId`, a subagent's Stop
     (`isSubagent`: `ANTIGRAVITY_SOURCE_METADATA` or payload `rootConversationId`/`parentConversationId`
     differ from `conversationId`; its parent's Stop delivers), or headless
-    conversations (`chat/headless/index.json`, #2022). Matches tasks (`driver.tool === 'agy'` and
-    `session === conversationId`, else no-session directory ownership via `owns`) and runs
-    (`run.json` `session_kind === 'agy'` and `session === conversationId`, else directory via
-    `owns`); that directory fallback resolves `$HOME` with `deps.real` and takes `fold` from an
-    explicit `deps.fold` override, else probes the directory with `opencode-plugin/paths.ts`'s
-    `defaultPaths.fold` (macOS APFS, WSL2's `/mnt/c`, never ext4), #2020. It evaluates due notices (`noticesDue`, `noticePlan`, `runNoticesDue`, `runNoticePlan`,
+    conversations (`chat/headless/index.json`, #2022). Matches tasks and runs via `agy-plugin/owner.ts`
+    (`owns` with `driver` per `store.driver_of`, `isOwnerGone` via host PID/start, `drivers/agy-*.json`
+    heartbeats, `headless_thread` fencing, machine/PID-namespace guards, and `headless` from
+    `chat/headless/index.json` or `agy:<conversationId>` — never `opencode:<conversationId>` — #1992
+    Behaviour 11), resolving `$HOME` with `deps.real` and taking `fold` from an explicit `deps.fold`
+    override, else probing the directory with `opencode-plugin/paths.ts`'s `defaultPaths.fold`
+    (macOS APFS, WSL2's `/mnt/c`, never ext4, #2020). It evaluates due notices (`noticesDue`,
+    `noticePlan`, `runNoticesDue`, `runNoticePlan`,
     `rewakePlan`), and executes `wb ack <name> <ts>` (or `wb ack <run> <ts> --run`) **before**
     returning `{"decision": "continue", "reason": ...}` (appending `AGY_AWAY_TAIL` when
-    `agy-plugin/wb.ts`'s `sessionAway` / `mod/hooks/away.ts`'s `readSessionAway` is true). Any non-zero `wb ack` exit (including `3` when already claimed by
+    `agy-plugin/wb.ts`'s `sessionAway` / `mod/hooks/away.ts`'s `readSessionAway` is true, including
+    adopted dead-`agy`-PID tasks). Any non-zero `wb ack` exit (including `3` when already claimed by
     `wb wait` or `1`/`127` on error) returns `{}` and never loops. When idle with no wakes,
-    `runIdleJobsIfDue` throttles `--if-due` background upkeep via `$WB_HOME/agy-jobs.json`. In
+    `runIdleJobsIfDue` throttles `--if-due` background upkeep via `$WB_HOME/agy-jobs.json`, gating
+    `wb optimize start --if-due` on `quietForJobs` (`owner.isQuietForJobs`: without throttling
+    `optimize` out when `update --check --if-due` runs while `!isQuiet`) and queuing `pendingUpdate`
+    in `agy-jobs.json` instead of stamping `update-told.json` in `Stop` (#1992 Behaviours 7 & 8). In
     `PreInvocation` (`mode.ts` `scoutIfDue`), when Workbench mode is active (`wasInMode`, `newTurn`,
-    not subagent/synthetic/built-in command, and `!hasAnyActiveTask`), `scout.json` is checked
+    not subagent/synthetic/built-in command, and `owner.isQuietForJobs`), `scout.json` is checked
     (`now - Math.max(done, offered) >= SCOUT_EVERY_MS`); when due, `wb scout --if-due` runs under
     `locks/scout.lock` and, for the winner (exit 0), injects `SCOUT_DUE` into `injectSteps`.
 - **The web chat** (`chat.ts`, `mcp.ts`, `mode.ts`, `notices.ts`, `bin/wb-agy-wait`, #1978):
@@ -17214,9 +17232,10 @@ with zero npm dependencies and strict ES2023 types checked via
     avoiding any Bun/OpenCode startup; otherwise pipes stdin to `bin/run statusline` (always exiting `0`).
   - **Multi-line ANSI renderer** (`statusline.ts` `renderStatusLine`): parses `agy` `statusLine` stdin JSON
     (`conversation_id`, `conversation_title`, `cwd`, `model`, `terminal_width`), scans `$WB_HOME/tasks` via
-    `scanTasks` + `owns` (using pure-FS `findGitRoot`, and, only when a session-less task needs the check,
-    `opencode-plugin/paths.ts`'s `defaultPaths.real`/`scope` to resolve the cwd and `$HOME` and probe
-    case-folding, #2020), updates `recordDriverBeat` (`effort` + `conversation_title`)
+    `scanTasks`, reads `task.json` (`driver`, `headless_thread`), and filters ownership via `agy-plugin/owner.ts`
+    (`owns`, adopting dead `agy` PID tasks when `inMode`, using pure-FS `findGitRoot`, and, when a
+    sessionless or dead-`agy` task needs the check, `opencode-plugin/paths.ts`'s `defaultPaths.real`/`scope`
+    to resolve the cwd and `$HOME` and probe case-folding, #2020, #1992), updates `recordDriverBeat` (`effort` + `conversation_title`)
     when `hostPid` is known, caches `wb chat url --json` (`LINK_CACHE_MS = 60_000`) and `wb route --json`
     (`CAP_CACHE_MS = 30_000`, only while `apiWorking` or cached `spent > 0`) in `$WB_HOME/agy-statusline.json`.
     The three refreshes (`recordDriverBeat`, the stale link, the stale cap) run concurrently via `Promise.all`,
@@ -17346,7 +17365,7 @@ Every duty, where the shared part lives, and how each host does it:
 | Duty | Shared (one copy) | Claude Code | OpenCode | agy |
 |---|---|---|---|---|
 | Tell its calls apart | `store.caller_kind`, `store.under_model`; its marks in `runner.DRIVER_ENV`, `chat.CLAUDE_VARS`, `schedule.CLAUDE_MARKS` | `CLAUDECODE=1` | `OPENCODE_SESSION_ID` (`store.opencode_session`) | `ANTIGRAVITY_*` (`store.agy_session`, #1974) |
-| Own its tasks | `cli._owner_keys`, `store.driver_of`, `cli._owner_gone` | `session`, `claude_pid` | `driver.tool: opencode` | `driver.tool: agy`, `runs.py` `session_kind: agy` (#1976, #1977) |
+| Own its tasks | `cli._owner_keys`, `store.driver_of`, `cli._owner_gone` | `session`, `claude_pid` | `driver.tool: opencode` | `agy-plugin/owner.ts` (`owns`, `driver.tool: agy`, `runs.py` `session_kind: agy`, host-PID/heartbeat/thread-fencing liveness, #1976, #1977, #1992) |
 | Ask before a gated change | `wb route --dry-run --json` (`tests/fixtures/route_dry_run.json`), `mod/hooks/verdicts.ts` (#1992), `store.approval_name`, `store.take_approval` | the mod's dialog, `route-ok.json` | its consent prompt, `route-ok.<session>.json` | `agy-plugin/{consent,mcp}.ts`: `force_ask` + `gate.sock` ticket broker, `route-ok.<conversation>.json` (#1976) |
 | The `/workbench` procedure | `skill/workbench/` | the files themselves | `opencode-plugin/skill.ts` (`HOST_LINES`) | `agy-plugin/skill.ts`, split for agy's size limits (#1975) |
 | Its words | `workbench/story.py` (`DRIVERS`, `HOSTS`), copied by `scripts/gen_story.py` | `mod/hooks/story.ts` | the same file | the same file |
@@ -18970,7 +18989,7 @@ $WB_HOME (~/.local/state/workbench)
   agy-modes.json                 active Antigravity CLI conversations and per-conversation rule/compaction state (`agy-plugin/mode.ts`, #1975)
   agy-chat.json                  Antigravity CLI web chat state: active `{conversationId, cwd, hostPid}` and per-conversation `{thread, threadParsed, owedIds, repliedExplicitly, turnStartStep, messagesSize, transcriptPath}` (`agy-plugin/chat.ts`, #1978; `threadParsed`: `thread` came from `wb chat thread`'s line, #2041)
   agy-waiters/<conversationId>.json   armed background `wb-agy-wait` marker (`{conversation, token, started_at, beat_at}`, zero sandbox PIDs): refreshed every `15` s, token-matched removal on `EXIT`/`INT`/`TERM`/`HUP`, aged out after `45` s (`WAITER_STALE_S`) by `isWaiterArmed` and `PostToolUse` (`agy-plugin/notices.ts`, #1977)
-  agy-jobs.json                  last idle background check timestamp (`{checkedAt}`, `JOBS_COOLDOWN_MS`, `agy-plugin/notices.ts`, #1977)
+  agy-jobs.json                  idle background check timestamps (`{checkedAt, updateAt?, optimizeAt?, pendingUpdate?}`, `JOBS_COOLDOWN_MS`, `agy-plugin/{notices,mode}.ts`, #1977, #1992)
   agy-statusline.json            disk-cached `{link?: {at, value}, cap?: {at, value}}` for `agy-plugin/statusline.ts` (#1983)
   schedules/<name>/              wb schedule (#1204): schedule.json {name, file | flow, params [K=V…], budget_usd (a flow's, #1295), repo, git_common? (real path: `schedule._repo_of` finds the live checkout via `gitops.repo_of` once a starting linked worktree is gone, #1946), workdir? (the main checkout when added from a linked worktree, used as the unit's `WorkingDirectory`), at {said, calendar (OnCalendar), launchd
                                  (StartCalendarInterval dicts, or null for an OnCalendar-only --at)}, unattended? (refuse|fail, #1710), max_turns and driver (a backlog's: claude|opencode,
@@ -21169,11 +21188,12 @@ doc needs its own `!/` line).
   Code-only word in it** (a tool, a variable, `Claude` alone) → a host line in both `skill.ts`
   files, or both `skill.test.ts` offenders fail.
 - **`mod/hooks/core.ts`, `mod/hooks/story.ts` (`AGY`), `mod/hooks/modeline.ts`, or `mod/hooks/tasks.ts` changed** →
-  `agy-plugin/skill.ts` (`STORY_BLOCKS`), `agy-plugin/mode.ts` (`modesPlan`, `tellPlan`,
-  `freshInstall`, `owns`, `soloOf`, `soloNote`, `AGY['firstrun.note']` / `'tasks.pickup'` /
-  `'solo.rule'` / `'solo.back'` / `'modeline'`), and `agy-plugin/statusline.ts` (`AGY_MODELINE`, `modeline`, `soloOf`, `openCounts`,
-  `owns`, `MARK`, `stageOf`, `bar`, `apiWorking`); checked by `agy-plugin/test/mode.test.ts`,
-  `agy-plugin/test/skill.test.ts`, and `agy-plugin/test/statusline.test.ts`. **A plugin part that changes one of the rendering's "the plugin …" claims** (the
+  `agy-plugin/skill.ts` (`STORY_BLOCKS`), `agy-plugin/owner.ts` (`owns`, `quietForJobs`),
+  `agy-plugin/mode.ts` (`modesPlan`, `tellPlan`, `freshInstall`, `soloOf`, `soloNote`,
+  `AGY['firstrun.note']` / `'tasks.pickup'` / `'solo.rule'` / `'solo.back'` / `'modeline'`),
+  `agy-plugin/notices.ts` (`noticesDue`, `noticePlan`, `rewakePlan`), and `agy-plugin/statusline.ts`
+  (`AGY_MODELINE`, `modeline`, `soloOf`, `openCounts`, `MARK`, `stageOf`, `bar`, `apiWorking`); checked by
+  `agy-plugin/test/{mode,notices,skill,statusline,kernel}.test.ts`. **A plugin part that changes one of the rendering's "the plugin …" claims** (the
   mod → the plugin turns each of SKILL.md's mod lines into one) → its host line and its
   `skill.test.ts` test: the `[workbench]` wakes and the `wake` option (`notices.ts`, #1313) → the
   wake line (`Where.wakes`); the coding gate's refusal and form (#1314); `/workbench` and the panel
@@ -21673,9 +21693,9 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   (#1135); the `kind` default (`gpu`) →
   `results.api_row` (a row; `models.is_api` takes an id), `router.same_kind` (score, expected, slice, `tuning._rows`). `local tok` → `agent tok` (with an API row shown) in `results.table`, the bench
   table and the round report's `agent tokens` (an API task's) together.
-- **Which session a task is** → the kernel's `owns` (the mod's `mine` and `claim` gather its facts) and `cli._scope`:
-  the same rule, the home-or-`/` exception and the driver rule included, held by `mod/hooks/golden/owner.ts` on both
-  (its Python twin `kernel.owns_twin`); `scope()` passes every id. The mod passes a task's driver as `store.driver_of`
+- **Which session a task is** → the kernel's `owns` (the mod's `mine` and `claim`, OpenCode's `ownerOf`/`nearest`/`wb.ts`, and Antigravity's `agy-plugin/owner.ts` across `notices.ts`, `mode.ts`, `statusline.ts` and `wb.ts` gather its facts) and `cli._scope`:
+  the same rule, the home-or-`/` exception and the driver rule included, held by `mod/hooks/golden/owner.ts` on all three hosts
+  (its Python twin `kernel.owns_twin`, covering `claude`, `opencode`, and `agy`); `scope()` passes every id. The hosts pass a task's driver as `store.driver_of`
   names it (task.json `driver.tool`), so another driver's task is never adopted by directory; an OpenCode task's
   `session` with no `claude_pid` keeps it off `mine` by id too (`store.driver_record`).
 - **The heartbeat** (`drivers/opencode-<machine_tag>-<pid>.json`: the name, its keys, `store` and its `sessions` being every

@@ -888,6 +888,21 @@ test('#1992 Behaviour 10: in-process away evaluates >6h sessionless directory-ow
   files[`${HOME}/tasks/dir-task/status.json`] = JSON.stringify({ phase: RUNNING })
   expect(makeUpkeep('/other').away('s1')).toBe(false)
 
+  // >6h: another session's open task in the SAME directory /repo does NOT keep s1 away,
+  // while s1's own open task (even started in /elsewhere) DOES, unless it is a bench task
+  delete files[`${HOME}/tasks/dir-task/task.json`]
+  delete files[`${HOME}/tasks/dir-task/status.json`]
+  files[`${HOME}/tasks/other-ses/task.json`] = JSON.stringify({ name: 'other-ses', session: 's_other', driver: { tool: 'opencode' }, cwd: '/repo', repo: '/repo' })
+  files[`${HOME}/tasks/other-ses/status.json`] = JSON.stringify({ phase: RUNNING })
+  expect(makeUpkeep('/repo').away('s1')).toBe(false)
+
+  files[`${HOME}/tasks/own-ses/task.json`] = JSON.stringify({ name: 'own-ses', session: 's1', driver: { tool: 'opencode' }, cwd: '/elsewhere', repo: '/elsewhere', bench: true })
+  files[`${HOME}/tasks/own-ses/status.json`] = JSON.stringify({ phase: RUNNING })
+  expect(makeUpkeep('/repo').away('s1')).toBe(false)
+
+  files[`${HOME}/tasks/own-ses/task.json`] = JSON.stringify({ name: 'own-ses', session: 's1', driver: { tool: 'opencode' }, cwd: '/elsewhere', repo: '/elsewhere' })
+  expect(makeUpkeep('/repo').away('s1')).toBe(true)
+
   // chat/switch.json {"on": false, "v": 2} -> not away even <6h
   nowMs = t0 + 10_000
   files[`${HOME}/chat/switch.json`] = JSON.stringify({ on: false, v: 2 })

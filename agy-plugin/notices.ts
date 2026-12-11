@@ -6,7 +6,7 @@ import {
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
-  ACTIVE, NEEDS, NO_ANSWER, WAKE_OPENING, noticePlan, noticesDue, owns, rewakePlan, runNoticePlan,
+  ACTIVE, NEEDS, NO_ANSWER, WAKE_OPENING, noticePlan, noticesDue, rewakePlan, runNoticePlan,
   runNoticesDue,
 } from '../mod/hooks/core.ts'
 import type { NoticeRow, StatusFile, TaskFile } from '../mod/types/wire.d.ts'
@@ -23,6 +23,7 @@ import {
 import { isSubagent } from './commands.ts'
 import { recordDriverBeat } from './driver.ts'
 import { clearGatedTickets, findHostAgy, mcpWbRunner, type Ran, type RunWb } from './mcp.ts'
+import { createOwnerChecker, type OwnerChecker } from './owner.ts'
 import { sessionAway, wbHome } from './wb.ts'
 
 export const WAITER_BEAT_S = 15
@@ -85,6 +86,9 @@ export interface NoticesDeps {
   readonly clearGated?: (conversationId: string) => Promise<void>
   /** case-folding probe for `fold` when it is not given (#2020) */
   readonly paths?: PathResolver
+  readonly isPidAlive?: (pid: number, start?: string) => boolean
+  readonly machine?: string
+  readonly pidns?: string
 }
 
 type Row = Record<string, unknown>
@@ -208,130 +212,28 @@ function isAskOpen(home: string, task: string, id: string, d: NoticesDeps): bool
   return d.size(join(dir, `${id}.json`)) >= 0 && d.size(join(dir, `${id}.answer`)) < 0
 }
 
-function headlessIndex(home: string, d: NoticesDeps): Record<string, unknown> {
-  return json(d.read(join(home, 'chat', 'headless', 'index.json')))
+function ownerForNotices(home: string, d: NoticesDeps): OwnerChecker {
+  return createOwnerChecker({
+    env: d.env,
+    home,
+    now: d.now(),
+    read: (p) => d.read(p),
+    list: d.list,
+    userHome: d.userHome ?? d.env.HOME ?? '',
+    fold: d.fold,
+    paths: d.paths,
+    real: d.real,
+    isPidAlive: d.isPidAlive,
+    machine: d.machine,
+    pidns: d.pidns,
+  })
 }
 
-function isTaskMine(
-  spec: TaskFile,
-  conversationId: string,
-  here: string,
-  d: NoticesDeps,
-  headlessAgents: Record<string, unknown>,
-): boolean {
-  const sid = typeof spec.session === 'string' ? spec.session : ''
-  const drv = isObj(spec.driver) ? spec.driver : null
-  const driverTool = drv && typeof drv.tool === 'string' ? drv.tool : ''
-  const taskThread = typeof spec.headless_thread === 'string' ? spec.headless_thread : ''
-  const isHeadlessConv = !!headlessAgents[conversationId]
-    || (!!taskThread && (taskThread === `opencode:${conversationId}` || taskThread === `agy:${conversationId}`))
-
-  if (sid) {
-    if (driverTool !== 'agy') return false
-    return owns({
-      session: sid,
-      ids: [conversationId],
-      driver: 'agy',
-      host: 'agy',
-      gone: false,
-      cwd: '',
-      repo: '',
-      subdir: '',
-      here: '',
-      home: '',
-      fold: false,
-      taskThread,
-      sessionThread: '',
-      headless: isHeadlessConv,
-    }).mine
-  }
-
-  const cwd = String(spec.cwd ?? '')
-  const repo = String(spec.repo ?? '')
-  const subdir = String(spec.subdir ?? '')
-  if (!cwd && !repo) return false
-  return owns({
-    session: '',
-    ids: [conversationId],
-    driver: '',
-    host: 'agy',
-    gone: false,
-    cwd,
-    repo,
-    subdir,
-    here,
-    home: (d.paths ? d.paths.real(d.userHome ?? d.env.HOME ?? '') : d.real(d.userHome ?? d.env.HOME ?? '')),
-    // `d.fold` stays the tests' explicit override; else probe the mount (macOS APFS, WSL2's /mnt/c)
-    fold: d.fold ?? (d.paths ?? defaultPaths).fold(here),
-    taskThread,
-    sessionThread: '',
-    headless: !!headlessAgents[conversationId],
-  }).mine
-}
-
-function isRunMine(
-  spec: Row,
-  conversationId: string,
-  here: string,
-  d: NoticesDeps,
-  headlessAgents: Record<string, unknown>,
-): boolean {
-  const sid = typeof spec.session === 'string' ? spec.session : ''
-  const skind = typeof spec.session_kind === 'string' ? spec.session_kind : ''
-  const taskThread = typeof spec.headless_thread === 'string' ? spec.headless_thread : ''
-  const isHeadlessConv = !!headlessAgents[conversationId]
-    || (!!taskThread && (taskThread === `opencode:${conversationId}` || taskThread === `agy:${conversationId}`))
-
-  if (sid) {
-    if (skind !== 'agy') return false
-    return owns({
-      session: sid,
-      ids: [conversationId],
-      driver: 'agy',
-      host: 'agy',
-      gone: false,
-      cwd: '',
-      repo: '',
-      subdir: '',
-      here: '',
-      home: '',
-      fold: false,
-      taskThread,
-      sessionThread: '',
-      headless: isHeadlessConv,
-    }).mine
-  }
-
-  const cwd = String(spec.cwd ?? '')
-  const repo = String(spec.repo ?? '')
-  const subdir = String(spec.subdir ?? '')
-  if (!cwd && !repo) return false
-  return owns({
-    session: '',
-    ids: [conversationId],
-    driver: '',
-    host: 'agy',
-    gone: false,
-    cwd,
-    repo,
-    subdir,
-    here,
-    home: (d.paths ? d.paths.real(d.userHome ?? d.env.HOME ?? '') : d.real(d.userHome ?? d.env.HOME ?? '')),
-    // `d.fold` stays the tests' explicit override; else probe the mount (macOS APFS, WSL2's /mnt/c)
-    fold: d.fold ?? (d.paths ?? defaultPaths).fold(here),
-    taskThread,
-    sessionThread: '',
-    headless: !!headlessAgents[conversationId],
-  }).mine
-}
-
-function hasAnyActiveTask(home: string, d: NoticesDeps): boolean {
-  for (const name of d.list(join(home, 'tasks'))) {
-    if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(name)) continue
-    const phase = String(json<StatusFile>(d.read(join(home, 'tasks', name, 'status.json'))).phase ?? '')
-    if (ACTIVE.has(phase)) return true
-  }
-  return false
+interface JobsState {
+  checkedAt?: unknown
+  updateAt?: unknown
+  optimizeAt?: unknown
+  pendingUpdate?: unknown
 }
 
 export async function runIdleJobsIfDue(
@@ -339,39 +241,62 @@ export async function runIdleJobsIfDue(
   conversationId: string,
   here: string,
   d: NoticesDeps,
+  owner: OwnerChecker = ownerForNotices(home, d),
 ): Promise<void> {
-  if (hasAnyActiveTask(home, d)) return
-
   const now = d.now()
   const jobsPath = join(home, 'agy-jobs.json')
-  const state = json<{ checkedAt?: unknown }>(d.read(jobsPath))
-  const lastAt = typeof state.checkedAt === 'number' && Number.isFinite(state.checkedAt) ? state.checkedAt : 0
+  const state = json<JobsState>(d.read(jobsPath))
+  const numOr = (v: unknown, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback
+  const hasSplit = state.updateAt !== undefined || state.optimizeAt !== undefined
+  const legacyAt = hasSplit ? 0 : numOr(state.checkedAt, 0)
+  const updateAt = numOr(state.updateAt, legacyAt)
+  const optimizeAt = numOr(state.optimizeAt, legacyAt)
 
   const wf = json(d.read(join(home, 'workflows.json')))
   const legacyDeepmode = wf.mode === 'on' && !('deepmode' in wf)
-  if (!legacyDeepmode && now - lastAt < JOBS_COOLDOWN_MS) return
+  const isQuiet = owner.isQuietForJobs(conversationId, here)
+  const updateDue = now - updateAt >= JOBS_COOLDOWN_MS
+  const optimizeDue = isQuiet && now - optimizeAt >= JOBS_COOLDOWN_MS
+  if (!legacyDeepmode && !updateDue && !optimizeDue) return
 
-  try {
-    d.writeAtomic(jobsPath, JSON.stringify({ checkedAt: now }) + '\n')
-  } catch { /* ignore */ }
+  let nextState: JobsState = {
+    ...state,
+    checkedAt: now,
+    ...(updateDue ? { updateAt: now } : {}),
+    ...(optimizeDue ? { optimizeAt: now } : {}),
+  }
+  const saveJobs = () => {
+    try {
+      d.writeAtomic(jobsPath, JSON.stringify(nextState) + '\n')
+    } catch { /* ignore */ }
+  }
+  saveJobs()
 
   if (legacyDeepmode) {
     await d.run(['deepmode', '--moved'], { session: conversationId, cwd: here, timeout: JOB_MS }).catch(() => null)
   }
 
-  if (now - lastAt >= JOBS_COOLDOWN_MS) {
+  if (updateDue) {
     const upd = await d.run(['update', '--check', '--if-due'], {
       session: conversationId, cwd: here, timeout: JOB_MS,
     }).catch(() => null)
     if (upd && upd.code === 0 && (upd.out.startsWith('update available') || upd.out.includes(LOCAL_CHANGES))) {
+      const line = upd.out.trim()
       const toldPath = join(home, UPDATE_TOLD)
       const told = String(json(d.read(toldPath)).said ?? '')
-      if (told !== upd.out.trim()) {
-        try {
-          d.writeAtomic(toldPath, JSON.stringify({ said: upd.out.trim(), at: now / 1000 }))
-        } catch { /* ignore */ }
+      if (told !== line) {
+        nextState = { ...nextState, pendingUpdate: line }
+        saveJobs()
+      } else if (nextState.pendingUpdate !== undefined) {
+        const { pendingUpdate: _drop, ...rest } = nextState
+        nextState = rest
+        saveJobs()
       }
     }
+  }
+
+  if (optimizeDue) {
     await d.run(['optimize', 'start', '--if-due'], { session: conversationId, cwd: here, timeout: JOB_MS }).catch(() => null)
   }
 }
@@ -410,8 +335,9 @@ export async function handleStopHook(
   const home = d.home ?? wbHome(d.env, cwdRaw || d.cwd())
   const now = d.now()
 
-  const headlessAgents = headlessIndex(home, d)
+  const headlessAgents = json(d.read(join(home, 'chat', 'headless', 'index.json')))
   if (headlessAgents[conversationId]) return {}
+  const owner = ownerForNotices(home, d)
 
   const modeActive = isModeActive(home, conversationId, (p) => d.read(p))
   if (modeActive) {
@@ -496,7 +422,7 @@ export async function handleStopHook(
 
     const spec = json<TaskFile>(d.read(join(home, 'tasks', name, 'task.json')))
     if (!spec.name || spec.bench) continue
-    if (!isTaskMine(spec, conversationId, here, d, headlessAgents)) continue
+    if (!owner.isTaskMine(spec, conversationId, here)) continue
 
     const status = json<StatusFile>(d.read(join(home, 'tasks', name, 'status.json')))
     for (const row of picks) {
@@ -556,7 +482,7 @@ export async function handleStopHook(
     if (picks.every((r) => r.ts <= acked)) continue
 
     const spec = json(d.read(join(home, 'runs', name, 'run.json')))
-    if (!isRunMine(spec, conversationId, here, d, headlessAgents)) continue
+    if (!owner.isRunMine(spec, conversationId, here)) continue
 
     const status = json(d.read(join(home, 'runs', name, 'status.json')))
     for (const row of picks) {
@@ -599,7 +525,7 @@ export async function handleStopHook(
     if (!NEEDS.has(phase)) continue
     const spec = json<TaskFile>(d.read(join(home, 'tasks', name, 'task.json')))
     if (!spec.name || spec.bench) continue
-    if (!isTaskMine(spec, conversationId, here, d, headlessAgents)) continue
+    if (!owner.isTaskMine(spec, conversationId, here)) continue
 
     const updatedAt = (Number(st.updated_at) || 0) * 1000
     const pre = rewakePlan({
@@ -653,7 +579,7 @@ export async function handleStopHook(
   if (chatPrompts.length === 0 && wakes.length === 0) {
     if (chatDeps) await syncHostRegistration(conversationId, false, chatDeps)
     if (d.runJobs) {
-      await runIdleJobsIfDue(home, conversationId, here, d).catch(() => {})
+      await runIdleJobsIfDue(home, conversationId, here, d, owner).catch(() => {})
     }
     return {}
   }
@@ -671,6 +597,9 @@ export async function handleStopHook(
     list: d.list,
     paths: d.paths,
     real: d.real,
+    isPidAlive: d.isPidAlive,
+    machine: d.machine,
+    pidns: d.pidns,
   })
 
   return {
