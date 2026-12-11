@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { codingGate, gateOf } from '../mod/hooks/core.ts'
 import {
   NOW_AWAY, absolutePath, gatedWhere, githubAimsUpstream, inside, originIs, outwardPlaces,
-  removedBy, runs, sendsNow, shownCommand, shownInput, trackedAims, trackedWhere, upstreamAim,
+  runs, sendsNow, shownCommand, shownInput, trackedAims, trackedWhere, upstreamAim,
   newShell, type Aim, type Where,
 } from '../mod/hooks/shell.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
@@ -578,7 +578,7 @@ export function commandTouchesVerifierFiles(
 
   const info = newShell()
   for (const r of runs(command, false, info)) {
-    for (const w of [...r.words, ...(info.writes.get(r.words) ?? []), ...removedBy(r.words)]) {
+    for (const w of [...r.words, ...(info.writes.get(r.words) ?? []), ...r.gate.removes]) {
       const candidates = [w]
       const eq = w.indexOf('=')
       if (eq >= 0 && eq + 1 < w.length) candidates.push(w.slice(eq + 1))
@@ -671,7 +671,7 @@ function commandTouchesPluginRoot(command: string, dir: string, d: ConsentDeps):
       if (wp && isPluginRootPath(wp, d)) return true
     }
     // Removals or file-writing commands targeting plugin root
-    for (const w of removedBy(r.words)) {
+    for (const w of r.gate.removes) {
       const wp = pluginWordPath(w, dir, p, d)
       if (wp && isPluginRootPath(wp, d)) return true
     }
@@ -1065,56 +1065,55 @@ export async function handlePreToolUse(
         // Worktree codingGate
         const task = taskOfPath(abs, p.home) || taskOfPath(d.real(abs), d.real(p.home))
         if (task && d.exists(join(p.home, 'tasks', task, 'task.json'))) {
-          const chosen = codingMode(d.read(join(p.home, 'coding.json')), true)
+          const chosen = codingMode(d.read(join(p.home, 'coding.json')))
           const v = (d.asks ? await d.asks(conversationId).catch(() => null) : null)?.coding
-          const mode = !v || (chosen && (chosen !== 'decide') === v.ask) ? chosen || 'decide' : v.ask ? 'ask' : 'decide'
-          if (mode !== 'decide') {
-            const codingFile = join(p.home, 'tasks', task, 'coding.json')
-            const allowed = allowances(d.read(codingFile))
-            const { verdict, open } = codingGate({
-              mode,
-              allowed: allowed.map((x) => ({ used: !!x.used, when: !!x.when, started: !!x.started })),
-            })
-            if (verdict === 'refuse') return { decision: 'deny', reason: ONLY(task) }
-            if (verdict === 'start') {
-              allowed[open]!.started = d.now() / 1000
-              try { d.writeAtomic(codingFile, JSON.stringify({ allowed })) } catch { /* ignore */ }
-            } else if (verdict === 'ask') {
-              const q = `Let the driver edit ${task}'s code now?`
-              if (d.away && (await d.away(conversationId))) {
-                await d.chat?.(conversationId, `${CONSENT_WAITING} ${q}`).catch(() => {})
-                return { decision: 'deny', reason: WAITING_YES(q) }
-              }
-              const pr = promptable()
-              if (!pr.ok) return { decision: 'deny', reason: pr.reason! }
-              if (!callId.trim() || !SESSION_RE.test(conversationId)) {
-                return {
-                  decision: 'deny',
-                  reason: 'workbench: missing or invalid conversationId or callId; refusing worktree edit.',
-                }
-              }
-              const bindingKey = codingBindingKey(conversationId, callId, toolName, args)
-              const expectedText = antigravityEditedText(toolName, args, d.read(abs) ?? '')
-              const expectedSha = createHash('sha256').update(expectedText).digest('hex')
-              ensurePluginDataDir(d.dataDir)
-              d.writeAtomic(join(d.dataDir, `coding-ask-${bindingKey}.json`), JSON.stringify({
-                bindingKey,
-                task,
-                conversationId,
-                callId,
-                toolName,
-                cwd,
-                abs,
-                expectedSha,
-                // the user's own prompt: reading it may take minutes (#2021)
-                expiresAt: d.now() + FORCE_ASK_TTL_MS,
-              }))
-              recordCallBegun(d, p, callId, conversationId, [task], {
-                tool: toolName === 'write_file' ? 'write' : 'edit',
-                path: abs,
-              })
-              return { decision: 'force_ask', reason: q }
+          const asks = !v ? '' : v.ask ? 'ask' : 'never'
+          const codingFile = join(p.home, 'tasks', task, 'coding.json')
+          const allowed = allowances(d.read(codingFile))
+          const { verdict, open } = codingGate({
+            chosen,
+            asks,
+            allowed: allowed.map((x) => ({ used: !!x.used, when: !!x.when, started: !!x.started })),
+          })
+          if (verdict === 'refuse') return { decision: 'deny', reason: ONLY(task) }
+          if (verdict === 'start') {
+            allowed[open]!.started = d.now() / 1000
+            try { d.writeAtomic(codingFile, JSON.stringify({ allowed })) } catch { /* ignore */ }
+          } else if (verdict === 'ask') {
+            const q = `Let the driver edit ${task}'s code now?`
+            if (d.away && (await d.away(conversationId))) {
+              await d.chat?.(conversationId, `${CONSENT_WAITING} ${q}`).catch(() => {})
+              return { decision: 'deny', reason: WAITING_YES(q) }
             }
+            const pr = promptable()
+            if (!pr.ok) return { decision: 'deny', reason: pr.reason! }
+            if (!callId.trim() || !SESSION_RE.test(conversationId)) {
+              return {
+                decision: 'deny',
+                reason: 'workbench: missing or invalid conversationId or callId; refusing worktree edit.',
+              }
+            }
+            const bindingKey = codingBindingKey(conversationId, callId, toolName, args)
+            const expectedText = antigravityEditedText(toolName, args, d.read(abs) ?? '')
+            const expectedSha = createHash('sha256').update(expectedText).digest('hex')
+            ensurePluginDataDir(d.dataDir)
+            d.writeAtomic(join(d.dataDir, `coding-ask-${bindingKey}.json`), JSON.stringify({
+              bindingKey,
+              task,
+              conversationId,
+              callId,
+              toolName,
+              cwd,
+              abs,
+              expectedSha,
+              // the user's own prompt: reading it may take minutes (#2021)
+              expiresAt: d.now() + FORCE_ASK_TTL_MS,
+            }))
+            recordCallBegun(d, p, callId, conversationId, [task], {
+              tool: toolName === 'write_file' ? 'write' : 'edit',
+              path: abs,
+            })
+            return { decision: 'force_ask', reason: q }
           }
           recordCallBegun(d, p, callId, conversationId, [task], {
             tool: toolName === 'write_file' ? 'write' : 'edit',
@@ -1171,9 +1170,7 @@ export async function handlePreToolUse(
       p,
       gateOf,
       async (dryArgs, dryCwd) => {
-        const argv = dryArgs[0] === '--settings'
-          ? ['settings', 'set', ...dryArgs.slice(1), '--dry-run', '--json']
-          : ['route', '--dry-run', '--json', ...dryArgs]
+        const argv = [...dryArgs]
         const q = gatedChange(await d.run(argv, {
           session: conversationId,
           cwd: d.exists(dryCwd) ? dryCwd : dir,

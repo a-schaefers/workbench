@@ -6,12 +6,14 @@ module Props (props) where
 
 import Prelude
 
-import Data.Array (all, any, concatMap, elem, filter, foldl, index, intersect, last, length, mapWithIndex, nub, range, sort)
+import Data.Array (all, any, concatMap, elem, filter, foldl, index, init, intersect, last, length, mapWithIndex, nub, range, sort)
 import Data.Int (floor, toNumber)
-import Data.Maybe (fromMaybe, maybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Kernel.Away (awayNow)
+import Kernel.Coding (codingGate)
+import Kernel.Gate (gateOf)
 import Kernel.Mode (Said, compactPlan, modesPlan, tellPlan)
-import Kernel.Notice (noticePlan, noticesDue, rewakePlan)
+import Kernel.Notice (noticePlan, noticesDue, quietForJobs, rewakePlan)
 import Kernel.Owner (owns)
 import Kernel.Phase (openCounts, phaseOf)
 import Kernel.Tables (tables)
@@ -77,12 +79,15 @@ run seed n = (foldl step { s: start seed, out: [] } (if n < 1 then [] else range
       tp = tellFrom rp.s
       mp = modesFrom tp.s
       cq = compactFrom mp.s
+      qf = quietFrom cq.s
+      cf = codingFrom qf.s
+      gf = gateFrom cf.s
       say :: forall a b. Show a => Show b => a -> b -> String -> String
       say x got what = "seed " <> show seed <> " case " <> show i <> ": " <> show x <> " gave " <> show got
         <> ": "
         <> what
     in
-      { s: cq.s
+      { s: gf.s
       , out: acc.out <> map (say facts (phaseOf facts)) (judge facts)
           <> map (say tl.tasks (openCounts { tasks: tl.tasks })) (judgeCounts tl.tasks)
           <> map (say ow.facts (owns ow.facts)) (judgeOwner ow.facts)
@@ -93,6 +98,9 @@ run seed n = (foldl step { s: start seed, out: [] } (if n < 1 then [] else range
           <> map (say tp.facts (tellPlan tp.facts)) (judgeTell tp.facts)
           <> map (say mp.facts (modesPlan mp.facts)) (judgeModes mp.facts)
           <> map (say cq.facts (compactPlan cq.facts)) (judgeCompact cq.facts)
+          <> map (say qf.facts (quietForJobs qf.facts)) (judgeQuiet qf.facts)
+          <> map (say cf.facts (codingGate cf.facts)) (judgeCoding cf.facts)
+          <> map (say gf.facts (gateOf gf.facts)) (judgeGate gf.facts)
       }
 
 -- | The phase round-trips: each flag says which of wb's sets the phase is in (store.py, through
@@ -427,6 +435,113 @@ compactFrom s0 =
   where
   names = [ "a", "b", "c" ]
   r k = foldl (\x _ -> next x) s0 (range 0 k)
+
+type QuietFacts = { now :: Number, tasks :: Array { phase :: String, parked :: Boolean, mine :: Boolean, updatedAt :: Number } }
+
+judgeQuiet :: QuietFacts -> Array String
+judgeQuiet f =
+  check (q == not (any holds f.tasks)) "quietForJobs disagrees with active or recent waiting"
+    <> check (all (\t -> quietForJobs { now: f.now, tasks: [ t ] } == not ((phaseOf { phase: t.phase, parked: t.parked }).active || (rewakePlan
+        { phase: t.phase, parked: t.parked, mine: t.mine, updatedAt: t.updatedAt, now: f.now, busy: false, wake: true
+        , dropped: 0.0, acked: 0.0, seen: -1.0, marked: 0.0 }).recent)) f.tasks)
+      "quietForJobs disagrees with rewakePlan.recent"
+  where
+  q = quietForJobs f
+  holds t = let p = phaseOf { phase: t.phase, parked: t.parked } in p.active || (p.waits && t.mine && f.now - t.updatedAt <= 43200000.0)
+
+quietFrom :: Int -> { s :: Int, facts :: QuietFacts }
+quietFrom s0 = { s: built.s, facts: { now: 1.0e12, tasks: built.tasks } }
+  where
+  built = foldl add { s: next s0, tasks: [] } (range 1 (s0 `mod` 6))
+  add acc _ =
+    let
+      a = next acc.s
+      b = next a
+      c = next b
+    in
+      { s: c
+      , tasks: acc.tasks <> [ { phase: phaseFrom a b, parked: c `mod` 3 == 0, mine: b `mod` 2 == 0
+                              , updatedAt: 1.0e12 - toNumber (c `mod` 60000) * 1000.0 } ]
+      }
+
+type CodingFacts = { chosen :: String, asks :: String, allowed :: Array { used :: Boolean, when :: Boolean, started :: Boolean } }
+
+judgeCoding :: CodingFacts -> Array String
+judgeCoding f =
+  check (elem r.verdict [ "pass", "start", "ask", "refuse" ]) "verdict outside closed set"
+    <> check (f.asks /= "never" || (r.verdict == "pass" && r.open == -1.0)) "asks never did not pass"
+    <> check (not (mode == "only") || r.verdict /= "ask") "only asked instead of refusing or passing"
+    <> check (not (r.verdict == "start") || maybe false (\a -> not a.used && a.when && not a.started) (index f.allowed (floor r.open)))
+      "start did not point to an unstarted conditional allowance"
+    <> check (not (r.verdict == "ask") || mode == "ask") "asked when effective mode is not ask"
+    <> check (not (r.verdict == "refuse") || mode == "only") "refused when effective mode is not only"
+  where
+  r = codingGate f
+  mode
+    | f.asks == "never" = "decide"
+    | f.asks == "ask" = if f.chosen == "only" then "only" else "ask"
+    | f.chosen == "ask" || f.chosen == "only" = f.chosen
+    | otherwise = "decide"
+
+codingFrom :: Int -> { s :: Int, facts :: CodingFacts }
+codingFrom s0 =
+  { s: r 8
+  , facts:
+      { chosen: pick [ "", "decide", "ask", "only", "constructor" ] (r 0)
+      , asks: pick [ "ask", "never", "" ] (r 1)
+      , allowed: map (\k -> { used: r (k + 2) `mod` 2 == 0, when: r (k + 3) `mod` 2 == 0, started: r (k + 4) `mod` 2 == 0 })
+          (range 1 (r 7 `mod` 4))
+      }
+  }
+  where
+  r k = foldl (\x _ -> next x) s0 (range 0 k)
+
+judgeGate :: { words :: Array String, writes :: Array String } -> Array String
+judgeGate f =
+  check (all (\wrap -> let w = gateOf (f { words = wrap <> f.words }) in
+      w.removes == g.removes && w.dry == g.dry && w.gate == g.gate && w.word == g.word)
+      [ [ "env" ], [ "command" ], [ "FOO=1" ], [ "timeout", "5" ] ])
+    "wrapper invariance broken"
+    <> check ((g.dry /= []) == (elem g.gate [ "route", "start", "settings" ] && not (elem "--dry-run" g.args)
+        && (g.gate /= "route" || any (_ /= "--json") g.args)))
+      "dry non-empty condition violated"
+    <> check (not (g.word == "mv" && not (any (\w -> w == "-t" || w == "--target-directory") f.words)
+        && length ops >= 2 && not (elem "--" f.words))
+        || (g.removes == fromMaybe [] (init ops) && any (\w -> w.to == fromMaybe "" (last ops) && w.names == g.removes) g.writes))
+      "mv without -t did not remove init and write last"
+  where
+  g = gateOf f
+  ops = case index f.words 0 of
+    Just "mv" -> filter (\w -> w /= "mv" && w /= "-f" && w /= "-i" && w /= "-v") f.words
+    _ -> []
+
+gateFrom :: Int -> { s :: Int, facts :: { words :: Array String, writes :: Array String } }
+gateFrom s0 =
+  { s: r 3
+  , facts:
+      { words: fromMaybe [ "ls" ] (index cmds (r 0 `mod` length cmds))
+      , writes: if r 1 `mod` 3 == 0 then [ "out.txt" ] else []
+      }
+  }
+  where
+  r k = foldl (\x _ -> next x) s0 (range 0 k)
+  cmds =
+    [ [ "rm", "-f", "/s/a" ]
+    , [ "unlink", "/s/a" ]
+    , [ "shred", "-u", "/s/a" ]
+    , [ "truncate", "-s0", "/s/a" ]
+    , [ "mv", "a", "b" ]
+    , [ "mv", "a", "b", "c" ]
+    , [ "mv", "-t", "/d", "a", "b" ]
+    , [ "wb", "route" ]
+    , [ "wb", "route", "--json" ]
+    , [ "wb", "route", "trivial", "api" ]
+    , [ "wb", "route", "trivial", "api", "--dry-run" ]
+    , [ "wb", "start", "t", "--model", "m" ]
+    , [ "wb", "start", "t", "--model", "m", "--dry-run" ]
+    , [ "wb", "settings", "set", "cap", "5" ]
+    , [ "wb", "settings", "--json", "set", "cap", "5", "--dry-run" ]
+    ]
 
 check :: Boolean -> String -> Array String
 check ok what = if ok then [] else [ what ]

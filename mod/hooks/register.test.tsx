@@ -6690,7 +6690,7 @@ test('#1125: an API --model start\'s dry run runs where the start runs, cd and p
   const n = w.dryAt.length
   await bash('cd /b && wb route trivial deepseek/deepseek-flash --day-usd 5')       // /b is there
   expect(w.dryAt.slice(n)).toEqual(['/home/u/project'])
-  expect(routeCalls('cd /b && wb route trivial api', '/a', '/home/u')).toEqual({ calls: [['trivial', 'api']], hidden: false, at: ['/b'] })
+  expect(routeCalls('cd /b && wb route trivial api', '/a', '/home/u')).toEqual({ calls: [['route', '--dry-run', '--json', 'trivial', 'api']], hidden: false, at: ['/b'] })
   expect(routeCalls('cd "$R" && wb route trivial api', '/a', '/home/u').at).toEqual([''])
   await clock.advance(1000)
 })
@@ -6749,7 +6749,7 @@ test('#1014: a route change hidden in text another program runs, or two in one l
     const r = await bash(command)
     expect([command, r.asked, r.deny]).toEqual([command, 0, expect.stringContaining('run wb route (or wb start --model) as a command of its own')])
   }
-  expect(routeCalls('wb route && wb route trivial api').calls).toEqual([[], ['trivial', 'api']])
+  expect(routeCalls('wb route && wb route trivial api').calls).toEqual([['route', '--dry-run', '--json', 'trivial', 'api']])
   expect((await bash('wb route && wb route trivial api')).asked).toBe(1)  // a show beside it is no second change
   await clock.advance(1000)
 })
@@ -6775,7 +6775,7 @@ test('#1287: wb settings set on a role row asks in the dialog with its dry run\'
     expect([command, await bash(command)]).toEqual([command, { deny: undefined, asked: 0, question: '', dry: [] }])
   }
   expect((await bash('bash <<EOF\nwb settings set role-trivial api\nEOF')).deny).toContain('as a command of its own')
-  expect(routeCalls('wb settings set cap 5').calls).toEqual([['--settings', 'cap', '5']])
+  expect(routeCalls('wb settings set cap 5').calls).toEqual([['settings', 'set', 'cap', '5', '--dry-run', '--json']])
   await clock.advance(1000)
 })
 
@@ -6784,7 +6784,7 @@ test('#1336: wb settings --json set, settings\' own flag before set, is a Settin
   // unasked and wb refused it as if the mod weren't loaded
   const { clock, bash, files, w } = await routeProbe($, on)
   w.answer = 'Allow'
-  expect(routeCalls('wb settings --json set cap 9').calls).toEqual([['--settings', '--json', 'cap', '9']])
+  expect(routeCalls('wb settings --json set cap 9').calls).toEqual([['settings', 'set', '--json', 'cap', '9', '--dry-run', '--json']])
   expect(await bash('wb settings --json set cap 9')).toEqual({ deny: undefined, asked: 1, question: ROUTE_LINE,
     dry: [['settings', 'set', '--json', 'cap', '9', '--dry-run', '--json']] })
   expect(JSON.parse(files['/wb/route-ok.json']!)).toEqual({ argv: ROUTE_ARGV, change: ROUTE_LINE, at: expect.any(Number) })

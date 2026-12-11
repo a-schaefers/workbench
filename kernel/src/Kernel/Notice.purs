@@ -3,11 +3,11 @@
 -- | reads the files (notify.jsonl, a task's `acked` and `noticed`, its status, its open questions)
 -- | and carries the plan out: the toast, the wake, wb's compare-and-set (`wb ack`) that stays the
 -- | lock, the words. Each notice is delivered at most once while it is still true.
-module Kernel.Notice (Row, noticesDue, noticePlan, rewakePlan) where
+module Kernel.Notice (Row, noticesDue, noticePlan, rewakePlan, quietForJobs) where
 
 import Prelude
 
-import Data.Array (filter, findIndex, foldl, modifyAt, snoc)
+import Data.Array (any, filter, findIndex, foldl, modifyAt, snoc)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Kernel.Phase (phaseOf)
 
@@ -147,3 +147,18 @@ rewakeMs = 60.0 * 1000.0
 
 rewakeMaxMs :: Number
 rewakeMaxMs = 12.0 * 3600.0 * 1000.0
+
+-- | Whether the weekly model check and automatic optimize may run: no task anywhere active, and
+-- | none of this session's waiting on Claude within `rewakeMaxMs` (unparked).
+quietForJobs
+  :: { now :: Number
+     , tasks :: Array { phase :: String, parked :: Boolean, mine :: Boolean, updatedAt :: Number }
+     }
+  -> Boolean
+quietForJobs { now, tasks } = not (any holds tasks)
+  where
+  holds t =
+    let
+      p = phaseOf { phase: t.phase, parked: t.parked }
+    in
+      p.active || (p.waits && t.mine && now - t.updatedAt <= rewakeMaxMs)

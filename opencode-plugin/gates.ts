@@ -12,7 +12,7 @@
 // - an edit of routes.json or of an approval file (`route-ok*.json`, `send-ok*.json` in $WB_HOME),
 //   of upstream.json, `upstream-ok*.json` or upstream-repos.json (the tracked clones), or a shell
 //   command that writes one (the kernel's `writes`; upstream-repos.json's removal or move away
-//   too: removedBy), is denied for every agent;
+//   too: `removes`), is denied for every agent;
 // - an edit in a task's worktree meets the coding gate (the kernel's `codingGate`): pass, start,
 //   ask (the form) or refuse;
 // - an edit of commands.json that drops a repo's `"local_only": true` is refused (execute.before,
@@ -231,6 +231,8 @@ export interface Gate {
   readonly gate: string
   readonly args: ReadonlyArray<string>
   readonly writes: ReadonlyArray<{ readonly to: string }>
+  readonly removes: ReadonlyArray<string>
+  readonly dry: ReadonlyArray<string>
 }
 export type Classify = (words: ReadonlyArray<string>, writes: ReadonlyArray<string>) => Gate
 // a dry run's verdict: whether this call is a gated change (wb route's `--dry-run --json`) the user
@@ -297,7 +299,7 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
       if (kind === 'upstream') return UPSTREAM_OWN
     }
     // the tracked clones' record: removing it, or moving it away, untracks them all, the gate with them
-    for (const w of removedBy(c.words)) {
+    for (const w of g.removes) {
       const to = wordPath(w, here, p)
       if (to && basename(to) === TRACKED_FILE && guarded(to, p, real) === 'upstream') return UPSTREAM_OWN
     }
@@ -320,48 +322,24 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
       continue
     }
     if (g.gate !== 'route' && g.gate !== 'start' && g.gate !== 'settings') continue
-    // a show (`wb route`, `--json`) and a dry run change nothing
-    const live = !g.args.includes('--dry-run') && (g.args[0] === '--start' || g.args[0] === '--settings'
-      || g.args.some(a => a !== '--json'))
-    if (live && await dry(g.args, here || dir)) return VIA_TOOL(TOOL[g.gate as 'route' | 'start' | 'settings'])
+    if (g.dry.length && await dry(g.dry, here || dir)) return VIA_TOOL(TOOL[g.gate as 'route' | 'start' | 'settings'])
   }
   return ''
-}
-
-// The words a simple command removes or moves away, as written: rm's, unlink's, shred's and
-// truncate's operands, mv's sources (every operand but the last; all of them with -t); a word that
-// is no path matches no file. The kernel's `writes` sees only a write's target, so `rm
-// "$WB_HOME/upstream-repos.json"` passed and untracked every clone, the gate with them (the review of
-// PR 2, 2026-12-02). shell.ts's removedBy, the same rule: this file imports nothing of the mod's, so
-// a copy without it keeps these gates
-export function removedBy(words: ReadonlyArray<string>): string[] {
-  const cmd = (words[0] ?? '').split('/').pop()!.toLowerCase()
-  if (!['rm', 'unlink', 'shred', 'truncate', 'mv'].includes(cmd)) return []
-  const ops: string[] = []
-  let flags = true
-  for (const w of words.slice(1)) {
-    if (flags && w === '--') { flags = false; continue }
-    if (flags && w.startsWith('-')) continue
-    ops.push(w)
-  }
-  if (cmd !== 'mv' || words.some(w => w === '-t' || w.startsWith('--target-directory'))) return ops
-  return ops.slice(0, -1)
 }
 
 // --- the coding gate
 
 export type CodingVerdict = 'pass' | 'start' | 'ask' | 'refuse'
-export type Coding = (facts: { mode: string; allowed: ReadonlyArray<{ used: boolean; when: boolean; started: boolean }> }) =>
+export type Coding = (facts: { chosen: string; asks: string; allowed: ReadonlyArray<{ used: boolean; when: boolean; started: boolean }> }) =>
   { readonly verdict: CodingVerdict | string; readonly open: number }
 
-// The user's coding mode (coding.json `mode`, cli.coding_mode): `ask`, `only`, else `decide`; with
-// ``chosen``, '' for none chosen (Asking first's verdict decides then, #1720)
-export function codingMode(text: string | undefined, chosen = false): string {
+// The user's coding mode choice in coding.json (`mode`): `ask`, `only`, `decide`, or '' for none chosen
+export function codingMode(text: string | undefined): string {
   try {
     const mode = JSON.parse(text ?? '').mode
     if (mode === 'ask' || mode === 'only' || mode === 'decide') return mode
   } catch { /* none */ }
-  return chosen ? '' : 'decide'
+  return ''
 }
 
 // A task's allowances (tasks/<t>/coding.json `allowed`), the rows as they are

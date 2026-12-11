@@ -335,6 +335,29 @@ def owns_twin(*, session: str, ids: list, driver: str, host: str, gone: bool, cw
     return {"mine": judge(gone), "claims": judge(True)}
 
 
+def coding_twin(*, chosen: str, asks: str, allowed: list) -> dict:
+    """Kernel.Coding's codingGate as wb's cli.coding_mode judges it, for asks in ('ask', 'never'):
+    coding.json's `mode` (`chosen`) with How you work's Asking line (`asks`) over it (#1720, #1758)."""
+    if asks not in ("ask", "never"):
+        raise ValueError(f"coding_twin expects asks in ('ask', 'never'), got {asks!r}")
+    from unittest import mock
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from workbench import cli, console, store, studio
+    page = f"## Asking\n- {'always' if asks == 'ask' else 'never'} ask: coding\n".encode()
+    doc = {"mode": chosen} if chosen else {}
+    with mock.patch.object(store, "read_json", lambda path, default=None: doc if Path(path).name == "coding.json" else default), \
+            mock.patch.object(studio, "page_bytes", lambda: page), \
+            mock.patch.object(console, "verbose", lambda: False):
+        mode = cli.coding_mode()
+    if mode not in ("ask", "only"):
+        return {"verdict": "pass", "open": -1}
+    for k, row in enumerate(allowed):
+        if not row.get("used"):
+            return {"verdict": "start" if row.get("when") and not row.get("started") else "pass", "open": k}
+    return {"verdict": "ask" if mode == "ask" else "refuse", "open": -1}
+
+
 def purs_string(s: str) -> str:
     out = []
     for ch in s:

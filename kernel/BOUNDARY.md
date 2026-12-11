@@ -31,13 +31,14 @@ defined (`tests/test_kernel.py`).
 | `owns` | Kernel.Owner | whose task it is: the session's, and the session's to adopt once its own is gone, honoring headless conversations (#1815, #1906); `cli._scope` is its twin | mod/hooks/register.tsx:parts, mod/hooks/register.tsx:within, mod/hooks/register.tsx:spotOf, mod/hooks/register.tsx:near, mod/hooks/register.tsx:ranHere, mod/hooks/register.tsx:headlessOwner | core.ts; register.tsx; opencode-plugin/notices.ts (`ownerOf`, `nearest`, #1313, #1906) |
 | `noticesDue` | Kernel.Notice | which notices are due a look: per task its questions and newest notice within the hour (a run's within twelve hours, #1493), and each task's newest notice however old | born:#1325 | core.ts (and `runNoticesDue`: a run's own notices, keyed by run, #1278); register.tsx (`deliver`, `deliverRuns`); opencode-plugin/notices.ts (`deliver`, `deliverRuns`, #1313) |
 | `noticePlan` | Kernel.Notice | one due notice judged: still true, toasted once, and the act (skip, none, steer, hold, wake, ack, missed) | born:#1325 | core.ts (and `runNoticePlan`: its kind the phase a run's notice was raised in, #1278); register.tsx (`deliver`, `deliverRuns`); opencode-plugin/notices.ts (`deliver`: steer and queue, #1313; `deliverRuns`) |
-| `rewakePlan` | Kernel.Notice | the rewake net: recent, a candidate now, due, and the notice kind a phase stands for | mod/hooks/register.tsx:REWAKE_MAX_MS | core.ts; register.tsx (`rewake`, `quietForJobs`); opencode-plugin/notices.ts (`rewake`: its idle re-wake, #1313), jobs.ts (`quiet`, #1334) |
+| `rewakePlan` | Kernel.Notice | the rewake net: recent, a candidate now, due, and the notice kind a phase stands for | mod/hooks/register.tsx:REWAKE_MAX_MS | core.ts; register.tsx (`rewake`); opencode-plugin/notices.ts (`rewake`: its idle re-wake, #1313) |
+| `quietForJobs` | Kernel.Notice | whether background jobs may run: no task active, and none of this session's waiting on Claude within rewake's 12 h | opencode-plugin/jobs.ts:quiet | core.ts; register.tsx (`quietForJobs`); opencode-plugin/jobs.ts (`tick`) |
 | `tellPlan` | Kernel.Mode | what to tell a conversation of the rules: a first message's context blocks, or midway the rules it lacks, and what it has been told after | born:#1325 | core.ts; register.tsx (`unsaid`, `prompt.context`); opencode-plugin/upkeep.ts (`blocksOf`: its session instruction entries, #1315) |
 | `modesPlan` | Kernel.Mode | the sessions kept in workbench mode: whether this process's is, and the record to keep | mod/hooks/register.tsx:MODES_KEEP_MS | core.ts; register.tsx (`keepMode`, `modeKept`); the OpenCode plugin from #1312 |
 | `compactPlan` | Kernel.Mode | a task boundary: the mark kept, whether to read the context's usage now, and whether to compact | mod/hooks/register.tsx:COMPACT_AT | core.ts; register.tsx (`poll`, `compactAtBoundary`); opencode-plugin/upkeep.ts (`look`, `compactAtBoundary`, #1315) |
 | `awayNow` | Kernel.Away | whether the user is away from the terminal: the web chat used lately, or one of the session's tasks open since | mod/hooks/register.tsx:AWAY_MS | core.ts; register.tsx; the OpenCode plugin from #1319 |
-| `gateOf` | Kernel.Gate | which gate one simple command meets: cd, a send, an outward gh or git form, a role change (route, start with a model, settings set) or none; whether it hands work out; what it writes | mod/hooks/register.tsx:commandAt, mod/hooks/register.tsx:RESERVED, mod/hooks/register.tsx:PREFIXES, mod/hooks/register.tsx:HANDS_OUT, mod/hooks/register.tsx:GH_WRITES, mod/hooks/register.tsx:GIT_VALUED, mod/hooks/register.tsx:apiWrites, mod/hooks/register.tsx:wordOf, mod/hooks/register.tsx:wbArgs, mod/hooks/register.tsx:sendsOut, mod/hooks/register.tsx:sendArgs, mod/hooks/register.tsx:cdTarget, mod/hooks/register.tsx:settingsSet, mod/hooks/register.tsx:COPIES, mod/hooks/register.tsx:COPY_VALUED, mod/hooks/register.tsx:targets | core.ts; mod/hooks/shell.ts (delegates, runs, upstreamAim: both hosts' reading of a line, #1296); register.tsx (sendQuestion, routeCalls, writesTo); the OpenCode plugin's shell gate from #1314 and its upstream gate (`upstream.ts`, through shell.ts) |
-| `codingGate` | Kernel.Coding | an edit of a task's code under the user's coding mode and the task's allowances: pass, start, ask, refuse | born:#1325 | core.ts; register.tsx (codingRefusal); OpenCode's edit gate |
+| `gateOf` | Kernel.Gate | which gate one simple command meets: cd, a send, an outward gh or git form, a role change (route, start with a model, settings set) or none; whether it hands work out; what it writes, removes or moves away (`removes`), and its exact wb dry-run argv (`dry`) | mod/hooks/register.tsx:commandAt, mod/hooks/register.tsx:RESERVED, mod/hooks/register.tsx:PREFIXES, mod/hooks/register.tsx:HANDS_OUT, mod/hooks/register.tsx:GH_WRITES, mod/hooks/register.tsx:GIT_VALUED, mod/hooks/register.tsx:apiWrites, mod/hooks/register.tsx:wordOf, mod/hooks/register.tsx:wbArgs, mod/hooks/register.tsx:sendsOut, mod/hooks/register.tsx:sendArgs, mod/hooks/register.tsx:cdTarget, mod/hooks/register.tsx:settingsSet, mod/hooks/register.tsx:COPIES, mod/hooks/register.tsx:COPY_VALUED, mod/hooks/register.tsx:targets, mod/hooks/shell.ts:removedBy, opencode-plugin/gates.ts:removedBy | core.ts; mod/hooks/shell.ts (delegates, runs, upstreamAim: both hosts' reading of a line, #1296); register.tsx (sendQuestion, routeCalls, writesTo); the OpenCode plugin's shell gate (`gates.ts`, `consent.ts`) and its upstream gate (`upstream.ts`); `agy-plugin` (`consent.ts`, `mcp.ts`) |
+| `codingGate` | Kernel.Coding | an edit of a task's code under the user's `chosen` coding mode, Asking first's `asks` verdict and the task's allowances: pass, start, ask, refuse | mod/hooks/register.tsx:codingMode | core.ts; register.tsx (codingRefusal, wanted); OpenCode's and agy's edit gates |
 | `editTools` | Kernel.Coding | each host's file tools and the field that names the file | mod/hooks/register.tsx:EDIT_TOOLS | core.ts (editFields); register.tsx (codingRefusal's caller, callRows) |
 
 ## Modules
@@ -49,9 +50,10 @@ defined (`tests/test_kernel.py`).
 | Kernel.Phase | `phaseOf`, `openCounts` |
 | Kernel.Owner | `owns` |
 | Kernel.Away | `awayNow` |
-| Kernel.Notice | `noticesDue`, `noticePlan`, `rewakePlan` |
+| Kernel.Notice | `noticesDue`, `noticePlan`, `rewakePlan`, `quietForJobs` |
 | Kernel.Mode | `tellPlan`, `modesPlan`, `compactPlan` |
 | Kernel.Gate | `gateOf` (*The gate classifier*) |
+| Kernel.Gate.Targets | writesOf, removesOf and sendOf for Kernel.Gate |
 | Kernel.Coding | `codingGate`, `editTools` |
 
 ## Rulings
@@ -143,6 +145,8 @@ command runs. Out, every field always present:
 | `dirs` | `outward`: git's `-C` directories |
 | `delegates` | it hands work out (`wb start`, `next`, `feedback`, `steer`, `answer`, `resume`) |
 | `writes` | every file it writes: the redirects', tee's, dd's `of=`, a copy's destination with `names`, its sources |
+| `removes` | operands removed or moved away (`rm`, `unlink`, `shred`, `truncate`, `mv` sources) |
+| `dry` | exact `wb` dry-run argv for live `route`, `start`, `settings`, else `[]` |
 | `send` | `send`: `slug`, `title`/`titled`, `bodyFile`/`filed`, `draft`, `anyway`; `lack`: `slug`, `title`, `bodyFile`, `shell` (a `$` or backtick only the shell knows) or `""` |
 
 What a host does with each outcome, the same on both: follows `cd` from the session's directory

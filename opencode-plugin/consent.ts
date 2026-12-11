@@ -40,6 +40,7 @@ import {
   AGENTS_FILE, TOKENS_DIR, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
 } from './gates.ts'
 import { findWb, NAMESPACE_DESCRIPTION, wbEnv } from './wb.ts'
+import { gateOf } from '../mod/hooks/core.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { dirOfSession, sessionRoots, START_INPUT, startCall } from './tools.ts'
 import { simpleWords } from './words.ts'
@@ -424,8 +425,8 @@ export function tools(d: Deps) {
       options: opts,
       execute: async (input: unknown, ctx: { sessionID: string; signal?: AbortSignal }) => {
         const args = argsOf(input)
-        return gated(d, ctx.sessionID, ctx.signal, ['route', '--dry-run', '--json', ...args], ['route', ...args],
-          'not changed')
+        const dry = gateOf(['wb', 'route', ...args]).dry
+        return gated(d, ctx.sessionID, ctx.signal, dry.length ? [...dry] : null, ['route', ...args], 'not changed')
       },
     },
     {
@@ -439,9 +440,8 @@ export function tools(d: Deps) {
       execute: async (input: unknown, ctx: { sessionID: string; signal?: AbortSignal }) => {
         // the typed fields (tools.ts, #1335), the spec on stdin; `{args}` alone is the argv as it is
         const { args, stdin } = startCall(input)
-        // any abbreviation of --model (wb start's parser takes one), as the kernel's `start` gate
-        const dry = args.some(a => a.startsWith('--m')) ? ['route', '--dry-run', '--json', '--start', ...args] : null
-        return gated(d, ctx.sessionID, ctx.signal, dry, ['start', ...args], 'not started', RUN_MS, stdin)
+        const dry = gateOf(['wb', 'start', ...args]).dry
+        return gated(d, ctx.sessionID, ctx.signal, dry.length ? [...dry] : null, ['start', ...args], 'not started', RUN_MS, stdin)
       },
     },
     {
@@ -463,7 +463,8 @@ export function tools(d: Deps) {
         const key = String((input as Row)?.key ?? ''), value = String((input as Row)?.value ?? '')
         const said = (input as Row)?.said
         const words = typeof said === 'string' && said.trim() ? ['--said', said] : []
-        return gated(d, ctx.sessionID, ctx.signal, ['settings', 'set', key, value, ...words, '--dry-run', '--json'],
+        const dry = gateOf(['wb', 'settings', 'set', key, value, ...words]).dry
+        return gated(d, ctx.sessionID, ctx.signal, dry.length ? [...dry] : null,
           ['settings', 'set', key, value, ...words], 'not changed')
       },
     },
@@ -611,7 +612,7 @@ export class Gates {
       // a line OpenCode couldn't scan (metadata.reason) is one text: wb's own refusal guards it
       if (e.metadata?.reason !== undefined || !this.d.classify) return ''
       // most calls: no parse. upstream-repos names the tracked clones' record, whose removal (rm,
-      // unlink, shred, truncate: shellRefusal's removedBy) this skipped, so the check never ran (#1782,
+      // unlink, shred, truncate: gateOf's removes) this skipped, so the check never ran (#1782,
       // 2026-12-04: rm "$WB_HOME/upstream-repos.json" untracked every clone, the gate with them)
       if (!e.resources.some(r => /\b(?:wb|workbench|route|start|settings|patch|-ok)\b|routes\.json|upstream-repos|>|\btee\b|\bcp\b|\bmv\b|\bdd\b|\binstall\b|\bln\b|\brsync\b/.test(r))) return ''
       const session = await this.d.dir(e.sessionID)
@@ -680,18 +681,16 @@ export class Gates {
   async coding(abs: string, p: Places, session: string): Promise<string> {
     const task = taskOfPath(abs, p.home) || taskOfPath(this.d.real(abs), this.d.real(p.home))
     if (!task || !existsTask(this.d.read, p.home, task)) return ''
-    // none chosen is Asking first's `coding` verdict, as cli.coding_mode reads it (#1720): "Ask me
-    // first" at careful, or with "always ask: coding" in How you work; a choice the verdict
-    // contradicts is the user's line over it, which wins (studio.row_as_read, #1758)
-    const chosen = codingMode(this.d.read(join(p.home, 'coding.json')), true)
-    const v = (this.d.asks ? await this.d.asks(session) : null)?.coding
-    const mode = !v || (chosen && (chosen !== 'decide') === v.ask) ? chosen || 'decide' : v.ask ? 'ask' : 'decide'
-    if (mode === 'decide') return ''
-    if (!this.d.coding) return NO_KERNEL(task)
+    const chosen = codingMode(this.d.read(join(p.home, 'coding.json')))
+    const v = (this.d.asks ? await this.d.asks(session).catch(() => null) : null)?.coding
+    const asks = !v ? '' : v.ask ? 'ask' : 'never'
+    if (!this.d.coding) {
+      return asks === 'ask' || (asks !== 'never' && (chosen === 'ask' || chosen === 'only')) ? NO_KERNEL(task) : ''
+    }
     const file = join(p.home, 'tasks', task, 'coding.json')
     const allowed = allowances(this.d.read(file))
     const { verdict, open } = this.d.coding({
-      mode, allowed: allowed.map(x => ({ used: !!x.used, when: !!x.when, started: !!x.started })),
+      chosen, asks, allowed: allowed.map(x => ({ used: !!x.used, when: !!x.when, started: !!x.started })),
     })
     if (verdict === 'start') {
       // a one-task exception (#94) is under way from its first edit: the next hand-back spends it
@@ -902,11 +901,9 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
     asker, asks: d.asks, away: d.away, chat: d.chat,
     never: async (session, topics, label, about) => neverAsk(d, await root(session), topics, label, about),
     // a gated change whose topic Asking first asks about (#1720): only that one goes through the tool
-    dry: async (args, cwd, session) => {
-      const argv = args[0] === '--settings' ? ['settings', 'set', ...args.slice(1), '--dry-run', '--json']
-        : ['route', '--dry-run', '--json', ...args]
+    dry: async (argv, cwd, session) => {
       const owner = await root(session)
-      const q = gatedChange(await run(argv, { session: owner, cwd: existsSync(cwd) ? cwd : undefined, timeout: DRY_MS }))
+      const q = gatedChange(await run([...argv], { session: owner, cwd: existsSync(cwd) ? cwd : undefined, timeout: DRY_MS }))
       return q !== null && askedFor(await asks(owner), topicsOf(argv, q), q).ask
     },
     allow: async (task, session) =>

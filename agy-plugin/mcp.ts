@@ -33,6 +33,7 @@ import {
 import {
   UPSTREAM_AWAY, expandPath, places, postingMode, upstreamFile, upstreamMode,
 } from '../opencode-plugin/gates.ts'
+import { gateOf } from '../mod/hooks/core.ts'
 import { NOW_AWAY, NOW_NAME_POSTS, nowBeside, nowQuestion } from '../mod/hooks/shell.ts'
 import { ANSWER_ARGV, markExplicitReply, startListenerLifecycle, threadIdFor } from './chat.ts'
 import { startDriverBeatLifecycle } from './driver.ts'
@@ -920,18 +921,16 @@ export class McpBroker {
     try {
       if (short === 'route') {
         const a = argsOf(args)
-        const live = !a.includes('--dry-run') && a.some((x) => x !== '--json')
-        if (!live) return storeUngated()
-        const dry = ['route', '--dry-run', '--json', ...a]
+        const dry = [...gateOf(['wb', 'route', ...a]).dry]
+        if (!dry.length) return storeUngated()
         const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: HOOK_DRY_MS }))
         return await gateWithDry(dry, q)
       }
 
       if (short === 'start') {
         const c = startCall(args)
-        const hasModel = c.args.some((a) => a.startsWith('--m'))
-        if (!hasModel) return storeUngated()
-        const dry = ['route', '--dry-run', '--json', '--start', ...c.args]
+        const dry = [...gateOf(['wb', 'start', ...c.args]).dry]
+        if (!dry.length) return storeUngated()
         const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: HOOK_DRY_MS }))
         return await gateWithDry(dry, q)
       }
@@ -941,7 +940,8 @@ export class McpBroker {
         const valArg = String(args.value ?? '')
         const said = args.said
         const words = typeof said === 'string' && said.trim() ? ['--said', said] : []
-        const dry = ['settings', 'set', keyArg, valArg, ...words, '--dry-run', '--json']
+        const dry = [...gateOf(['wb', 'settings', 'set', keyArg, valArg, ...words]).dry]
+        if (!dry.length) return storeUngated()
         const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: HOOK_DRY_MS }))
         return await gateWithDry(dry, q)
       }

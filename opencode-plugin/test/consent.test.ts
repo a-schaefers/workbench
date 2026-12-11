@@ -47,7 +47,10 @@ test('a gated shell command is denied with the tool that asks, a show or an unga
   expect(await run('wb route')).toBe('')                                          // a show: no dry run
   expect(await run('wb route --json')).toBe('')
   expect(await run('wb route --dry-run --json trivial deepseek/x')).toBe('')
-  expect(gated).toEqual([['trivial', 'deepseek/x', '--day-usd', '5'], ['significant', '--gpu', 'qwen']])
+  expect(gated).toEqual([
+    ['route', '--dry-run', '--json', 'trivial', 'deepseek/x', '--day-usd', '5'],
+    ['route', '--dry-run', '--json', 'significant', '--gpu', 'qwen'],
+  ])
   expect(await run('wb start t --model deepseek/x')).toBe(VIA_TOOL('workbench_start'))
   expect(await run('wb settings set roles.trivial deepseek/x')).toBe(VIA_TOOL('workbench_settings_set'))
   expect(await run('wb patch send fix --title T --body-file b.md')).toBe(SEND_VIA_TOOL)

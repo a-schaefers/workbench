@@ -73,6 +73,10 @@ export const runNoticePlan = (f: { phase: string; raisedIn: string; ts: number; 
 // The rewake check (Kernel.Notice): recent, a candidate now, due, and the kind its phase stands for
 export const rewakePlan = (facts: Parameters<typeof K.rewakePlan>[0]): ReturnType<typeof K.rewakePlan> =>
   K.rewakePlan({ ...facts, phase: String(facts.phase ?? ''), parked: !!facts.parked })
+// Whether the weekly model check and automatic optimize may run (Kernel.Notice): no task active,
+// and none of this session's waiting on Claude within rewake's 12 hours
+export const quietForJobs = (now: number, tasks: ReadonlyArray<PhaseFacts & { mine: boolean; updatedAt: number }>): boolean =>
+  K.quietForJobs({ now, tasks: tasks.map(t => ({ phase: String(t.phase ?? ''), parked: !!t.parked, mine: !!t.mine, updatedAt: Number(t.updatedAt) || 0 })) })
 
 export type Said = Parameters<typeof K.tellPlan>[0]['want']
 // What to tell a conversation of the rules (Kernel.Mode): at its first message the context
@@ -96,14 +100,15 @@ export const compactPlan = (facts: Parameters<typeof K.compactPlan>[0]): ReturnT
 // Which gate one simple command meets (Kernel.Gate, #1364, #1314): its words as the host's parser
 // read them (Claude Code's shellparse, OpenCode's own scan) and the files its redirects write in;
 // the command's own word, the gate (closed), what that gate needs (cd's target, the dry run's
-// arguments, git's -C, the send's arguments), whether it hands work out, and every file it writes
+// arguments, git's -C, the send's arguments), whether it hands work out, every file it writes,
+// every operand it removes or moves away (`removes`), and the exact wb dry-run argv (`dry`)
 export type GateName = '' | 'cd' | 'send' | 'outward' | 'route' | 'start' | 'settings'
 export type Gate = Omit<ReturnType<typeof K.gateOf>, 'gate'> & { readonly gate: GateName }
 export const gateOf = (words: ReadonlyArray<string>, writes: ReadonlyArray<string> = []): Gate =>
   K.gateOf({ words, writes }) as Gate
 
-// The coding gate's rules (Kernel.Coding, #92): an edit of a task's code under the user's mode and
-// the task's allowances; `open`, the allowance a `start` stamps (-1 for none)
+// The coding gate's rules (Kernel.Coding, #92): an edit of a task's code under the user's chosen
+// mode, Asking first's verdict and the task's allowances; `open`, the allowance a `start` stamps (-1 for none)
 export type CodingFacts = Parameters<typeof K.codingGate>[0]
 export type CodingVerdict = 'pass' | 'start' | 'ask' | 'refuse'
 export type Coding = Omit<ReturnType<typeof K.codingGate>, 'verdict'> & { readonly verdict: CodingVerdict }
