@@ -752,14 +752,11 @@ class DocsFor20(unittest.TestCase):
         # after its title and the GitHub About text, with both hosts; the owner, 2026-11-27, made it
         # "orchestrator agent vs subagents throughout" (lifting 2026-11-23's "agents, not subagents")
         readme = (ROOT / "README.md").read_text()
-        pitch = readme.split("\n# ", 1)[1].split("\n\n")[1]
-        # the owner's own words, 2026-12-04, the GitHub About too: "the lead agent" is the pitch's
-        # name for the orchestrator agent, and the pitch's alone
-        # the owner's words, 2026-12-08, the About too: no host named, so a third (Antigravity's CLI)
-        # or a fourth costs the pitch nothing
-        self.assertIn("The lead agent plans, reviews and makes media", " ".join(pitch.split()))
-        self.assertIn("subagents, on your GPU or an API, write, test and run the work", " ".join(pitch.split()))
-        self.assertIn("turns your coding agent into", " ".join(pitch.split()))
+        pitch = ("\n" + readme).split("\n# ", 1)[1].split("\n\n")[1]
+        # the pitch leads with the coding-harness loop, names both GPU and API, and names no host
+        # so adding a host costs the pitch nothing; "lead agent" stays in the pitch alone
+        self.assertIn("Your lead agent plans and reviews", " ".join(pitch.split()))
+        self.assertIn("sandboxed subagents, on your GPU or an API, write and test the code", " ".join(pitch.split()))
         for host in ("OpenCode", "Claude Code", "Antigravity"):
             self.assertNotIn(host, pitch)
         self.assertLess(len(pitch), 350)                     # it is the About text too: GitHub's limit
@@ -845,10 +842,10 @@ class DocsForTheWebApp(unittest.TestCase):
             self.assertIn(fact, more)
 
     def test_the_readme_names_the_web_apps_settings_and_stats_and_its_phone_chat(self):
-        # #1288, and the rewrite of 2026-11-27: the web app's link and what it holds in *Using it*,
+        # #1288, and the rewrite of 2026-11-27: the web app's link and what it holds in *How it works*,
         # its phone chat one line, the detail in *The web chat*
         readme = " ".join((ROOT / "README.md").read_text().split())
-        using = readme[readme.index("## Using it"):readme.index("## Models and roles")]
+        using = readme[readme.index("## How it works"):readme.index("## Why")]
         self.assertIn("`http://localhost:8090/#token=…`", using)
         for fact in ("stats", "settings"):
             self.assertIn(fact, using)

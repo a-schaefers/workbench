@@ -1,10 +1,6 @@
-<p align="center"><img src="docs/logo.jpg" alt="Workbench: a warm light directing three little robot craftsmen at a workbench" width="720"></p>
-
 # Workbench
 
-Workbench turns your coding agent into an orchestrated creative studio.
-The lead agent plans, reviews and makes media while subagents, on your
-GPU or an API, write, test and run the work.
+Your lead agent plans and reviews while sandboxed subagents, on your GPU or an API, write and test the code.
 
 <p align="center"><a href="https://github.com/sponsors/a-schaefers"><img alt="Sponsor me on GitHub" src="https://img.shields.io/badge/Sponsor%20me-on%20GitHub-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white"></a></p>
 
@@ -24,63 +20,45 @@ https://github.com/user-attachments/assets/30ba580b-2e35-461e-bd69-057dcde1059e
 
 <sub>No player above? GitHub's mobile app shows only a link: [watch the video here](https://github.com/a-schaefers/workbench/raw/main/docs/workbench-video-v8.mp4).</sub>
 
-> "Workbench is considerably more sophisticated than a conventional AI coding plugin. It is
-> effectively an orchestration and execution infrastructure that combines premium reasoning models,
-> inexpensive API models and locally hosted models into a coordinated development environment."
->
-> ChatGPT, asked with no other context to investigate and rate the project
-> ([the full review](https://chatgpt.com/share/6b11c30f-76b8-83e9-9306-f92b4de8a2db)).
+## How it works
 
-<p align="center"><img src="docs/review-rating-breakdown.png" alt="The review's rating breakdown: architectural design 9.3, security engineering 8.7, technical ambition 9.5, testing and CI 9.0, cost optimization 8.0, documentation 8.7, extensibility 8.5, maintainability 7.0, production maturity 6.5, community and adoption 4.5, each out of 10" width="560"></p>
+<p align="center"><img src="docs/architecture-roles.svg" alt="The developer talks to the orchestrator agent, which plans, writes specifications and reviews. A task router sends each task to API subagents (any provider's models, a model per role) or local subagents (GPU-hosted models, hardware-aware routing). They implement, test and retry in isolated worktrees, then the work goes to review, approval and merge." width="480"></p>
 
-You describe a change to the orchestrator agent, which splits it into steps, writes a test for each
-one, and hands each step to a subagent running the model you chose for it, on your GPU or an API.
-Each subagent works on its own branch in a separate copy of the project. After each attempt the
-step's test runs; if it fails, the subagent sees the error and tries again without involving the
-orchestrator agent. When the test passes, the orchestrator agent reviews the change and reports to
-you. Each step is sized to the model that writes it ([why](ARCHITECTURE.md#why-its-built-this-way)).
+You describe a change to the orchestrator agent, which splits it into steps, writes an acceptance
+test for each one, and hands each step to a subagent running on your GPU or an API. Each subagent
+works on its own branch in an isolated copy of the project. After each attempt the step's test runs;
+if it fails, the subagent sees the error and retries without involving the orchestrator agent. When
+the test passes, the orchestrator agent reviews the diff and reports back. Each step is sized to the
+model that writes it ([why](ARCHITECTURE.md#why-its-built-this-way)).
 
-## What's new in 2.6
+Work is routed by [role](ARCHITECTURE.md#roles-which-model-a-kind-of-work-goes-to) (**Complex
+coding**, **Trivial coding**, **English writing**, plus any custom or media roles you add), so you
+can run all local, all API, or hybrid across GPUs and providers in parallel. You don't need to learn
+the settings or set up the Studio: the orchestrator agent runs both for you, tuning settings as it
+learns what you want and announcing each change. The web app at `http://localhost:8090/#token=…`,
+linked from the Workbench panel, shows the same chat beside live tasks, stats and settings.
 
-[2.6](https://github.com/a-schaefers/workbench/releases/tag/v2.6), released December 3, 2026, gives
-the orchestrator agent media work beside code.
+## Why
 
-| Work | What the orchestrator agent does |
-|---|---|
-| [Images](ARCHITECTURE.md#images) | Makes them with local generators, or paid ones within a limit you set |
-| [Audio](ARCHITECTURE.md#audio) | Makes and processes speech, sound effects and music |
-| [Video](ARCHITECTURE.md#video) | Makes clips and edits them with FFmpeg |
-| [Creative apps](ARCHITECTURE.md#the-studio) | Works in your apps through their MCP servers and ArtCraft skills |
-| Your preferences | Learns how you work |
-| Your tools | Keeps the apps and tools it uses up to date |
-| Other projects | Prepares fixes for bugs it finds in those tools, to send upstream |
+In a warm Claude Code session, handing a larger coding task off to a subagent costs the orchestrator
+agent about half the tokens of writing the code itself
+([measured](ARCHITECTURE.md#what-a-handoff-costs-claude-measured)).
 
-**The Studio goes far beyond ffmpeg and ImageMagick.** It has deep support for the ArtCraft suite:
-PhotoCraft, VectorCraft, FilmCraft, LightCraft, TextureCraft, MaterialCraft, and SoundCraft. Blender
-with its MCP server. Aseprite for 2D game sprites. Generative work through ComfyUI. Local speech with
-Kokoro and Qwen, sound effects with MOSS, music with ACE-Step, and a lot more. It knows the general
-landscape of tools, can help set them up, keep your stack up to date, and make recommendations for
-your flow.
+**A real task, start to finish:** adding save and load for replay files in C, run paired on the same
+Claude model (both graded by hidden tests and both passed) with a 27B local model at a 40K context
+window on one 16 GB GPU. Handed off, it took 1 review round and ~48K weighted Claude tokens (9K
+dispatch, 31K review wake, 8K accept) plus 0.03–0.16 kWh of GPU electricity (~1–5 cents), compared
+to ~116K weighted tokens writing it directly (~25 cents of Claude tokens).
 
-It is also fully in tune with generative multimedia API providers such as VidLab and Higgsfield, and
-others. These give you **more than 130 models from over twenty makers**, including Seedance, Kling,
-Veo, and Wan for video, Nano Banana Pro and GPT Image for stills, and ElevenLabs for voice.
-
-All of this Studio support begged a question, and we developed a solution. **Should we use local
-tools, API tools, or both? How does it know what you want?** Once a machine has a real creative
-stack, almost any request can be done by several tools. They overlap, work differently, and cost
-differently. A list in the code can't know what's installed on your machine or which tool you'd reach
-for. An orchestrator agent left to guess would choose differently from one session to the next, and
-could spend money you didn't mean to spend.
-
-Workbench **checks what this machine actually has, then decides in a fixed order**: what you say in
-the chat, the project's recipe, the *How you work* page in the web app's Studio, its notes on your
-tools, and finally the simplest tool that can do the job. The Studio page shows how it will choose.
+Cold-start sessions pay ~79K for base context and the skill either way (−10% to −18% on larger
+tasks), a round sent back adds ~25K, and small mechanical tasks cost as much or more (+34% to +54%),
+so batch small changes. The web app's Stats track your actual orchestrator agent tokens, GPU energy
+and API spend, and you can set a [daily cap on API spend](ARCHITECTURE.md#spend-what-an-api-task-costs).
 
 ## What you need
 
-- [OpenCode](https://opencode.ai) 2.3 or newer, even if you work in Claude Code, because the
-  subagents run in it.
+- [OpenCode](https://opencode.ai) 2.3 or newer, even if you work in Claude Code or Antigravity CLI,
+  because the subagents run in it.
 - Git 2.34 and Python 3.11 or newer, on Linux, macOS or WSL2.
 - A model for the subagents: an API provider connected in `opencode` with `/connect`, or a local
   model with tool calls and a 32K context window (at least 16K). If you have neither, the
@@ -91,264 +69,93 @@ tools, and finally the simplest tool that can do the job. The Studio page shows 
 
 Install the plugin in OpenCode, Claude Code or Antigravity CLI.
 
-### OpenCode Workbench (CLI only)
+### OpenCode (CLI)
 
 ```sh
 opencode plugin add 'github:a-schaefers/workbench#main'
 ```
 
-Open OpenCode in your project, pick the strongest model you have, local or API, for the orchestrator
-agent in `/models`, and type `/workbench`. OpenCode keeps the plugin up to date.
+Open OpenCode in your project, pick your strongest model in `/models`, and type `/workbench`.
+OpenCode keeps the plugin up to date.
 
-### Claude Code Workbench (CLI only)
+### Claude Code (CLI)
 
 ```sh
 claude plugin marketplace add a-schaefers/workbench
 claude plugin install workbench@workbench
 ```
 
-Open Claude Code in your project, choose the strongest Claude model for the orchestrator agent with
-`/model`, and type `/workbench`.
+Open Claude Code in your project, pick your strongest model with `/model`, and type `/workbench`.
 
-### Antigravity CLI Workbench (`agy`)
+### Antigravity CLI (`agy`)
 
 ```sh
 git clone https://github.com/a-schaefers/workbench
 workbench/bin/wb setup --agy
 ```
 
-`wb setup --agy` links the plugin, installs Workbench-managed skills, and configures `statusLine`
-in `~/.gemini/antigravity-cli/settings.json` (`stack_with_default: true`). Open `agy` in your project
-and type `/workbench` (`wb setup --agy --uninstall` removes the plugin link, Workbench-managed skills,
-and Workbench's `statusLine` entry while keeping your own skills and settings untouched).
-
-The side panel is its own terminal program, `wb pane`: the opening animation, the live task list,
-the followed task's transcript or diff, and the apprentice robot. When you run `agy` inside `tmux`,
-`/workbench` opens it in a right-hand split for you, without moving the keyboard from `agy`'s prompt
-(`/workbench-quit` closes it again). Outside `tmux`, run `wb pane` in a second terminal.
-
-Recommended `~/.tmux.conf` settings for `agy` and `wb pane`:
-
-```tmux
-set -g mouse on                          # click a pane to focus it, drag a border, wheel to scroll
-set -g history-limit 50000               # scrollback for long conversations
-set -sg escape-time 10                   # Esc reaches agy at once
-set -as terminal-features ',xterm*:RGB'  # 24-bit colour for the splash and the robot
-```
-
-- `tmux source-file ~/.tmux.conf` applies it to a running server.
-- With the mouse on, Shift+drag uses the terminal's own selection (copy to the clipboard as usual).
-- The wheel over `agy`'s side enters `tmux`'s copy mode; `q` leaves it.
-- Start `agy` in `tmux` with `tmux new -s agy 'agy …'`, then `/workbench`.
-
-Optional: to let Workbench's non-gated MCP tool calls run without a confirmation prompt each time, add
-`"mcp(workbench_wb/*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (gated
-changes still ask first).
-
-If you already have your own `statusLine` in `~/.gemini/antigravity-cli/settings.json`, `wb setup --agy`
-leaves it untouched; stack Workbench's with yours by piping stdin to both:
-
-```json
-"statusLine": { "type": "command", "command": "in=$(cat); printf '%s' \"$in\" | <your-command>; printf '%s' \"$in\" | ~/.gemini/config/plugins/workbench/bin/statusline", "stack_with_default": true }
-```
-
-Optional: to let an `agy` Workbench session talk to another Workbench driver over the local chat
-API, give it a teammate token of its own (`wb server token add <name>`, kept for example at
-`~/.workbench-tokens/<name>`) and add `ask-workbench` to `~/.gemini/config/mcp_config.json`.
-`wb setup --agy` never writes a token path; the server's `env` is yours to fill:
-
-```json
-{
-  "mcpServers": {
-    "ask-workbench": {
-      "command": "python3",
-      "args": ["/path/to/workbench/skill/agents/ask-workbench/scripts/mcp_server.py"],
-      "env": {
-        "WORKBENCH_URL": "http://localhost:8090",
-        "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/<name>"
-      }
-    }
-  }
-}
-```
-
-## Architecture
-
-<p align="center"><img src="docs/architecture-roles.svg" alt="The developer talks to the orchestrator agent (Claude Code or OpenCode), which plans, writes specifications and reviews. A task router sends each task to API subagents (any provider's models, a model per role) or local subagents (GPU-hosted models, hardware-aware routing). They implement, test and retry in isolated worktrees, then the work goes to review, approval and merge." width="480"></p>
-
-## Using it
-
-After `/workbench`, talk to the orchestrator agent as you normally would; the first time, it asks a
-few questions to set things up. You don't need to learn the settings or set up the Studio: the
-orchestrator agent runs both for you, tuning the settings and adding your tools as it learns what you
-want, and tells you each change. Change anything yourself whenever you like, or ask for a change in
-plain words: you work on it together. It spends money, raises a limit or posts to GitHub only when you
-say so. The web app at `http://localhost:8090/#token=…`, linked from the
-Workbench panel, has the same chat beside the subagents' tasks, your stats and settings. Turn on
-**New chat** in its Settings to start a conversation in one of your projects from the web app, with no
-terminal open.
-
-## Models and roles
-
-The subagents run on any model OpenCode can reach: API models from any provider, local models on
-your GPUs, or an OpenAI-compatible server elsewhere on your network. Workbench mixes them and runs
-many subagents in parallel.
-
-### Roles
-
-[Roles](ARCHITECTURE.md#roles-which-model-a-kind-of-work-goes-to) let you decide which model does
-which kind of work, since hard engineering, small edits, prose and media each have models that do
-them best. Each kind of work the orchestrator agent hands to a subagent goes to a role, and each
-role has its own model, on your GPU or from an API provider, with its own fallback.
-
-Three roles come built in, and you can add as many of your own as you need:
-
-- **Complex coding:** features, fixes across files, refactors, anything with tests to get right.
-- **Trivial coding:** small mechanical changes, such as a rename, a one-line fix or a comment.
-- **English writing:** documentation, README sections, release notes and messages.
-
-The orchestrator agent picks a role by its **Used for** description, which you can rewrite for any
-role. You can also limit a role to skills you choose.
-
-To add a role, use **Add a role** in Settings, or ask the orchestrator agent. Give it a label and a
-Used for description, then choose what it runs on and its model, as for any role.
-
-A role can also make media instead of code: give it one of your image, audio or video engines,
-local or a paid service, and that kind of work goes there. For example:
-
-- **Sound effects** on MOSS, on your own GPU, for a game's hits, footsteps and menu clicks.
-- **Voice-over** on ElevenLabs, for narration and character lines.
-- **Video clips** on Veo through VidLab, for trailers and short product shots.
-
-Setting up roles by hand is optional: the orchestrator agent also shapes them as you work. When it
-keeps getting a kind of work that no role fits, it adds a role for it, media roles included. When a
-role's results show that another model gets more of its work accepted, or does as well for less, it
-moves the role to that model. When you tell it how you want a role set up, it keeps that in **How you
-work** and follows it from then on. It never changes a role you set yourself. It never moves a setup
-that runs only on your GPU onto a paid API, or any setup onto a provider you don't already use.
-Whether it asks you before a change is up to the **Asking first** setting in Settings. Each change is
-announced with a way to undo it, and undoing one records your choice, so it isn't made again.
-
-### Setups
-
-- **All local:** a strong local model as the orchestrator agent in OpenCode, and local models for
-  the subagents. Nothing leaves your machines.
-- **All API:** a frontier model as the orchestrator agent, such as Claude Opus in Claude Code, and
-  API models for the subagents. No GPU needed.
-- **Hybrid:** an API model as the orchestrator agent, with the roles split between your GPUs and API
-  models: for example, Complex coding on a large local model and English writing on an API model,
-  or the reverse. A role set to run on **Both** (in Settings) prefers the GPU and moves new work to
-  its API model while the GPU is busy.
-
-On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
-from your results which local model suits each kind of work. Once a week it checks for better ones.
-Ollama has the fullest support; [other servers](ARCHITECTURE.md#running-your-own-server) and a
-GitHub Copilot sign-in work too.
-
-The web app's Stats show what each week's tasks used: GPU energy, API spend and, under Claude Code,
-the orchestrator agent's tokens. You can set a daily [limit on API
-spend](ARCHITECTURE.md#spend-what-an-api-task-costs) across all providers.
+Open `agy` in your project and type `/workbench`. See [docs/agy.md](docs/agy.md) for `wb pane`,
+`tmux`, stacking a custom `statusLine`, MCP permissions and teammate setup.
 
 ## Safety and privacy
 
-The subagents never touch your checkout, and their work is merged only after you accept it. Each
-subagent runs in a [sandbox](ARCHITECTURE.md#what-the-agent-knows) that confines its writes to its
-copy of the project and never lets it see your API keys or your Claude subscription's token. It
-can't read your credential files, your Emacs's own folder or anything you hide with `wb hide`. It
-can run only listed commands, and git only to read. The sandbox uses Landlock on Linux and Seatbelt on macOS.
+Subagents never touch your checkout, and their work is merged only after you accept it.
 
-Subagents on your own GPU don't send your code to any provider. A subagent on an API model sends
-what it reads to that model's provider. The orchestrator agent sends what it reads to its own
-model's provider, unless that model is local.
+Each subagent runs in a kernel [sandbox](ARCHITECTURE.md#what-the-agent-knows) (Landlock on Linux,
+Seatbelt on macOS) that limits its writes to its own copy of the project and hides your API keys,
+Claude token, credential files and anything you exclude with `wb hide`. A command list (which
+includes `bash`, `python` and `node`) and a read-only `git` keep it on task, but the kernel sandbox
+is what enforces the limits. Run `wb doctor` to confirm the sandbox is active: on a machine without
+Landlock (older kernels, some WSL2 setups) or Seatbelt, subagents run unconfined.
 
-## Sandboxed subagents
-
-A [sandbox profile](ARCHITECTURE.md#sandbox-profiles) runs a subagent with one MCP server's tools and
-nothing else of yours: no files, no shell, and on Linux a network of its own. Mail and a web browser,
-each in an Emacs of their own, are the first two. You can talk with one from the web app
-(`/sandbox mail`). The orchestrator agent can also [ask it a question](ARCHITECTURE.md#the-orchestrators-door)
-and get back one JSON object, checked against a schema. When a profile holds your data, that answer
-can only be IDs, counts, dates, yes or no, and fixed choices, so the orchestrator agent never reads
-your mail.
-
-A profile runs on its role's model: on your GPU, from an API provider, or [on your Claude
-subscription](ARCHITECTURE.md#claude-code-as-a-sandbox-engine) through Claude Code, after you run
-`wb setup --claude-code` once. This works the same with either orchestrator, OpenCode or Claude Code.
-[Building on Workbench's sandbox](ARCHITECTURE.md#building-on-workbenchs-sandbox) explains how to
-add your own.
+Network access is open by default, apart from blocked local ports. API keys stay outside the sandbox
+(swapped in by a local proxy), so a subagent cannot read them, but it can still send out code it can
+see. Subagents on your own GPU don't send code to any model provider; API subagents send what they
+read to that model's provider, and the orchestrator agent sends what it reads to its own model's
+provider unless that model is local.
 
 ## What else it does
 
-- Add the word `deepcode` to a request and the orchestrator agent runs several subagents in parallel
-  that check each other's work, then judges what they produce. Workbench ships
-  [flows](ARCHITECTURE.md#deep-workflows) for building, auditing, fixing and comparing attempts, and
-  you can write your own. Their roles (Finder, Verifier, Judge, Fixer, Reviewer, Builder, Chooser
-  and Critic) each use a built-in role's model until you give it one.
-- You can [schedule](ARCHITECTURE.md#scheduled-runs) work to run on a timer, even with OpenCode and
-  Claude Code closed.
-- Tasks run in the background, survive a restart of OpenCode or Claude Code, and [keep the machine
-  from sleeping](ARCHITECTURE.md#kept-awake). After a reboot, ask the orchestrator agent to resume
-  them.
-- Accepted commits carry your name as author and a
-  [trailer](ARCHITECTURE.md#git-commits-and-projects) naming the model that wrote the code.
-- When a review turns up a lesson, the orchestrator agent records it as a
-  [skill](ARCHITECTURE.md#the-skill-library) and gives it to later subagents.
-- To have the orchestrator agent finish the subagents' open tasks itself when you quit, use
-  `/workbench-quit-and-hand-back` (in Claude Code, `/workbench-quit-and-hand-back-claude`).
+### Studio and media
+
+Workbench also supports media work alongside code, using whatever local tools, engines or online
+services you configure:
+
+| Area | What is built and tested |
+|---|---|
+| [Images](ARCHITECTURE.md#images) (`wb image`) | Local CLI engines, OpenAI-compatible HTTP servers, AUTOMATIC1111/Forge/SD.Next (`/sdapi/`), ComfyUI API workflows and configured online services; GPU lease/unload coordination and sidecar metadata |
+| [Audio](ARCHITECTURE.md#audio) (`wb audio`) | Speech, sound effects and music via CLI engines, OpenAI `/v1/audio/speech` servers and configured online services; automated length, clipping, silence, `ffmpeg` spectrogram and transcript checks |
+| [Video](ARCHITECTURE.md#video) (`wb video`) | CLI video engines and configured online services; `ffprobe`/`ffmpeg` length, size and frame-strip inspection |
+| [Studio](ARCHITECTURE.md#the-studio) (`wb studio`) | Discovers installed desktop apps, `ffmpeg`/`ffprobe`/`magick`, connected MCP servers, skills, local engines and `services.json` adapters; chooses tools in a fixed precedence order with a configurable paid spend limit |
+
+### More features
+
+- **Sandbox profiles:** isolate a subagent to one MCP server with no files, no shell and (on Linux)
+  its own network namespace, or query it for a schema-checked JSON answer
+  ([Sandbox profiles](ARCHITECTURE.md#sandbox-profiles), [The orchestrator's door](ARCHITECTURE.md#the-orchestrators-door)).
+- **Connecting other apps:** other tools (such as Hermes Agent via the
+  [ask-workbench skill](skill/agents/ask-workbench/SKILL.md), any MCP client, or scripts on the
+  [chat API](docs/chat-api.md)) can send requests to the orchestrator agent over localhost.
+  **Program tokens** run work using the models and roles you have configured, cannot approve anything
+  on your behalf, and pause for your approval on actions gated by **Asking first** (by default
+  posting to GitHub, merging into your branches, permanently deleting files, and using a real
+  person's face or voice); **User tokens** carry your authority
+  ([The web chat](ARCHITECTURE.md#the-web-chat)).
+- **Headless dispatch & phone chat:** optional dispatch lets a token start terminal-free
+  conversations you can take over with `wb attach`, and the web app sends push notifications to your
+  phone ([The web chat](ARCHITECTURE.md#the-web-chat)).
+- **Deep workflows:** add `deepcode` to run parallel subagents that audit, verify, fix and judge
+  each other's work ([Deep workflows](ARCHITECTURE.md#deep-workflows)).
+- **Scheduled runs:** run work on a timer even with your terminal closed
+  ([Scheduled runs](ARCHITECTURE.md#scheduled-runs)).
+- **Background persistence & provenance:** tasks survive host restarts and
+  [keep the machine awake](ARCHITECTURE.md#kept-awake); accepted commits carry your name as author
+  and a [trailer](ARCHITECTURE.md#git-commits-and-projects) naming the model that wrote the code.
+- **Skill library & hand-back:** review lessons are saved as reusable
+  [skills](ARCHITECTURE.md#the-skill-library); `/workbench-quit-and-hand-back` (in Claude Code,
+  `/workbench-quit-and-hand-back-claude`) lets the orchestrator agent finish open tasks itself.
 
 Every command, setting and file is described in [ARCHITECTURE.md](ARCHITECTURE.md).
-
-## Connecting other apps
-
-Other programs can talk to the orchestrator agent through Workbench's web app, which listens only
-on this machine. Its **Connect** page shows each way in, with setup you can copy for this machine,
-and makes the token each program uses.
-
-![The Connect page: a check of a token, three programs' tokens with Revoke buttons, and setup steps to copy](docs/connect-page.png)
-
-### Access and approval
-
-Workbench gives two levels of access to programs that connect to it:
-- **Program tokens** are for other programs and AI tools. A program with one can send
-  requests and read the replies in its own conversations. The orchestrator agent handles those
-  requests the way it handles yours, using the models and roles you have configured. A program token
-  cannot approve anything on your behalf, change Settings, or read your other conversations. It
-  works only from this machine.
-- **User tokens** ("speaks as you" on the Connect page) carry your authority. Messages sent with
-  one are treated as yours, and the token can approve actions and change Settings. Only you can
-  create one. The orchestrator agent is never given one, so it can never approve its own requests.
-
-You choose in Settings, under **Asking first**, which actions wait for your approval. By default they
-are posting to GitHub, merging into your branches, permanently deleting files, and
-using a real person's face or voice. When work started by a program token reaches one of these
-actions, it pauses until you approve or decline it, in your terminal or in the web app.
-
-You can revoke any token on the Connect page at any time.
-
-### Conversations started by other programs
-
-You can let a program token open work in a project where no session is running ("dispatch"). The
-orchestrator agent then works without a terminal, as in a conversation started with New chat. If
-it reaches an action that needs your approval, you get a card in the web app, and an action left
-unanswered is declined. To take over a conversation running without a terminal, run `wb attach` in
-the project. You see what the orchestrator agent is doing, and once its current step finishes, the
-conversation opens in your terminal. Dispatch is off unless you turn it on, and it doesn't run when
-the orchestrator agent's model is on your GPU.
-
-Turning on dispatch for a token also makes the web app start with the machine, and a conversation
-cut off by a restart continues at the program's next request. You can also let that token's
-requests start new projects in a folder you choose.
-
-The ways in:
-- **AI tools such as Hermes Agent:** the [ask-workbench skill](skill/agents/ask-workbench/SKILL.md)
-  gives the tool a script that sends a request and waits for the report.
-- **Any MCP client** (Claude Desktop, Cursor, Gemini CLI and others): the same skill's MCP server,
-  `mcp_server.py`, offers the same requests as tools.
-- **Scripts:** the [chat API](docs/chat-api.md) is plain HTTP with the token in a header, so `curl`
-  works. Its [OpenAPI file](docs/chat-api.yaml) describes every route.
-- **Your phone:** the web app's [chat](ARCHITECTURE.md#the-web-chat) sends push notifications when
-  a report or question arrives. To open it away from this machine, point a tunnel or proxy you
-  trust at it.
 
 ## Contributing
 

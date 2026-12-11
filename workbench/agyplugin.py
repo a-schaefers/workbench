@@ -994,7 +994,7 @@ def install(root: Path | None = None) -> list[str]:
             recorded_sl = None
             sl_line = (
                 f"--  kept existing statusLine in {settings_path}; Workbench's was not added "
-                f"— to stack {sl_entry['command']} with yours, see README.md"
+                f"— to stack {sl_entry['command']} with yours, see docs/agy.md"
             )
 
     opts = options(root)

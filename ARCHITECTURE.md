@@ -10350,7 +10350,7 @@ client; the server needs no browser.
   (such as `~/.gemini/config/mcp_config.json` on `agy`), with `WORKBENCH_TOKEN_FILE` in that server's
   `env`: its stdio calls never pass the hosts' shell gate, where an interpreter heredoc could read
   the file anyway (the shell gate can't tell an agent's token file from a `wbu-` one). `CHAT_KEY_OWN`
-  says so (the #2009 review, 2026-12-08), and the README's `agy` quickstart shows the entry;
+  says so (the #2009 review, 2026-12-08), and `docs/agy.md` (linked from the README's `agy` quickstart) shows the entry;
   `wb setup --agy` never writes a token path. **The self-loop** (the Decision's free safeguard): a
   user-tier token
   used from inside the listening driver (ask_workbench.py run by its shell, with the variables in its
@@ -17207,7 +17207,7 @@ with zero npm dependencies and strict ES2023 types checked via
     it: `/workbench` inside `tmux` (`TMUX` set) splits the window to the right (`split-window -h -d -l 45%`: `-d`, so
     `agy` keeps the keyboard) with `agy`'s marks unset, tags the pane `@wb_pane=1` and `@wb_pane_session=<conversation>` and
     skips a second one already open in that window; `/workbench-quit` (or its hand-back) kills only the pane tagged for
-    its conversation, never one the user opened. Outside `tmux` the README's quickstart says to run `wb pane` in a second
+    its conversation, never one the user opened. Outside `tmux`, `docs/agy.md` (linked from the README's quickstart) says to run `wb pane` in a second
     terminal (and gives the recommended `~/.tmux.conf` settings for the mouse, `agy`'s colours and Esc), and `wb pane` refuses a model's shell, an agent's or a headless one (`PANE_REFUSED`, #1707) for the same
     reason it never shows the web app's link there. `renderPaneFrame` passes every piece of task text (transcript and diff
     lines, `meta`/`routed`/`activity`/`clock`, `why`, and the task list's fields) through `tasks.ts`'s `printable` (#2012)

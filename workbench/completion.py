@@ -50,9 +50,8 @@ KINDS: dict[tuple[tuple[str, ...], str], str] = {
 KIND_WORDS = {"role", "name", "task", "model", "skill"}
 
 SHELLS = ("bash", "zsh", "fish")
-PITCH = ("Workbench turns your coding agent into an orchestrated creative studio. The lead agent "
-         "plans, reviews and makes media while subagents, on your GPU or an API, write, test and run "
-         "the work.")
+PITCH = ("Your lead agent plans and reviews while sandboxed subagents, on your GPU or an API, "
+         "write and test the code.")
 # the environment a user sets (CLAUDE.md's *State and config*): store.PATH_VARS's own, then the mod's
 ENV_HELP = {
     "WB_HOME": "the state directory: tasks, notices, results (default ~/.local/state/workbench)",
