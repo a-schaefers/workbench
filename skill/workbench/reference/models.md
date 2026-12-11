@@ -58,6 +58,8 @@ model a process (llama-server, vLLM). Its options (the server's own flags: `-c`,
 sampling, cache type) go in `wb model args <provider>/<model> -- "<options>"` rather than the start
 script, on the user's word: wb appends them to the start command, each one word, restarts the server
 with them at its next load, and the user sees and edits them in Settings (`<model> server options`).
+A window flag there (`-c`, `--ctx-size`, `--max-model-len`, `--context-length`) is what OpenCode is told
+too, and what `wb optimize` measures and `wb optimize apply` raises; without one it isn't measured.
 Ollama running with no provider: `wb model add
 ollama/<model>` writes it itself. `wb doctor` names each provider it skipped and why; one on
 another host that is the user's own server (WSL2's Windows host, a LAN box) needs `local: true`,

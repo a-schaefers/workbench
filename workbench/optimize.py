@@ -13,7 +13,10 @@ ask, through Claude.
 
 What it measures, for each Ollama model: the largest window that keeps the model and its context
 all in VRAM, by Ollama's own placement (/api/ps `size_vram` against `size`) after a load at each
-window tried. On 2026-11-18 a 64K window that put a tenth of a 27B model in system RAM wrote at
+window tried. For a server wb starts itself (models.json `start` and `stop`) whose options set its
+window (models.CONTEXT_FLAGS): the largest window it starts at, serves and answers at without
+slowing (SPILL_SPEED), each try a start with that window flag's value (probe_server; the owner,
+2026-12-10). On 2026-11-18 a 64K window that put a tenth of a 27B model in system RAM wrote at
 ~17-21 tok/s where its 32K window, all on the GPU, wrote at ~37; the bigger window still spared
 Claude review rounds. Where the line falls depends on the card, the model and the server, so it is
 measured here, and Claude and the user choose with both facts in hand.
@@ -29,6 +32,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import statistics
 import sys
@@ -44,6 +48,14 @@ HOLDER = "wb optimize"   # its name in gpu.json, which tells real work it may st
 STEP = 4096              # windows tried are multiples of this
 LOAD_GUESS = 20          # seconds a load takes when nothing has measured one (a 27B: 10 s from cache)
 MAX_WINDOW = 131072      # never asked past this: a long context's cache could fill system RAM
+# A started server says nothing of its placement: llama.cpp puts what doesn't fit in system RAM
+# (or shrinks what it can) and still answers, slower. A window whose reply writes slower than this
+# share of the served window's is taken as spilled: a 64K window with a tenth of a 27B model in RAM
+# wrote at about half its 32K speed (2026-11-18)
+SPILL_SPEED = 0.7
+UNFLAGGED = ("give its server a window flag in wb model args (-c, --ctx-size, --max-model-len or "
+             "--context-length) to have it measured")
+NONE_HERE = "no local model here to measure: an Ollama one, or a server wb starts with a window flag (wb models)"
 PKG_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -62,19 +74,46 @@ def state() -> dict:
 
 
 def candidates() -> list[models.Model]:
-    """The Ollama models that can be measured: this machine's and those on another machine's
-    Ollama (wb remote), where the same /api/ps placement says what fits its card (#115). Not one
-    the user keeps loaded (models.json `keep_loaded`, by id, by name, or an alias of the same
-    model): each probe unloads and reloads its model, and a background measurement dropped the
-    user's autocomplete model, which #215 protected only from eviction (#254, the audit of 1.2).
-    Nor this machine's when it has no GPU Ollama can use (no_gpu_here). Nor an API model, an
-    Ollama cloud one included, whatever a later discovery lists: a probe or a --bench replay
-    would send code to ollama.com or a paid provider unasked (#1026)."""
+    """The models that can be measured: the Ollama ones, this machine's and those on another
+    machine's Ollama (wb remote), where the same /api/ps placement says what fits its card (#115);
+    and this machine's servers wb starts and stops itself whose options set their window
+    (started_server, with a window flag: the owner, 2026-12-10). Not one the user keeps loaded
+    (models.json `keep_loaded`, by id, by name, or an alias of the same model; a server, nor one
+    a kept model shares): each probe unloads and reloads its model, and a background measurement
+    dropped the user's autocomplete model, which #215 protected only from eviction (#254, the
+    audit of 1.2). Nor this machine's when it has no GPU Ollama can use (no_gpu_here). Nor an API
+    model, an Ollama cloud one included, whatever a later discovery lists: a probe or a --bench
+    replay would send code to ollama.com or a paid provider unasked (#1026)."""
     held = models.keep_loaded(drivers=False)  # the user's alone: free_gpu() unloads a driver's too
     bare: dict = {}
-    return [m for m in models.discover().values()
-            if m.engine == "ollama" and getattr(m, "kind", "gpu") == "gpu" and not m.cloud and m.id not in held and not models._kept_name(m.name, held)
+    found = models.discover()
+    return [m for m in found.values()
+            if (m.engine == "ollama" or started_server(m, held, found) and window(m))
+            and getattr(m, "kind", "gpu") == "gpu" and not m.cloud and m.id not in held and not models._kept_name(m.name, held)
             and (m.remote or not no_gpu_here(m, bare)) and models.status(m)["available"]]
+
+
+def started_server(m: models.Model, held: set | None = None, found: dict | None = None) -> bool:
+    """Whether ``m`` is a server of this machine's that wb starts and stops itself (models.json
+    `start` and `stop`), and none of its server's models is kept loaded: a probe stops it and
+    starts it again at each window tried."""
+    if m.engine != "server" or m.remote or not m.start or not m.stop or getattr(m, "kind", "gpu") != "gpu":
+        return False
+    held = models.keep_loaded(drivers=False) if held is None else held
+    found = models.discover() if found is None else found
+    return m.id not in held and not any(o.engine == "server" and o.server == m.server and o.id in held
+                                        and not o.remote for o in found.values())
+
+
+def window(m: models.Model) -> int | None:
+    """The window a started server's options set (models.window_arg), None without a window flag."""
+    return models.window_arg(models.server_args(m))
+
+
+def unflagged() -> list[str]:
+    """The started servers that can't be measured for want of a window flag in their options."""
+    held, found = models.keep_loaded(drivers=False), models.discover()
+    return [m.id for m in found.values() if started_server(m, held, found) and not window(m)]
 
 
 def no_gpu_here(m: models.Model, seen: dict | None = None) -> bool:
@@ -93,6 +132,10 @@ def no_gpu_here(m: models.Model, seen: dict | None = None) -> bool:
 
 
 def served(m: models.Model) -> int:
+    """The window ``m`` runs at: a started server's window flag (what its server is started with,
+    whatever OpenCode is told), else its entry's limit.context."""
+    if m.engine == "server" and (w := window(m)):
+        return w
     return (m.config.get("limit") or {}).get("context") or models.MIN_WINDOW
 
 
@@ -261,27 +304,107 @@ def probe(m: models.Model, window: int) -> dict:
         models._unload(m)
 
 
+def _speed(m: models.Model) -> float | None:
+    """The tokens a second of one short reply from ``m``'s server (its OpenAI API), None when it
+    gives none: llama.cpp's own `timings.predicted_per_second`, else the reply's tokens over the
+    request's time."""
+    import urllib.request
+    body = {"model": m.name, "messages": [{"role": "user", "content": "Count from one to twenty."}],
+            "max_tokens": 32, "temperature": 0, "stream": False}
+    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {m.api_key}"} if m.api_key else {})}
+    req = urllib.request.Request(f"{m.openai_base}/chat/completions", data=json.dumps(body).encode(),
+                                 headers=headers)
+    t0 = time.monotonic()
+    try:
+        with models._open(req, timeout=300) as r:
+            got = json.loads(r.read() or b"{}")
+    except Exception:  # a reply refused or cut off: the window doesn't serve
+        return None
+    took = time.monotonic() - t0
+    if not isinstance(got, dict) or not got.get("choices"):
+        return None
+    if isinstance(t := (got.get("timings") or {}).get("predicted_per_second"), (int, float)) and t > 0:
+        return float(t)
+    n = (got.get("usage") or {}).get("completion_tokens")
+    return n / took if isinstance(n, (int, float)) and n > 0 and took > 0 else None
+
+
+def _trained(m: models.Model) -> int | None:
+    """The window a started server's model was trained on, when its /v1/models says (llama.cpp's
+    meta.n_ctx_train); the search goes no higher."""
+    body = models._ask(f"{m.openai_base}/models", m.api_key)
+    cards = [x for x in (body or {}).get("data") or [] if isinstance(x, dict)] if isinstance(body, dict) else []
+    return next((v for x in cards if isinstance(x.get("meta"), dict)
+                 and (v := models._pos(x["meta"].get("n_ctx_train")))), None)
+
+
+def probe_server(m: models.Model, window: int) -> dict:
+    """Start ``m``'s server at ``window`` (its options with the window flag's value replaced:
+    models.json untouched) and ask it one short reply: {window, up, served, speed}. ``up``: it
+    started and replied; ``served``: the window it says it gives (llama.cpp's n_ctx, vLLM's
+    max_model_len; None when unsaid). A start that fails is a window that doesn't fit, not a
+    failed run. Its server is stopped before and after: the next load starts it with its own
+    options. A RuntimeError when its stop command fails, as nothing could be measured."""
+    warn = lambda s: print(s, flush=True)  # noqa: E731
+
+    def stop():
+        if models.status(m)["resident"] and not models.stop_server(m, warn, "not measured"):
+            raise RuntimeError(f"{m.id}'s server can't be stopped (its stop command), so it can't be measured")
+    stop()
+    try:
+        try:
+            models.start_server(m, models.launch(m, models.with_window(models.server_args(m), window)))
+        except RuntimeError as e:
+            # its stop command all the same: a start that hung, or half came up, holds memory the
+            # next window's start needs, and answers nothing that stop() would see
+            models._run_stop(m, lambda s: None)
+            return {"window": window, "up": False, "served": None, "speed": None, "why": str(e)[:200]}
+        models._FACTS.pop((m.root, m.name), None)  # this start's window, not one cached before it
+        served = models.server_facts(m.root, m.name, m.api_key)["context"]
+        # the better of two replies: on a desktop card the same window wrote at 123, 166 and 197
+        # tok/s on three starts as the desktop's share of VRAM moved (2026-12-10), and one slow
+        # reply read as a spill would reject a window that fits
+        speed = max((s for s in (_speed(m), _speed(m)) if s), default=None)
+        return {"window": window, "up": speed is not None, "served": served,
+                "speed": round(speed, 1) if speed else None, "trained": _trained(m)}
+    finally:
+        stop()
+
+
 def fit(m: models.Model, trained: int | None, check=lambda: None) -> dict:
     """The largest window (a multiple of STEP) at which ``m`` is all in VRAM here, searching
     below the served window when it spills, else above it up to twice it (and what it was
-    trained on). ``check`` runs between loads: it raises Stopped when real work wants the GPU."""
+    trained on). ``check`` runs between loads: it raises Stopped when real work wants the GPU.
+    A started server's tries are probe_server's: a window fits when it came up and replied, was
+    served whole, and wrote at no less than SPILL_SPEED of the served window's speed."""
     tried: list[dict] = []
+    server = m.engine == "server"
 
     def whole(w: int) -> bool:
         check()
         t0 = _CLOCK()
-        r = probe(m, w)
+        r = probe_server(m, w) if server else probe(m, w)
         tried.append(r)
         console.detail("optimize", "probe", model=m.id, window=w, size=r.get("size"), vram=r.get("vram"),
                        served=r.get("served"), ms=int((_CLOCK() - t0) * 1000))
         # a server that serves less than was asked (Ollama clamped to 16K at every load) hasn't
         # shown that ``w`` fits: placement alone recorded a 64K fit it never served (#338, the
         # audit of 1.4)
-        return r["vram"] >= r["size"] and not (r.get("served") and r["served"] < w)
+        if r.get("served") and r["served"] < w:
+            return False
+        if not server:
+            return r["vram"] >= r["size"]
+        # the speed to keep: the served window's, else the smallest window's that replied
+        base = next((x["speed"] for x in tried if x["window"] == now and x.get("speed")), None) or \
+            next((x["speed"] for x in sorted(tried, key=lambda x: x["window"]) if x.get("speed")), None)
+        return r["up"] and not (base and r["speed"] < SPILL_SPEED * base)
 
     now = served(m)
+    first = whole(now)
+    # a started server says its trained window only once it runs (probe_server's `trained`)
+    trained = trained or next((r["trained"] for r in tried if r.get("trained")), None)
     top = min(trained or MAX_WINDOW, 2 * now, MAX_WINDOW) // STEP * STEP
-    if whole(now):
+    if first:
         good, bad = now, None
         if top > now:
             if whole(top):
@@ -299,6 +422,12 @@ def fit(m: models.Model, trained: int | None, check=lambda: None) -> dict:
         good, bad = (mid, bad) if whole(mid) else (good, mid)
     at = next((r for r in tried if r["window"] == now), None)
     short = [r["served"] for r in tried if r.get("served") and r["served"] < r["window"]]
+    if server:
+        if not any(r["up"] for r in tried):  # its own failure, not a window's: skipped, retried
+            raise RuntimeError(f"its server didn't come up at any window tried "
+                               f"({next((r['why'] for r in tried if r.get('why')), 'no reply')})")
+        return {"window": now, "fits": good, "spill": None, "clamped": max(short) if short else None,
+                "engine": "server", "tried": tried, "ts": store.now()}
     # nothing of it on a GPU at any window: Ollama runs it on the CPU here, and there is no GPU
     # fit to advise on (#809)
     cpu = good is None and bool(tried) and not any(r["vram"] for r in tried)
@@ -343,7 +472,8 @@ def advice(model_id: str, row: dict) -> str:
     its variant, still registered: every wb start repeated the advice, and the command it named
     answered "exists already", #584)."""
     tried = row.get("tried") if isinstance(row.get("tried"), list) else []
-    on_cpu = row.get("cpu") or (row.get("fits") is None and tried  # a row from before `cpu`
+    server = row.get("engine") == "server"  # a started server's (probe_server): no placement read
+    on_cpu = row.get("cpu") or (row.get("fits") is None and tried and not server  # a row from before `cpu`
                                 and not any(isinstance(r, dict) and r.get("vram") for r in tried))
     if applied(model_id, row) or on_cpu:  # on the CPU here: no GPU to fit (#809)
         return ""
@@ -351,10 +481,18 @@ def advice(model_id: str, row: dict) -> str:
     k = lambda n: f"{n // 1024}K"  # noqa
     if fits is None:
         return f"{model_id}: doesn't fit the GPU whole even at {k(models.MIN_WINDOW)}"
+    if server and row.get("clamped") and row["clamped"] < w:  # a --parallel split, say: no Ollama fix
+        return (f"{model_id}: its server served {k(row['clamped'])} whatever its window flag asked "
+                f"(it starts at {k(w)}); {k(fits)} is what was seen to fit")
     if row.get("clamped") and row["clamped"] < w:  # #338: the window it runs at, not the one asked
         return (f"{model_id}: the server served it {k(row['clamped'])} whatever was asked (OpenCode "
                 f"is told {k(w)}); {k(fits)} is what was seen to fit. Fix the server's window "
                 f"(OLLAMA_CONTEXT_LENGTH?) or wb model add {model_id} --context {row['clamped']}")
+    if server and fits != w:  # apply sets its window flag: no entry beside it
+        return (f"{model_id}: {k(fits)} fits all on the GPU here, more than the {k(w)} it serves: "
+                f"wb optimize apply {model_id} sets it" if fits > w else
+                f"{model_id}: its {k(w)} window doesn't fit all on the GPU here (it failed, or wrote "
+                f"slower); {k(fits)} does: wb optimize apply {model_id} sets it")
     if spill:
         return (f"{model_id}: its {k(w)} window puts {spill}% of it in system RAM here (slower); "
                 f"{k(fits)} fits all on the GPU. A bigger window compacts less, a whole one writes "
@@ -406,11 +544,13 @@ def apply(m: models.Model) -> str:
     """Make the measured window an entry of its own beside ``m``: an Ollama model with that
     num_ctx (from ``m``, no download) and OpenCode's entry, copied from ``m``'s (its options,
     such as thinking off, and output cap kept while the window leaves room: ``budget``), with
-    the new window."""
+    the new window. A started server's: apply_server."""
     row = (state().get("models") or {}).get(m.id) or {}
     fits = row.get("fits")
     if not fits or fits == row.get("window"):
         raise RuntimeError(f"no measured window to apply for {m.id}: wb optimize start first")
+    if m.engine == "server":
+        return apply_server(m, row, fits)
     name = entry_name(m.name, fits)
     provider = m.id.split("/", 1)[0]
     entry = dict(m.config)
@@ -458,6 +598,45 @@ def apply(m: models.Model) -> str:
             "you'd rather it never runs")
 
 
+def apply_server(m: models.Model, row: dict, fits: int) -> str:
+    """A started server's measured window, set where it runs: its window flag's value in its
+    options (models.json `args`, as wb model args sets them) and its OpenCode entry's limits
+    (budget), both, so the server and OpenCode agree. No entry beside it: one server, one
+    window. Its server restarts with it at its next load (models.restart_why)."""
+    args = models.server_args(m)
+    old = models.window_arg(args)
+    if old is None:
+        raise RuntimeError(f"{m.id}'s server options have no window flag now: {UNFLAGGED}")
+    set_window(m, models.with_window(args, fits), fits)
+    # measured already: the window that fit, so its new options don't make a run due (stale)
+    _record(m.id, {**row, "window": fits, "applied": m.id, "ts": store.now()})
+    console.say("optimize", "applied: a started server's window flag and its OpenCode limits", model=m.id,
+                window=fits, was=old)
+    return (f"{m.id}: window {old // 1024}K → {fits // 1024}K, measured all on the GPU here; its "
+            f"server restarts with it at its next load (undo: wb model args {m.id} -- "
+            f"\"{shlex.join(args)}\")")
+
+
+def set_window(m: models.Model, args: list[str], window: int | None) -> str:
+    """Set a started server's options to ``args`` (models.json `args`) and, with ``window`` (the
+    window they set), its OpenCode entry's limits to that window (budget): wb model args' and
+    apply_server's one path, so the window a server starts with is the one OpenCode is told (the
+    owner, 2026-12-10: its args said -c 32768, OpenCode another window). The entry first: a
+    config wb can't write refuses before anything changed. What was done, as words to add to a
+    line ("" when OpenCode already had that window)."""
+    said = ""
+    if window:
+        provider, key = m.id.split("/", 1)
+        lim = (m.config.get("limit") or {})
+        if lim.get("context") != window:
+            limit, opts = budget(m.config, window)
+            entry = {"limit": limit, **({"options": opts} if m.config.get("options") else {})}
+            models.write_entry(provider, key, entry)
+            said = f"OpenCode is told its {window // 1024}K window too"
+    models.set_override(m.id, "args", list(args) or None)
+    return said
+
+
 def _driver_on_gpu() -> bool:
     """Whether a live local OpenCode driver drives a model on this machine's GPU (store.driver_models,
     a model discover() finds there): the unasked --if-due run then waits, as for a task. Its probes
@@ -490,7 +669,7 @@ def start(bench: bool = False, if_due: bool = False) -> list[str]:
             console.detail("optimize", "not started", why=held, due=why or None, models=len(ms))
             return []
     if not ms:
-        raise RuntimeError("no Ollama model here to measure (wb models)")
+        raise RuntimeError(NONE_HERE)
     if models.holders():
         raise RuntimeError("a task holds the GPU: run wb optimize start once it is done (real work first)")
     from . import context  # its bench replays' agents get the user's PYTHONPATH (#512)
@@ -545,8 +724,9 @@ def report() -> list[str]:
     elif st.get("stopped"):
         out.append(f"stopped: {st['stopped']}")
     rows = st.get("models") or {}
+    bare = [f"{mid}: not measured: {UNFLAGGED}" for mid in unflagged()]
     if not rows and not out and not st.get("skipped"):
-        return ["not run yet: wb optimize estimate, then wb optimize start (Ollama models only)"]
+        return ["not run yet: wb optimize estimate, then wb optimize start", *bare]
     for mid, row in rows.items():
         if made := applied(mid, row):  # not "fits all on the GPU": it spills, its variant doesn't
             out.append(f"{mid}: {row['fits'] // 1024}K fits all on the GPU here; {made}, applied, "
@@ -558,7 +738,7 @@ def report() -> list[str]:
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(row.get("retry_after") or 0))
         out.append(f"{mid}: not measured ({row.get('why')}); tried again after {when}, or by "
                    "wb optimize")
-    return out
+    return out + bare
 
 
 def _on_term(*_):
@@ -613,8 +793,9 @@ def main() -> None:
                         models.free_gpu()
                         freed = True
                         console.detail("optimize", "this machine's GPU emptied for the probes", model=m.id)
-                    try:
-                        trained = models.ollama_show(m.root, m.name).get("context_length")
+                    try:  # a started server's: read by its first probe (fit)
+                        trained = models.ollama_show(m.root, m.name).get("context_length") \
+                            if m.engine == "ollama" else None
                     except Exception as e:
                         trained = None
                         console.detail("optimize", "the trained window can't be read: searched without it",

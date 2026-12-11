@@ -2688,7 +2688,8 @@ class ServerOptionsRow(Rows):
     def test_wb_model_args_sets_prints_and_clears_a_started_servers_options(self):
         self.assertEqual(tw.run_wb("model", "args", self.MID), f"{self.MID}: no server options\n")
         out = tw.run_wb("model", "args", self.MID, "--", "-c", "4096", "--alias", "a b")
-        self.assertEqual(out, f"{self.MID}: server options -c 4096 --alias 'a b'; they apply when wb next starts it\n")
+        self.assertEqual(out, f"{self.MID}: server options -c 4096 --alias 'a b'; they apply when wb next starts "
+                              "it; OpenCode is told its 4K window too\n")                # its window flag's (optimize.set_window)
         self.assertEqual(models.server_args(models.resolve(self.MID)), ["-c", "4096", "--alias", "a b"])
         tw.run_wb("model", "args", self.MID, "--", "-c 8192 --alias 'x; y'")    # one string: shell words
         self.assertEqual(models.server_args(models.resolve(self.MID)), ["-c", "8192", "--alias", "x; y"])

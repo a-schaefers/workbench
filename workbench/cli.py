@@ -9139,12 +9139,12 @@ def cmd_bench(a):
 
 
 def cmd_optimize(a):
-    """On request only: measure each Ollama model's window fit here (optimize.py)."""
+    """On request only: measure each local model's window fit here (optimize.py)."""
     try:
         if a.action == "estimate":
             ms = optimize.candidates()
             if not ms:
-                die("no Ollama model here to measure (wb models)")
+                die(optimize.NONE_HERE)
             mins = optimize.estimate(ms) / 60
             print(f"wb optimize would load {len(ms)} model(s) at a few windows each: about "
                   f"{max(1, round(mins))} min, holding the GPU alone (a task that wants it stops it). "
@@ -10653,8 +10653,9 @@ def _model_args(mid: str, words: list, clear: bool) -> None:
     """wb model args: a started server's options (models.json `args`, models.server_args), after
     its start command, each one word; the change applies at its next load (models.restart_why).
     Several words are taken as they are; one is a line of shell words (shlex.split), so Settings'
-    text box and a typed `-- "-c 32768 --flash-attn"` are one form. Never an agent's: they run
-    outside its lane, as the start command does."""
+    text box and a typed `-- "-c 32768 --flash-attn"` are one form. A window flag among them
+    (models.CONTEXT_FLAGS) tells OpenCode the same window (optimize.set_window: Settings' row runs
+    this command too). Never an agent's: they run outside its lane, as the start command does."""
     if store.caller_kind() == "agent" and (words or clear):
         die("in an agent's shell a model server's options are the user's, never the agent's: nothing changed", 3)
     try:
@@ -10678,9 +10679,12 @@ def _model_args(mid: str, words: list, clear: bool) -> None:
     if not words and (m.extra.get("args") is None):
         print(f"{m.id}: no server options")
         return
-    models.set_override(m.id, "args", list(words) or None)
+    try:
+        told = optimize.set_window(m, list(words), models.window_arg(list(words)))
+    except RuntimeError as e:  # OpenCode's config refused the window, before anything changed
+        die(f"{m.id}: nothing changed: OpenCode's limit for its window can't be written: {e}", 2)
     print(f"{m.id}: server options " + (shlex.join(words) if words else "cleared")
-          + "; they apply when wb next starts it")
+          + "; they apply when wb next starts it" + (f"; {told}" if told else ""))
 
 
 def cmd_model(a):

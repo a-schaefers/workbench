@@ -6042,7 +6042,7 @@ N` when it doesn't say its window).
   past a reboot, as `launchctl setenv` doesn't). llama.cpp: `-c`, split across `--parallel N`
   slots unless `--kv-unified`; one agent uses one slot. LM Studio: the length at load (`lms load <model>
   --context-length 32768`), loaded before registering. vLLM: `--max-model-len`. Too big for the
-  card spills to RAM at about half speed (`wb optimize` measures Ollama's).
+  card spills to RAM at about half speed (`wb optimize` measures Ollama's, and a started server's with a window flag).
 - Tool calls: vLLM needs `--enable-auto-tool-choice --tool-call-parser <parser>`; llama.cpp may
   need `--chat-template-file`; LM Studio's untrained-for-tools model is `tool_call: false`.
 - An API key: the provider's `options.apiKey`; a `{env:NAME}` there needs `NAME` in commands.json
@@ -6636,7 +6636,10 @@ options changed", `_run_stop`, up to `STOP_SETTLE` until it stops answering, `re
 again as any model not running. Never while it may be in use: another holder's model on its server
 (`keep`), a `keep_loaded` model (a driver's too), no `stop` command, or off this machine; the change then
 applies at its next start. A stop that fails or leaves it answering is warned, and the round runs on the
-server as it is.
+server as it is. A window flag among the options (`CONTEXT_FLAGS`: `-c`, `--ctx-size`, `--max-model-len`,
+`--context-length`) is the window the server serves: `wb model args` writes OpenCode's entry limits to it too
+(`optimize.set_window`, by `budget`), so the two never differ, and `wb optimize` measures such a server
+(*Optimize*, *Started servers*).
 
 Before unloading, `_wait_unused` watches `/api/ps` `INFLIGHT_WATCH` 10 s (`_in_use`): a moving
 `expires_at`, or one past (`_past`: by more than the machine slept, `slept()`, #716; a box's
@@ -8034,7 +8037,9 @@ for a row with only a whole multi-step task's cost (before #558). Nothing runs i
 ## Optimize: measuring this machine, when asked
 
 `wb optimize` (`workbench/optimize.py`) is the one place workbench loads a model only to learn about
-the machine: per Ollama model, the largest window that keeps model and context all in VRAM. Why
+the machine: per Ollama model, the largest window that keeps model and context all in VRAM, and
+per server wb starts itself whose options set its window, the largest it starts, serves and answers
+at without slowing (*Started servers*, below). Why
 (2026-11-18): a 64K window spilling a tenth of a 27B model wrote ~17-21 tok/s against ~37 at 32K on
 the GPU, yet spared review rounds; where the line falls depends on card, model and server, so it is
 measured and `advice` gives both facts (Claude and the user choose; `wb start` prints it as a
@@ -8067,6 +8072,32 @@ measured: `keep_loaded` models (by id, name or alias, #254), this machine's when
 when it has another model loaded (`busy`), or when another client is using the model (not
 `box_mine`, or a request within `INFLIGHT_WATCH`, #944): `probe` unloads what it measures.
 
+**Started servers** (the owner, 2026-12-10: a model served at `-c 32768` compacted 9 times a task,
+and only Ollama's windows were measured). `candidates` also keeps a model `started_server` says is
+this machine's (not remote), `engine` "server", with models.json `start` and `stop`, none of its
+server's models kept loaded, whose options (`models.server_args`) hold a window flag:
+`models.CONTEXT_FLAGS` `-c`, `--ctx-size` (llama.cpp), `--max-model-len` (vLLM), `--context-length`
+(SGLang), as `-c N` or `--flag=N`, the last one read (`models.window_arg`; `-c 0` is none). wb never
+learns other flags: it rewrites only that value (`models.with_window`). One without a flag is
+`unflagged`, and `report` says once per model `<id>: not measured: give its server a window flag in
+wb model args (-c, --ctx-size, --max-model-len or --context-length) to have it measured`
+(`UNFLAGGED`). Its `served` window is the flag's value, not `limit.context`, so a changed flag makes
+its fit `stale`. `probe_server` stops its server (`models.stop_server`, `_restart`'s own stop and
+wait), starts it with the flag's value replaced (`models.launch(m, args)`, models.json untouched;
+`models.start_server`, the load's own start and wait, `START_POLL` 5 s between looks), reads the
+served window from `models.server_facts` (its `_FACTS` cache dropped first) and the trained one from
+`/v1/models` `meta.n_ctx_train`, asks two short `/v1/chat/completions` replies (32 tokens each) and keeps the faster one's
+speed (`timings.predicted_per_second`, else completion tokens over the request's time: on a
+desktop card the same window wrote at 123 to 197 tok/s as the desktop's share of VRAM moved, and
+one slow reply read as a spill rejected a window that fits), and stops
+it again; nothing is restarted after the fit (the next load starts it with its own options). A start
+that fails is a window that doesn't fit (`up: false`), not an error; a server that comes up at no
+window tried is a `failed` skip, and a stop command that fails too. `fit` is shared: a server's
+window fits when it replied, was served whole (`served` not under the window) and wrote at no less
+than `SPILL_SPEED` 0.7 of the served window's speed (else the smallest replying window's): llama.cpp
+answers from system RAM, slower, rather than refuse. Its row has `engine: "server"`, `spill` null,
+and no `cpu`.
+
 `estimate`: loads × the last run's `secs_per_load`, else the median of `models.single_loads`, else
 `LOAD_GUESS` 20 s. `start` detaches `python -m workbench.optimize` (`optimize.log`, pid in
 `optimize.json`), refuses while a task holds the GPU, holds it alone (`HOLDER` "wb optimize") and
@@ -8098,6 +8129,16 @@ apply's name for the window), so `advice` goes quiet (#584). The config is check
 (`models.config_target`: one file, no comments, writable, before anything is made, #266); a variant
 made but not yet registered is kept in optimize.json `made` (`<provider>/<name>` → the source's id),
 so a retry registers it; a same-named model not there is the user's.
+
+A started server's `apply` (`apply_server`) makes no entry beside it: `set_window` writes its
+OpenCode entry's limits by `budget` at the window (`models.write_entry`, refused before anything
+changed), then the window flag's value in models.json `args` (`models.set_override`), both so the
+server and OpenCode agree, and prints `<id>: window <old>K → <new>K, measured all on the GPU here; its
+server restarts with it at its next load (undo: wb model args <id> -- "<the old options>")`. The
+server restarts at its next load by itself (`models.restart_why`). Its row gets `window` the new one
+and `applied` its own id, so `advice` goes quiet and the fit isn't `stale`. `advice` for one says
+`<id>: <fits>K fits all on the GPU here, more than the <w>K it serves: wb optimize apply <id> sets
+it` (or, below its window, that its window doesn't fit and the smaller one does).
 
 ## The skill library
 
@@ -18620,13 +18661,13 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 |---|---|---|
 | `wb models` | `--set-default`, `--json`, `--api TEXT` | State, slice, `server options:` (a started server's `args`), speeds, `bench:`, `size:`, `router.weights_changed`; the ranking, models under `router.EXPLORE_TRIES` marked (*Exploring*); the API section, and `--api TEXT` the catalog ids containing TEXT, at most 30 (*What `wb models` prints*). `--set-default` (a GPU model only): `models.set_default` (refused under `OPENCODE_CONFIG_CONTENT`, #421). `--json` (#1023, the pane's lists, `cli._models_json`, asking no server and rebuilding no catalog): `{gpu: [{id, label, window, sizes, start (whether wb starts its server; never the command), args, cards}], api: [{id, name, provider, provider_name, window, price {input, output}, prices (catalog\|yours, #1135), free}] (stored keys, or environment keys the keyhole reads (#1189), on a package the keyhole speaks, #1066, Ollama cloud, and OpenCode Zen's keyless free models, #1193, only: `cli._runs_held`), used (API models tasks ran on), free_line, optimize {done_at, models, running}, media {image\|speech\|sfx\|music\|video: {default, engines: [{name, gpu, label?, online, paid}]}} (#1047; a file that doesn't parse leaves its kinds out)}`. |
 | `wb model add <provider/model>` | `--pull`, `--label`, `--context N`, `--url URL`, `--start CMD`, `--stop CMD`, `--thinking` (a new Ollama entry that thinks keeps thinking on; default `options.reasoningEffort: "none"`, #1187; the entry's default, which a role's thinking overrides per task; refused on another action, #602) | *Managing the set*: `--url` via `models.add_server_provider` (an existing provider at the same baseURL left as it is, only marked `wsl_url` when at WSL2's Windows host; one marked `wsl_url` at Windows' old address moved to the new one; one for another baseURL refuses; off this machine needs `local: true`; at WSL2's Windows host marked `wsl_url`, followed after a reboot, #1167); `--start`/`--stop` to models.json; refuses Ollama cloud models (API models) without `local: true` (one under a plain name always), unknown contexts, down servers. On Ollama, then the optimize when due (`--  measuring the GPU …`, #1195). |
-| `wb optimize [start\|estimate\|report\|stop\|apply] [<id>…]` | `--bench`, `--if-due` | *Optimize*; `start` detached, refused while a task holds the GPU, stopped by a task that wants it; `--bench` then runs `wb bench run`; `apply` adds the measured window as its own entry (`optimize.entry_name`; refused when that name exists). |
+| `wb optimize [start\|estimate\|report\|stop\|apply] [<id>…]` | `--bench`, `--if-due` | *Optimize*; `start` detached, refused while a task holds the GPU, stopped by a task that wants it; `--bench` then runs `wb bench run`; `apply` adds the measured window as its own entry (`optimize.entry_name`; refused when that name exists), or for a started server sets its window flag in models.json `args` and its OpenCode limits (`optimize.apply_server`). With nothing to measure: exit 1, `optimize.NONE_HERE`. |
 | `wb remote <host>` | `--port N` (11434), `--context N`, `--remove` | Provider `ollama-<host>` (WSL2's Windows host: `ollama-windows`, followed to its next address, #1159), `local: true`, its tool models added (IPv6 bracketed, #707); exit 1 when it doesn't answer; `--remove` not while `model`/`small_model` is one (#708). |
 | `wb model retire <id>` | `--delete` | Not OpenCode's `model` or `small_model` (#708); keeps `variant_of`, `replaces` (#723); `--delete` drops Ollama's weights; an API id refused (`cli.API_SIZES`, #1013). |
 | `wb model rename <old id> <new id>` | | models.json `renamed_from` (#818); refused while the old id is configured, or for an API id. |
 | `wb model price <exact id>` | `--input X`, `--output Y`, `--cache-read Z`, `--cache-write W`, `--clear` | An API model's own prices per M (models.json `cost`, *Estimates or your prices*, #1135): its figures are plain, no `≈`, from the model's next task; `--clear` the catalog's again. Needs `--input` and `--output`; a cache price left out is the catalog's ratio to input, printed (`models.own_cache`, #1155); refused for an id not in the catalog, a plan, a free model, one `models.catalog_doc` can't carry, prices all 0 (free, outside the cap); another action's flag refused. |
 | `wb model sizes <id> [trivial] [significant]` | | The sizes it's routed; another action's flag refused (#602); an API id refused: `sizes are for GPU models; API models run by role`. |
-| `wb model args <id> [-- ARG…]` | `--clear` | A started server's options, models.json `args` (*Server options*): several ARGs as they are, one split as shell words (an unclosed quote: exit 2); none prints `<id>: server options <line>` or `<id>: no server options`; a set prints `<id>: server options <line>; they apply when wb next starts it`. A model without `start` exit 2; an agent's call (`WB_TASK`) exit 3. Applied at the model's next load by a restart, never under a task on it (`models.restart_why`). |
+| `wb model args <id> [-- ARG…]` | `--clear` | A started server's options, models.json `args` (*Server options*): several ARGs as they are, one split as shell words (an unclosed quote: exit 2); none prints `<id>: server options <line>` or `<id>: no server options`; a set prints `<id>: server options <line>; they apply when wb next starts it`, and when its window flag (`models.CONTEXT_FLAGS`) differs from OpenCode's `limit.context` also writes the entry's limits by `optimize.budget` (`optimize.set_window`, Settings' row the same command) and adds `; OpenCode is told its <N>K window too` (a config wb can't write: exit 2, nothing changed). A model without `start` exit 2; an agent's call (`WB_TASK`) exit 3. Applied at the model's next load by a restart, never under a task on it (`models.restart_why`). |
 | `wb route seen <kind> --what TEXT [--makes image\|audio\|video]` / `wb route learn [--json]` / `wb route undo <role> [--said WORDS]` (#1733: *Roles that grow with use*) / `wb route add <name> --label TEXT --used-for TEXT [--like trivial\|significant\|writing] [--generator image\|audio\|video:<engine>]` / `wb route remove <name>` (the user's own roles, #1625: *Roles*; Used for required; `--like` taken this release only, as #1652's mapping: writing pins writing's handbook, the others nothing) / `wb route <role> --used-for TEXT \| --skills auto\|mine\|NAME[,NAME] \| --skill-from PATH \| --generator image:ENGINE\|audio:ENGINE\|video:ENGINE\|none` (a role's Used for, `--about` the same, Skills and generator, #1652: *Roles*) / `wb route [<role> gpu\|api\|<provider/model>] [<role> <choice>…]` (several roles, one change, #1024) / `wb route all gpu\|api\|both` (the Agents switch, `use`) / `wb route all solo[:<N>m\|:<N>h\|:hold]` (Orchestrator only: subagents paused, an hour unless said; `gpu`, `api` or `both` ends it; ungated, refused in an agent's shell or unattended, exit 3: *Roles*) / `wb route cap <usd>\|off` / `wb route busy wait\|api` (#1023) / `wb route <role> fallback <provider/model>\|gpu\|none` (#1196) / `wb route driver <provider/model>[#variant]\|session` (the OpenCode driver's pin, #1316: *The driver*; alone, it shows the pin, `--json` `{driver, runs?, why?}`, #1530; an API id from a model's call takes the dialog's yes; one OpenCode can't route exits 3) | `--gpu ID\|auto`, `--api ID`, `--thinking on\|off`, `--thinking-review on\|off` (the self-review alone thinks on API, #1059), `--busy wait\|api` (a role's own busy-GPU rule, `roles.<role>.busy`, alone or with its side and models: `wb route <role> gpu --busy api` is Settings' Runs on: Both, 2026-12-04; exit 2 beside `all`, `cap`, `busy`, `fallback`, `own`/`follow` or the describe flags, exit 1 beside pairs, exit 3 with `--learned`; `api` with no API model kept exit 3; `api` from a model's shell needs `--said`, else exit 2), `--day-usd N`, `--order NAME[,NAME]` (an OpenRouter role's backends, `privacy.parse_order`, #1021; without them the dialog says `via OpenRouter to its choice of backend`, #1322), `--json` (show: the roles, `busy`, `summary`, each API model's `api_status`, `spend_today`, `providers`, `catalog_error` (`models.hosted_error`, `""` when the last read worked, #1342); with `--dry-run`: `{change, gate, ask, topics?, asks?, why?, approval?}`), `--dry-run` (the change line, nothing written, no approval needed), `--learned EVIDENCE` (a change on the orchestrator's own initiative: a role added or a role's model only, `cli.NOT_LEARNED`; its line ends with the evidence and its undo, routes.json keeps `learned`), `--said WORDS` (the user's words: their line in How you work's Roles section; a model's `wb route busy`, `undo` and `<role> --busy api` need it), `--start ARGS` (with `--dry-run`: the dialog line for `wb start ARGS` on an API `--model`, the mod's; exit 3 with `API_NOT_YET` while `cli.API_RUNS` is off) | *Roles*. No role: shows them. A change prints `changed: <line>` (`unchanged: <summary>` for none); exit 3 for an API id not in the catalog, a GPU id, one with no key wb can hold, `api` with none kept, the first API role with no cap, an API fallback with no cap or one `routes._fallback_check` refuses, and under Claude Code a gated change the mod's dialog didn't approve (`route-ok.json`). A GPU pin, a `gpu` fallback and `none` need no dialog. |
 | `wb scout` | `--done [--notes "…"]` (`--notes` alone refused, #602), `--due` (7 days), `--if-due` (#1334: when `cli.scout_offer_due`, `done_at` 7 days old and no `offered_at` since it fell due, prints `cli.SCOUT_OFFER` and writes `offered_at`, under `locks/scout.lock`; else `not due`, exit 1), `--watch "…"`, `--unwatch N` (1-based) | The weekly facts: `cli.gpu_line`, `cli.ollama_line`, `cli.server_lines` (`models.SERVER_COMMANDS`, `models.SERVER_PORTS`, `NEEDS_KEY`, `models.WSL_NAT`, `models.server_key`), `audio.coverage`, `cli.image_server_lines`; the API section (`cli.scout_api_lines`: roles, API records, spend, a count per provider, #1024); the Studio section (`studio.scout_lines`, only with found.json or How you work: *The studio*). |
 | `wb skill list \| show <n> \| scan <n\|path>` | | The library, a skill's history, the scan. |
@@ -18959,6 +19000,7 @@ $WB_HOME (~/.local/state/workbench)
   bench/runs.jsonl  driver.json  one row per replay; {pid, run, start, machine, host} (driver.lock: its beat); bench.jsonl, bench/repos/: unread
   optimize.json  optimize.log    wb optimize: {pid, start, began, done, stopped, hardware ([name, vram] per GPU, then ["remote", root, [[name, size]…]] per remote Ollama), secs_per_load,
                                  models: {<id>: {window, fits, spill, clamped, cpu? (nothing in VRAM), applied?, digest? (its weights'), tried: [{window, size, vram, served}], ts}},
+                                 a started server's: engine "server", spill null, applied its own id once applied, tried: [{window, up, served, speed, trained?, why? (a failed start)}],
                                  skipped: {<id>: {outcome (busy|failed|unreachable), why, ts, retry_after}}, made: {<provider>/<name>: <source id>} (unregistered variant)}
   imports/<slug>/                wb skill import's fetches, for Claude to read (the slug from the URL without any login, query or fragment)
   images/<YYYYmmdd-HHMMSS>/      wb image's candidates (unless --out), .json sidecars, engine.log
@@ -20138,7 +20180,8 @@ driver's best, a setting that needs setting up set up and said, the refusal's wa
 what is asked, the first accept's merge offer once, and an agent's call changing no role at any level;
 `InitClaudeMd`, #1748: `wb init <dir> --claude-md -` writing, linking and committing a new project's CLAUDE.md
 once, `cli.init_repo` refusing the home and a directory inside another repo); `test_gpu.py` (sharing, `can_share`, the budget);
-`test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, the polling watcher, the launchers; `Completion`: the scripts and the man page against the parser walked, bash driven, zsh and fish parsed and fish's `complete -C` when on PATH, `wb complete` through `bin/wb`, groff's render when on PATH, setup's four files under a temp HOME);
+`test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, `OptimizeServer` (wb optimize on a
+stand-in llama-server wb starts and stops: a failed start, the spill guard, apply, wb model args' window), the polling watcher, the launchers; `Completion`: the scripts and the man page against the parser walked, bash driven, zsh and fish parsed and fish's `complete -C` when on PATH, `wb complete` through `bin/wb`, groff's render when on PATH, setup's four files under a temp HOME);
 `test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd including `launchctl enable`/`disable`, #1281, #1342, #1343, #1949);
 `test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, a Keep grading the decision model's pick (#1722), the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
 `test_chat_mirror.py` (#1706, the mirror: off by default, nothing posted and no `mirror` in `wb server url
@@ -21735,7 +21778,9 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   `chat.answers_on` ↔ settings.py's `web-answers` row (`_argv`, `key_for`, `current`) ↔ story.py's `answered` and `raised`.
 - **Server options** (*Server options*): models.json `args` ↔ `models.server_args`/`launch` ↔ `wb model args`' argv (`--
   ARG…`, `--clear`) ↔ settings.py's `args-<id>` row (`_args_row`, `_argv`, `_args_key`, `current`) ↔ `wb models --json`'s
-  `start`/`args`; a start's record (`started.json`, `_cmd_hash`) ↔ `restart_why`.
+  `start`/`args`; a start's record (`started.json`, `_cmd_hash`) ↔ `restart_why`; `models.CONTEXT_FLAGS`
+  (`window_arg`, `with_window`) ↔ `optimize.set_window` (wb model args and `apply_server`: the flag and OpenCode's
+  `limit` written together) ↔ `optimize.candidates`/`served`/`probe_server` ↔ `UNFLAGGED`'s list of flags.
 - **The mirror** (#1706): chat.json `mirror` ↔ `chat.mirror_on` ↔ settings.py's `web-mirror` row (`_argv`, `key_for`,
   `current`) ↔ `wb server url --json`'s `mirror` ↔ the mod's `mirrorOf` and the plugin's `ChatLane.check`; `wb chat mirror`'s
   flags (`--text`, `--after`, `--turn`, `--thread`, `--driver`) ↔ the mod's `mirrorTurn` and the plugin's `answered`;

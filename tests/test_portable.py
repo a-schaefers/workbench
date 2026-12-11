@@ -3063,7 +3063,7 @@ class Optimize(unittest.TestCase):
         from workbench import optimize
         self.ollama(32768)
         self.assertEqual(optimize.report(), ["not run yet: wb optimize estimate, then wb optimize "
-                                             "start (Ollama models only)"])
+                                             "start"])
         with self.assertRaisesRegex(RuntimeError, "wb optimize start first"):
             optimize.apply(models.discover()["ollama/m"])
         with mock.patch.object(models, "holders", return_value={"1": {"task": "t"}}), \
@@ -3483,6 +3483,170 @@ class Optimize(unittest.TestCase):
             self.assertEqual(cli._preempt_bench(m, "t"),
                              "note: stopped wb optimize (what it measured is kept) to make room")
         self.assertEqual(waited, [(123, cli.OPTIMIZE_EXIT)])
+
+
+# A llama-server stand-in that wb starts and stops itself: its start command records the options
+# it was started with (running.json) unless the window its flag asks is past ``fails`` (exit 3:
+# didn't fit); its stop command removes the record. Its HTTP side answers while the record is there.
+FAKE_LLAMA = """
+import json, sys
+state, fails, args = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+w = None
+for i, a in enumerate(args):
+    if a in ("-c", "--ctx-size", "--max-model-len", "--context-length"):
+        w = int(args[i + 1])
+    elif "=" in a and a.split("=")[0] in ("-c", "--ctx-size", "--max-model-len", "--context-length"):
+        w = int(a.split("=", 1)[1])
+if w is None or w > fails:
+    sys.exit(3)
+open(state, "w").write(json.dumps({"window": w, "args": args}))
+"""
+
+
+class OptimizeServer(unittest.TestCase):
+    """wb optimize on a server wb starts itself (models.json start, stop and args; the owner,
+    2026-12-10: a model served at -c 32768 compacted 9 times a task, and only Ollama's windows were
+    measured): a llama-server whose start fails past one window and writes slower past another."""
+    tearDown, config = Real.tearDown, Real.config
+    ARGS = ["-c", "32768", "--spec-type", "draft-mtp", "-ngl", "99"]
+
+    def setUp(self):
+        Real.setUp(self)
+        from workbench import optimize
+        for p in (mock.patch.object(optimize, "no_gpu_here", lambda m, seen=None: False),  # the card's there
+                  mock.patch.object(models, "START_POLL", 0.05), mock.patch.object(models, "START_GRACE", 0)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def llama(self, args=None, fails=10 ** 9, slow=10 ** 9, extra=None):
+        """The server's model s/m, its options ``args``; returns its running.json path."""
+        tmp = Path(self.tmp.name)
+        state, script = tmp / "running.json", tmp / "fake-llama-server.py"
+        script.write_text(FAKE_LLAMA)
+
+        def running():
+            return json.loads(state.read_text()) if state.exists() else None
+
+        class H(BaseHTTPRequestHandler):
+            def reply(self, code, body=None):
+                self.send_response(code)
+                self.end_headers()
+                if body is not None:
+                    self.wfile.write(json.dumps(body).encode())
+
+            def do_GET(self):
+                if not (on := running()):
+                    return self.reply(503)
+                if self.path == "/v1/models":
+                    return self.reply(200, {"data": [{"id": "m", "owned_by": "llamacpp",
+                                                      "meta": {"n_ctx_train": 262144}}]})
+                if self.path.startswith("/props"):
+                    return self.reply(200, {"default_generation_settings": {"n_ctx": on["window"]}})
+                self.reply(404)
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                if not (on := running()) or self.path != "/v1/chat/completions":
+                    return self.reply(503)
+                speed = 20.0 if on["window"] > slow else 50.0     # past ``slow``: in system RAM
+                self.reply(200, {"choices": [{"message": {"content": "1 2 3"}}], "usage": {"completion_tokens": 32},
+                                 "timings": {"predicted_per_second": speed}})
+
+            def log_message(self, *a):
+                pass
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.servers.append(srv)
+        start = f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} {shlex.quote(str(state))} {fails}"
+        self.config({"s": {"options": {"baseURL": f"http://127.0.0.1:{srv.server_address[1]}/v1"},
+                           "models": {"m": {"limit": {"context": 32768, "output": 4096}}}}},
+                    {"s": {"engine": "server"},
+                     "s/m": {"start": start, "stop": f"rm -f {shlex.quote(str(state))}",
+                             "args": self.ARGS if args is None else args}, **(extra or {})})
+        return state
+
+    def test_a_started_server_with_a_window_flag_is_measured_and_one_without_is_named_once(self):
+        from workbench import optimize
+        self.llama(extra={"s/n": {"start": "serve n", "stop": "true", "args": ["--spec-type", "draft-mtp"]},
+                          "s/o": {"start": "serve o", "args": ["-c", "32768"]}})        # no stop: never
+        cfg = json.loads(Path(os.environ["WB_OPENCODE_CONFIG"]).read_text())
+        cfg["provider"]["s"]["models"].update(n={}, o={})
+        Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps(cfg))
+        self.assertEqual([m.id for m in optimize.candidates()], ["s/m"])
+        self.assertEqual(optimize.served(models.resolve("s/m")), 32768)
+        line = ("s/n: not measured: give its server a window flag in wb model args (-c, --ctx-size, "
+                "--max-model-len or --context-length) to have it measured")
+        self.assertEqual(optimize.report().count(line), 1)
+        optimize._record("s/m", {"window": 32768, "fits": 32768, "tried": [], "engine": "server"})
+        self.assertEqual(optimize.report().count(line), 1)                  # after a run too
+
+    def test_a_probe_starts_the_server_with_only_its_window_flags_value_changed(self):
+        from workbench import optimize
+        self.assertEqual(models.with_window(self.ARGS, 65536), ["-c", "65536", "--spec-type", "draft-mtp", "-ngl", "99"])
+        self.assertEqual(models.with_window(["--max-model-len=32768", "--port", "8000"], 65536),
+                         ["--max-model-len=65536", "--port", "8000"])
+        self.assertEqual([models.window_arg(a) for a in (["--ctx-size", "8192", "-c", "4096"], ["-c", "0"],
+                                                        ["--port", "8000"], ["--context-length=40960"])],
+                         [4096, None, None, 40960])                          # the last one wins
+        for args in (self.ARGS, ["--max-model-len=32768", "--port", "8000"]):
+            with self.subTest(args):
+                state = self.llama(args)
+                m = models.resolve("s/m")
+                row = optimize.probe_server(m, 65536)
+                self.assertEqual((row["window"], row["up"], row["served"], row["speed"]), (65536, True, 65536, 50.0))
+                self.assertFalse(state.exists())                            # stopped after it
+                self.assertEqual(models.server_args(models.resolve("s/m")), args)   # models.json untouched
+                started = models.launch(m, models.with_window(args, 65536))
+                self.assertEqual(shlex.split(started)[-len(args):], models.with_window(args, 65536))
+
+    def test_a_window_whose_start_fails_does_not_fit_and_none_starting_skips_the_model(self):
+        from workbench import optimize
+        self.llama(fails=49152)
+        m = models.resolve("s/m")
+        row = optimize.fit(m, None)
+        self.assertEqual((row["window"], row["fits"], row["engine"]), (32768, 49152, "server"))
+        self.assertIn({"window": 65536, "up": False}, [{k: r[k] for k in ("window", "up")} for r in row["tried"]])
+        self.assertEqual(optimize.advice(m.id, row), "s/m: 48K fits all on the GPU here, more than the 32K it "
+                                                     "serves: wb optimize apply s/m sets it")
+        self.llama(fails=1000)                                              # starts at no window
+        with self.assertRaisesRegex(RuntimeError, "didn't come up at any window tried"):
+            optimize.fit(models.resolve("s/m"), None)
+
+    def test_a_window_that_writes_under_70_percent_of_the_served_speed_counts_as_spilled(self):
+        from workbench import optimize
+        self.llama(slow=40960)                                              # 20 tok/s past 40K, 50 below
+        row = optimize.fit(models.resolve("s/m"), None)
+        self.assertEqual(row["fits"], 40960)
+        self.assertTrue(all(r["up"] for r in row["tried"]))                 # every one replied
+
+    def test_apply_sets_the_window_flag_and_opencodes_limit_and_the_advice_goes_quiet(self):
+        from workbench import optimize
+        self.llama()
+        m = models.resolve("s/m")
+        optimize._record(m.id, {"window": 32768, "fits": 65536, "spill": None, "tried": [], "engine": "server"})
+        want_limit, _ = optimize.budget(m.config, 65536)
+        out = optimize.apply(m)
+        self.assertEqual(out, "s/m: window 32K → 64K, measured all on the GPU here; its server restarts with "
+                              "it at its next load (undo: wb model args s/m -- \"-c 32768 --spec-type draft-mtp -ngl 99\")")
+        m = models.resolve("s/m")
+        self.assertEqual(models.server_args(m), ["-c", "65536", "--spec-type", "draft-mtp", "-ngl", "99"])
+        self.assertEqual(models.read_config()["provider"]["s"]["models"]["m"]["limit"], want_limit)
+        row = optimize.state()["models"][m.id]
+        self.assertEqual((optimize.advice(m.id, row), optimize.stale(m, row)), ("", ""))
+
+    def test_wb_model_args_with_a_window_flag_tells_opencode_the_same_window(self):
+        from workbench import optimize
+        self.llama()
+        want_limit, _ = optimize.budget(models.resolve("s/m").config, 65536)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cli.main(["model", "args", "s/m", "--", "-c 65536 --spec-type draft-mtp"])
+        self.assertEqual(out.getvalue(), "s/m: server options -c 65536 --spec-type draft-mtp; they apply when "
+                                         "wb next starts it; OpenCode is told its 64K window too\n")
+        self.assertEqual(models.read_config()["provider"]["s"]["models"]["m"]["limit"], want_limit)
+        with redirect_stdout(io.StringIO()):
+            cli.main(["model", "args", "s/m", "--", "-ngl 99"])             # no window flag: left as it is
+        self.assertEqual(models.read_config()["provider"]["s"]["models"]["m"]["limit"], want_limit)
 
 
 def _strict(name):

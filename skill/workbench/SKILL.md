@@ -115,7 +115,8 @@ the pane back (the mod answers it; with a task, the task is yours to take as usu
      workbench's own code, so none of theirs goes out). Real work then needs a GPU or a key.
   4. **A GPU model already** (keys or not): as before; mention once, in a line, that a provider
      they connected could take a role if they want. Never push it.
-  5. Ollama models only: `wb model add` and `wb setup` start the measurement themselves when
+  5. Ollama models, and servers wb starts whose options set a window (-c, --ctx-size,
+     --max-model-len or --context-length): `wb model add` and `wb setup` start the measurement themselves when
      due (a `--  measuring the GPU …` line); for models already there, `wb optimize estimate`,
      then `wb optimize start` (a minute or two, detached): each model's window, measured on this
      GPU; `wb optimize report` once done.
@@ -366,7 +367,8 @@ add a model you judge fit only for small work, and otherwise change it only when
 A server wb starts itself (models.json `start`) takes its options from `wb model args <id> -- "<options>"`
 (context size, speculative decoding, sampling: the server's own flags, after its start command), set on
 the user's word and said in one line; `--clear` drops them, `wb model args <id>` prints them. They apply
-when wb next starts it, never under a running task; the user sets the same in Settings.
+when wb next starts it, never under a running task; the user sets the same in Settings. A window flag
+among them (-c, --ctx-size, --max-model-len or --context-length) also sets the window OpenCode is told.
 A newly added model has no record, so the router won't pick it over one with a good record:
 replay the bench on it first (`wb bench run --model <id>`, §6), then give it its first few
 real tasks with `--model` (ones you'd review closely anyway).
@@ -444,8 +446,9 @@ estimate` (`--bench` too if they want models compared overnight), tell them how 
 the GPU and that a task they start stops it, then `wb optimize start [--bench]`; it runs
 detached and wakes no one (a short measuring run also starts by itself when due: the mod says so).
 When `wb optimize report`, or a `note:` from `wb start`, offers a window, run `wb optimize apply
-<id>` (a bigger window compacts less, a window all on the GPU writes faster; it adds the window as
-an entry of its own) and say so in one line with its undo, `wb model retire <the new entry>`;
+<id>` (a bigger window compacts less, a window all on the GPU writes faster; for Ollama it adds the
+window as an entry of its own, for a started server it sets its window flag and OpenCode's limit) and say
+so in one line with its undo (`wb model retire <the new entry>`, or the `wb model args` line apply prints);
 asked first only where Asking first asks before `settings`.
 Thinking is the user's choice per role, off by default, on the GPU or API: a task runs with it
 off, or as low as its model allows without thinking more than its default (`wb watch` says which),
