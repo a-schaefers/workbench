@@ -233,7 +233,7 @@ lands silently.
 | AppImage | its `.upd_info` GitHub releases | download beside it, keep `<file>.previous` |
 | official registry entry | `/v0.1/servers/<name>/versions` | as its package kind |
 
-**A bug or an improvement** in a skill, an `<app>-lite` command or an MCP server you use: SKILL.md,
+**A bug or an improvement** in a skill, CLI tool or MCP server you use: SKILL.md,
 *When a skill or tool you use has a bug* (the local fix on a yes, `wb upstream track` its clone, then
 the pull request through `wb upstream post pr`, which follows the user's Posting to GitHub mode;
 `reference/patching.md`, *Other repos*). A skill that declares `upstream:` lines: `wb upstream drift`

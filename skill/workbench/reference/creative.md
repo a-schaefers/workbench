@@ -83,7 +83,7 @@ By the shape of the work, not the tool:
 | **Many edits** in a git repo: steps or files in a loop, each checked (forty clips to 9:16, a slideshow, a batch of sprites) | an agent | `wb start`, the role by size as for code; it may run `ffmpeg`, `ffprobe` and `magick`. Hand it a library skill that fits; review its probes and a contact sheet as you review a diff |
 | **Many edits outside git** (a folder of photos or recordings) | you | run the loop yourself; never `git init` a media folder unasked |
 | **An app with a connection** (an MCP server) | you | drive it; if its connection needs the app open, ask the user to open it (or do it another way, a script render) |
-| **ArtCraft apps, Aseprite** | you | not in the agents' lane: a Flatpak can't write its runtime files there, and Aseprite loads the user's extensions (paid ones too). Use its lite command (`<app>-lite …`) or the app's CLI |
+| **ArtCraft apps, Aseprite** | you | not in the agents' lane: a Flatpak can't write its runtime files there, and Aseprite loads the user's extensions (paid ones too). Use the app's CLI |
 | **Many checked edits through a connection** | an agent, only when commands.json `mcp` gives it that server | wb hands an agent only a server holding no credential, and you name none whose tools run code in an app (nearly every live bridge: `reference/landscape.md`); otherwise you |
 | **Judging** motion, timing, sound, taste | the user | you pick from a shortlist, say why and go on; they may swap it (stopping for their pick only where Asking first asks before `media-picks`) |
 
@@ -304,31 +304,20 @@ set.
 ArtCraft (getartcraft.com): open-source offline apps, each with a headless CLI, one per
 Adobe- or Office-style job: pictures, video, photos, motion graphics, 2D animation, sound and
 music, 3D textures and materials, vector art, page layout, UI design, PDFs, documents, slide
-decks, spreadsheets, CAD and file inspection. Alpha: check every result. Two skill sets, used
-together:
+decks, spreadsheets, CAD and file inspection. Alpha: check every result.
 
-- **github.com/a-schaefers/artcraft-skills-lite**: one `<app>-lite` command for each of the 17
-  apps, a few KB each. The model writes short plan lines; the tool checks every line
-  against the app's own commands and parameters and reports all the mistakes at once, before
-  anything runs (the apps often ignore a misspelt parameter silently), and reads results back as
-  numbers (colours, levels, text, cell values, lengths), so a model without vision can check its
-  work. Linux, with the app installed any way ArtCraft ships it (the Flatpak, an AppImage, a
-  .deb, .rpm or Arch package, a tarball; macOS untested). For doing the work, for small models, and the size the agents' skill
-  library takes (`reference/skills.md`: 8,000 bytes at most).
-- **github.com/midasmatterhorn/artcraft-skills**: everything each app can do, audited and cited,
-  every platform (macOS and Windows too, and apps the lite set lacks), 45–60 KB each. For
-  knowing: when the lite plan words don't cover a job, read the app's full skill to find the
-  right command, then run it as a raw `step` line through the lite tool, checked the same way.
-  A raw step that would write a file (an export, a save as, a path param) is refused: save and
-  export through the plan's own words; a file a raw step reads is kept safe as an input.
-  Too big for the agents' library and for a small model's context.
+- **github.com/midasmatterhorn/artcraft-skills**: upstream skills covering what each app can do,
+  audited and cited against pinned releases across Linux, macOS and Windows (45–60 KB each). Too big
+  for the agents' skill library (`reference/skills.md`: 8,000 bytes at most); for your own use when
+  driving the apps' CLIs directly.
 
-**Installed when a job needs them:** the lite repo's `install.sh` links the skill and, for an app
-not already installed some way, adds ArtCraft's signed Flatpak remote and the app, for the user
-alone, no sudo. Run it when the job needs the app and say so in one line as it starts ("installing
-<app>, about N MB"); asked first only where Asking first asks before `installs`, and a `declined:`
-note of theirs means not again.
+**Installed when a job needs them:** install the needed app skill from
+`github.com/midasmatterhorn/artcraft-skills` (via its `install.sh` or by linking from a clone) and,
+if the app isn't installed yet, install it the way ArtCraft ships it on this platform (for Linux,
+ArtCraft's signed Flatpak remote for the user alone, no sudo). Say so in one line as it starts
+("installing <app>, about N MB"); asked first only where Asking first asks before `installs`, and a
+`declined:` note of theirs means not again.
 
-**A bug in either set, an `<app>-lite` command or an MCP server you use:** one offer, once ever, of
-the local fix and the pull request, and follow a lite skill's upstream by itself (`wb upstream
-drift`): SKILL.md, *When a skill or tool you use has a bug*.
+**A bug in a skill, CLI tool or MCP server you use:** one offer, once ever, of the local fix and the
+pull request, and follow any derived skill's upstream by itself (`wb upstream drift`): SKILL.md,
+*When a skill or tool you use has a bug*.
