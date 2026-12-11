@@ -4123,14 +4123,29 @@ def unified_default(ram: int) -> int:
 def system_reserve(g: dict, root: str | None = None) -> int:
     """Bytes of a RAM-sharing GPU's memory (hardware.gpus: a Jetson's, a DGX Spark's, an APU's) the
     system keeps: what was in use when hardware read it, less the models this machine's Ollama
-    (the one at ``root``, else ollama_root_here) has loaded (theirs is the GPU's), and never under
-    SYSTEM_FLOOR. All of MemTotal passed a 6.5 GB model as fitting an 8 GB Orin Nano whose desktop
-    held 2 GB (#524). Another server's loaded model counts as the system's: too little room only
-    stops sharing."""
+    (the one at ``root``, else ollama_root_here) and resident wb-started local servers have
+    loaded (theirs is the GPU's), and never under SYSTEM_FLOOR. All of MemTotal passed a 6.5 GB
+    model as fitting an 8 GB Orin Nano whose desktop held 2 GB (#524). Unmanaged servers' loaded
+    models count as the system's: wb can't stop them."""
     if g.get("ram_free") is None:
         return SYSTEM_FLOOR
     loaded = sum(int(x.get("size") or 0) for x in
                  (_get(f"{root or ollama_root_here()}/api/ps", timeout=1.0) or {}).get("models") or [])
+    if not _fake():
+        cat: dict = {}
+        down: set = set()
+        seen: set[tuple] = set()
+        for m in discover().values():
+            if m.engine != "server" or m.remote or not m.start:
+                continue
+            if not status(m, down, cat)["resident"]:
+                continue
+            body = cat.get((m.openai_base, m.api_key or ""))
+            rows = [x for x in (body.get("data") or []) if isinstance(x, dict)] if isinstance(body, dict) else []
+            key = (m.server, str(rows[0]["id"])) if len(rows) == 1 and rows[0].get("id") else _key(m)
+            if key not in seen:
+                seen.add(key)
+                loaded += weights(m)
     # an APU's `ram` is MemTotal (its vram the carve-out plus the GTT); NVIDIA's vram is MemTotal
     return max(SYSTEM_FLOOR, (g.get("ram") or g.get("vram") or 0) - g["ram_free"] - loaded)
 

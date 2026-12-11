@@ -6682,8 +6682,9 @@ largest driver group's sum (NVIDIA cards add, another vendor's doesn't), devices
 (an APU carve-out is VRAM to amdgpu). Only devices Ollama may see (`hardware.visible` over
 `ollama_env()`). An APU: carve-out plus GTT, at most `carve` plus `MemTotal` less `system_reserve`
 (#712). An NVIDIA GPU sharing RAM (DGX Spark, Jetson): RAM less `system_reserve` (what the system
-uses, `MemTotal` − `MemAvailable`, less this Ollama's `/api/ps`), at least `SYSTEM_FLOOR` 2 GiB
-(#524). Apple Silicon: `hardware.wired_limit` (`iogpu.wired_limit_mb`, Ventura's
+uses, `MemTotal` − `MemAvailable`, less this Ollama's `/api/ps` and resident `wb`-started local
+servers' `weights`), at least `SYSTEM_FLOOR` 2 GiB (#524). Apple Silicon: `hardware.wired_limit`
+(`iogpu.wired_limit_mb`, Ventura's
 `debug.iogpu.wired_limit`, `wired_key`, #714), else `unified_default` (two thirds of RAM up to
 `UNIFIED_SMALL` 36 GiB, three quarters above); on macOS only an Apple GPU counts (#711). Unknown
 VRAM: no sharing. `gpus(windows=False)` asks WSL's PowerShell only when Linux sees no GPU
@@ -8071,11 +8072,12 @@ wait for the user to ask: an unannounced long run could be cut short and alarm p
 `probe` loads at `options.num_ctx` via `/api/generate` and reads `/api/ps` (`size_vram` against
 `size`), then unloads. A load is whole only when `/api/ps` `context_length` (`served`) reaches the
 window asked; a clamping server records `clamped` and `advice` says so (#338). `fit` tries the served
-window (`limit.context`) first, then searches down to `models.MIN_WINDOW` or up to twice it (never
-past the trained length nor `MAX_WINDOW` 128K, whose cache could fill RAM) in multiples of `STEP`
-4K, about six loads (`loads(m)`). Nothing in VRAM records `cpu: true`, which `advice` ignores. Not
+window (`limit.context`) first, then searches down to `models.MIN_WINDOW` or doubles up to what it
+was trained on and `MAX_WINDOW` 128K (whose cache could fill RAM) in multiples of `STEP` 4K,
+then halves (`loads(m)` bounds the loads). Nothing in VRAM records `cpu: true`, which `advice` ignores. Not
 measured: `keep_loaded` models (by id, name or alias, #254), this machine's when `no_gpu_here`
-(#809), and an API or Ollama cloud model, whatever discovery lists (`candidates` keeps `kind ==
+(no `gpu_gb` and, on macOS, no `unified` GPU; elsewhere no GPU reporting `vram` or `discrete`,
+so a Linux iGPU without VRAM isn't measured on the CPU, #809), and an API or Ollama cloud model, whatever discovery lists (`candidates` keeps `kind ==
 "gpu"`, not `cloud`: a probe or a `--bench` replay would send code off the machine, #1026). Remote Ollama models (`wb remote`, #115) are measured on their own card under both leases
 (`GpuLease(None, HOLDER, wait=False, on=m)`), but skipped, due again, when a task holds that server,
 when it has another model loaded (`busy`), or when another client is using the model (not
@@ -8094,7 +8096,9 @@ wb model args (-c, --ctx-size, --max-model-len or --context-length) to have it m
 its fit `stale`. `probe_server` stops its server (`models.stop_server`, `_restart`'s own stop and
 wait), starts it with the flag's value replaced (`models.launch(m, args)`, models.json untouched;
 `models.start_server`, the load's own start and wait, `START_POLL` 5 s between looks), reads the
-served window from `models.server_facts` (its `_FACTS` cache dropped first) and the trained one from
+served window from `models.server_facts` (its `_FACTS` cache dropped first; when `-np`/`--parallel`
+sets `slots > 1` without `-kvu`/`--kv-unified`, `_parallel_slots`, a per-slot `n_ctx` with
+`served < window` and `served * slots >= window` is normalized to `served * slots`) and the trained one from
 `/v1/models` `meta.n_ctx_train`, asks two short `/v1/chat/completions` replies (32 tokens each) and keeps the faster one's
 speed (`timings.predicted_per_second`, else completion tokens over the request's time: on a
 desktop card the same window wrote at 123 to 197 tok/s as the desktop's share of VRAM moved, and

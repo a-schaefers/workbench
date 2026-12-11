@@ -830,6 +830,62 @@ class Budget(unittest.TestCase):
         self.assertEqual(n, gib // 2 + 127 * gib - 7 * gib)
         self.assertEqual(budget({**raised, "vram": gib // 2 + 60 * gib})[0], gib // 2 + 60 * gib)  # GTT lower
 
+    def test_a_resident_wb_started_local_server_is_counted_in_unified_memory_budget(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        gib = 2 ** 30
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/v1/models":
+                    body = {"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"size": 30 * gib}}]}
+                    self.send_response(200)
+                elif self.path.startswith("/props"):
+                    body = {"default_generation_settings": {"n_ctx": 32768}}
+                    self.send_response(200)
+                else:
+                    body = {}
+                    self.send_response(404)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def log_message(self, *a):
+                pass
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        ext = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=ext.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(ext.shutdown)
+        self.addCleanup(ext.server_close)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "opencode.json"
+            ov = Path(tmp) / "models.json"
+            cfg.write_text(json.dumps({"provider": {
+                "s": {"options": {"baseURL": f"http://127.0.0.1:{srv.server_address[1]}/v1"},
+                      "models": {"m": {}, "alias": {"id": "m"}}},
+                "ext": {"options": {"baseURL": f"http://127.0.0.1:{ext.server_address[1]}/v1"},
+                        "models": {"m": {}}},
+                "off": {"options": {"baseURL": "http://127.0.0.1:9/v1"},
+                        "models": {"m": {}}},
+            }}))
+            ov.write_text(json.dumps({
+                "s": {"engine": "server"}, "s/m": {"start": "serve m"}, "s/alias": {"start": "serve m"},
+                "ext": {"engine": "server"},  # no start: unmanaged, stays in OS reserve
+                "off": {"engine": "server"}, "off/m": {"start": "serve off"},
+            }))
+            apu = {"name": "Radeon 8060S", "driver": "amdgpu", "vram": gib // 2 + 124 * gib, "unified": True,
+                   "carve": gib // 2, "ram": 127 * gib, "ram_free": 90 * gib,
+                   "memory": "0.5 GB carve-out + 133.1 GB GTT"}
+            with mock.patch.dict(os.environ, {"WB_FAKE_MODELS": "", "WB_MODELS": str(ov),
+                                              "WB_OPENCODE_CONFIG": str(cfg)}), \
+                    mock.patch.object(models, "_get", lambda url, timeout=2.5: None), \
+                    mock.patch.object(models.hardware, "gpus", lambda windows=True: [apu]), \
+                    mock.patch.object(models.hardware, "ollama_env", lambda: {}):
+                n, _, why = models.budget_devices()
+            self.assertEqual(n, gib // 2 + 127 * gib - 7 * gib)
+            self.assertIn("less 7.5 GB the system uses", why)
+
     def test_only_the_cards_ollama_may_see_count(self):
         # the 2026-11-19 audit: two 8 GiB cards with Ollama limited to one made a 16 GiB budget
         card = lambda uuid: {"name": "RTX 4060", "driver": "nvidia 560.94", "vram": 8 * 2 ** 30,  # noqa
