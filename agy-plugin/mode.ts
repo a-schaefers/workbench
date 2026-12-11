@@ -460,24 +460,12 @@ function openTasks(
   return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
 
-function openRuns(
-  owner: OwnerChecker,
-  deps: ModeDeps,
-  home: string,
-  conversationId: string,
-  dir: string,
-): string[] {
+function openRuns(deps: ModeDeps, home: string): string[] {
   const runsDir = join(home, 'runs')
   const out: string[] = []
   for (const name of deps.list(runsDir)) {
     const phase = String(json<StatusFile>(deps.read(join(runsDir, name, 'status.json'))).phase ?? '')
-    if (!phase || phase === 'closed') continue
-    const rawSpec = deps.read(join(runsDir, name, 'run.json'))
-    if (rawSpec !== undefined) {
-      const spec = json(rawSpec)
-      if (!owner.isRunMine(spec, conversationId, dir)) continue
-    }
-    out.push(`${name}:${phase}`)
+    if (phase && phase !== 'closed') out.push(`${name}:${phase}`)
   }
   return out.sort()
 }
@@ -764,7 +752,7 @@ export async function handleHook(
 
   const owner = ownerForMode(deps, home)
   const tasks = openTasks(owner, deps, home, conversationId, cwd)
-  const runs = openRuns(owner, deps, home, conversationId, cwd)
+  const runs = openRuns(deps, home)
   const tasksSig = [...tasks.map((t) => `${t.name}:${t.phase}`), ...runs].join(' ')
   const away = checkAway(deps, home, conversationId, cwd)
 

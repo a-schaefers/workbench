@@ -121,7 +121,7 @@ Final, from #1356's production plan (#1354), with the owner's ruling on the gate
     (`answersTo`, `sameCall`) matches each host's own delivery, which is code for one host.
   - **The driver's wait stays out** (#1355, 2026-11-26): `mod/hooks/waiting.ts`'s `waitingFact`
     picks the oldest of each host's own dialog records up 2 s or more, one fact out, no state
-    machine and no closed outcome to classify; both hosts import that one module, as they do the
+    machine and no closed outcome to classify; the hosts import that one module, as they do the
     keywords, and `tests/fixtures/story/dialogs.json` holds them to it. wb turns the fact into the
     state line (`chat.driver_state`).
   - **No words, ever** (#1355, amending #1356's draft, which had the wording of shared texts here):

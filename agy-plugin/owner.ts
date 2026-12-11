@@ -201,9 +201,12 @@ interface FoldedThread {
 export function createOwnerChecker(deps: OwnerDeps): OwnerChecker {
   const read = deps.read ?? defaultRead
   const list = deps.list ?? defaultList
-  const machine = deps.machine ?? localMachine()
-  const tag = machineTag(machine)
-  const pidns = deps.pidns !== undefined ? deps.pidns : localPidns()
+  let resolvedMachine: string | undefined
+  const getMachine = (): string => (resolvedMachine ??= deps.machine ?? localMachine())
+  let resolvedTag: string | undefined
+  const getTag = (): string => (resolvedTag ??= machineTag(getMachine()))
+  let resolvedPidns: string | undefined
+  const getPidns = (): string => (resolvedPidns ??= deps.pidns !== undefined ? deps.pidns : localPidns())
   const pidAlive = deps.isPidAlive ?? defaultIsPidAlive
   const userHome = deps.userHome ?? deps.env?.HOME ?? ''
   const resolver: PathResolver = deps.paths ?? (
@@ -277,17 +280,11 @@ export function createOwnerChecker(deps: OwnerDeps): OwnerChecker {
     return recs
   }
 
-  let cachedThreadsJson: Row | undefined
-  const getThreadsJson = (): Row => {
-    if (cachedThreadsJson !== undefined) return cachedThreadsJson
-    cachedThreadsJson = json(read(join(deps.home, 'chat', 'threads.json')))
-    return cachedThreadsJson
-  }
-
   const isLiveThreadHost = (t: FoldedThread): boolean => {
     if (t.pid) {
-      if (typeof t.machine === 'string' && t.machine && t.machine !== machine) return true
-      if (typeof t.pidns === 'string' && t.pidns && pidns && t.pidns !== pidns) return true
+      if (typeof t.machine === 'string' && t.machine && t.machine !== getMachine()) return true
+      const curPidns = getPidns()
+      if (typeof t.pidns === 'string' && t.pidns && curPidns && t.pidns !== curPidns) return true
       return !isPidGone(t.pid, t.start)
     }
     if (t.state === 'standby') {
@@ -299,23 +296,12 @@ export function createOwnerChecker(deps: OwnerDeps): OwnerChecker {
     return false
   }
 
-  const isThreadFenced = (taskThread: string, conversationId: string): boolean => {
+  const isThreadFenced = (taskThread: string): boolean => {
     if (!taskThread) return false
     const t = getThreads().get(taskThread)
-    if (t) {
-      if (conversationId && t.sessions.includes(conversationId)) return false
-      const isDispatched = t.state !== 'closed' && (Boolean(t.dispatch) || (Boolean(t.headless) && !t.pid))
-      return isDispatched && !isLiveThreadHost(t)
-    }
-    // Synthetic fallback when threads.jsonl is absent in a unit test
-    const tj = getThreadsJson()
-    const tjEntry = isObj(tj[taskThread]) ? tj[taskThread] : (isObj(tj.threads) && isObj(tj.threads[taskThread]) ? tj.threads[taskThread] : null)
-    if (tjEntry && Boolean(tjEntry.dispatched)) return true
-    const idx = getHeadlessIndex()
-    for (const [sid, entry] of Object.entries(idx)) {
-      if (sid !== conversationId && isObj(entry) && entry.thread === taskThread) return true
-    }
-    return false
+    if (!t) return false
+    const isDispatched = t.state !== 'closed' && (Boolean(t.dispatch) || (Boolean(t.headless) && !t.pid))
+    return isDispatched && !isLiveThreadHost(t)
   }
 
   let cachedLiveBeatSessions: Set<string> | undefined
@@ -324,6 +310,9 @@ export function createOwnerChecker(deps: OwnerDeps): OwnerChecker {
       const live = new Set<string>()
       const nowSec = deps.now / 1000
       const driversDir = join(deps.home, 'drivers')
+      const machine = getMachine()
+      const tag = getTag()
+      const pidns = getPidns()
       for (const file of list(driversDir)) {
         const m = BEAT_FILE_RE.exec(file)
         if (!m || m[1] !== tag) continue
@@ -353,10 +342,11 @@ export function createOwnerChecker(deps: OwnerDeps): OwnerChecker {
     if (!sid || (conversationId && sid === conversationId)) return false
     if (driver !== 'agy') return false
     const taskThread = typeof spec.headless_thread === 'string' ? spec.headless_thread : ''
-    if (taskThread && isThreadFenced(taskThread, conversationId)) return false
+    if (taskThread && isThreadFenced(taskThread)) return false
     const drv = isObj(spec.driver) ? spec.driver : null
     if (!drv) return false
-    if (typeof drv.machine === 'string' && drv.machine && drv.machine !== machine) return false
+    if (typeof drv.machine === 'string' && drv.machine && drv.machine !== getMachine()) return false
+    const pidns = getPidns()
     if (typeof drv.pidns === 'string' && drv.pidns && pidns && drv.pidns !== pidns) return false
     if (isObj(drv.headless) && isPidGone(drv.headless.pid, drv.headless.start)) return true
     if (hasLiveBeat(sid)) return false

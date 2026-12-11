@@ -16954,8 +16954,8 @@ with zero npm dependencies and strict ES2023 types checked via
   summary spawns `wb route` only when `routes.json`'s text changed on disk (kept per conversation as
   `routesRaw`), on `/workbench`, `/compact`, a resume or after solo: an unchanged file reuses
   `said.routes`, and a `wb route` that fails keeps the prior summary (never the fallback string) so
-  (a transient failure causes no `routesChanged` injection and no ping-pong, #2003). Task and run
-  ownership (`openTasks`, `openRuns`, `agy-plugin/owner.ts`) delegates to `owns` with real
+  (a transient failure causes no `routesChanged` injection and no ping-pong, #2003). Task
+  ownership (`openTasks`, `agy-plugin/owner.ts`; `openRuns` lists every open run to trigger `wb status`, as `upkeep.ts` does) delegates to `owns` with real
   directory scoping (`opencode-plugin/paths.ts`'s `defaultPaths.scope`), `isOwnerGone` (host PID/start,
   `drivers/agy-*.json` heartbeats, `headless_thread` fencing, and machine/PID-namespace guards), and
   `quietForJobs` (`scoutIfDue` holding off `wb scout --if-due` on recent < 12h unparked waiting tasks

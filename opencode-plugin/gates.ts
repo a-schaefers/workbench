@@ -1,8 +1,8 @@
 // What the OpenCode driver may do without the user's yes, read where OpenCode asks for permission
 // (#1314, 2026-11-25; the host-shape decision on #1296: `permission.hook("evaluate")` over OpenCode's
 // own scan of a shell line, deny and point to the tool). The same outcomes as the Claude Code mod's
-// gates (mod/hooks/register.tsx: routeRefusal, sendRefusal, routesFileRefusal, codingRefusal,
-// localOnlyRefusal), OpenCode-native:
+// gates (mod/hooks/register.tsx: routeRefusal, sendRefusal, guardedFileRefusal, guardedShellRefusal,
+// codingRefusal, localOnlyRefusal), OpenCode-native:
 // - a shell command that changes a role on the API side, starts a task on an API model or sets a
 //   role's Settings row (the kernel's gate `route`, `start`, `settings`, whose dry run says it is
 //   gated, and whose topic Asking first asks about: #1720, else it runs), or sends a patch upstream

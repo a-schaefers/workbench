@@ -485,7 +485,17 @@ export async function renderStatusLine(
 
   const { inMode, away } = readModesState(deps.home, cid, deps.read)
   const nowMs = deps.now()
-  const files: Files = { dirs: deps.dirs, read: deps.read }
+  const taskJsonCache = new Map<string, string | undefined>()
+  const readCached = (p: string): string | undefined => {
+    if (p.endsWith('/task.json')) {
+      if (taskJsonCache.has(p)) return taskJsonCache.get(p)
+      const v = deps.read(p)
+      taskJsonCache.set(p, v)
+      return v
+    }
+    return deps.read(p)
+  }
+  const files: Files = { dirs: deps.dirs, read: readCached }
   const tasks = scanTasks(deps.home, nowMs, new Set(), files)
   const cwd = String(input.cwd ?? '').trim() || deps.cwd()
   const needsDirCheck = inMode && tasks.some((t) => t.session !== cid && (!t.session || t.driver === 'agy'))
@@ -499,7 +509,7 @@ export async function renderStatusLine(
     env: deps.env,
     home: deps.home,
     now: nowMs,
-    read: deps.read,
+    read: readCached,
     list: deps.list ?? defaultList,
     userHome: deps.env.HOME ?? '',
     paths,
@@ -510,7 +520,7 @@ export async function renderStatusLine(
 
   const owned = tasks.filter((t) => {
     if (!inMode && t.session !== cid) return false
-    const rawSpec = deps.read(join(deps.home, 'tasks', t.name, 'task.json'))
+    const rawSpec = readCached(join(deps.home, 'tasks', t.name, 'task.json'))
     const spec = rawSpec !== undefined
       ? json<TaskFile>(rawSpec)
       : {

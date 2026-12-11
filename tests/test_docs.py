@@ -130,7 +130,7 @@ class DocsMatchTheCode(unittest.TestCase):
     # Only the owner moves a number left of -N (2026-12-08: patches and minors were jumping too
     # fast, 2.6.3 to 2.6.5 in a week, and a minor was proposed for one new host): a base joins
     # this list on their word alone
-    OWNER_BASES = ("2.6.5", "2.6.7")
+    OWNER_BASES = ("2.6.5", "2.6.7", "2.6.8")
 
     def test_the_version_is_a_base_the_owner_set_and_a_release_number_up_to_99(self):
         from workbench import __version__

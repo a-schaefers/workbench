@@ -996,6 +996,22 @@ test('#1992 Behaviour 7: runIdleJobsIfDue holds off optimize when a recent (<12h
       run: async (args) => { calls4.push([...args]); return { code: 0, out: '', err: '' } },
     }))
     expect(calls4).toEqual([['update', '--check', '--if-due'], ['optimize', 'start', '--if-due']])
+
+    // bench: true recent unparked waiting task of this session does NOT hold off optimize
+    writeFileSync(join(tWait, 'task.json'), JSON.stringify({
+      name: 't-wait', session: 'conv-1', driver: { tool: 'agy' }, repo, cwd: repo, bench: true,
+    }), 'utf8')
+    writeFileSync(join(tWait, 'status.json'), JSON.stringify({
+      phase: 'review', parked: false, updated_at: nowS - 10,
+    }), 'utf8')
+    const calls5: string[][] = []
+    await runIdleJobsIfDue(home, 'conv-1', repo, makeNoticesDeps(home, {
+      now: () => nowMs + 60 * 60_000,
+      cwd: repo,
+      runJobs: true,
+      run: async (args) => { calls5.push([...args]); return { code: 0, out: '', err: '' } },
+    }))
+    expect(calls5).toEqual([['update', '--check', '--if-due'], ['optimize', 'start', '--if-due']])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -1087,11 +1103,23 @@ test('#1992 Behaviour 11: Stop adopts dead agy PID tasks in the same repo, honor
     }), 'utf8')
     writeFileSync(join(tFire, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
 
+    // 8. Stale beat (past HEARTBEAT_FRESH_S = 120) with dead drv.pid -> adopted!
+    const tStaleBeat = join(home, 'tasks', 't-stale-beat')
+    mkdirSync(tStaleBeat, { recursive: true })
+    writeFileSync(join(tStaleBeat, 'task.json'), JSON.stringify({
+      name: 't-stale-beat', session: 'conv-stale-hb', driver: { tool: 'agy', pid: 41009, start: '100', machine: mach },
+      repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tStaleBeat, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+    writeFileSync(join(home, 'drivers', `agy-${tag}-42001.json`), JSON.stringify({
+      tool: 'agy', pid: 42001, machine: mach, ts: ts - 200, sessions: { 'conv-stale-hb': { dir: repo } },
+    }), 'utf8')
+
     // Active away so AGY_AWAY_TAIL triggers if adopted task counts as mine
     writeFileSync(join(home, 'chat', 'away.json'), JSON.stringify({ at: ts - 10 }), 'utf8')
     writeFileSync(
       join(home, 'notify.jsonl'),
-      ['t-dead', 't-far', 't-resumed', 't-oc', 't-mach', 't-ns', 't-fenced', 't-fire']
+      ['t-dead', 't-far', 't-resumed', 't-oc', 't-mach', 't-ns', 't-fenced', 't-fire', 't-stale-beat']
         .map((task) => JSON.stringify({ task, kind: 'review', ts, text: `${task} diff` }))
         .join('\n') + '\n',
       'utf8',
@@ -1105,18 +1133,36 @@ test('#1992 Behaviour 11: Stop adopts dead agy PID tasks in the same repo, honor
         cwd: repo,
         machine: mach,
         pidns: 'pid:[111111]',
-        isPidAlive: (pid) => pid === 42000,
+        isPidAlive: (pid) => pid === 42000 || pid === 42001,
         run: async (args) => {
           if (args[0] === 'ack') acked.push(args[1]!)
           return { code: 0, out: `acknowledged ${args[1]}`, err: '' }
         },
       }),
     )
-    expect(acked).toEqual(['t-dead', 't-fire'])
+    expect(acked).toEqual(['t-dead', 't-fire', 't-stale-beat'])
     expect((res as { decision?: string }).decision).toBe('continue')
     expect((res as { reason?: string }).reason).toContain('t-dead diff')
     expect((res as { reason?: string }).reason).toContain('t-fire diff')
+    expect((res as { reason?: string }).reason).toContain('t-stale-beat diff')
     expect((res as { reason?: string }).reason).toContain(AGY_AWAY_TAIL)
+
+    // 9. Headless conversation itself (conv-hl matching taskThread 'agy:conv-hl', or in chat/headless/index.json)
+    // owns nothing in owner.ts so headless.py drives its turns instead of interactive hooks
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({ modes: { 'conv-new': nowMs, 'conv-hl': nowMs }, conversations: {} }), 'utf8')
+    writeFileSync(join(home, 'notify.jsonl'), JSON.stringify({ task: 't-fenced', kind: 'review', ts, text: 't-fenced diff' }) + '\n', 'utf8')
+    const hlAcked: string[] = []
+    const hlRes = await handleStopHook(
+      { conversationId: 'conv-hl', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, {
+        now: () => nowMs,
+        cwd: repo,
+        machine: mach,
+        run: async (args) => { if (args[0] === 'ack') hlAcked.push(args[1]!); return { code: 0, out: '', err: '' } },
+      }),
+    )
+    expect(hlRes).toEqual({})
+    expect(hlAcked).toEqual([])
 
     // Real OS process start-token recycling check: current process.pid with wrong start token is gone!
     const realStart = readStartToken(process.pid)
