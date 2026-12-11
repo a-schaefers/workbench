@@ -24,9 +24,10 @@ import { createPathResolver, nodeFs, type PathResolver, type PathStat } from './
 import { findWb, wbEnv, wbHome, type Options } from './wb.ts'
 import { ACTIVE, NEEDS, NO_ANSWER, WAKE_OPENING, noticePlan, noticesDue, owns, rewakePlan, runNoticePlan, runNoticesDue } from '../mod/hooks/core.ts'
 import type { NoticeRow, StatusFile, TaskFile } from '../mod/types/wire.d.ts'
+import { AGENT } from './agent.ts'
 import { Jobs } from './jobs.ts'
 import { showingHere, shownHere, whenShownHere } from './chat.ts'
-import { beforeWake } from './upkeep.ts'
+import { beforeWake, hasActiveMode as upkeepActiveMode } from './upkeep.ts'
 
 export const SCAN_MS = 15_000          // the timer's look: held notices, the rewake net, the jobs
 export const EARS_RETRY_MS = 2_000     // wb events respawned this long after it ends, doubling to a minute
@@ -245,6 +246,7 @@ export class NoticeLane {
   turnEndedAt = -Infinity
   typed = ''          // the root session the user last typed in here
   lastEnded = ''      // the session whose turn ended last here (the model check's line goes there, #1720)
+  activeMode = false  // a session in this server load was seen on the Workbench agent
   scanning = false
   again = false
 
@@ -259,6 +261,26 @@ export class NoticeLane {
 
   path(...parts: string[]) { return join(this.deps.home, ...parts) }
   num(path: string): number { return Number((this.deps.read(path) ?? '').trim()) || 0 }
+
+  // Whether any session in this server load has delegated or is on the Workbench agent
+  async hasActiveMode(): Promise<boolean> {
+    if (this.delegated.size > 0 || this.activeMode || upkeepActiveMode()) {
+      this.activeMode = true
+      return true
+    }
+    const sid = this.typed || this.lastEnded
+    if (sid && this.sessions) {
+      const info = await this.sessions.get({ sessionID: sid }).catch(() => undefined) as
+        { agent?: unknown; data?: { agent?: unknown } } | undefined
+      const agent = typeof info?.agent === 'string' ? info.agent
+        : typeof info?.data?.agent === 'string' ? info.data.agent : ''
+      if (agent === AGENT) {
+        this.activeMode = true
+        return true
+      }
+    }
+    return false
+  }
 
   // The root of ``sid`` (a subagent that ran wb start reports to its driver), '' when unknown
   async root(sid: string): Promise<string> {

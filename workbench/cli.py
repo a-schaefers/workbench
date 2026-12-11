@@ -29,6 +29,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
+import urllib.request
 
 from . import (__version__, agyplugin, ask_mcp, audio, bench, cards, chat, claude_code, completion, console, context, door, driver, gitops, hardware, images,
                lane, lessons, media, models, ocplugin, optimize, patches, progress, results, roster, router, routes, runs,
@@ -9190,13 +9191,13 @@ SCOUT_OFFER = "the weekly model check is due: ask your driver to run it (wb scou
 
 
 def scout_offer_due(st: dict, now: float) -> bool:
-    """Whether the weekly model check is due an offer (wb scout --if-due, #1334): its last check
-    (`done_at`) SCOUT_EVERY_DAYS old, and no offer since it fell due (`offered_at`, which either
-    host writes: the mod's scoutIfDue keeps the same rule in register.tsx, so a toast by one
-    spends the period's offer for both)."""
+    """Whether the weekly model check is due an offer (wb scout --if-due, #1334): both the last
+    check (`done_at`) and the last offer (`offered_at`) are at least SCOUT_EVERY_DAYS (7 days) old,
+    so an unacted offer suppresses reminders for SCOUT_EVERY_DAYS (7 days), never forever. Either
+    host writes `offered_at`, so an offer by one spends the week for all."""
     every = SCOUT_EVERY_DAYS * 86400
-    done = float(st.get("done_at") or 0)
-    return now - done >= every and float(st.get("offered_at") or 0) < done + every
+    last = max(float(st.get("done_at") or 0), float(st.get("offered_at") or 0))
+    return now - last >= every
 
 
 def cmd_scout(a):
@@ -9337,7 +9338,10 @@ def cmd_scout(a):
                       x["name"] for x in models.ollama_installed(root)) or "nothing pulled"))
     cfg = models.read_config()
     print(f"  OpenCode's default: {cfg.get('model') or '(none)'}")
-    for line in scout_api_lines():  # the roles and API models, when any (#1024)
+    now = store.now()
+    for line in scout_api_lines(st, now):  # the roles and API models, when any (#1024)
+        print(line)
+    for line in scout_open_release_lines(st, now):  # recent open-weight releases (models.dev)
         print(line)
     for line in scout_learn_lines():  # each role's model from its own record (#1733)
         print(line)
@@ -9408,11 +9412,138 @@ def _api_record(mid: str, since: float) -> str:
     return " · ".join(out)
 
 
-def scout_api_lines() -> list[str]:
+SCOUT_MODELS_DEV_URL = "https://models.dev/api.json"
+SCOUT_MODELS_DEV_TTL = 86400
+_SCOUT_NOISY_TAGS = (":tee", "(tee)", "abliterated", "uncensored", "heretic", "-spot", ":free", " free")
+
+
+def _scout_cutoff(st: dict, now: float) -> str:
+    """YYYY-MM-DD cutoff for recent releases in wb scout: done_at clamped to 90d, else 45d."""
+    done = float(st.get("done_at") or 0)
+    since = max(done, now - 90 * 86400) if done > 0 else now - 45 * 86400
+    return time.strftime("%Y-%m-%d", time.localtime(since))
+
+
+def _release_date(val) -> str:
+    """Normalise a release date (YYYY-MM-DD or epoch ms/s) to YYYY-MM-DD, else ''."""
+    if isinstance(val, str):
+        s = val.strip()[:10]
+        if len(s) == 10 and s[4] == "-" and s[7] == "-":
+            try:
+                time.strptime(s, "%Y-%m-%d")
+                return s
+            except ValueError:
+                return ""
+        try:
+            val = float(val)
+        except ValueError:
+            return ""
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+        ts = float(val) / 1000 if val > 1e11 else float(val)
+        try:
+            return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d")
+        except (TypeError, ValueError, OverflowError, OSError):
+            return ""
+    return ""
+
+
+def _noisy_release(mid: str, name: str) -> bool:
+    hay = f"{mid} {name}".lower()
+    return any(tag in hay for tag in _SCOUT_NOISY_TAGS)
+
+
+def _extract_open_releases(doc: dict) -> list[dict]:
+    """Extract compact open-weight tool-calling rows `{id, name, release_date}` from models.dev."""
+    out: list[dict] = []
+    if not isinstance(doc, dict):
+        return out
+    for prov in doc.values():
+        if not isinstance(prov, dict):
+            continue
+        ms = prov.get("models")
+        if not isinstance(ms, dict):
+            continue
+        for mid, e in ms.items():
+            if not isinstance(e, dict):
+                continue
+            if e.get("open_weights") is not True or e.get("tool_call") is not True:
+                continue
+            rel = _release_date(e.get("release_date"))
+            if not rel:
+                continue
+            cid = str(e.get("id") or mid).strip()
+            name = str(e.get("name") or cid).strip()
+            if not cid or _noisy_release(cid, name):
+                continue
+            out.append({"id": cid, "name": name, "release_date": rel})
+    return out
+
+
+def scout_open_release_lines(st: dict, now: float, catalog: dict | None = None) -> list[str]:
+    """Recent open-weight tool-calling releases from models.dev or OpenCode's cache for wb scout."""
+    rows: list[dict] | None = None
+    if catalog is not None:
+        rows = _extract_open_releases(catalog)
+    else:
+        cache_path = store.home() / "models-dev.json"
+        cached = store.read_json(cache_path, {})
+        if (isinstance(cached, dict) and isinstance(cached.get("models"), list)
+                and now - float(cached.get("ts") or 0) < SCOUT_MODELS_DEV_TTL):
+            rows = [r for r in cached["models"] if isinstance(r, dict)]
+        elif models._fake() or os.environ.get("WB_FAKE_CATALOG"):
+            return []
+        else:
+            oc_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "opencode" / "models.json"
+            raw_doc = None
+            try:
+                if oc_cache.is_file() and now - oc_cache.stat().st_mtime < SCOUT_MODELS_DEV_TTL:
+                    raw_doc = json.loads(oc_cache.read_text(encoding="utf-8"))
+            except Exception:
+                raw_doc = None
+            if raw_doc is None:
+                try:
+                    req = urllib.request.Request(SCOUT_MODELS_DEV_URL, headers={"User-Agent": "workbench"})
+                    with urllib.request.urlopen(req, timeout=3) as resp:
+                        raw_doc = json.loads(resp.read().decode("utf-8"))
+                except Exception:
+                    return []
+            if not isinstance(raw_doc, dict):
+                return []
+            rows = _extract_open_releases(raw_doc)
+            try:
+                store.write_json(cache_path, {"ts": now, "models": rows})
+            except Exception:
+                pass
+    cutoff = _scout_cutoff(st, now)
+    by_title: dict[str, tuple[str, str, str]] = {}
+    for r in rows or []:
+        if r.get("open_weights") is False or r.get("tool_call") is False:
+            continue
+        rel = _release_date(r.get("release_date"))
+        if not rel or rel < cutoff:
+            continue
+        cid = str(r.get("id") or "").strip()
+        name = str(r.get("name") or cid).strip()
+        if not cid or _noisy_release(cid, name):
+            continue
+        key = " ".join(name.lower().split()) or cid.lower()
+        prev = by_title.get(key)
+        if prev is None or (rel, "/" in cid, -len(cid), cid) > (prev[0], "/" in prev[2], -len(prev[2]), prev[2]):
+            by_title[key] = (rel, name, cid)
+    if not by_title:
+        return []
+    top = sorted(by_title.values(), key=lambda x: (x[0], x[1].lower(), x[2]), reverse=True)[:8]
+    return ["", f"recent open-weight releases (models.dev, since {cutoff})"] + [
+        f"  {rel}  {name} ({cid})" for rel, name, cid in top
+    ]
+
+
+def scout_api_lines(st: dict | None = None, now: float | None = None) -> list[str]:
     """wb scout's API section (#1024), when OpenCode lists an API provider or a role has an API
     model: the roles, each API model in a role and its record (SCOUT_API_DAYS), the API spend
-    (SCOUT_SPEND_DAYS) beside the day cap, and one count per connected provider, never each id (a
-    provider lists hundreds). The catalog is hosted.json's: no network beyond it."""
+    (SCOUT_SPEND_DAYS) beside the day cap, one count per connected provider, never each id (a
+    provider lists hundreds), and up to 8 recent tool-calling releases on connected providers. The
+    catalog is hosted.json's: no network beyond it."""
     try:
         doc = routes.read()
     except routes.RoutesError as e:
@@ -9424,7 +9555,8 @@ def scout_api_lines() -> list[str]:
     out = ["", "roles" + (f" ({line})" if (line := _agents_line(doc)) else "")]
     doc = routes.with_thinks(doc)  # hosted.json's, as the rest (#1263)
     out += [f"  {r:<12} {_role_where(doc, r)}" for r in routes.roles_of(doc)]
-    now = store.now()
+    now = store.now() if now is None else now
+    st = scout_state() if st is None else st
     if mids:
         out.append(f"api models in roles (the last {SCOUT_API_DAYS} days)")
         out += [f"  {mid}  {_api_record(mid, now - SCOUT_API_DAYS * 86400)}" for mid in mids]
@@ -9457,6 +9589,13 @@ def scout_api_lines() -> list[str]:
                           or models.key_runs(pid, key)  # a variable the keyhole reads (#1189)
                           else f" (can't run: {models.env_why(pid, key[4:])})" if key.startswith("env:")
                           else f" (can't run: {_held_elsewhere(pid, key) if key else 'no key'})"))
+        cutoff = _scout_cutoff(st, now)
+        recent = [(rel, m.id) for m in hosted.values()
+                  if m.config.get("tool_call") and (rel := _release_date(m.config.get("released"))) and rel >= cutoff]
+        if recent:
+            recent.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            out.append(f"recent on connected providers (since {cutoff}):")
+            out += [f"  {mid} ({rel})" for rel, mid in recent[:8]]
     elif err := models.hosted_error():
         out.append(f"connected providers: OpenCode's catalog couldn't be read ({err})")
     return out

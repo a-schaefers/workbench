@@ -2659,10 +2659,11 @@ test('the weekly model check is raised once, in a quiet moment of a session in u
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(2000)
   expect(await due()).toEqual([])                    // not at once: Claude may have just asked something
-  await clock.advance(90_000)                        // a quiet minute later
+  await clock.advance(90_000)                        // a quiet minute later: mem.scoutDue armed, not stamped yet
+  expect(files['/wb/scout.json']).toBe(undefined)
   expect(await due()).toHaveLength(1)
   expect(asked).toEqual([])                          // no turn of its own
-  expect(JSON.parse(files['/wb/scout.json']).offered_at).toBeGreaterThan(1_800_000_000)  // raised
+  expect(JSON.parse(files['/wb/scout.json']).offered_at).toBeGreaterThan(1_800_000_000)  // raised on delivery
 
   await $.turn.start({ text: 'hi', turnId: 't2' })
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' })
@@ -10793,14 +10794,61 @@ test('#1720: the weekly model check is one line in the next prompt\'s context, n
   await $.skill.prompt({ skill: 'workbench', text: 'delegate', frontmatter: {}, source: 'userSettings' })
   await $.turn.start({ text: 'hi', turnId: 't1' })
   await $.turn.complete(endTurn('t1'))
-  await clock.advance(90_000)                                      // a quiet minute later: due
+  await clock.advance(90_000)                                      // a quiet minute later: due, not stamped until delivery
+  expect(files['/wb/scout.json']).toBe(undefined)
   expect(toasts.filter(t => t.includes('model check'))).toEqual([])
   expect(asked).toEqual([])                                        // no turn of its own
   const blocks = (await $.prompt.context({ blocks: [] })).blocks
   expect(blocks.filter((b: any) => b.name === 'workbench-models-due').map((b: any) => b.text)).toEqual([SCOUT_DUE])
   expect(SCOUT_DUE).toContain('run it only when they ask')
+  expect(JSON.parse(files['/wb/scout.json']).offered_at).toBeGreaterThan(1_800_000_000)
   const again = (await $.prompt.context({ blocks: [] })).blocks   // said once
   expect(again.some((b: any) => b.name === 'workbench-models-due')).toBe(false)
+})
+
+test('an idle poll without a prompt leaves scout.json offered_at untouched, and another session offering meanwhile suppresses delivery', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], false)
+  on('ui.toast', () => ({ value: undefined }))
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('prompt.context', (_: any, e: any) => ({ blocks: e.blocks }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.skill.prompt({ skill: 'workbench', text: 'delegate', frontmatter: {}, source: 'userSettings' })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(90_000)                                      // idle poll sets mem.scoutDue
+  expect(files['/wb/scout.json']).toBe(undefined)                  // closing before a prompt keeps the week's offer unspent
+  // another session offers before our next prompt: prompt.context re-reads scout.json and drops it
+  const otherOffer = 1_800_000_080
+  files['/wb/scout.json'] = JSON.stringify({ offered_at: otherOffer })
+  const blocks = (await $.prompt.context({ blocks: [] })).blocks
+  expect(blocks.some((b: any) => b.name === 'workbench-models-due')).toBe(false)
+  expect(JSON.parse(files['/wb/scout.json']).offered_at).toBe(otherOffer)
+})
+
+test('an unacted model-check offer stays quiet before 7 days and becomes due again 7 days after offered_at', async ($, on) => {
+  const weekS = 7 * 24 * 3600
+  const nowMs = 1_800_000_000_000
+  const clock = mock.clock(on, { now: nowMs })
+  const files: Record<string, string> = {
+    '/wb/scout.json': JSON.stringify({ done_at: nowMs / 1000 - 14 * 86400, offered_at: nowMs / 1000 - weekS + 95 }),
+  }
+  fakeTasks(on, files, [], false)
+  on('ui.toast', () => ({ value: undefined }))
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('prompt.context', (_: any, e: any) => ({ blocks: e.blocks }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.skill.prompt({ skill: 'workbench', text: 'delegate', frontmatter: {}, source: 'userSettings' })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(90_000)                                      // < 7 days since offered_at: still suppressed
+  expect((await $.prompt.context({ blocks: [] })).blocks.some((b: any) => b.name === 'workbench-models-due')).toBe(false)
+
+  await clock.advance(45_000)                                      // past SAFETY_MS and >= 7 days after offered_at: due again
+  const blocks = (await $.prompt.context({ blocks: [] })).blocks
+  expect(blocks.filter((b: any) => b.name === 'workbench-models-due').map((b: any) => b.text)).toEqual([SCOUT_DUE])
+  expect(JSON.parse(files['/wb/scout.json']).offered_at).toBeGreaterThan(nowMs / 1000)
 })
 
 // the same news came back at every load while behind (#1720): update-told.json, either host's, holds the line said

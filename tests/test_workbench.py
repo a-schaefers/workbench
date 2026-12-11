@@ -34112,6 +34112,10 @@ class ModelSet(Base):
         # the mod's own offer (its offered_at, written past the due date) counts the same
         path.write_text(json.dumps({"done_at": store.now() - week - 60, "offered_at": store.now() - 30}))
         self.assertEqual(offer(), ("", 1))
+        # an unacted offer suppresses for 7 days, never forever: 7 days after offered_at it is due again
+        path.write_text(json.dumps({"done_at": store.now() - 2 * week, "offered_at": store.now() - week - 10}))
+        self.assertEqual(offer(), (cli.SCOUT_OFFER, 0))
+        self.assertEqual(offer(), ("", 1))
 
     def test_the_watch_list_comes_back_every_check_until_settled(self):
         self.assertNotIn("watch list", run_wb("scout"))
@@ -58205,6 +58209,120 @@ class FirstRunApi(Base):
         runner.models.hosted(fresh=True)
         self.assertEqual(cli.scout_api_lines(), [])
         self.assertNotIn("\nroles\n", run_wb("scout"))
+
+    def test_scout_api_lines_shows_recent_tool_calling_releases_on_connected_providers(self):
+        now = store.now()
+        day_s = lambda days: time.strftime("%Y-%m-%d", time.localtime(now - days * 86400))
+        ms_ago = lambda days: int((now - days * 86400) * 1000)
+        entries = [
+            *(api_entry("bigrouter", f"recent-{i}", time={"released": ms_ago(i + 1)}) for i in range(10)),
+            api_entry("bigrouter", "old-tool", time={"released": ms_ago(60)}),
+            api_entry("bigrouter", "no-tools", capabilities={"tools": False, "input": ["text"], "output": ["text"]},
+                      time={"released": ms_ago(1)}),
+        ]
+        self.catalog(entries, [key_row("bigrouter", "BigRouter", STORED)])
+        runner.models.hosted(fresh=True)
+
+        # No done_at: cutoff is 45 days ago, capped at 8 entries sorted newest first
+        lines = cli.scout_api_lines({}, now)
+        cutoff_45 = day_s(45)
+        at = lines.index(f"recent on connected providers (since {cutoff_45}):")
+        shown = lines[at + 1:]
+        self.assertEqual(len(shown), 8)
+        self.assertNotIn("no-tools", "\n".join(shown))
+        self.assertNotIn("old-tool", "\n".join(shown))
+        self.assertTrue(shown[0].startswith("  bigrouter/recent-0 ("))
+
+        # done_at 70 days ago extends cutoff back to 70d (clamped at 90d), bringing in old-tool (60d)
+        lines_70 = cli.scout_api_lines({"done_at": now - 70 * 86400}, now)
+        cutoff_70 = day_s(70)
+        self.assertIn(f"recent on connected providers (since {cutoff_70}):", lines_70)
+        lines_120 = cli.scout_api_lines({"done_at": now - 120 * 86400}, now)
+        cutoff_90 = day_s(90)
+        self.assertIn(f"recent on connected providers (since {cutoff_90}):", lines_120)
+        self.catalog([api_entry("bigrouter", "old-tool", time={"released": ms_ago(60)})],
+                     [key_row("bigrouter", "BigRouter", STORED)])
+        runner.models.hosted(fresh=True)
+        self.assertFalse(any("recent on connected providers" in l for l in cli.scout_api_lines({}, now)))
+        lines_old = cli.scout_api_lines({"done_at": now - 120 * 86400}, now)
+        self.assertIn("  bigrouter/old-tool (" + day_s(60) + ")", lines_old)
+
+    def test_scout_open_release_lines_filters_dedupes_caches_and_handles_offline(self):
+        now = store.now()
+        d = lambda days: time.strftime("%Y-%m-%d", time.localtime(now - days * 86400))
+        cat = {
+            "prov_a": {
+                "models": {
+                    **{f"acme/open-{i}": {"id": f"acme/open-{i}", "name": f"Open Model {i}", "open_weights": True,
+                                          "tool_call": True, "release_date": d(i + 1)} for i in range(10)},
+                    "acme/dup-slug": {"id": "dup-slug", "name": "Open Model 0", "open_weights": True,
+                                      "tool_call": True, "release_date": d(3)},
+                    "acme/closed": {"id": "acme/closed", "name": "Closed Model", "open_weights": False,
+                                    "tool_call": True, "release_date": d(1)},
+                    "acme/notools": {"id": "acme/notools", "name": "No Tools", "open_weights": True,
+                                     "tool_call": False, "release_date": d(1)},
+                    "acme/old": {"id": "acme/old", "name": "Old Model", "open_weights": True,
+                                 "tool_call": True, "release_date": d(60)},
+                    "acme/x:tee": {"id": "acme/x:tee", "name": "Tee Tag", "open_weights": True,
+                                   "tool_call": True, "release_date": d(1)},
+                    "acme/x-pt": {"id": "acme/x-pt", "name": "Model (TEE)", "open_weights": True,
+                                  "tool_call": True, "release_date": d(1)},
+                    "acme/ab": {"id": "acme/ab", "name": "Coder Abliterated", "open_weights": True,
+                                "tool_call": True, "release_date": d(1)},
+                    "acme/unc": {"id": "acme/unc", "name": "Coder Uncensored", "open_weights": True,
+                                 "tool_call": True, "release_date": d(1)},
+                    "acme/her": {"id": "acme/her", "name": "Coder Heretic", "open_weights": True,
+                                 "tool_call": True, "release_date": d(1)},
+                    "acme/coder-spot": {"id": "acme/coder-spot", "name": "Coder Spot", "open_weights": True,
+                                        "tool_call": True, "release_date": d(1)},
+                    "acme/f:free": {"id": "acme/f:free", "name": "Free Colon", "open_weights": True,
+                                    "tool_call": True, "release_date": d(1)},
+                    "acme/f2": {"id": "acme/f2", "name": "Coder Free", "open_weights": True,
+                                "tool_call": True, "release_date": d(1)},
+                }
+            }
+        }
+        lines = cli.scout_open_release_lines({}, now, catalog=cat)
+        cutoff = d(45)
+        self.assertEqual(lines[:2], ["", f"recent open-weight releases (models.dev, since {cutoff})"])
+        items = lines[2:]
+        self.assertEqual(len(items), 8)
+        joined = "\n".join(items)
+        self.assertIn(f"  {d(1)}  Open Model 0 (acme/open-0)", items)
+        self.assertNotIn("dup-slug", joined)
+        for bad in ("Closed Model", "No Tools", "Old Model", "Tee Tag", "Model (TEE)",
+                    "Abliterated", "Uncensored", "Heretic", "acme/coder-spot", "Free Colon", "Coder Free"):
+            self.assertNotIn(bad, joined)
+
+        # Fake env returns [] unless $WB_HOME/models-dev.json is fresh
+        self.assertEqual(cli.scout_open_release_lines({}, now), [])
+        (store.home() / "models-dev.json").write_text(json.dumps({
+            "ts": now,
+            "models": [{"id": "acme/cached-1", "name": "Cached One", "release_date": d(2)}],
+        }))
+        out = run_wb("scout")
+        self.assertIn(f"\nrecent open-weight releases (models.dev, since {cutoff})\n  {d(2)}  Cached One (acme/cached-1)", out)
+
+        # Fresh $XDG_CACHE_HOME/opencode/models.json populates compact $WB_HOME/models-dev.json without network
+        (store.home() / "models-dev.json").unlink()
+        xdg = store.home() / "xdg-cache"
+        (xdg / "opencode").mkdir(parents=True)
+        (xdg / "opencode" / "models.json").write_text(json.dumps(cat))
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(xdg)}, clear=False), \
+             mock.patch.object(runner.models, "_fake", return_value=False):
+            os.environ.pop("WB_FAKE_CATALOG", None)
+            got = cli.scout_open_release_lines({}, now)
+            self.assertEqual(len(got), 10)
+            cached_doc = json.loads((store.home() / "models-dev.json").read_text())
+            self.assertEqual(len(cached_doc["models"]), 12)  # 10 open-0..9 + dup-slug + old; noisy/closed excluded
+
+        # Offline / fetch error returns [] silently
+        (store.home() / "models-dev.json").unlink()
+        (xdg / "opencode" / "models.json").unlink()
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(xdg)}, clear=False), \
+             mock.patch.object(runner.models, "_fake", return_value=False), \
+             mock.patch.object(cli.urllib.request, "urlopen", side_effect=OSError("offline")):
+            self.assertEqual(cli.scout_open_release_lines({}, now), [])
 
 
 class SettingsRoles(Base):

@@ -7002,7 +7002,13 @@ the spend over `SCOUT_SPEND_DAYS` 7 beside the day cap (the day ledger's, `savin
 said $3.00 for a week the ledger said $5.00, #1094; then the closed rows' `; task(s) N with no
 known cost`, `savings.api_totals`, trials included, `unknown_parts`, #1106; its dollars and `~$/task` by `meter.usd`, as `wb spend --api` and the web app say them), and one line per connected provider counting its models with tool calls
 (free ones, those the catalog doesn't say, a key wb can't hold): never each id, as a provider may list
-hundreds. Only hosted.json's catalog: no network beyond it. Then `Roles learned (wb route learn): …`
+hundreds, plus up to 8 recent tool-calling releases on connected providers (`released >= cutoff`,
+where `cutoff` is `max(done_at, now - 90d)` if `done_at` is set, else `now - 45d`). Only
+hosted.json's catalog: no network beyond it. Then `cli.scout_open_release_lines` prints up to 8
+recent open-weight tool-calling releases since `cutoff` from `$WB_HOME/models-dev.json` (24h compact
+cache `{ts, models: [{id, name, release_date}]}` populated from `$XDG_CACHE_HOME/opencode/models.json`
+when fresh else `https://models.dev/api.json`, skipping noisy derivative tags and deduplicating by
+title; silent `[]` offline or under `models._fake()` / `WB_FAKE_CATALOG` without a fresh cache). Then `Roles learned (wb route learn): …`
 (`cli.scout_learn_lines`, #1733), each role's own record's lines, the one role change the check makes
 on its own initiative (*Roles that grow with use*), then the Studio's (`studio.scout_lines`, *The studio*:
 How you work, the paid limit and the declined offers, #1751), only with found.json or How you work
@@ -14903,10 +14909,13 @@ on (another project's session spent the offer, #919; such a session leaves scout
 `wb events` said hello, Claude idle `SCOUT_QUIET_MS` (a minute) after a main-loop turn (raised at
 once, it buried Claude's question), quiet (`quietForJobs`: no task anywhere active, none of this
 session's unparked ones waiting on Claude within rewake's 12 hours, `rewakePlan`'s `recent`, #541), once per load, when
-scout.json's `done_at` is 7+ days old and no `offered_at` since it fell due: it writes `offered_at` and
-the next `prompt.context` adds the `workbench-models-due` block, `SCOUT_DUE` (`The weekly model check is
+scout.json's `max(done_at, offered_at)` is 7+ days old (so an unacted offer suppresses reminders
+for 7 days, never forever): `scoutIfDue` arms `mem.scoutDue = true` without stamping `offered_at`
+yet, and the next `prompt.context` re-reads `scout.json`, writes `offered_at` only if still due
+(so closing the terminal before a prompt or losing a race to another session never spends the week
+unseen), and adds the `workbench-models-due` block, `SCOUT_DUE` (`The weekly model check is
 due (/workbench-models runs it). Mention it in one line when the user's work reaches a quiet point; run it
-only when they ask.`), once, at most once a due period. It submitted SCOUT_NOTE as a turn of its own,
+only when they ask.`), once, at most once a week. It submitted SCOUT_NOTE as a turn of its own,
 about 650 tokens, again daily until done (#1322), then was a toast, a nag a default Claude Code session
 has none of (#1720, 2026-12-03); OpenCode's plugin sends the same line as a steer that doesn't resume
 (`jobs.ts`' `SCOUT_NOTE`) into the session last typed in, else the one whose turn ended last. SCOUT_NOTE (`/workbench-models`): `wb scout` and what it flags, research, recommend
@@ -15204,8 +15213,9 @@ stays out (rendering). The gate classifier `gateOf`, which every Bash and Monito
 `codingGate` and `editTools` (`codingRefusal`, `callRows`). What #1325 planned and the entry test
 and the rulings leave out (2026-11-26): the keywords (reading a prompt is parsing: `mod/hooks/keywords.ts`,
 one TypeScript module both hosts import, *Deep workflows*); the weekly check's offer (scout timing is wb's,
-`cli.scout_offer_due`, which `wb scout --if-due` runs for the OpenCode plugin; the mod's `scoutIfDue` checks
-the same two times in scout.json on its quiet polls, a coupling); the web chat's asks (#1350 to #1352 removed
+`cli.scout_offer_due`, which `wb scout --if-due` runs for the OpenCode and Antigravity plugins; the mod's
+`scoutIfDue` and `agy-plugin`'s `scoutIfDue` check `max(done_at, offered_at)` against 7 days in `scout.json`,
+a coupling); the web chat's asks (#1350 to #1352 removed
 most; what is left matches each host's own delivery); and the chat API's shapes (types, not decisions: #1323's
 one shared types module).
 
@@ -16592,12 +16602,14 @@ is written before the fetch, so a killed check lost the week's (the 2026-11-26 r
   driver drives on this GPU (*A local driver on the GPU*, #1501), so a GPU driver measures only when asked.
 - `wb deepmode --moved`, once a load while workflows.json holds 2.1's `mode: on` and no `deepmode`:
   its one line (the story's `moved.deepmode`) toasted, as the mod's `deepmodeMoved` does (#1507).
-- `wb scout --if-due`, once a load, in a server that owned a task in this load (`delegated`), wakes
+- `wb scout --if-due`, once a load, in a server that owned a task in this load (`delegated`) or has an
+  active Workbench-mode session (`hasActiveMode()`, reading `upkeep.ts`'s `upkeeps()` and `session.get`), wakes
   on, quiet, every session idle and `QUIET_MS` (a minute) after a turn: wb's offer line as
   `SCOUT_NOTE` (`[workbench] <offer>. Mention it in one line when the user's work reaches a quiet point;
   run it only when they ask.`), a steer that doesn't resume, into the session last typed in, else the
   one whose turn ended last (`lastEnded`), the next turn reading it (#1720: a toast was a nag Claude Code
-  has none of) (`cli.scout_offer_due`, the mod's `scoutIfDue` rule moved into wb; scout.json `offered_at`).
+  has none of) (`cli.scout_offer_due`, the mod's `scoutIfDue` rule moved into wb; scout.json `offered_at`,
+  suppressing reminders for 7 days).
 - `wb settings offers --if-due --json` once settings-changes.jsonl grew, as the session the web chat
   listens to here (chat/listener.json's, this server's pid), else the root session the user last
   typed in here (the `prompt` hook, unmarked, in a session a TUI shows: `whenShownHere`, #1492), never while another listener's live claim stands
@@ -17115,7 +17127,11 @@ with zero npm dependencies and strict ES2023 types checked via
     returning `{"decision": "continue", "reason": ...}` (appending `AGY_AWAY_TAIL` when
     `wb chat away` is `away`). Any non-zero `wb ack` exit (including `3` when already claimed by
     `wb wait` or `1`/`127` on error) returns `{}` and never loops. When idle with no wakes,
-    `runIdleJobsIfDue` throttles `--if-due` background upkeep via `$WB_HOME/agy-jobs.json`.
+    `runIdleJobsIfDue` throttles `--if-due` background upkeep via `$WB_HOME/agy-jobs.json`. In
+    `PreInvocation` (`mode.ts` `scoutIfDue`), when Workbench mode is active (`wasInMode`, `newTurn`,
+    not subagent/synthetic/built-in command, and `!hasAnyActiveTask`), `scout.json` is checked
+    (`now - Math.max(done, offered) >= SCOUT_EVERY_MS`); when due, `wb scout --if-due` runs under
+    `locks/scout.lock` and, for the winner (exit 0), injects `SCOUT_DUE` into `injectSteps`.
 - **The web chat** (`chat.ts`, `mcp.ts`, `mode.ts`, `notices.ts`, `bin/wb-agy-wait`, #1978):
   - **Host-PID listener claim & thread registration**: only host processes (`mcp.ts` stdio server +
     `PreInvocation`/`Stop` when the conversation is active in `agy-modes.json`, never a sandbox PID,
@@ -18678,7 +18694,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb model sizes <id> [trivial] [significant]` | | The sizes it's routed; another action's flag refused (#602); an API id refused: `sizes are for GPU models; API models run by role`. |
 | `wb model args <id> [-- ARG…]` | `--clear` | A started server's options, models.json `args` (*Server options*): several ARGs as they are, one split as shell words (an unclosed quote: exit 2); none prints `<id>: server options <line>` or `<id>: no server options`; a set prints `<id>: server options <line>; they apply when wb next starts it`, and when its window flag (`models.CONTEXT_FLAGS`) differs from OpenCode's `limit.context` also writes the entry's limits by `optimize.budget` (`optimize.set_window`, Settings' row the same command) and adds `; OpenCode is told its <N>K window too` (a config wb can't write: exit 2, nothing changed). A model without `start` exit 2; an agent's call (`WB_TASK`) exit 3. Applied at the model's next load by a restart, never under a task on it (`models.restart_why`). |
 | `wb route seen <kind> --what TEXT [--makes image\|audio\|video]` / `wb route learn [--json]` / `wb route undo <role> [--said WORDS]` (#1733: *Roles that grow with use*) / `wb route add <name> --label TEXT --used-for TEXT [--like trivial\|significant\|writing] [--generator image\|audio\|video:<engine>]` / `wb route remove <name>` (the user's own roles, #1625: *Roles*; Used for required; `--like` taken this release only, as #1652's mapping: writing pins writing's handbook, the others nothing) / `wb route <role> --used-for TEXT \| --skills auto\|mine\|NAME[,NAME] \| --skill-from PATH \| --generator image:ENGINE\|audio:ENGINE\|video:ENGINE\|none` (a role's Used for, `--about` the same, Skills and generator, #1652: *Roles*) / `wb route [<role> gpu\|api\|<provider/model>] [<role> <choice>…]` (several roles, one change, #1024) / `wb route all gpu\|api\|both` (the Agents switch, `use`) / `wb route all solo[:<N>m\|:<N>h\|:hold]` (Orchestrator only: subagents paused, an hour unless said; `gpu`, `api` or `both` ends it; ungated, refused in an agent's shell or unattended, exit 3: *Roles*) / `wb route cap <usd>\|off` / `wb route busy wait\|api` (#1023) / `wb route <role> fallback <provider/model>\|gpu\|none` (#1196) / `wb route driver <provider/model>[#variant]\|session` (the OpenCode driver's pin, #1316: *The driver*; alone, it shows the pin, `--json` `{driver, runs?, why?}`, #1530; an API id from a model's call takes the dialog's yes; one OpenCode can't route exits 3) | `--gpu ID\|auto`, `--api ID`, `--thinking on\|off`, `--thinking-review on\|off` (the self-review alone thinks on API, #1059), `--busy wait\|api` (a role's own busy-GPU rule, `roles.<role>.busy`, alone or with its side and models: `wb route <role> gpu --busy api` is Settings' Runs on: Both, 2026-12-04; exit 2 beside `all`, `cap`, `busy`, `fallback`, `own`/`follow` or the describe flags, exit 1 beside pairs, exit 3 with `--learned`; `api` with no API model kept exit 3; `api` from a model's shell needs `--said`, else exit 2), `--day-usd N`, `--order NAME[,NAME]` (an OpenRouter role's backends, `privacy.parse_order`, #1021; without them the dialog says `via OpenRouter to its choice of backend`, #1322), `--json` (show: the roles, `busy`, `summary`, each API model's `api_status`, `spend_today`, `providers`, `catalog_error` (`models.hosted_error`, `""` when the last read worked, #1342); with `--dry-run`: `{change, gate, ask, topics?, asks?, why?, approval?}`), `--dry-run` (the change line, nothing written, no approval needed), `--learned EVIDENCE` (a change on the orchestrator's own initiative: a role added or a role's model only, `cli.NOT_LEARNED`; its line ends with the evidence and its undo, routes.json keeps `learned`), `--said WORDS` (the user's words: their line in How you work's Roles section; a model's `wb route busy`, `undo` and `<role> --busy api` need it), `--start ARGS` (with `--dry-run`: the dialog line for `wb start ARGS` on an API `--model`, the mod's; exit 3 with `API_NOT_YET` while `cli.API_RUNS` is off) | *Roles*. No role: shows them. A change prints `changed: <line>` (`unchanged: <summary>` for none); exit 3 for an API id not in the catalog, a GPU id, one with no key wb can hold, `api` with none kept, the first API role with no cap, an API fallback with no cap or one `routes._fallback_check` refuses, and under Claude Code a gated change the mod's dialog didn't approve (`route-ok.json`). A GPU pin, a `gpu` fallback and `none` need no dialog. |
-| `wb scout` | `--done [--notes "…"]` (`--notes` alone refused, #602), `--due` (7 days), `--if-due` (#1334: when `cli.scout_offer_due`, `done_at` 7 days old and no `offered_at` since it fell due, prints `cli.SCOUT_OFFER` and writes `offered_at`, under `locks/scout.lock`; else `not due`, exit 1), `--watch "…"`, `--unwatch N` (1-based) | The weekly facts: `cli.gpu_line`, `cli.ollama_line`, `cli.server_lines` (`models.SERVER_COMMANDS`, `models.SERVER_PORTS`, `NEEDS_KEY`, `models.WSL_NAT`, `models.server_key`), `audio.coverage`, `cli.image_server_lines`; the API section (`cli.scout_api_lines`: roles, API records, spend, a count per provider, #1024); the Studio section (`studio.scout_lines`, only with found.json or How you work: *The studio*). |
+| `wb scout` | `--done [--notes "…"]` (`--notes` alone refused, #602), `--due` (7 days), `--if-due` (#1334: when `cli.scout_offer_due`, `max(done_at, offered_at)` 7+ days old, prints `cli.SCOUT_OFFER` and writes `offered_at`, under `locks/scout.lock`; else `not due`, exit 1), `--watch "…"`, `--unwatch N` (1-based) | The weekly facts: `cli.gpu_line`, `cli.ollama_line`, `cli.server_lines` (`models.SERVER_COMMANDS`, `models.SERVER_PORTS`, `NEEDS_KEY`, `models.WSL_NAT`, `models.server_key`), `audio.coverage`, `cli.image_server_lines`; the API section (`cli.scout_api_lines`: roles, API records, spend, a count per provider, and up to 8 recent tool-calling releases on connected providers since `cutoff`, #1024); recent open-weight tool-calling releases (`cli.scout_open_release_lines`: up to 8 from `models-dev.json`, `$XDG_CACHE_HOME/opencode/models.json`, or `models.dev`); the Studio section (`studio.scout_lines`, only with found.json or How you work: *The studio*). |
 | `wb skill list \| show <n> \| scan <n\|path>` | | The library, a skill's history, the scan. |
 | `wb skill add <n> --from <src> -m "…"` | `--source "<origin>, <license>"`, `--lesson ID…`, `--reviewed RULE…` (never `scan.UNREVIEWABLE`) | Check, scan, copy, commit. |
 | `wb skill patch <n> --old … --new … -m "…"` | `--old-file`, `--new-file`, `--lesson` | An exact, unique replacement, then as add. |
@@ -18886,6 +18902,7 @@ $WB_HOME (~/.local/state/workbench)
   machines/<machine>/            on a network FS, one machine's own (store.machine_dir): GPU lease, optimize.json/.log, boxes.json, started.json, wsl-gpus.json, speed.json, logs/
   gpu-<host>-<port>.{lock,json,admit,load}   the same for a remote server's models (models.pool)
   scout.json  watch.json         the weekly model check; the watch list
+  models-dev.json                24h compact cache of open-weight tool-calling releases for `wb scout` (`{ts, models: [{id, name, release_date}]}`)
   settings-offered.json          {ts}: the newest web settings change `wb settings offers --if-due` said (#1334)
   hosted.reading                 the mtime of the last background catalog read `wb route --json` started (cli._read_catalog_later, #1069)
   hosted.json                    API models (models.hosted, #1013): {v: 1, ts, stamp: {opencode: [[path, size, mtime_ns]…],
@@ -19488,8 +19505,10 @@ on an API model `kind: "api"` and `paid {cost, source}` (`bench.paid`, from `res
   `waited_s`; `start`: `/proc/<pid>/stat` field 22, else
   `ps -o lstart=` in UTC, against a recycled pid; `pidns`: `store.pidns()`; `hold`: `<pool>.hold.<pidns>.<pid>`, `LOCK_EX` for the lease's life and unlinked on release); `models.holders` judges another
   PID namespace's entry by probing its `hold` flock (`LOCK_SH|LOCK_NB`, `models._hold_live`), so an ephemeral sandbox that exited without releasing is dead at once (#2038).
-- `scout.json`: `{done_at, notes, offered_at}` (`offered_at`: the mod's context line or `/workbench-models`, the OpenCode
-  plugin's `/workbench-models` too, and `wb scout --if-due`); `settings-offered.json`: `{ts}` (`settings.OFFERED`); `watch.json`: `[{ts, text}]`; `update.json`: `{checked_at, behind,
+- `scout.json`: `{done_at, notes, offered_at}` (`offered_at`: the mod's `prompt.context` delivery or `/workbench-models`,
+  the OpenCode plugin's `/workbench-models` and `jobs.ts` too, the Antigravity plugin's `/workbench-models`, and
+  `wb scout --if-due`); `models-dev.json`: `{ts, models: [{id, name, release_date}]}` (24h compact cache for `wb scout`);
+  `settings-offered.json`: `{ts}` (`settings.OFFERED`); `watch.json`: `[{ts, text}]`; `update.json`: `{checked_at, behind,
   kind}` (`marketplace`|`clone`; `checked_at` written before the fetch, so a failed check waits a week too);
   `update-told.json`: `{said, at}`, the `update available …` line the mod or the OpenCode plugin last toasted, never
   toasted again until wb's line changes (#1720);
@@ -21602,8 +21621,8 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **The notices' words and rules on all hosts** (#1313, #1977): register.tsx's `HEADLINE`, `NEXT`, `BATCH_NEXT`,
   `SPEND_NEXT`, `AGENTS_NEXT`, `PROVIDER_HEADLINE`, `LOCAL_ONLY_HEADLINE`, `OUTSIDE_HEADLINE`, `OUTSIDE_NEXT`,
   `MIDTURN_NOTE`, `MISSED_NOTE`, `headlineOf`, `nextOf` → `opencode-plugin/notices.ts`'s (said to an OpenCode
-  driver) and `agy-plugin/notices.ts`'s `handleStopHook` / `AGY_AWAY_TAIL` (Antigravity `Stop` hook, sharing `wakeText`/`headlineOf`/`nextOf` and `wb ack` claim-before-continue); a new notice kind or `cause` changes them together. The mod's `scoutIfDue` → `cli.scout_offer_due`
-  (`SCOUT_EVERY_DAYS`, `offered_at`). `wb ack`'s exit 3 → `opencode-plugin/notices.ts`'s `take` and `agy-plugin/notices.ts`'s `handleStopHook`. A new file
+  driver) and `agy-plugin/notices.ts`'s `handleStopHook` / `AGY_AWAY_TAIL` (Antigravity `Stop` hook, sharing `wakeText`/`headlineOf`/`nextOf` and `wb ack` claim-before-continue); a new notice kind or `cause` changes them together. The mod's `scoutIfDue` and `agy-plugin/mode.ts`'s `scoutIfDue` → `cli.scout_offer_due`
+  (`SCOUT_EVERY_DAYS`, `offered_at`), and `SCOUT_DUE` across `mod/hooks/register.tsx` and `agy-plugin/mode.ts`. `wb ack`'s exit 3 → `opencode-plugin/notices.ts`'s `take` and `agy-plugin/notices.ts`'s `handleStopHook`. A new file
   core.ts imports joins the root package.json's `files`, which `ocplugin.shared_files` and the tests'
   `plugin_repo` read. **routes.json's
   `by` value `web`** → `readRoutes`' `web`.

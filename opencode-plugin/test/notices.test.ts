@@ -314,6 +314,29 @@ test('the jobs: the update check after a turn, the model check after a quiet min
   expect(note.map(o => [o.sessionID, o.text, o.delivery, o.resume])).toEqual([['ses_drv', SCOUT_NOTE('the weekly model check is due: ask your driver to run it (wb scout lists what to check)'), 'steer', false]])
 })
 
+test('an active Workbench-mode session with no delegated tasks still runs scout --if-due after QUIET_MS', async () => {
+  // Non-Workbench session with no delegated tasks: never offers
+  const plain = world()
+  await plain.lane.ended('ses_drv')
+  plain.tick(QUIET_MS)
+  await plain.lane.scan()
+  expect(plain.calls.includes('scout --if-due')).toBe(false)
+
+  // Active Workbench-mode session with zero delegated tasks: offers once after QUIET_MS
+  const w = world()
+  ;(w.sessions.ses_drv as { id: string; agent?: string }).agent = 'workbench'
+  await w.lane.ended('ses_drv')
+  w.tick(QUIET_MS)
+  await w.lane.scan()
+  await w.lane.scan()
+  expect([...w.lane.delegated]).toEqual([])
+  expect(w.calls.filter(c => c === 'scout --if-due').length).toBe(1)
+  const note = w.offered.filter(o => o.text.startsWith('[workbench] '))
+  expect(note.map(o => [o.sessionID, o.text, o.delivery, o.resume])).toEqual([
+    ['ses_drv', SCOUT_NOTE('the weekly model check is due: ask your driver to run it (wb scout lists what to check)'), 'steer', false],
+  ])
+})
+
 test('#1720: the update line is toasted once per news, by either host (update-told.json)', async () => {
   const news = 'update available: 3 new commit(s); /workbench-update (or wb update) installs it'
   for (const [told, said] of [[news, []], [news.replace('3', '2'), ['update']]] as const) {
