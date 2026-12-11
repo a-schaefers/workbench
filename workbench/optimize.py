@@ -119,7 +119,8 @@ def unflagged() -> list[str]:
 def no_gpu_here(m: models.Model, seen: dict | None = None) -> bool:
     """Whether this machine has no GPU the Ollama serving ``m`` could use: no GPU budget (gpu_gb
     unset) and no GPU listed (on macOS, no Apple Silicon one: an Intel Mac's Ollama runs on the
-    CPU). Measured anyway, a CPU-only box loaded each model into RAM twice at every new model,
+    CPU; elsewhere, none reporting VRAM or discrete status: a Linux iGPU without VRAM runs on
+    the CPU). Measured anyway, a CPU-only box loaded each model into RAM twice at every new model,
     and wb start and wb doctor then said it "doesn't fit the GPU whole even at 16K" (#809).
     ``seen``: root -> the answer, for one pass."""
     seen = {} if seen is None else seen
@@ -127,6 +128,8 @@ def no_gpu_here(m: models.Model, seen: dict | None = None) -> bool:
         devs = hardware.gpus(windows=False)
         if hardware.system() == "macos":
             devs = [g for g in devs if g.get("unified")]
+        else:
+            devs = [g for g in devs if g.get("vram") or g.get("discrete")]
         seen[m.root] = not devs and models.gpu_budget(m.root) is None
     return seen[m.root]
 
@@ -148,9 +151,19 @@ def load_secs(m: models.Model) -> float:
 
 
 def loads(m: models.Model) -> int:
-    """The loads a fit takes at most: the served window, one end of the range, then halving."""
-    span = max(served(m) - models.MIN_WINDOW, min(served(m), MAX_WINDOW - served(m)))
-    return 2 + max(0, math.ceil(math.log2(max(1, span / STEP))))
+    """The loads a fit takes at most: the served window, then either down to MIN_WINDOW and
+    halving, or doubling up to MAX_WINDOW and halving the last bracket."""
+    now = served(m)
+    down = 2 + max(0, math.ceil(math.log2(max(1, (now - models.MIN_WINDOW) / STEP)))) if now > models.MIN_WINDOW else 1
+    up, g, d = 1, now, 0
+    while g < MAX_WINDOW:
+        top = min(MAX_WINDOW, 2 * g) // STEP * STEP
+        if top <= g:
+            break
+        d += 1
+        up = max(up, 1 + d + max(0, math.ceil(math.log2(max(1, (top - g) / STEP)))))
+        g = top
+    return max(up, down)
 
 
 def estimate(ms: list[models.Model]) -> float:
@@ -338,6 +351,21 @@ def _trained(m: models.Model) -> int | None:
                  and (v := models._pos(x["meta"].get("n_ctx_train")))), None)
 
 
+def _parallel_slots(args: list[str]) -> int:
+    """Slots sharing a llama-server's context (-np/--parallel N without -kvu/--kv-unified),
+    1 when unsplit: /props n_ctx reports one slot's share."""
+    if any(a in ("-kvu", "--kv-unified") for a in args):
+        return 1
+    slots = 1
+    for i, a in enumerate(args):
+        flag, eq, val = a.partition("=")
+        if flag in ("-np", "--parallel"):
+            raw = val if eq else (args[i + 1] if i + 1 < len(args) else "")
+            if raw.isdigit() and int(raw) > 0:
+                slots = max(1, int(raw))
+    return slots
+
+
 def probe_server(m: models.Model, window: int) -> dict:
     """Start ``m``'s server at ``window`` (its options with the window flag's value replaced:
     models.json untouched) and ask it one short reply: {window, up, served, speed}. ``up``: it
@@ -346,6 +374,7 @@ def probe_server(m: models.Model, window: int) -> dict:
     failed run. Its server is stopped before and after: the next load starts it with its own
     options. A RuntimeError when its stop command fails, as nothing could be measured."""
     warn = lambda s: print(s, flush=True)  # noqa: E731
+    args = models.server_args(m)
 
     def stop():
         if models.status(m)["resident"] and not models.stop_server(m, warn, "not measured"):
@@ -353,7 +382,7 @@ def probe_server(m: models.Model, window: int) -> dict:
     stop()
     try:
         try:
-            models.start_server(m, models.launch(m, models.with_window(models.server_args(m), window)))
+            models.start_server(m, models.launch(m, models.with_window(args, window)))
         except RuntimeError as e:
             # its stop command all the same: a start that hung, or half came up, holds memory the
             # next window's start needs, and answers nothing that stop() would see
@@ -361,6 +390,9 @@ def probe_server(m: models.Model, window: int) -> dict:
             return {"window": window, "up": False, "served": None, "speed": None, "why": str(e)[:200]}
         models._FACTS.pop((m.root, m.name), None)  # this start's window, not one cached before it
         served = models.server_facts(m.root, m.name, m.api_key)["context"]
+        slots = _parallel_slots(args)
+        if slots > 1 and served and served < window and served * slots >= window:
+            served *= slots
         # the better of two replies: on a desktop card the same window wrote at 123, 166 and 197
         # tok/s on three starts as the desktop's share of VRAM moved (2026-12-10), and one slow
         # reply read as a spill would reject a window that fits
@@ -373,10 +405,11 @@ def probe_server(m: models.Model, window: int) -> dict:
 
 def fit(m: models.Model, trained: int | None, check=lambda: None) -> dict:
     """The largest window (a multiple of STEP) at which ``m`` is all in VRAM here, searching
-    below the served window when it spills, else above it up to twice it (and what it was
-    trained on). ``check`` runs between loads: it raises Stopped when real work wants the GPU.
-    A started server's tries are probe_server's: a window fits when it came up and replied, was
-    served whole, and wrote at no less than SPILL_SPEED of the served window's speed."""
+    below the served window when it spills, else doubling up to what it was trained on and
+    MAX_WINDOW, then halving. ``check`` runs between loads: it raises Stopped when real work
+    wants the GPU. A started server's tries are probe_server's: a window fits when it came up
+    and replied, was served whole, and wrote at no less than SPILL_SPEED of the served window's
+    speed."""
     tried: list[dict] = []
     server = m.engine == "server"
 
@@ -403,14 +436,21 @@ def fit(m: models.Model, trained: int | None, check=lambda: None) -> dict:
     first = whole(now)
     # a started server says its trained window only once it runs (probe_server's `trained`)
     trained = trained or next((r["trained"] for r in tried if r.get("trained")), None)
-    top = min(trained or MAX_WINDOW, 2 * now, MAX_WINDOW) // STEP * STEP
+    limit = min(trained or MAX_WINDOW, MAX_WINDOW) // STEP * STEP
     if first:
         good, bad = now, None
-        if top > now:
+        while good < limit:
+            top = min(limit, 2 * good) // STEP * STEP
+            if top <= good:
+                break
             if whole(top):
                 good = top
+                trained = trained or next((r["trained"] for r in tried if r.get("trained")), None)
+                if trained:
+                    limit = min(limit, trained // STEP * STEP)
             else:
                 bad = top
+                break
     elif now <= models.MIN_WINDOW or not whole(models.MIN_WINDOW):
         good, bad = None, None
     else:
