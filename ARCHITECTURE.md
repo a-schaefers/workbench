@@ -89,9 +89,10 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   turn, its checked object all that leaves (*The orchestrator's door*). `claude_code.py`: the
   Claude Code subscription as those turns' engine, `claude -p` in OpenCode's place (*Claude Code as a
   sandbox engine*).
-- **The kernel** (`kernel/`, `scripts/kernel.py`; *The kernel*): the pure decisions the mod and
-  the OpenCode plugin must make the same way, in PureScript, compiled into the committed
-  `mod/hooks/kernel.js`. Users install nothing for it; wb never imports it.
+- **The kernel** (`kernel/`, `scripts/kernel.py`; *The kernel*): the pure decisions all three hosts
+  (the Claude Code mod, the OpenCode plugin and the Antigravity plugin) must make the same way, in
+  PureScript, compiled into the committed `mod/hooks/kernel.js`. Users install nothing for it; wb
+  never imports it.
 - **The OpenCode plugin** (`opencode-plugin/`, `ocplugin.py`, the root `package.json`; *The
   OpenCode plugin*): Workbench inside OpenCode (2.2), its server, TUI and RPC parts, installed by
   OpenCode from Git with the wb it runs; never loaded inside an agent's run.
@@ -7835,11 +7836,10 @@ An agent's `WB_TASK`, `CLAUDECODE=1`, an OpenCode driver's id and a generic agen
 on a role's row (#1287) runs this same `wb route` with Claude's environment (`settings.child_env("claude")`), so it
 meets this gate and the same dialog. A flag or an environment variable is no consent, and the
 approval is one-shot, fresh, and bound to the exact command and line. The mod refuses the file tools
-on both files and a Bash command that writes `route-ok.json` (`writesTo`, *The consent gate*), but
-that check is a speed bump, like the one on routes.json: a command that builds the path (a
-variable, a Python script file) still writes an approval wb honours, recording `by:
-dialog`, and Claude writing routes.json through Bash (`cat >`, `sed -i`, `python`) gets past them
-too. What catches either is the `[workbench]` echo (*The mod, inside*): every change reaches the
+and shell writes/removals/moves (`guardedFileRefusal`, `guardedShellRefusal`, `mod/hooks/guarded.ts`, *The consent gate*)
+on `routes.json`, `route-ok*.json`, `send-ok*.json`, `upstream.json`, `upstream-ok*.json` and `upstream-repos.json`;
+a command that builds the path dynamically (another variable, a script file outside the command) can still write an approval wb honours, recording `by:
+dialog`, and gets past them. What catches either is the `[workbench]` echo (*The mod, inside*): every change reaches the
 conversation, and the user's own view of it, as a row.
 
 **`wb start --model <API id>`** runs on the API model since #1016 (`cli.API_RUNS` on; off, it exits
@@ -7940,7 +7940,8 @@ user asked, and they hand-edited the file): `Let API models see <repos>? Its cod
 roles name (commands.json's local_only, which keeps them off it, is lifted).`, `Let API models see it` or `Don't`,
 never a "don't ask again" (a privacy setting the user made, no level waives it); away or with no person, nobody is
 asked and it is refused (`the user is away, so nobody was asked`). OpenCode's plugin asks the same in its form
-(`Gates.lift`, `LOCAL_ASK`). A shell's write isn't seen there, as with routes.json.
+(`Gates.lift`, `LOCAL_ASK`). A shell write, removal or move of commands.json while it holds `"local_only": true`
+(`hasLocalOnly`, `COMMANDS_LOCAL_ONLY_SHELL`: points to the file edit tool instead, and fails closed when malformed JSON contains `"local_only": true`) is refused across all three hosts by command operands and redirects (`guardedShellRefusal` / `shellRefusal`, including directory-destination copies via `writeTargets`).
 
 **OpenRouter** routes to the role's backends alone, enforced by the keyhole (*What the agent knows*, *OpenRouter, routed
 by the keyhole*). `wb route <role> openrouter/<vendor>/<model>` takes `--order <name>[,<name>]`; with none OpenRouter picks
@@ -9072,7 +9073,7 @@ ladder (`story.py` `studio.precedence`).
   `asks` does, so one written past wb (the file edited by hand) still wins at the gate:
   `studio.row_as_read` (what `_write_through` would write, read without writing) in `studio.updates_mode()`
   and `cli.coding_mode()`, `upstream.effective_mode()` for posts, and on the hosts a choice the `coding`
-  or `github` verdict contradicts read as the verdict says (the mod's `codingMode` and `upstreamMode`, the
+  or `github` verdict contradicts read as the verdict says (the mod's `codingInputs` + `codingGate` and `upstreamMode`, the
   plugin's coding gate and its every reader of Posting to GitHub through gates.ts's `postingMode`: the post
   gate's `Upstream.mode`, the `workbench_patch_send` tool and the shell's `wb patch send`, #1763). A row never chosen follows the level where Python reads it: `studio.updates_mode()` and
   `cli.coding_mode()` are `ask` at careful. Hard rules sit outside it and never move with the level (never is about questions to
@@ -11613,12 +11614,13 @@ StatusFile)`) and `modeline.ts` (`LINK_STATES` from a record keyed by `ChatLink`
 wb adds fails the type check). `types/index.d.ts`, the state atoms, is Claude Code's contract, which
 `claude plugin validate` refuses to see import anything, so its `WbLine` and `WbChat.link` restate
 `WatchLine` and `ChatLink` (or `checking`), and `modeline.ts`'s `WireHeld` holds each pair equal;
-the plugin's `pane.ts`, `notices.ts`, `upkeep.ts`, `chat.ts` and `jobs.ts`, by `import type` (erased
+the OpenCode plugin's `pane.ts`, `notices.ts`, `upkeep.ts`, `chat.ts` and `jobs.ts`, and `agy-plugin`'s
+`chat.ts`, `mode.ts` and `notices.ts`, by `import type` (erased
 before it runs, so OpenCode's Git install needs no `mod/types/` file). Type checks that meet it:
 `web.py build` and `check` (the pages), `web.py tests` (the browser tests), `opencode check -p
-opencode-plugin` (the plugin, and the mod files it imports); `register.tsx` itself only `claude plugin
+opencode-plugin` and `opencode check -p agy-plugin` (the plugins, and the mod files they import); `register.tsx` itself only `claude plugin
 validate` where Claude Code has generated the gitignored `.claude-plugin/types/`, as warnings (CI's has none). `tests/test_docs.py`'s `OneCopyOfWbsShapes` fails when
-one of those readers takes nothing from it, or any of the three declares one of its names again but
+one of those readers takes nothing from it, or any of the four declares one of its names again but
 as its alias.
 
 ### Threads
@@ -12458,8 +12460,9 @@ conversation, and the hosts honour it:
   every tab sends every tab's outbox, and one on Beta's conversation addressed it by its own view).
   Its Cancel leaves it not sent, a retry asking again.
 - **The hosts** deliver an addressed message only into their own conversation, listening or not
-  (`mod/hooks/deliver.ts`, both hosts': `addressedTo`; the mod's `listen`, the plugin's
-  `ChatLane.addressed`: *The mod, inside*, *The web chat on OpenCode*), and never through the
+  (`mod/hooks/deliver.ts`, all three hosts': `addressedTo`; the mod's `listen`, OpenCode's
+  `ChatLane.addressed`, and Antigravity's `deliverInboundChat`: *The mod, inside*, *The web chat on OpenCode*,
+  *Antigravity's plugin*), and never through the
   listener's path. One delivered `LATE_MS` (2 minutes) or more after it was sent says its age after
   the opening: `[web chat] (sent 15 minutes ago) …` (`lateNote`, minutes under two hours, else hours).
 - **The fence is wb's.** `wb chat claim <id> --by <key> --thread <thread>` grants an addressed
@@ -14486,7 +14489,7 @@ mode and close the pane (`/workbench` turns it back on).
 setting `userConfig.wake` `on`|`off`, default `on`, changed with `claude plugin configure
 workbench@workbench`, which reloads the module), `hooks/hooks.json` (`{"modules":
 ["./register.tsx"]}`), `hooks/register.tsx` (everything), `hooks/apprentice.ts`, `hooks/splash.ts`
-(#963), `hooks/modeline.ts` (#976), `hooks/tasks.ts` (#1048: the Tasks view's rows), `hooks/keywords.ts` (#1278: deepcode and deepmode in what the user typed, the OpenCode plugin's too), `hooks/flows.ts` (#1295: the flows' slash commands, both hosts'), `hooks/waiting.ts` (#1355: the driver's wait for the page's state line, both hosts'; its `waiting.test.ts`), `hooks/deliver.ts` (#1704: a message's address, `addressedTo`, a late one's age, `lateNote`, and the line after an interrupt, `stoppedNote`, both hosts'), `hooks/shell.ts` (#1296: a command line as bash reads it, `simpleCommands` and `runs`, and the consent gate's reading of it, `upstreamAim`, `gatedWhere`, `mcpAimsUpstream`, the tracked clones', `trackedWhere`, `trackedAims`, `outwardPlaces`, `removedBy`, and `wb upstream send --now`'s, `sendsNow`, `nowBeside`, `nowQuestion` (#1781), both hosts'; `register.tsx` re-exports what its tests import), `hooks/story.ts` (#1355: generated by `scripts/gen_story.py`, the story's host texts and skill blocks, both hosts'), `hooks/core.ts` with the generated `hooks/kernel.js` and `hooks/kernel.d.ts`, and `hooks/golden/` (*The kernel*; `register.tsx` and `tasks.ts` import their phase sets and shared constants from `core.ts`), `hooks/register.test.tsx`, `hooks/tasks.test.ts` and `hooks/kernel.test.ts` (`claude plugin test mod`), `types/index.d.ts`
+(#963), `hooks/modeline.ts` (#976), `hooks/tasks.ts` (#1048: the Tasks view's rows), `hooks/away.ts` (#1992: in-process away state evaluation across hosts, `readSessionAway`, `chatSwitchOn`, `parseAwayAtMs`), `hooks/keywords.ts` (#1278: deepcode and deepmode in what the user typed, the OpenCode plugin's too), `hooks/flows.ts` (#1295: the flows' slash commands, both hosts'), `hooks/waiting.ts` (#1355: the driver's wait for the page's state line, both hosts'; its `waiting.test.ts`), `hooks/deliver.ts` (#1704: a message's address, `addressedTo`, a late one's age, `lateNote`, and the line after an interrupt, `stoppedNote`, all three hosts'), `hooks/shell.ts` (#1296: a command line as bash reads it, `simpleCommands` and `runs`, and the consent gate's reading of it, `upstreamAim`, `gatedWhere`, `mcpAimsUpstream`, the tracked clones', `trackedWhere`, `trackedAims`, `outwardPlaces`, and `wb upstream send --now`'s, `sendsNow`, `nowBeside`, `nowQuestion` (#1781), both hosts'; `register.tsx` re-exports what its tests import), `hooks/story.ts` (#1355: generated by `scripts/gen_story.py`, the story's host texts and skill blocks, both hosts'), `hooks/core.ts` with the generated `hooks/kernel.js` and `hooks/kernel.d.ts`, and `hooks/golden/` (*The kernel*; `register.tsx` and `tasks.ts` import their phase sets and shared constants from `core.ts`), `hooks/register.test.tsx`, `hooks/tasks.test.ts` and `hooks/kernel.test.ts` (`claude plugin test mod`), `types/index.d.ts`
 (the atom types), `types/wire.d.ts` (wb's shapes, #1323: *wb's shapes in one module*), `.claude-plugin/icon.png` (the `work` pose), `bin/wb` (#1190: the launcher
 Claude Code puts on its Bash tool's PATH, *Installing*).
 The root's `.claude-plugin/marketplace.json` (source `./mod`) makes the id `workbench@workbench`,
@@ -15018,9 +15021,9 @@ options `Send it`, `Don't send` and `SEND_ALWAYS` (`Send it, and don't ask again
 the way to stop it; it sends, then `neverAsk` runs `wb studio ask github never --said=<the click>, in the workbench
 dialog: <what>`, Posting to GitHub's Automatic, written through, the result toasted). `Send it` lets that one call through, and for `wb patch send` writes
 `$WB_HOME/send-ok.json` (what wb checks under Claude Code: *Sending a patch upstream*); nothing is remembered (a yes to
-one pull request is no yes to the next). No model writes that file itself: an edit of it, by path or through a link,
-and a command that writes it (`writesTo`) are refused (`sendOkRefusal`, `SEND_OK_OWN`, #1992; OpenCode's and agy's
-gates refuse it by `guarded`'s `approval`). Anything else, a failed dialog too, denies: `NOT_SENT`, `workbench: not
+one pull request is no yes to the next). No model writes, moves or removes that file itself (with or without a session):
+an edit of it, by path or through a link, and a command that writes, moves or removes it are refused (`guardedFileRefusal`,
+`guardedShellRefusal`, `SEND_OK_OWN`, #1992; all three hosts share `mod/hooks/guarded.ts`'s `guarded`). Anything else, a failed dialog too, denies: `NOT_SENT`, `workbench: not
 sent: the user did not approve it in the dialog. Tell them it was not sent; try again only if they ask for it.` (it
 once said to show them and ask, and Claude opened a dialog of its own pleading for the yes just refused). A live check
 of the gate runs the real gh form with a fake gh on PATH: an `echo` of it is text, never asked about. No `$.state`
@@ -15034,7 +15037,7 @@ commands, read as above (`runs`: `simpleCommands`, `bash -c` and `eval` inside; 
 `start` and `settings`, and each one's dry-run `args`), each `wb route …` and each
 `wb start … --m…` (any abbreviation of `--model`) is a call (`routeCalls`), and each `wb settings set …` (#1287, a
 `--settings` call; `settings`' own `--json` before `set` too: the review of #1336); a show (`wb route`, `--json`) and a dry run
-change nothing. For each call, one after another (`routeDry`), the mod runs `wb route --dry-run --json <its args>` (a start's as `--start <wb start's
+change nothing. For each call, one after another (`routeDry`, delegating to `mod/hooks/verdicts.ts`'s `gatedChange`, #1992), the mod runs `wb route --dry-run --json <its args>` (a start's as `--start <wb start's
 args>`, parsed there by wb start's own parser: the task's name and an abbreviated `--model` as wb takes them; a
 Settings row's as `wb settings set <key> <value> --dry-run --json`, `settings.dry_run`: its row's own `wb route` dry
 run word for word, a role's selector, API model, thinking or the cap alike (#1336), or nothing gated for a row whose call
@@ -15044,13 +15047,13 @@ a start's in the directory it runs in (`routeCalls`' `at`: `cd` and `pushd` foll
 local-only, or not, by the session's repo, #1125). A `cd` the mod can't resolve (a word with `$` or a backquote, none,
 `-`) and a directory that isn't there (`mkdir x && cd x`) leave the session's: a missing one failed the dry run to
 spawn and the call skipped the dialog. A route's runs in the session's (it reads no directory).
-A dry run that exits non-zero (wb refuses the change itself), prints nothing gated (a GPU model pin, a GPU `--model`, the Agents switch to GPU)
+A dry run that exits non-zero (wb refuses the change itself), prints nothing gated (a GPU model pin, a GPU `--model`, the Agents switch to GPU), prints malformed JSON (including missing or non-object/array `approval`, #1992),
 or can't run lets the call through: wb refuses a gated change under Claude Code without the approval anyway. Else
 Asking first decides (#1720, 2026-12-03, the nagcheck: every API-side change and API start popped a dialog after the
 user had named the model; Claude Code asks no one before running one): the dry run's own `ask` (falling back to `gate` for an older wb, and `why` falling back to `asks`, #1965) when wb gives one (its
-verdict holds the change's cost), else `wb studio asks --json` (`askVerdicts`, kept until a file `studio.ask_inputs`
+verdict holds the change's cost), else `wb studio asks --json` (`askVerdicts`, using `mod/hooks/verdicts.ts`'s `askInputFiles`, `verdictStatKey`, `readCachedVerdicts`, `parseVerdicts`, kept until a file `studio.ask_inputs`
 reads changes size or mtime: studio.json and how-you-work.md in `$WB_STUDIO` or `~/.config/workbench/studio`,
-upstream.json beside routes.json, `$WB_HOME/coding.json`; `topicsAsked`) for the call's topics (the dry run's `topics`,
+upstream.json beside routes.json, `$WB_HOME/coding.json`; `topicsAsked` / `askedFor` via `topicsOf`, `evalAskedFor`, `verdictWhy`) for the call's topics (the dry run's `topics`,
 else `spend` for a start, `roles` for a route or a Settings row); no verdict (an older wb: no `studio asks`) asks as
 before, fail closed. Not asked: the call goes through and its change line is toasted (`workbench: <change>`), no
 approval written (wb decides by the same verdict and refuses one it asks about). Asked:
@@ -15072,13 +15075,13 @@ shell is fed (a `wb settings set` row too, gated or not: it isn't dry-run), or o
 commands (`ROUTE_TEXT`, `spawns`); a heredoc that only says `wb route cap 9` or `wb settings set cap 9` is no call
 (#1364). The file tools
 (`EDIT_FIELDS`: the kernel's `editTools`, Claude Code's rows) on routes.json (`routesPath`: `WB_ROUTES`, else `~/.config/workbench/routes.json`, by real path too) or
-`$WB_HOME/route-ok.json` are denied (`routesFileRefusal`, `ROUTES_EDIT`), and so is a command that writes
-`$WB_HOME/route-ok.json` (`writesTo`, `ROUTE_OK_OWN`; what a command writes is `gateOf`'s `writes`): a redirect onto it, `tee`, `cp`/`mv`/`install`/`ln`/`rsync`
-onto it or into its directory under its name, `dd of=`, a shell's fed commands too (`cd` and `pushd` followed; the
-path as written, through `~`, `$HOME` or `$WB_HOME`), or an interpreter's code with a write call (`WRITES_CODE`: Python's
-`open(…, 'w')`, its path built inside too, `os.path.join(…)`, `write_text`, Node's `writeFileSync`, …) and the file in a
+`$WB_HOME/route-ok*.json` are denied (`guardedFileRefusal`, `ROUTES_EDIT` for `routes.json`/`route-ok.json`, `ROUTE_OK_OWN` for `route-ok.<session>.json`), and so is a command that writes, moves or removes `routes.json` or
+`$WB_HOME/route-ok*.json` (`guardedShellRefusal`, `ROUTES_EDIT` / `ROUTE_OK_OWN`; what a command writes or removes is `gateOf`'s `writes` and `removes`, resolved via `writeTargets` / `wordPath` across all three hosts): a redirect onto it, `tee`, `cp`/`mv`/`install`/`ln`/`rsync`
+onto it or into its directory under its name (`cp /tmp/route-ok.json "$WB_HOME"`), `rm`/`unlink`/`shred`/`truncate`/`mv` (behind wrappers too), `dd of=`, a shell's fed commands too (`cd` and `pushd` followed, `popd`/`chdir` clearing the tracked directory; the
+path as written or through a link, `~`, `$HOME` or `$WB_HOME`), or in the mod an interpreter's code with any write/remove call (`WRITES_CODE` / `REMOVES_CODE`: Python's
+`open(…, 'w')`, its path built inside too, `os.path.join(…)`, `write_text`, `os.remove`, Node's `writeFileSync`, …; so a one-liner naming `routes.json`, `upstream*.json` or `*-ok*.json` and writing any file is refused too, whereas `commands.json` is guarded by shell words/redirects only) and the file in a
 string that is a path (quotes; backquotes only in JavaScript: in Python's text they are Markdown's), with `WB_HOME` or the
-state directory in the code or the call run there. A mention is never a write: a `gh issue create` whose heredoc named
+file's directory in the code or the call run there. A mention is never a write: a `gh issue create` whose heredoc named
 the file was refused as writing it (2026-11-24, #1364), and a `grep` for the name passes; a word the mod can't resolve (another variable, a
 glob) lets the call through. A speed bump, not a wall: a command that builds the path gets past it (*Roles*, the gate).
 
@@ -15194,8 +15197,8 @@ mod` lists hooks, calls and env reads; `claude --debug` shows hook errors.
 
 ## The kernel
 
-The decisions both hosts (the Claude Code mod; the OpenCode plugin, #1296) must make the same way
-are written once in PureScript under `kernel/src` and compiled into one committed ES module,
+The decisions all three hosts (the Claude Code mod, the OpenCode plugin and the Antigravity plugin,
+#1296, #1992) must make the same way are written once in PureScript under `kernel/src` and compiled into one committed ES module,
 `mod/hooks/kernel.js` (#1325, its boundary #1356). `kernel/BOUNDARY.md` is the contract: the
 entry test, `## Exports` (each export's module, decision, what it `replaces`, its consumers), the
 rulings (one gate classifier over a parsed command comes in, by the owner's ruling of 2026-11-25,
@@ -15208,16 +15211,18 @@ answer), the denied imports and the move protocol. Today it holds `tables`, whic
 read through `core.ts`, their hand copies deleted; `phaseOf` and `openCounts` (#1325's M1: `register.tsx`'s
 `RUNNING`/`waitsOnClaude` and `tasks.ts`'s `WORKING`/`COUNTED` deleted); `owns` and `awayNow` (M2:
 `register.tsx`'s `parts`, `within`, `spotOf`, `near`, `ranHere` and `AWAY_MS` deleted, its `mine`,
-`claim` and `awayNow` adapters gathering the facts); `noticesDue`, `noticePlan` and `rewakePlan`
-(M3 and M4: `deliver`'s and `rewake`'s decisions, `REWAKE_MAX_MS` deleted; the host keeps the reads,
+`claim` and `awayNow` adapters gathering the facts); `noticesDue`, `noticePlan`, `rewakePlan` and `quietForJobs`
+(M3 and M4, and #1992: `deliver`'s, `rewake`'s and `quietForJobs`'s decisions, `REWAKE_MAX_MS`,
+`opencode-plugin/jobs.ts:quiet`, `agy-plugin/notices.ts:hasAnyActiveTask` and
+`agy-plugin/mode.ts:hasAnyActiveTask` deleted; each host keeps the reads,
 `wb ack`, the submits and the words); and by the owner's ruling (2026-11-25) the mode machine,
 `tellPlan`, `modesPlan` and `compactPlan` (`unsaid`'s and `prompt.context`'s choice of what to
 say, `keepMode`'s record, the boundary compaction: `COMPACT_AT` and `MODES_KEEP_MS` deleted; the
 words, `KEEP_ON_COMPACT` among them, and `firstTask`, a parse, stay in the host). `taskParts`
-stays out (rendering). The gate classifier `gateOf`, which every Bash and Monitor gate in
+stays out (rendering). The gate classifier `gateOf` (with operand readers in internal `Kernel.Gate.Targets`), which every Bash and Monitor gate in
 `register.tsx` reads (`delegates`, `runs`, `upstreamAim`, `sendQuestion`, `routeCalls`,
-`writesTo`), its hand copies deleted (#1325, after #1364); and the coding gate's rules,
-`codingGate` and `editTools` (`codingRefusal`, `callRows`). What #1325 planned and the entry test
+`guardedShellRefusal`), its hand copies deleted (#1325, after #1364; `removes` and `dry` in #1992); and the coding gate's rules,
+`codingGate` and `editTools` (`codingRefusal`, `wanted`, `callRows`). What #1325 planned and the entry test
 and the rulings leave out (2026-11-26): the keywords (reading a prompt is parsing: `mod/hooks/keywords.ts`,
 one TypeScript module both hosts import, *Deep workflows*); the weekly check's offer (scout timing is wb's,
 `cli.scout_offer_due`, which `wb scout --if-due` runs for the OpenCode and Antigravity plugins; the mod's
@@ -15233,7 +15238,7 @@ one shared types module).
   `awayNow(webAt, now, tasks)`, `noticesDue(rows, startedAt, now)`, `noticePlan(facts)`,
   `runNoticesDue(rows, startedAt, now)` and `runNoticePlan(facts)` (a run's own notices through
   the same two: `runs: true`, and its kind the phase the row was raised in, #1278, #1493),
-  `rewakePlan(facts)`, `tellPlan(facts)`, `modesPlan(modes, ids, now, on)`, `compactPlan(facts)`,
+  `rewakePlan(facts)`, `quietForJobs(now, tasks)`, `tellPlan(facts)`, `modesPlan(modes, ids, now, on)`, `compactPlan(facts)`,
   `gateOf(words, writes = [])` (its `gate` typed `GateName`), `codingGate` (its `verdict` typed) and
   `editFields(host)` (`editTools`' rows for `claude-code` or `opencode`, as a tool-to-field map),
   typed from `kernel.d.ts`. It maps (a phase to a string, a mark to a boolean) and decides nothing
@@ -15261,7 +15266,10 @@ one shared types module).
   directory, `mem.fold`, the task's driver as `store.driver_of` names it, `taskThread` from
   `headless_thread`, `sessionThread` from `mem.headless`; OpenCode's `NoticeLane`: `headless` when
   the candidate session is managed headless by `headless.py` and not taken over in a live TUI here,
-  #1906); paths compare by whole components, lower case under `fold`. When `headless` is true,
+  #1906; Antigravity's `agy-plugin/owner.ts` across `notices.ts`, `mode.ts`, `statusline.ts` and
+  `wb.ts`: `gone` via host PID/start, `drivers/agy-*.json` heartbeats, `headless_thread` fencing,
+  machine and PID-namespace guards, and `headless` from `chat/headless/index.json` or
+  `agy:<conversationId>`, #1992); paths compare by whole components, lower case under `fold`. When `headless` is true,
   `owns` returns `{mine: false, claims: false}`; when `sessionThread` is non-empty (*The task
   fence*, #1815), it owns and claims only its own thread's tasks (`taskThread == sessionThread`) or
   its own ids', never another's by directory or a gone owner's; a sessionless task with `taskThread`
@@ -15279,11 +15287,15 @@ one shared types module).
   question into the busy turn), `hold` (anything else true while busy), `wake`, `ack` (no longer
   true), `missed` (a held question whose task is open: said if it timed out, #542).
 - **`rewakePlan({phase, parked, mine, updatedAt, now, busy, wake, dropped, acked, seen, marked})`**
-  → `{recent, candidate, due, kind}`: `recent` this session's waiting on Claude within 12 h (the
-  weekly jobs' gate too); `candidate` idle, wakes on, a minute or more since it changed and since a
+  → `{recent, candidate, due, kind}`: `recent` this session's waiting on Claude within 12 h;
+  `candidate` idle, wakes on, a minute or more since it changed and since a
   dropped wake; `due` a candidate whose `acked` is below its newest notice (`seen` this load, -1
   none; the task's `noticed`, 0 none), or with none below `updated_at`; `kind` a question while it
   asks, else the phase. The host reads `acked` and `noticed` only for a candidate.
+- **`quietForJobs({now, tasks})`** (`Kernel.Notice`) → whether background jobs may run: no task
+  anywhere active, and none of this session's waiting on Claude within `rewakeMaxMs` (12 h,
+  unparked); `register.tsx`'s `quietForJobs`, OpenCode's `jobs.ts` (`tick`) and Antigravity's
+  `agy-plugin/owner.ts` (`notices.ts`'s `runIdleJobsIfDue` and `mode.ts`'s `scoutIfDue`) all read it.
 - **`tellPlan({first, want, was, known, any, delegating, away})`** → `{say, said}`: what to tell a
   conversation of the rules (`Said`: `{notes, wakeOff, coding, routes, workflows}`). `first` (its
   first message, again after a compaction or /clear): the blocks, in order `mode` (delegating),
@@ -15303,9 +15315,9 @@ one shared types module).
 - **`awayNow({webAt, now, tasks})`** → whether the user is away: the web chat used within six hours
   (`webAt` ms, 0 for none), or one of the session's tasks (`mine`) active or waiting on Claude
   unparked since (#110, #1402).
-- **`gateOf({words, writes})`** (`Kernel.Gate`): one simple command, as the host's parser read it
-  (its words, quotes undone; `writes`, the files its redirects write), → `{at, word, gate, delegates,
-  args, dirs, writes, send}`. `at`: the command's own word, past `VAR=x`, the reserved words (`if`,
+- **`gateOf({words, writes})`** (`Kernel.Gate`, with operand readers in internal `Kernel.Gate.Targets`):
+  one simple command, as the host's parser read it (its words, quotes undone; `writes`, the files its redirects write), → `{at, word, gate, delegates,
+  args, dirs, writes, removes, dry, send}`. `at`: the command's own word, past `VAR=x`, the reserved words (`if`,
   `then`, `elif`, `else`, `while`, `until`, `do`, `!`, `{`) and the wrappers with their valued
   options (`env`, `time`, `nohup`, `exec`, `command`, `timeout` and its duration, `nice`, `ionice`,
   `stdbuf`, `sudo`, `doas`, `xargs`); `word`: its name lowercased. `gate`, closed: `cd` (cd or pushd;
@@ -15317,18 +15329,23 @@ one shared types module).
   Python running `…/wb` or `-m workbench…`. `delegates`: the word as written is `wb` or ends in
   `/wb`, then `start`, `next`, `feedback`, `steer`, `answer` or `resume`. `writes`: the redirects',
   tee's, dd's `of=`, a copy's (`cp`, `mv`, `install`, `ln`, `rsync`) last operand or `-t` directory
-  with `names`, its sources. Only words count (#1364): a heredoc's body, a here-string and an
+  with `names`, its sources. `removes`: operands removed or moved away (`rm`, `unlink`, `shred`,
+  `truncate`, `mv` sources excluding destination without `-t`/`--target-directory`, wrappers already
+  unwrapped). `dry`: exact `wb` dry-run argv for live `route`/`start`/`settings` (non-empty means
+  live), else `[]`. Only words count (#1364): a heredoc's body, a here-string and an
   interpreter's code never arrive as words; reading that code (`spawns`, `OUTWARD_TEXT`,
   `ROUTE_TEXT`, `WRITES_CODE`) is text, and stays in the host, with the parsing, the paths and
   the dialogs. Ported with a seeded parity run against the old hand copies (120,324 cases: every
   command in `register.test.tsx` as the old parser read it, 50,000 seeded word lists, 50,000 more
   from command heads; no disagreement); it also no longer crashes on, or takes for a wrapper, a
   word naming a property of every JavaScript object (`gh constructor`, `toString git push`).
-- **`codingGate({mode, allowed})`** (`Kernel.Coding`): the user's `wb coding` mode and the task's
-  allowances (`used`, `when`, `started`, each a Boolean) → `{verdict, open}`: `pass` (`decide`, a
-  mode wb doesn't know, or an allowance not handed back), `start` (pass, and the host stamps
-  `started` on allowance `open`, a one-task exception's first edit, #94), `ask`, `refuse`; `open`,
-  the first allowance not handed back, `-1` for none. **`editTools`**: each host's file tools and
+- **`codingGate({chosen, asks, allowed})`** (`Kernel.Coding`): the user's `chosen` `wb coding`
+  mode (`ask`, `only`, `decide`, or `""`), Asking first's `asks` verdict (`ask`, `never`, or `""`
+  when unknown), and the task's allowances (`used`, `when`, `started`, each a Boolean) →
+  `{verdict, open}`: `pass` (`decide`, a mode wb doesn't know, or an allowance not handed back),
+  `start` (pass, and the host stamps `started` on allowance `open`, a one-task exception's first
+  edit, #94), `ask`, `refuse`; `open`, the first allowance not handed back, `-1` for none. Held
+  against `cli.coding_mode()` by `kernel.coding_twin`. **`editTools`**: each host's file tools and
   the field naming the file (Claude Code's `Edit`, `MultiEdit`, `Write` `file_path` and
   `NotebookEdit` `notebook_path`; OpenCode 2.4.1's `edit` and `write`, `path`).
 - **`scripts/kernel.py`** (standard library, 3.11): `fetch` downloads `kernel/toolchain.json`'s
@@ -15382,23 +15399,24 @@ one shared types module).
   free of `import(`, `require(`, `process.`, `globalThis`, clocks, `Math.random`, `console.`,
   timers, `Intl.`, locale calls, `eval(`, `new Function`, `fetch(`, `Bun.`, `Deno.`; one set of
   exports across BOUNDARY.md, the bundle, the d.ts and the goldens; one importer across `mod/`,
-  `opencode-plugin/` and `workbench/chat_static/` (every `.ts`, `.tsx`, `.js`, `.mjs`, `.mts`, `.cts`,
+  `opencode-plugin/`, `agy-plugin/` and `workbench/chat_static/` (every `.ts`, `.tsx`, `.js`, `.mjs`, `.mts`, `.cts`,
   `.cjs` and `.jsx`, `import`, `from` and `require(`); `core.ts`'s untyped `kernel` record taken
   only by tests and goldens (`kernel.core_record_importers`); no `replaces` name still defined; no phase
-  literal in `opencode-plugin/`, and no phase set in `mod/hooks` outside its tests and goldens (two
+  literal in `opencode-plugin/`, and no phase set in `mod/hooks` or `agy-plugin` outside their tests and goldens (two
   phases on a line or in one bracketed list: `kernel.phase_literals`; one phase alone is its own
   words or glyph); the budgets. So a change to a value Tables copies fails the
   suite until `python3 scripts/kernel.py build` (the toolchain once, with the network).
 - **The goldens** (`mod/hooks/golden/`): one file per module, `export default {module, cases}
   satisfies Golden`, each case `{fn, in, out, why, twin?}` (`in: null`: a value export), listed in
   `golden/index.ts`'s `GOLDENS`; `golden/run.ts`'s `goldenFailures(kernel, GOLDENS)` compares
-  canonical JSON and imports nothing, so both hosts run it: `mod/hooks/kernel.test.ts` under
+  canonical JSON and imports nothing, so all three hosts run it: `mod/hooks/kernel.test.ts` under
   `claude plugin test mod`, `opencode-plugin/test/kernel.test.ts` under `BUN_BE_BUN=1 opencode
-  test opencode-plugin/test` (OpenCode's own Bun; 2.3.0 and 2.4.1 honour it). A case's `twin` names
+  test opencode-plugin/test`, and `agy-plugin/test/kernel.test.ts` under `BUN_BE_BUN=1 opencode
+  test agy-plugin/test` (OpenCode's own Bun; 2.3.0 and 2.4.1 honour it). A case's `twin` names
   the Python that judges the same (`kernel.<name>`: `scripts/kernel.py`'s; `<mod>.<name>`:
   workbench's): `tests/test_kernel.py`'s `Twins` reads the goldens through Bun and calls each twin
   with the case's `in` as keyword arguments (none for a value export), so the goldens and wb agree;
-  `tables`' twin is `kernel.tables_values`, `owns`' `kernel.owns_twin` (`cli._scope` on one task). Without Bun (neither `bun` nor `opencode`) Twins skips.
+  `tables`' twin is `kernel.tables_values`, `owns`' `kernel.owns_twin` (`cli._scope` on one task, covering `claude`, `opencode`, and `agy`). Without Bun (neither `bun` nor `opencode`) Twins skips.
 - **`wb patch`**: `.gitattributes` marks `kernel.js` `-merge -diff`, `kernel.d.ts` and
   `Tables.purs` `-merge`, all `linguist-generated`: a rebase that meets one stops with `wb
   update`'s message; take either side, then `build`. `wb patch upstream` names `python3
@@ -15530,7 +15548,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   `mod/hooks/core.ts` and the `kernel.js` it imports (which `upkeep.ts`, the notices and the panel
   import, #1315, #1313, #1312; not `kernel.d.ts`, types only), `mod/hooks/tasks.ts` and
   `mod/hooks/modeline.ts` (the panel's: one Tasks view for both hosts, #1312), `mod/hooks/keywords.ts` (`deep.ts`'s,
-  #1278), `mod/hooks/waiting.ts` (`chat.ts`'s, #1355), `mod/hooks/deliver.ts` (`chat.ts`'s, #1704), `mod/hooks/story.ts` (`chat.ts`'s and `skill.ts`'s, #1355), `mod/hooks/flows.ts` (`flows.ts`'s, #1295), `mod/hooks/shell.ts` (`upstream.ts`'s, #1296) and `LICENSE` (the plugin and
+  #1278), `mod/hooks/waiting.ts` (`chat.ts`'s, #1355), `mod/hooks/deliver.ts` (`chat.ts`'s, #1704), `mod/hooks/away.ts` (`wb.ts`'s, #1992), `mod/hooks/story.ts` (`chat.ts`'s and `skill.ts`'s, #1355), `mod/hooks/flows.ts` (`flows.ts`'s, #1295), `mod/hooks/shell.ts` (`upstream.ts`'s, #1296) and `LICENSE` (the plugin and
   the wb it runs; no `opencode-plugin/test`), and `bin` names `bin/wb` (so Arborist keeps it
   executable); no `type` field, so nothing else in the repository changes how it loads. Each
   `mod/` entry is a file the plugin imports, itself or through another mod file, and each file a
@@ -15583,8 +15601,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       arg starting `--m`, a `--model`) and settings first run wb's dry run (`wb route --dry-run
       --json …`, `--start …`, `wb settings set k v --dry-run --json`); an `ask: true` / `gate: true` answer goes to
       Asking first (#1720, as the mod's: the dry run's own `ask` falling back to `gate`, and `why` falling back to `asks`, #1965, else `wb studio asks --json` as the
-      session, `parseVerdicts`, kept until a file it reads changes size or mtime, for `topicsOf`'s topics,
-      `askedFor`; no verdict asks): not asked, the real call runs at once, no form and no approval, wb's
+      `mod/hooks/verdicts.ts`'s `parseVerdicts` / `readCachedVerdicts` / `verdictStatKey` / `askInputFiles`, kept until a file it reads changes size or mtime, for `topicsOf`'s topics,
+      `askedFor` (re-exported by `consent.ts`, with `dryNeedsAsk` driving the permission hook's dry check); no verdict asks): not asked, the real call runs at once, no form and no approval, wb's
       change line its answer; asked and the user away (`away`: chat/away.json's `at` set and `wb chat
       away` says so), no form: `wb chat reply` with `CONSENT_WAITING` (the story's `refusal.consent`) and
       the change, thrown `WAITING_YES`; asked, a form (`Allow` / `Don't`, and `ALLOW_ALWAYS`, `Allow, and
@@ -15624,10 +15642,13 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       permission passes, whatever its rules say): a deny with the words, which reach the model.
       `shell`: OpenCode's resources are each simple command's raw text; `simpleWords`
       (`words.ts`: quotes undone, redirects' files apart, a heredoc's body never words) feeds the
-      kernel's `gateOf` (commands, not mentions: #1364's rule), and `shellRefusal` denies a write
-      onto routes.json or an approval file (`ROUTES_EDIT`, `APPROVAL_OWN`), a write onto upstream.json or
-      the daily yes, or a write, removal or move away of upstream-repos.json (`UPSTREAM_OWN`; `removedBy`:
-      rm, unlink, shred, truncate, mv, #1782), `wb patch send` where Posting to GitHub
+      kernel's `gateOf` (commands, not mentions: #1364's rule), and `shellRefusal` denies a write,
+      removal or move away (`gateOf`'s `writes` via `writeTargets` and `removes` via `wordPath`,
+      including behind wrappers; `Consent.refusal`'s pre-filter widens to `rm`, `unlink`, `shred`,
+      `truncate`, `upstream.json`, `commands.json` and custom basenames) of routes.json or an
+      approval file (`ROUTES_EDIT`, `APPROVAL_OWN`), of upstream.json, upstream-ok*.json or
+      upstream-repos.json (`UPSTREAM_OWN`, #1782), or of commands.json while it holds `"local_only":
+      true` (`hasLocalOnly`, `COMMANDS_LOCAL_ONLY_SHELL`), `wb patch send` where Posting to GitHub
       reads as `ask` (`SEND_VIA_TOOL`; `postingMode`, the `github` verdict over upstream.json's mode), and a live `wb route`, `wb start
       --model` or `wb settings set` whose own dry run (as the session) says gated and whose topic
       Asking first asks about (`VIA_TOOL(<tool>)`, `the user asks to see this change first (Asking
@@ -15650,14 +15671,12 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       `$WB_HOME/coding.json` and the task's own `coding.json`) for a file in a task's worktree:
       `decide` passes (no coding.json choice: Asking first's `coding` verdict, `ask` at careful or with
       `always ask: coding`, else `decide`, #1720; a choice the verdict contradicts is the user's Asking
-      line over it, which wins, #1758, as the mod's `codingMode`), a one-task exception's first edit stamps it `started`,
+      line over it, which wins, #1758, as `codingGate`'s `asks`/`chosen` rules), a one-task exception's first edit stamps it `started`,
       `ask` asks (`Let the driver edit <task>'s code now?`, one form per session and task however many
       edits wait; away, no form: the chat's line and `WAITING_YES`) and on the yes runs `wb coding
       allow <task> --said=…` (`CODING_SAID`), on `Allow, and don't ask again` `wb studio ask coding
       never` and lets it go, and
-      `only` refuses (`ONLY`). Without the kernel beside the plugin (a copy of
-      `opencode-plugin/` alone) the shell gate is wb's alone and a closed coding gate stays
-      closed (`NO_KERNEL`).
+      `only` refuses (`ONLY`).
     - **The web app's key** (#1707, `Gates.keyRefusal`, first in `refusal`): a `shell` line
       (the call's own from `execute.before`, else the resources; one OpenCode couldn't scan too)
       that reads, prints or sends it (gates.ts `chatKeyUse`, the mod's rule: *The web app's
@@ -15674,7 +15693,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       saying so, the web chat told in one line while away, `CONSENT_WAITING` and `LOCAL_QUESTION`, as
       the mod's; #1720); only the user lifts it.
     - **Sends upstream** (`upstream.ts`'s `Upstream`, a second `execute.before` hook after the
-      gates', imported at setup as the kernel is; #1296's row 14).
+      gates', imported at setup; #1296's row 14).
     Nothing runs at import; setup returns a cleanup that ends the bus loop and disposes the RPC.
   - `upstream.ts` (#1296's row 14, 2026-11-26): the mod's consent dialog on the other sends, in
     the same form. On `execute.before` (once a call, before its permission ask, the whole input;
@@ -15709,8 +15728,10 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     in its own form at once (`Upstream.askNow`, #1781), and in `ask` the outbox form for a queued pull request to
     another repo (`Upstream.outbox`; *Posting to GitHub*, *The tracked clones' gate*). `upstream-env.d.ts`: what its
     tests use beyond the others' declarations (`symlinkSync`).
-  - `gates.ts`, `words.ts`: the pure rules `consent.ts` applies (paths: `places`, `guarded`,
-    `taskOfPath`; `shellRefusal`, `lineCommands`, `removedBy`; `codingMode`; the local_only rules; the patch text's files and
+  - `gates.ts`, `words.ts`, `mod/hooks/guarded.ts`, `mod/hooks/verdicts.ts`: the pure rules `consent.ts` applies (paths: `places`,
+    `guarded`, `wordPath`, `writeTargets`, `hasLocalOnly`, `COMMANDS_LOCAL_ONLY_SHELL`, `upstreamMode`,
+    `postingMode` — imported from `mod/hooks/guarded.ts` and re-exported by `gates.ts` — `taskOfPath`;
+    `shellRefusal`, `lineCommands`; `codingMode`; the local_only rules; the patch text's files and
     lines) and the shell splitter, each tested alone. `consent-env.d.ts`: the runtime they and
     `calls.ts` use beyond `env.d.ts`'s (#1314, #1331; chat-env.d.ts's rule).
   - `tools.ts` (#1335; the host-shape decision's "tool schemas replace the command recipes"): the
@@ -16060,9 +16081,11 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       default, GPU-only changes too, as the mod's `readRoutes`, and a role picked by its Used for or
       Skills: a user's own, a rewritten Used for, Skills Mine, a generator, #1652: `wb route`'s lines,
       each role's `used for:` and Skills, read again when routes.json changes, `routesPath`, `routesSaid`), `away` (`web-chat`, AWAY_NOTE in OpenCode's
-      words: tell the user with the `workbench_chat_reply` tool) while `wb chat away` as the session
-      says `away` (wb's `chat.away`: the web chat used last, within six hours or while the session
-      has a task open; asked only when chat/away.json has a time, `Upkeep.away`), and `wakeOff`
+      words: tell the user with the `workbench_chat_reply` tool) while `mod/hooks/away.ts`'s
+      `readSessionAway` (via `opencode-plugin/wb.ts`'s `sessionAway`: `chat/away.json`,
+      `chat/switch.json`, and open tasks including directory-owned sessionless tasks via `owns`,
+      within six hours or while the session has a task open; `Upkeep.away`, zero `wb chat away`
+      subprocesses) says `away`, and `wakeOff`
       (`workbench-wake`, WAKE_OFF_NOTE: no `[workbench]` message will come, a toast will) while the
       config entry's options `wake` is `"off"`, as notices.ts reads it,
       while in the mode or with a task of its own open; plus `workbench`, `wb status` as the session
@@ -16343,8 +16366,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   each put once and `wb status` read once while nothing changes, a stale one of ours replaced and
   another plugin's untouched, none sent by the requests themselves; a switch away drops the mode's,
   nothing open the rest; no roles block for the plain default, one for a GPU-only change, and one, `wb route`'s
-  own words, for a user's role, a rewritten Used for, Skills Mine or a generator on the GPU's automatic model (#1652); `web-chat` while `wb chat away`
-  says so (asked as the session, only with a time in chat/away.json, never for a session out of the mode with nothing
+  own words, for a user's role, a rewritten Used for, Skills Mine or a generator on the GPU's automatic model (#1652); `web-chat` while in-process
+  away (`Upkeep.away` via `mod/hooks/away.ts`'s `readSessionAway`, reading `chat/away.json`, `chat/switch.json` and open tasks including directory-owned sessionless tasks; zero `wb chat away` subprocesses, never for a session out of the mode with nothing
   open) and removed once back, before the turn of a prompt the user typed; `workbench-wake` with the `wake` option off, in the mode or with a task open; without the entries API the blocks
   in the session's own requests' system prompt; a task closing compacts at half of OpenCode's own
   point, not below it, once, measured from the first step's prompt (a 64K driver's fixed 28K
@@ -16555,8 +16578,8 @@ the jobs' `update-told.json`, below).
   only. The text is the mod's (`[workbench] Task \`<n>\` <headline>.`, the notice, the next step:
   `HEADLINE`, `NEXT`, `BATCH_NEXT`, `SPEND_NEXT` (routes.json's `day_usd` read only for a `spend`
   stop: `routesPath`), `AGENTS_NEXT`, the provider's, local-only and outside-the-step stops,
-  `headlineOf`, `nextOf`, `wakeText`), said to an OpenCode driver, and while `wb chat away` says
-  `away`, `AWAY_TAIL` (answer with `workbench_chat_reply`).
+  `headlineOf`, `nextOf`, `wakeText`), said to an OpenCode driver, and while in-process away
+  (`opencode-plugin/wb.ts`'s `resolveSessionAway` via `mod/hooks/away.ts`'s `readSessionAway`) is true, `AWAY_TAIL` (answer with `workbench_chat_reply`).
 - **The id** (`noticeId`): OpenCode's own shape, `msg_`, 12 hex of the notice's ts in ms as
   `schema/src/identifier.ts` makes it (counter 2; chat.ts's `inboxId` is 1), then `wn` and 12 hex
   of an FNV-1a over the task, kind and ts. Every try, from this server after a restart or another
@@ -16598,7 +16621,7 @@ the jobs' `update-told.json`, below).
 `--if-due`, the idle hook checks them and shows a toast). `Jobs.tick` runs at the end of each of the
 notices' looks once a turn ended here (`sawTurn`) and `wb events` said hello; "quiet" is no task
 anywhere active and none of this server's waiting on its driver within rewake's 12 hours
-(`rewakePlan`'s `recent`: the mod's `quietForJobs`). Each job's wb call has `JOB_MS` (two minutes,
+(`rewakePlan`'s `recent` and `quietForJobs`). Each job's wb call has `JOB_MS` (two minutes,
 the mod's `runWb`), not the lane's `RUN_MS` 15 s: `wb update --check` fetches, and its `checked_at`
 is written before the fetch, so a killed check lost the week's (the 2026-11-26 review).
 - `wb update --check --if-due`, once a load: `update available …` and the marketplace clone's
@@ -16777,7 +16800,7 @@ for an agent, #1748) and `messages.jsonl`'s size.
 - **The waiting line** (#1340 E). `permission.asked` and `form.created` (`formKind`: OpenCode's
   question tool's `question`, any other form `elicitation`) in the listening session or a child of
   it get `wb chat notice --tool --kind --text` after `NOTICE_AFTER_MS` 30 s, at once while away
-  (`wb chat away`), one open at a time, in OpenCode's words (`OpenCode is waiting for you in the
+  (`ChatLane.awayFor` via `mod/hooks/away.ts`'s `readSessionAway`), one open at a time, in OpenCode's words (`OpenCode is waiting for you in the
   terminal.`); `permission.replied` and `form.replied` are the user back (`wb chat back`) and clear
   it (`wb chat notice --done`), as does `form.cancelled` or the turn's end, without `back`. A
   dialog answered within `BACK_AFTER_MS` 2 s of asking was answered by OpenCode itself (the TUI's
@@ -16788,7 +16811,7 @@ for an agent, #1748) and `messages.jsonl`'s size.
   `waitingFact` over `dialogs`, the mod's one), and the poll (`POLL_MS` 2 s) holds again when that
   moved (`waitSaid`), so a dialog up 2 s shows within a poll and one answered sooner never does.
 - **A question while away** (#1340 B): `execute.before` refuses the `question` tool in the listening
-  session's tree with `AWAY_QUESTION` while `wb chat away` says `away`.
+  session's tree with `AWAY_QUESTION` while `ChatLane.awayFor` (`mod/hooks/away.ts`'s `readSessionAway`) is true.
 
 ### OpenCode's prompts answered from the web
 
@@ -16931,10 +16954,15 @@ with zero npm dependencies and strict ES2023 types checked via
   summary spawns `wb route` only when `routes.json`'s text changed on disk (kept per conversation as
   `routesRaw`), on `/workbench`, `/compact`, a resume or after solo: an unchanged file reuses
   `said.routes`, and a `wb route` that fails keeps the prior summary (never the fallback string) so
-  a transient failure causes no `routesChanged` injection and no ping-pong (#2003). A session-less
-  task's directory ownership (`openTasks`, `owns`) resolves agy's `cwd` and `$HOME` and probes
-  their case-folding through `opencode-plugin/paths.ts` (`defaultPaths.scope`), once, on the first
-  session-less task (#2020).
+  (a transient failure causes no `routesChanged` injection and no ping-pong, #2003). Task
+  ownership (`openTasks`, `agy-plugin/owner.ts`; `openRuns` lists every open run to trigger `wb status`, as `upkeep.ts` does) delegates to `owns` with real
+  directory scoping (`opencode-plugin/paths.ts`'s `defaultPaths.scope`), `isOwnerGone` (host PID/start,
+  `drivers/agy-*.json` heartbeats, `headless_thread` fencing, and machine/PID-namespace guards), and
+  `quietForJobs` (`scoutIfDue` holding off `wb scout --if-due` on recent < 12h unparked waiting tasks
+  of this session, #1992 Behaviours 7 & 11; #2020). On `PreInvocation` (`newTurn` in Workbench mode,
+  not subagent/synthetic/built-in command), `consumePendingUpdate` reads `agy-jobs.json`'s
+  `pendingUpdate`, clears it, and if `update-told.json` does not already carry that exact line,
+  injects `[workbench] <line>` and only then stamps `update-told.json` (#1992 Behaviour 8).
   - **One turn, several `PreInvocation` calls** (`newTurn`, #2035): `agy` calls `PreInvocation`
     before *every* LLM invocation of a turn (`invocationNum`/`invocation_num`: `0, 1, 2, …`, with `0`
     omitted under proto3 `omitempty`, and `initialNumSteps`/`initial_num_steps`, the trajectory's
@@ -17048,10 +17076,10 @@ with zero npm dependencies and strict ES2023 types checked via
     `$PLUGIN_DATA` are guarded in `PreToolUse`) and binds `gate.sock` (`0600`, or
     `gate-<hostPid>.sock` if another live `agy` server already answers `ping` on `gate.sock`). Every `mcp_workbench_wb_*` `PreToolUse` clears any stale/forged ticket immediately before validating `SESSION_RE`, synchronously reserves the key in `inflight` before any `await` so concurrent or cross-conversation identical-arg calls deny both sides, cancels without storing a ticket if the hook socket client disconnects or times out (`HOOK_DRY_MS = 4_000` < `GATE_SOCK_TIMEOUT_MS = 10_000` and `STOP_TAKEOVER_MS = 20_000` < `HOOK_BUDGET_MS = 25_000` < `agy`'s 30 s hook timeout; hung `wb` children receive `SIGTERM` then `SIGKILL` after `KILL_GRACE_MS = 2_000`), and registers
     `{key, conversationId, cwd, gated, approval}` in process memory ONLY (`TICKET_TTL_MS = 60_000` ms for an unprompted (`gated: false`) ticket: the window from its `PreToolUse` until its `tools/call`; `FORCE_ASK_TTL_MS = 30 * 60_000` ms (30 min) for a `gated: true` `force_ask` ticket, whose window is the user's own prompt and the time they take to read it, #2021; after either the ticket expires and `tools/call` refuses, requiring a fresh prompt), with `PostToolUse` errors also sending `{op: 'clear'}`. `agy` skips `PostToolUse` on a Deny, so a denied `force_ask` ticket is unconsumed: `PreInvocation` and `Stop` (`mode.ts`, `notices.ts`) send `{op: 'clear_gated', conversationId}` (`clearGatedTickets`, only when a `gate.sock` file exists on disk; a 1.5 s timeout, errors ignored) and the server's `clearGated` deletes that conversation's `gated: true` tickets and in-flight registrations, never another conversation's nor a `gated: false` one. Gated
-    calls (`route`, `start --model`, `settings_set` when `gatedChange` asks, `patch_send` in `ask`,
-    `upstream send` in `daily`/`ask`) check `wb chat away` and fresh skip-permissions
+    calls (`route`, `start --model`, `settings_set` when `mod/hooks/verdicts.ts`'s `gatedChange` asks with a non-array `approval` object, `patch_send` in `ask`,
+    `upstream send` in `daily`/`ask`) evaluate away in-process via `agy-plugin/wb.ts`'s `sessionAway` (`mod/hooks/away.ts`'s `readSessionAway`, `chatSwitchOn`, reading `chat/away.json`, `chat/switch.json`, and open tasks including directory-owned sessionless tasks; zero `wb chat away` subprocesses) and fresh skip-permissions
     verification, returning `{"decision": "force_ask", "reason": ...}` with `wb`'s exact change
-    line (`q.change`) or prompt text; `*-ok.<conversationId>.json` is NEVER written during
+    line (`q.change`, plus `verdictWhy`—falling back to Asking first's own `why` when the dry run omits one—when non-empty) or prompt text; `*-ok.<conversationId>.json` is NEVER written during
     `PreToolUse`. On `tools/call`, the matching ticket is atomically consumed (`get` + `delete`),
     refusing immediately (`isError: true`) when absent, expired, already consumed, or mutated so
     `start` never guesses a session; only then is `<stem>.<conversationId>.json` written right
@@ -17124,19 +17152,25 @@ with zero npm dependencies and strict ES2023 types checked via
     `terminationReason` other than `NO_TOOL_CALL`, invalid `conversationId`, a subagent's Stop
     (`isSubagent`: `ANTIGRAVITY_SOURCE_METADATA` or payload `rootConversationId`/`parentConversationId`
     differ from `conversationId`; its parent's Stop delivers), or headless
-    conversations (`chat/headless/index.json`, #2022). Matches tasks (`driver.tool === 'agy'` and
-    `session === conversationId`, else no-session directory ownership via `owns`) and runs
-    (`run.json` `session_kind === 'agy'` and `session === conversationId`, else directory via
-    `owns`); that directory fallback resolves `$HOME` with `deps.real` and takes `fold` from an
-    explicit `deps.fold` override, else probes the directory with `opencode-plugin/paths.ts`'s
-    `defaultPaths.fold` (macOS APFS, WSL2's `/mnt/c`, never ext4), #2020. It evaluates due notices (`noticesDue`, `noticePlan`, `runNoticesDue`, `runNoticePlan`,
+    conversations (`chat/headless/index.json`, #2022). Matches tasks and runs via `agy-plugin/owner.ts`
+    (`owns` with `driver` per `store.driver_of`, `isOwnerGone` via host PID/start, `drivers/agy-*.json`
+    heartbeats, `headless_thread` fencing, machine/PID-namespace guards, and `headless` from
+    `chat/headless/index.json` or `agy:<conversationId>` — never `opencode:<conversationId>` — #1992
+    Behaviour 11), resolving `$HOME` with `deps.real` and taking `fold` from an explicit `deps.fold`
+    override, else probing the directory with `opencode-plugin/paths.ts`'s `defaultPaths.fold`
+    (macOS APFS, WSL2's `/mnt/c`, never ext4, #2020). It evaluates due notices (`noticesDue`,
+    `noticePlan`, `runNoticesDue`, `runNoticePlan`,
     `rewakePlan`), and executes `wb ack <name> <ts>` (or `wb ack <run> <ts> --run`) **before**
     returning `{"decision": "continue", "reason": ...}` (appending `AGY_AWAY_TAIL` when
-    `wb chat away` is `away`). Any non-zero `wb ack` exit (including `3` when already claimed by
+    `agy-plugin/wb.ts`'s `sessionAway` / `mod/hooks/away.ts`'s `readSessionAway` is true, including
+    adopted dead-`agy`-PID tasks). Any non-zero `wb ack` exit (including `3` when already claimed by
     `wb wait` or `1`/`127` on error) returns `{}` and never loops. When idle with no wakes,
-    `runIdleJobsIfDue` throttles `--if-due` background upkeep via `$WB_HOME/agy-jobs.json`. In
+    `runIdleJobsIfDue` throttles `--if-due` background upkeep via `$WB_HOME/agy-jobs.json`, gating
+    `wb optimize start --if-due` on `quietForJobs` (`owner.isQuietForJobs`: without throttling
+    `optimize` out when `update --check --if-due` runs while `!isQuiet`) and queuing `pendingUpdate`
+    in `agy-jobs.json` instead of stamping `update-told.json` in `Stop` (#1992 Behaviours 7 & 8). In
     `PreInvocation` (`mode.ts` `scoutIfDue`), when Workbench mode is active (`wasInMode`, `newTurn`,
-    not subagent/synthetic/built-in command, and `!hasAnyActiveTask`), `scout.json` is checked
+    not subagent/synthetic/built-in command, and `owner.isQuietForJobs`), `scout.json` is checked
     (`now - Math.max(done, offered) >= SCOUT_EVERY_MS`); when due, `wb scout --if-due` runs under
     `locks/scout.lock` and, for the winner (exit 0), injects `SCOUT_DUE` into `injectSteps`.
 - **The web chat** (`chat.ts`, `mcp.ts`, `mode.ts`, `notices.ts`, `bin/wb-agy-wait`, #1978):
@@ -17148,8 +17182,8 @@ with zero npm dependencies and strict ES2023 types checked via
     and hold/renew `chat/listener.json` (`wb chat listener <conv> --pid <hostPid> --tool agy [--busy] --cwd <dir>`,
     renewed every `45` s in `mcp.ts` `startListenerLifecycle` and dropped immediately on stdio EOF / exit via
     `wb chat listener --drop --pid <hostPid> --tool agy`). `/workbench-quit` marks `--standby` and drops the claim.
-  - **`#1704` addressed & unaddressed delivery** (`PreInvocation` and `Stop`): imports `LATE_MS`, `lateNote`,
-    and `stoppedNote` from `mod/hooks/deliver.ts` and matches `agyAddressedTo(m)` against `/^(?:claude|opencode|agy):[\w-]{1,128}$/`.
+  - **`#1704` addressed & unaddressed delivery** (`PreInvocation` and `Stop`): imports `LATE_MS`, `addressedTo`,
+    `lateNote`, and `stoppedNote` from `mod/hooks/deliver.ts` (matching `/^(?:claude|opencode|agy):[\w-]{1,128}$/`).
     Delivers messages addressed to `agy:<conv>` (listening or not) and unaddressed messages when this host PID
     and conversation hold `listener.json`, claiming via `wb chat claim <id> --by <conv> --thread agy:<conv>` and
     acking via `wb chat ack <id> --by <conv> --how now|into --thread agy:<conv> [--away]`, persisting owed IDs and
@@ -17167,7 +17201,7 @@ with zero npm dependencies and strict ES2023 types checked via
     replied (`repliedExplicitly`), then `wb chat ended`, then it clears `owedIds` and `repliedExplicitly` in
     `agy-chat.json` before `handleStopHook` returns `{}` (#2023: a failed turn's owed message never hung a wait,
     nor was answered by a later turn's text).
-    `consent.ts` refuses `ask_question` with `SAY['refusal.question']` while `wb chat away` is `away`.
+    `consent.ts` refuses `ask_question` with `SAY['refusal.question']` while `agy-plugin/wb.ts`'s `sessionAway` (`mod/hooks/away.ts`'s `readSessionAway`) is true.
 - **Driver heartbeat, entry notes, and advisory pin** (`driver.ts`, `mode.ts`, `notices.ts`, `statusline.ts`, `mcp.ts`, #1980, #1983):
   - **Host-PID throttled heartbeats** (`recordDriverBeat`, `BEAT_MS = 30_000`, `$WB_HOME/agy-driver.json`):
     from `PreInvocation` (active or `/workbench` entry), `Stop` (active, non-`WB_TASK`), and `statusline.ts` (active, carrying `model`, `effort`, `conversation_title`, and `cwd`), reads model metadata
@@ -17198,9 +17232,10 @@ with zero npm dependencies and strict ES2023 types checked via
     avoiding any Bun/OpenCode startup; otherwise pipes stdin to `bin/run statusline` (always exiting `0`).
   - **Multi-line ANSI renderer** (`statusline.ts` `renderStatusLine`): parses `agy` `statusLine` stdin JSON
     (`conversation_id`, `conversation_title`, `cwd`, `model`, `terminal_width`), scans `$WB_HOME/tasks` via
-    `scanTasks` + `owns` (using pure-FS `findGitRoot`, and, only when a session-less task needs the check,
-    `opencode-plugin/paths.ts`'s `defaultPaths.real`/`scope` to resolve the cwd and `$HOME` and probe
-    case-folding, #2020), updates `recordDriverBeat` (`effort` + `conversation_title`)
+    `scanTasks`, reads `task.json` (`driver`, `headless_thread`), and filters ownership via `agy-plugin/owner.ts`
+    (`owns`, adopting dead `agy` PID tasks when `inMode`, using pure-FS `findGitRoot`, and, when a
+    sessionless or dead-`agy` task needs the check, `opencode-plugin/paths.ts`'s `defaultPaths.real`/`scope`
+    to resolve the cwd and `$HOME` and probe case-folding, #2020, #1992), updates `recordDriverBeat` (`effort` + `conversation_title`)
     when `hostPid` is known, caches `wb chat url --json` (`LINK_CACHE_MS = 60_000`) and `wb route --json`
     (`CAP_CACHE_MS = 30_000`, only while `apiWorking` or cached `spent > 0`) in `$WB_HOME/agy-statusline.json`.
     The three refreshes (`recordDriverBeat`, the stale link, the stale cap) run concurrently via `Promise.all`,
@@ -17330,8 +17365,8 @@ Every duty, where the shared part lives, and how each host does it:
 | Duty | Shared (one copy) | Claude Code | OpenCode | agy |
 |---|---|---|---|---|
 | Tell its calls apart | `store.caller_kind`, `store.under_model`; its marks in `runner.DRIVER_ENV`, `chat.CLAUDE_VARS`, `schedule.CLAUDE_MARKS` | `CLAUDECODE=1` | `OPENCODE_SESSION_ID` (`store.opencode_session`) | `ANTIGRAVITY_*` (`store.agy_session`, #1974) |
-| Own its tasks | `cli._owner_keys`, `store.driver_of`, `cli._owner_gone` | `session`, `claude_pid` | `driver.tool: opencode` | `driver.tool: agy`, `runs.py` `session_kind: agy` (#1976, #1977) |
-| Ask before a gated change | `wb route --dry-run --json` (`tests/fixtures/route_dry_run.json`), `store.approval_name`, `store.take_approval` | the mod's dialog, `route-ok.json` | its consent prompt, `route-ok.<session>.json` | `agy-plugin/{consent,mcp}.ts`: `force_ask` + `gate.sock` ticket broker, `route-ok.<conversation>.json` (#1976) |
+| Own its tasks | `cli._owner_keys`, `store.driver_of`, `cli._owner_gone` | `session`, `claude_pid` | `driver.tool: opencode` | `agy-plugin/owner.ts` (`owns`, `driver.tool: agy`, `runs.py` `session_kind: agy`, host-PID/heartbeat/thread-fencing liveness, #1976, #1977, #1992) |
+| Ask before a gated change | `wb route --dry-run --json` (`tests/fixtures/route_dry_run.json`), `mod/hooks/verdicts.ts` (#1992), `store.approval_name`, `store.take_approval` | the mod's dialog, `route-ok.json` | its consent prompt, `route-ok.<session>.json` | `agy-plugin/{consent,mcp}.ts`: `force_ask` + `gate.sock` ticket broker, `route-ok.<conversation>.json` (#1976) |
 | The `/workbench` procedure | `skill/workbench/` | the files themselves | `opencode-plugin/skill.ts` (`HOST_LINES`) | `agy-plugin/skill.ts`, split for agy's size limits (#1975) |
 | Its words | `workbench/story.py` (`DRIVERS`, `HOSTS`), copied by `scripts/gen_story.py` | `mod/hooks/story.ts` | the same file | the same file |
 | Wake on a notice, once | the kernel (`noticePlan`, `rewakePlan`), `wb ack`, `wb wait` | `mod/hooks/register.tsx` | `opencode-plugin/notices.ts` | `agy-plugin/notices.ts` (`Stop` hook) and `agy-plugin/bin/wb-agy-wait` (`agy-waiters/<conversation>.json`, #1977) |
@@ -18954,7 +18989,7 @@ $WB_HOME (~/.local/state/workbench)
   agy-modes.json                 active Antigravity CLI conversations and per-conversation rule/compaction state (`agy-plugin/mode.ts`, #1975)
   agy-chat.json                  Antigravity CLI web chat state: active `{conversationId, cwd, hostPid}` and per-conversation `{thread, threadParsed, owedIds, repliedExplicitly, turnStartStep, messagesSize, transcriptPath}` (`agy-plugin/chat.ts`, #1978; `threadParsed`: `thread` came from `wb chat thread`'s line, #2041)
   agy-waiters/<conversationId>.json   armed background `wb-agy-wait` marker (`{conversation, token, started_at, beat_at}`, zero sandbox PIDs): refreshed every `15` s, token-matched removal on `EXIT`/`INT`/`TERM`/`HUP`, aged out after `45` s (`WAITER_STALE_S`) by `isWaiterArmed` and `PostToolUse` (`agy-plugin/notices.ts`, #1977)
-  agy-jobs.json                  last idle background check timestamp (`{checkedAt}`, `JOBS_COOLDOWN_MS`, `agy-plugin/notices.ts`, #1977)
+  agy-jobs.json                  idle background check timestamps (`{checkedAt, updateAt?, optimizeAt?, pendingUpdate?}`, `JOBS_COOLDOWN_MS`, `agy-plugin/{notices,mode}.ts`, #1977, #1992)
   agy-statusline.json            disk-cached `{link?: {at, value}, cap?: {at, value}}` for `agy-plugin/statusline.ts` (#1983)
   schedules/<name>/              wb schedule (#1204): schedule.json {name, file | flow, params [K=V…], budget_usd (a flow's, #1295), repo, git_common? (real path: `schedule._repo_of` finds the live checkout via `gitops.repo_of` once a starting linked worktree is gone, #1946), workdir? (the main checkout when added from a linked worktree, used as the unit's `WorkingDirectory`), at {said, calendar (OnCalendar), launchd
                                  (StartCalendarInterval dicts, or null for an OnCalendar-only --at)}, unattended? (refuse|fail, #1710), max_turns and driver (a backlog's: claude|opencode,
@@ -19828,7 +19863,7 @@ through `upstream.effective_mode()` (#1720): Asking first's `github` read in, a 
 `studio.set_ask` writes through as `auto`) sending at once, an `always ask` line holding an `auto` back as `ask`,
 Never staying never; Asking first's level `never` makes the default `daily` (or no file) `auto` too, each post said
 in one line (#1720, 2026-12-04). The hosts read it the same: the mod's `upstreamMode` and the OpenCode plugin's
-`postingMode` (gates.ts; read by the post gate's `Upstream.mode`, by the `workbench_patch_send` tool before its form
+`postingMode` (`mod/hooks/guarded.ts`, re-exported by `gates.ts`; read by the post gate's `Upstream.mode`, by the `workbench_patch_send` tool before its form
 and by the shell gate on a `wb patch send`, whose `SEND_VIA_TOOL` it decides, the verdicts read only when a send is
 in the line) keep `never` as written, take any other mode as `auto` where the `github` verdict (`wb studio asks
 --json`: the mod's `askVerdicts`, the plugin's `UpstreamDeps.github` from consent.ts's `asks`) doesn't ask, and
@@ -19852,8 +19887,8 @@ outbox. wb run with `--now` and no yes (no host asked: another driver, no mod or
 `upstream.NOW_UNASKED`, `kept in the outbox, not posted: the user wasn't asked (…)`, exit 0. `queued_line` names it in daily
 mode. An agent posts nothing (`WB_TASK`). The mode is the user's word: their terminal, Settings, or the driver on
 their words (`wb upstream mode` under a model, #1720, logged `by` it; the nagcheck: "stop asking me about GitHub
-posts" had been refused to it and the user sent to Settings); never an agent's call. Both hosts deny an edit or a shell write of `upstream.json` and of the yes
-files (`UPSTREAM_OWN`; the mod's `upstreamFileRefusal`, `upstreamWriteRefusal`; gates.ts's `guarded` → `upstream`).
+posts" had been refused to it and the user sent to Settings); never an agent's call. All three hosts deny an edit, a shell write, removal or move of `upstream.json` and of the yes
+files (`UPSTREAM_OWN`; the mod's `guardedFileRefusal`, `guardedShellRefusal`; `mod/hooks/guarded.ts`'s `guarded` → `upstream`).
 The Settings page lists the outbox (the `outbox` row, while a post waits: `Send all`, `Drop all`), its click the user's
 yes as a terminal command is. A post's body is copied in when it is queued, so the file may change or go; a failed post
 stays with its `error`, and the rest go on. `auto`'s stop says what it covers: `…to GitHub without asking: Workbench, and
@@ -19950,13 +19985,12 @@ on <repo>: <title>`), `From branch <branch> of <dir>`, the title and the body's 
 then runs `wb upstream send <id>` (`upstream.may_send`); a row asked about is not asked again that session (the mod's
 `mem.outboxAsked`, the plugin's `asked`: a form never shown, `none`, is no answer and asks again at the next prompt), a
 no leaving it in the outbox; a row answered in `wb upstream send <id> --now`'s dialog is marked asked there too, whatever
-the answer (the review of #1781, 2026-12-04: a Not now there brought the same pull request up again here). Mid-work there is still no dialog. Both hosts
-deny an edit or a shell write of `upstream-repos.json`, and a shell removal or move of it away (`UPSTREAM_OWN`; the
-mod's `upstreamFileRefusal` and `upstreamWriteRefusal`, matching `upstream(?:-ok|-repos)?\.json`, the latter's
-`writesTo(…, moves)` with shell.ts's `removedBy` and `REMOVES_CODE` for an interpreter's; gates.ts's `guarded` →
-`upstream`, `TRACKED_FILE`, and its own `removedBy` in `shellRefusal`, which the permission hook reaches for any
-resource naming `upstream-repos`: `Gates.refusal`'s prefilter skipped rm, unlink, shred and truncate, so `rm
-"$WB_HOME/upstream-repos.json"` passed, #1782; a `cd "$WB_HOME"` before a bare name is followed too): it is the one record whose loss lifts a gate
+the answer (the review of #1781, 2026-12-04: a Not now there brought the same pull request up again here). Mid-work there is still no dialog. All three hosts deny an edit or a shell write, removal or move of `upstream-repos.json` (`UPSTREAM_OWN`; the
+mod's `guardedFileRefusal` and `guardedShellRefusal`, with `gateOf`'s `removes` and `REMOVES_CODE` for an
+interpreter's; `mod/hooks/guarded.ts`'s `guarded` → `upstream`, `TRACKED_FILE`, and `gate.writes`/`gate.removes` in
+`shellRefusal`, which OpenCode's permission hook reaches via `Gates.refusal`'s widened pre-filter for `rm`, `unlink`,
+`shred`, `truncate`, `upstream-repos`, `upstream.json` and `commands.json`: `rm "$WB_HOME/upstream-repos.json"`
+passed, #1782; a `cd "$WB_HOME"` before a bare name is followed too): it is the one record whose loss lifts a gate
 (a missing record tracks nothing), so no model untracks a clone, and with it the gate, by editing, removing or moving
 it. A line a host can't read (OpenCode's scan of an interpreter's code) stays the residual it is for upstream.json.
 
@@ -21154,11 +21188,12 @@ doc needs its own `!/` line).
   Code-only word in it** (a tool, a variable, `Claude` alone) → a host line in both `skill.ts`
   files, or both `skill.test.ts` offenders fail.
 - **`mod/hooks/core.ts`, `mod/hooks/story.ts` (`AGY`), `mod/hooks/modeline.ts`, or `mod/hooks/tasks.ts` changed** →
-  `agy-plugin/skill.ts` (`STORY_BLOCKS`), `agy-plugin/mode.ts` (`modesPlan`, `tellPlan`,
-  `freshInstall`, `owns`, `soloOf`, `soloNote`, `AGY['firstrun.note']` / `'tasks.pickup'` /
-  `'solo.rule'` / `'solo.back'` / `'modeline'`), and `agy-plugin/statusline.ts` (`AGY_MODELINE`, `modeline`, `soloOf`, `openCounts`,
-  `owns`, `MARK`, `stageOf`, `bar`, `apiWorking`); checked by `agy-plugin/test/mode.test.ts`,
-  `agy-plugin/test/skill.test.ts`, and `agy-plugin/test/statusline.test.ts`. **A plugin part that changes one of the rendering's "the plugin …" claims** (the
+  `agy-plugin/skill.ts` (`STORY_BLOCKS`), `agy-plugin/owner.ts` (`owns`, `quietForJobs`),
+  `agy-plugin/mode.ts` (`modesPlan`, `tellPlan`, `freshInstall`, `soloOf`, `soloNote`,
+  `AGY['firstrun.note']` / `'tasks.pickup'` / `'solo.rule'` / `'solo.back'` / `'modeline'`),
+  `agy-plugin/notices.ts` (`noticesDue`, `noticePlan`, `rewakePlan`), and `agy-plugin/statusline.ts`
+  (`AGY_MODELINE`, `modeline`, `soloOf`, `openCounts`, `MARK`, `stageOf`, `bar`, `apiWorking`); checked by
+  `agy-plugin/test/{mode,notices,skill,statusline,kernel}.test.ts`. **A plugin part that changes one of the rendering's "the plugin …" claims** (the
   mod → the plugin turns each of SKILL.md's mod lines into one) → its host line and its
   `skill.test.ts` test: the `[workbench]` wakes and the `wake` option (`notices.ts`, #1313) → the
   wake line (`Where.wakes`); the coding gate's refusal and form (#1314); `/workbench` and the panel
@@ -21290,8 +21325,10 @@ doc needs its own `!/` line).
 - **A file in a task's directory** → `context.TASK_FILES`, the names a `--sibling` can't take.
 - **Where a task's worktree is** (`Task.worktree`) → `gitops._record`, `spend._theirs`, `EVENT_SKIP`, the mod's
   `codingRefusal` and `taskOfPath`, `tasksNamed` (which calls it keeps). **`wb coding`'s modes or an allowance's keys**
-  (`cli.CODING`, `coding.json`'s `used`, `when`, `started`) → `Kernel.Coding`'s `codingGate` and its golden, the mod's
-  `codingRefusal`. **A host's file tool** (its name, the field naming its file) → `Kernel.Coding`'s `editTools`, and
+  (`cli.CODING`, `coding.json`'s `used`, `when`, `started`, and `studio.asks`'s `coding` verdict) →
+  `Kernel.Coding`'s `codingGate`, `kernel.coding_twin` and its golden, the mod's `codingRefusal`/`wanted`
+  and both plugins' edit gates. **A host's file tool** (its name, the field naming its file) →
+  `Kernel.Coding`'s `editTools`, and
   `runner.CLAUDE_EDIT_TOOLS` for Claude Code's.
 - **A `claude-calls/` row** (the mod's `callRows`, `noteCall`; the OpenCode plugin's `calls.ts` `callRows`, `rowText`) → `runner.claude_calls`, `_claude_edited`,
   `_claude_built` (its keys, seconds not milliseconds, `end` null while it runs and `denied`, the edit tools' names `CLAUDE_EDIT_TOOLS`,
@@ -21307,17 +21344,17 @@ doc needs its own `!/` line).
   and their quick filter before it (the mod's `chatKeyRefusal`, consent.ts `keyLine`: a `wb server url` line once
   skipped it), `settings.key_for` (`chat` and `server` both read back), and the shipped unit and plist (an old
   plist's hash joins `cli.SHIPPED_PLISTS`).
-- **A gate of the mod's** (`routeRefusal`, `sendRefusal`, `codingRefusal`, `routesFileRefusal`, `writesTo`, `localOnlyRefusal`) ↔
+- **A gate of the mod's** (`routeRefusal`, `sendRefusal`, `codingRefusal`, `guardedFileRefusal`, `guardedShellRefusal`, `localOnlyRefusal`) ↔
   the OpenCode plugin's (`opencode-plugin/{consent,gates,upstream,words}.ts`: `shellRefusal`, `guarded`, `localOnlyRefusal`, `Gates`, `Upstream`) ↔
-  the Antigravity plugin's (`agy-plugin/{consent,mcp}.ts`: `handlePreToolUse`, `verifyPromptable`, `McpBroker`), all three hosts reading the shared kernel and shell parser (`mod/hooks/{core,shell,story}.ts`): one rule, three hosts, each a test of its own (the mod's, `opencode-plugin/test/{consent,upstream}.test.ts`, `agy-plugin/test/{consent,mcp}.test.ts`). **The gated directories** (`shell.ts` `gatedWhere`) ↔ `patches.source_dir`
+  the Antigravity plugin's (`agy-plugin/{consent,mcp}.ts`: `handlePreToolUse`, `verifyPromptable`, `McpBroker`), all three hosts reading the shared kernel, shell parser and guarded-path rules (`mod/hooks/{core,shell,guarded,story}.ts`): one rule, three hosts, each a test of its own (the mod's, `opencode-plugin/test/{consent,upstream}.test.ts`, `agy-plugin/test/{consent,mcp}.test.ts`). **The gated directories** (`shell.ts` `gatedWhere`) ↔ `patches.source_dir`
   and Claude Code's plugin layout, read by `register.tsx`'s `gateConf` and `upstream.ts` alike. **The maintainer's
   exemption** (`canPushAll`/`canPush` ↔ `Upstream.maintainer`/`pushes`: every slug, `PUSH_RECHECK_MS` in both).
 - **`upstream-repos.json`** (its writer, `upstream.py`'s `wb upstream track`/`untrack`; its name `shell.ts` `TRACKED`
-  and gates.ts `TRACKED_FILE`; its shape, `{repos: {<real path>: {repo}}}`) ↔ `shell.ts` `trackedWhere`/`trackedAims` ↔
+  and `guarded.ts` `TRACKED_FILE`; its shape, `{repos: {<real path>: {repo}}}`) ↔ `shell.ts` `trackedWhere`/`trackedAims` ↔
   both hosts' second pass and its per-target exemption (the mod's `trackedRefusal`/`mcpTrackedRefusal`, `canPush` of
-  the target's repo; upstream.ts's `Upstream.tracked`/`decide`, `maintainer([repo])`) ↔ both file guards (the mod's
-  `upstreamFileRefusal`/`upstreamWriteRefusal` and its `upstream(?:-ok|-repos)?\.json` pre-check; gates.ts `guarded`;
-  a removal or move: shell.ts `removedBy` ↔ gates.ts `removedBy`, the same rule, as gates.ts imports nothing of the mod's)
+  the target's repo; upstream.ts's `Upstream.tracked`/`decide`, `maintainer([repo])`) ↔ all three hosts' file guards (the mod's
+  `guardedFileRefusal`/`guardedShellRefusal`, `guarded.ts` `guarded`, OpenCode's widened `Gates.refusal` pre-check;
+  a removal or move: `gateOf`'s `removes` in `Kernel.Gate.Targets`, used by all three hosts)
   ↔ the remotes read ahead (the mod's `remotesOf` ↔ `UpstreamDeps.remotes`, consent.ts's `git remote -v`)
   ↔ `UPSTREAM_OWN`'s words in both. **`UPSTREAM_QUEUE`'s words** (register.tsx ↔ gates.ts) ↔ `wb upstream post pr`'s
   flags (cli.py). **Ask mode's outbox dialog** (the mod's `askOutbox`, `OUTBOX_LINE`; upstream.ts's `Upstream.outbox`)
@@ -21503,12 +21540,12 @@ doc needs its own `!/` line).
   `wb patch zip`'s README.txt and output (its row in *Every `wb` command* quotes the line), CONTRIBUTING.md's
   contributing line (never the README: the owner's call), *Sending a patch without GitHub*; the skill names no address ("the address it
   printed"), so a new one never leaves Claude telling a user the old. **What sends** (`wb patch send`'s name, the gh and git commands it
-  runs, any new outward command) → `Kernel.Gate` (`gateOf`, `ghWrites`; `python3 scripts/kernel.py build`), its
+  runs, any new outward command, removals, dry-run argvs) → `Kernel.Gate` / `Kernel.Gate.Targets` (`gateOf`, `ghWrites`, `removesOf`; `python3 scripts/kernel.py build`), its
   golden `mod/hooks/golden/gate.ts`, `OUTWARD_TEXT` (`mod/hooks/shell.ts`), the gate's tests in `register.test.tsx` and
   `opencode-plugin/test/upstream.test.ts`.
   **A program that runs text** (a new shell or interpreter, its code flag) → `RUNS_CODE`, `STDIN_SHELL`, `codeFed`,
   `spawns` in `mod/hooks/shell.ts` and `WRITES_CODE` in `register.tsx`, together (#1364).
-  **`wb patch send`'s flags** → `Kernel.Gate`'s `sendOf` (it reads `--title`, `--body-file`, `--draft`, `--anyway` as
+  **`wb patch send`'s flags** → `Kernel.Gate.Targets`'s `sendOf` (it reads `--title`, `--body-file`, `--draft`, `--anyway` as
   written: keep `allow_abbrev=False`). **`send-ok.json`'s keys** (`slug`, `title`, `body_file`, `body`, `draft`,
   `anyway`, `at`) → the mod's `upstreamRefusal` and `patches._approved`, together. **The `Scope`
   trailer** (`me`, `everybody`) → `patches` (`wb patch list`, `upstream`'s tag) and the mod's
@@ -21572,7 +21609,7 @@ doc needs its own `!/` line).
   which moves it under Spend; **`routes.name_from`** ↔ settings.ts's
   `nameFrom` (the name Add a role shows is the one wb makes; e2e_settings' `docs-fr-2`); and #1280's `/api/settings` shapes ↔ its `load` and `pump` and `e2e_settings.mts`'s
   stand-in; **the change line and `--dry-run --json` wire**
-  (`routes.change`, `cli.start_line`, `cli._route_apply`, `cli._route_start`) → the mod's (`register.tsx`'s `routeDry`/`askedFor`, `types/wire.d.ts`'s `RouteDryJson`) and plugin's (`consent.ts`'s `gatedChange`/`askedFor`) dialogs, which read `wb route … --dry-run --json`'s `ask`/`why` (falling back to `gate`/`asks`, #1965), pinned across Python, `opencode-plugin/test/consent.test.ts`, and `mod/hooks/register.test.tsx`'s inline copy by `tests/fixtures/route_dry_run.json` (an API
+  (`routes.change`, `cli.start_line`, `cli._route_apply`, `cli._route_start`) → `mod/hooks/verdicts.ts` (`gatedChange` requiring a non-empty `change` and a non-null, non-array `approval` object, `parseVerdicts` rejecting arrays, `topicsOf`, `askedFor`, `verdictWhy`, `dryNeedsAsk`, #1992), shared by the mod (`register.tsx`'s `routeDry`/`askedFor`, `types/wire.d.ts`'s `RouteDryJson`), OpenCode (`consent.ts` re-exporting them), and agy (`agy-plugin/{consent,mcp}.ts`), which read `wb route … --dry-run --json`'s `ask`/`why` (falling back to `gate`/`asks`, #1965), pinned across Python, `opencode-plugin/test/consent.test.ts`, `agy-plugin/test/mcp.test.ts`, and `mod/hooks/register.test.tsx`'s inline copy by `tests/fixtures/route_dry_run.json` (an API
 start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --model` stays refused), and
   `route-ok.json`'s `approval` (`cli._route_argv`) ↔ `routes.approved`; **a `wb route` or `wb start` flag** →
   `routeCalls` (`--m` is `--model`'s only prefix among wb start's flags; a new `--m…` flag there breaks that).
@@ -21656,9 +21693,9 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   (#1135); the `kind` default (`gpu`) →
   `results.api_row` (a row; `models.is_api` takes an id), `router.same_kind` (score, expected, slice, `tuning._rows`). `local tok` → `agent tok` (with an API row shown) in `results.table`, the bench
   table and the round report's `agent tokens` (an API task's) together.
-- **Which session a task is** → the kernel's `owns` (the mod's `mine` and `claim` gather its facts) and `cli._scope`:
-  the same rule, the home-or-`/` exception and the driver rule included, held by `mod/hooks/golden/owner.ts` on both
-  (its Python twin `kernel.owns_twin`); `scope()` passes every id. The mod passes a task's driver as `store.driver_of`
+- **Which session a task is** → the kernel's `owns` (the mod's `mine` and `claim`, OpenCode's `ownerOf`/`nearest`/`wb.ts`, and Antigravity's `agy-plugin/owner.ts` across `notices.ts`, `mode.ts`, `statusline.ts` and `wb.ts` gather its facts) and `cli._scope`:
+  the same rule, the home-or-`/` exception and the driver rule included, held by `mod/hooks/golden/owner.ts` on all three hosts
+  (its Python twin `kernel.owns_twin`, covering `claude`, `opencode`, and `agy`); `scope()` passes every id. The hosts pass a task's driver as `store.driver_of`
   names it (task.json `driver.tool`), so another driver's task is never adopted by directory; an OpenCode task's
   `session` with no `claude_pid` keeps it off `mine` by id too (`store.driver_record`).
 - **The heartbeat** (`drivers/opencode-<machine_tag>-<pid>.json`: the name, its keys, `store` and its `sessions` being every
@@ -21789,8 +21826,8 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **A Claude row's session** (`cli._chat_writer`: `session`, `claude_pid`, `claude_start`, `claude_machine`, as
   task.json's) → the mod's `answersTo` and `listen` (whose a user's message is, #1096), `ELSEWHERE_NOTE` ↔ reference/driving.md.
 - **What makes the user away** (`chat/away.json`: `listen`, `back`, `termDialogDone`, `chat.active`, `Handler._desk`, `reportActive`;
-  `chat.went_away`, `chat.back`, the OpenCode plugin's) → `awayNow` (the kernel's, `Kernel.Away`; the mod's is an adapter)
-  ↔ `chat.away` (`AWAY_FOR` ↔ the kernel's `awayMs`, the open-task rule),
+  `chat.went_away`, `chat.back`, `mod/hooks/away.ts`'s `readSessionAway`/`chatSwitchOn`/`parseAwayAtMs` in OpenCode and Antigravity) → `awayNow` (the kernel's, `Kernel.Away`; the mod's is an adapter)
+  ↔ `chat.away` (`AWAY_FOR` ↔ the kernel's `awayMs`, the open-task rule; kept in `cli.py` for older plugin copies),
   AWAY_NOTE, `#away-when`, *The web chat*.
 - **A thread's liveness** (#1702): the plugin's `ChatLane.onScreen` (`SHOWN_NOW_MS`, `arrivedAt`) → `showingHere` → the beat's
   `shown` (`driver.ts` `beatOf`, `SHOWN_CHECK_MS`; `driver.write_beat` keeps only `true`) ↔ `chat._thread_live`; the mod's
@@ -21825,8 +21862,8 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   app.ts's `news` (`ChatMsg.note`). A row's `role: "agent"` (its `from` the agent's name) and a reply's `to` without
   `"user"` ↔ app.ts's `foldedAgent` (`details.agent-fold`) and `agentMeta`/`forUser`.
 - **Addressed delivery** (#1704): a message's `thread` (`POST /api/send`, `chat.route`; `ChatMsg.thread`, `Outgoing.thread`)
-  ↔ `mod/hooks/deliver.ts`'s `addressedTo` (the thread id's shape ↔ `store.THREAD_RE`) ↔ the mod's `listen` and the plugin's
-  `ChatLane.addressed`, each claiming with `--thread` ↔ `chat.claim`'s fence and `ClaimRefused`'s lines (a host from before
+  ↔ `mod/hooks/deliver.ts`'s `addressedTo` (the thread id's shape ↔ `store.THREAD_RE`) ↔ the mod's `listen`, OpenCode's
+  `ChatLane.addressed` and Antigravity's `deliverInboundChat`, each claiming with `--thread` ↔ `chat.claim`'s fence and `ClaimRefused`'s lines (a host from before
   #1704 retries any refusal but ` expired: `); `lateNote` (`LATE_MS`) in both hosts' prompts; `chat.withdraw` and its receipt
   (`how: "withdrawn"`) ↔ `chat.thread`'s `withdrawn` ↔ `app.ts`'s `addressedMeta` ↔ docs/chat-api.md and chat-api.yaml;
   `chat.taken_in` ↔ the hosts' acks (`--how now`, the thread on the receipt) and turn ends; `test_chat_threads.Addressed`'s

@@ -310,7 +310,7 @@ def owns_twin(*, session: str, ids: list, driver: str, host: str, gone: bool, cw
     owner's death (`_owner_gone`), the headless conversation scope (`_headless_scope`), the home
     directory and case folding (`store.folds_case`) given rather than read. `claims`: the same,
     the owner gone. A host names the task's driver as store.driver_of does, so `driver` is
-    `opencode`, `claude` with a session, or none without."""
+    `opencode`, `agy`, `claude` with a session, or none without."""
     if headless:
         return {"mine": False, "claims": False}
     from types import SimpleNamespace
@@ -320,8 +320,8 @@ def owns_twin(*, session: str, ids: list, driver: str, host: str, gone: bool, cw
     from workbench import cli, store
     spec = {k: v for k, v in (("session", session), ("cwd", cwd), ("repo", repo),
                               ("subdir", subdir), ("headless_thread", taskThread)) if v}
-    if driver == "opencode":
-        spec["driver"] = {"tool": "opencode"}
+    if driver in ("opencode", "agy"):
+        spec["driver"] = {"tool": driver}
     task = SimpleNamespace(spec=spec, name="twin")
 
     def judge(dead: bool) -> bool:
@@ -333,6 +333,29 @@ def owns_twin(*, session: str, ids: list, driver: str, host: str, gone: bool, cw
             mine, _ = cli._scope([task], here or None, set(ids) or None, None if host == "claude" else host)
         return bool(mine)
     return {"mine": judge(gone), "claims": judge(True)}
+
+
+def coding_twin(*, chosen: str, asks: str, allowed: list) -> dict:
+    """Kernel.Coding's codingGate as wb's cli.coding_mode judges it, for asks in ('ask', 'never'):
+    coding.json's `mode` (`chosen`) with How you work's Asking line (`asks`) over it (#1720, #1758)."""
+    if asks not in ("ask", "never"):
+        raise ValueError(f"coding_twin expects asks in ('ask', 'never'), got {asks!r}")
+    from unittest import mock
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from workbench import cli, console, store, studio
+    page = f"## Asking\n- {'always' if asks == 'ask' else 'never'} ask: coding\n".encode()
+    doc = {"mode": chosen} if chosen else {}
+    with mock.patch.object(store, "read_json", lambda path, default=None: doc if Path(path).name == "coding.json" else default), \
+            mock.patch.object(studio, "page_bytes", lambda: page), \
+            mock.patch.object(console, "verbose", lambda: False):
+        mode = cli.coding_mode()
+    if mode not in ("ask", "only"):
+        return {"verdict": "pass", "open": -1}
+    for k, row in enumerate(allowed):
+        if not row.get("used"):
+            return {"verdict": "start" if row.get("when") and not row.get("started") else "pass", "open": k}
+    return {"verdict": "ask" if mode == "ask" else "refuse", "open": -1}
 
 
 def purs_string(s: str) -> str:
@@ -806,7 +829,7 @@ HOST_SUFFIXES = (".ts", ".tsx", ".js", ".mjs", ".mts", ".cts", ".cjs", ".jsx")
 CORE_RECORD = re.compile(
     r"""(?:\b(?:import|export)\s*(?:type\s*)?\{[^}]*\bkernel\b[^}]*\}\s*from|\bimport\s*\*\s*as\s*[\w$]+\s*from|\brequire\s*\()"""
     r"""\s*['"](?:[^'"]*/)?core(?:\.js|\.ts)?['"]""")
-HOST_DIRS = ("mod", "opencode-plugin", "workbench/chat_static")
+HOST_DIRS = ("mod", "opencode-plugin", "agy-plugin", "workbench/chat_static")
 DEFINES = r"(?m)^\s*(?:export )?(?:async )?(?:function|const|let|var|class) {name}\b"
 
 
@@ -860,15 +883,15 @@ def _host_files(root: Path, d: str):
 def _is_test(f: Path, root: Path) -> bool:
     """A test or a golden: they spell phases and read the kernel's every export, as they must."""
     r = rel(f, root)
-    return ".test." in f.name or r.startswith(("mod/hooks/golden/", "opencode-plugin/test/"))
+    return ".test." in f.name or r.startswith(("mod/hooks/golden/", "opencode-plugin/test/", "agy-plugin/test/"))
 
 
 def phase_literals(root: Path = ROOT) -> list[str]:
     """Phases spelled out where the hosts keep a copy of a phase set. In opencode-plugin/ any phase
-    at all: it reads them from core.ts. In mod/hooks (its tests, goldens and the bundle aside),
-    two phases on one line, or in one bracketed list across lines: a set of phases, which the
-    kernel's tables and phaseOf hold (#1325's M1). One phase alone there is a phase's own words or
-    glyph, which rendering keeps in TypeScript."""
+    at all: it reads them from core.ts. In mod/hooks and agy-plugin (their tests, goldens and the
+    bundle aside), two phases on one line, or in one bracketed list across lines: a set of phases,
+    which the kernel's tables and phaseOf hold (#1325's M1, #1992). One phase alone there is a
+    phase's own words or glyph, which rendering keeps in TypeScript."""
     v = tables_values()
     phases = sorted({*v["active"], *v["needsClaude"], *v["closed"]})
     pat = re.compile(r"""['"`](%s)['"`]""" % "|".join(map(re.escape, phases)))
@@ -877,15 +900,16 @@ def phase_literals(root: Path = ROOT) -> list[str]:
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             if pat.search(line):
                 out.append(f"{rel(f, root)}:{n}")
-    for f in _host_files(root, "mod/hooks"):
-        if _is_test(f, root) or f.name in ("kernel.js", "kernel.d.ts"):
-            continue
-        text = f.read_text(encoding="utf-8")
-        found = {n for n, line in enumerate(text.splitlines(), 1) if len(set(pat.findall(line))) > 1}
-        for m in re.finditer(r"\[[^\[\]]*\]", text):
-            if len(set(pat.findall(m.group(0)))) > 1:
-                found.add(text.count("\n", 0, m.start()) + 1)
-        out += [f"{rel(f, root)}:{n}" for n in sorted(found)]
+    for d in ("mod/hooks", "agy-plugin"):
+        for f in _host_files(root, d):
+            if _is_test(f, root) or f.name in ("kernel.js", "kernel.d.ts"):
+                continue
+            text = f.read_text(encoding="utf-8")
+            found = {n for n, line in enumerate(text.splitlines(), 1) if len(set(pat.findall(line))) > 1}
+            for m in re.finditer(r"\[[^\[\]]*\]", text):
+                if len(set(pat.findall(m.group(0)))) > 1:
+                    found.add(text.count("\n", 0, m.start()) + 1)
+            out += [f"{rel(f, root)}:{n}" for n in sorted(found)]
     return out
 
 

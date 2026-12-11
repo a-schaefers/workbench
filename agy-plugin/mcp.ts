@@ -27,17 +27,21 @@ import {
 } from '../opencode-plugin/tools.ts'
 import {
   BODY_LINES, CANT_SHOW, CONSENT_WAITING, RUN_MS, SEND_MS, SESSION_RE, WAITING_YES,
-  askedFor, gatedChange, parseVerdicts, topicsOf, upstreamOf, writeApproval,
-  type Gated, type Verdicts,
+  upstreamOf, writeApproval,
 } from '../opencode-plugin/consent.ts'
+import {
+  askInputFiles, askedFor, gatedChange, readCachedVerdicts, topicsOf, verdictStatKey, verdictWhy,
+  type Gated, type VerdictCache, type Verdicts,
+} from '../mod/hooks/verdicts.ts'
 import {
   UPSTREAM_AWAY, expandPath, places, postingMode, upstreamFile, upstreamMode,
 } from '../opencode-plugin/gates.ts'
+import { gateOf } from '../mod/hooks/core.ts'
 import { NOW_AWAY, NOW_NAME_POSTS, nowBeside, nowQuestion } from '../mod/hooks/shell.ts'
 import { ANSWER_ARGV, markExplicitReply, startListenerLifecycle, threadIdFor } from './chat.ts'
 import { startDriverBeatLifecycle } from './driver.ts'
 import { isWaiterArmed, rearmNote } from './notices.ts'
-import { findWb, wbEnv, wbHome } from './wb.ts'
+import { findWb, sessionAway, wbEnv, wbHome } from './wb.ts'
 
 export const DEFAULT_PLUGIN_ROOT = fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, '')
 export const TICKET_TTL_MS = 60_000
@@ -111,7 +115,7 @@ export interface McpDeps {
   readonly run: RunWb
   readonly git: (args: readonly string[], cwd: string) => Promise<string>
   readonly asks?: (session: string) => Promise<Verdicts | null>
-  readonly away?: (session: string) => Promise<boolean>
+  readonly away?: (session: string, cwd?: string) => Promise<boolean>
   readonly chat?: (session: string, text: string) => Promise<void>
   readonly mode?: () => string
 }
@@ -588,12 +592,12 @@ export function defaultMcpDeps(env: Record<string, string | undefined> = process
   const read = readUtf8
   const home = () => wbHome(env)
   const place = () => places(env, process.cwd())
-  let verdicts: { key: string; got: Verdicts } | undefined
+  const verdicts: { current?: VerdictCache } = {}
 
   const askFiles = () => {
     const p = place()
     const studio = env.WB_STUDIO ? expandPath(env.WB_STUDIO, env, process.cwd()) : join(p.user, '.config', 'workbench', 'studio')
-    return [join(studio, 'studio.json'), join(studio, 'how-you-work.md'), upstreamFile(p), join(p.home, 'coding.json')]
+    return askInputFiles(studio, upstreamFile(p), p.home)
   }
 
   return {
@@ -615,22 +619,18 @@ export function defaultMcpDeps(env: Record<string, string | undefined> = process
       child.stdin.end('')
     }),
     asks: async (session: string) => {
-      const key = askFiles().map((f) => {
-        const st = statSync(f, { throwIfNoEntry: false })
-        return st ? `${st.size}@${st.mtimeMs}` : '-'
-      }).join('|')
-      if (verdicts?.key === key) return verdicts.got
-      const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS })).out)
-      if (got) verdicts = { key, got }
-      return got
+      const key = verdictStatKey(askFiles().map((f) => statSync(f, { throwIfNoEntry: false })))
+      return readCachedVerdicts(verdicts, key, () => run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS }))
     },
-    away: async (session: string) => {
-      let at = 0
-      try { at = Number(JSON.parse(read(join(home(), 'chat', 'away.json')) ?? '{}')?.at) || 0 } catch { /* none */ }
-      if (!(at > 0)) return false
-      const r = await run(['chat', 'away'], { session, timeout: HOOK_DRY_MS })
-      return r.code === 0 && r.out.trim() === 'away'
-    },
+    away: async (session: string, cwd?: string) => sessionAway({
+      home: home(),
+      now: Date.now(),
+      session,
+      dir: cwd || process.cwd(),
+      userHome: env.HOME ?? '',
+      read,
+      list: (d) => { try { return readdirSync(d) } catch { return [] } },
+    }),
     chat: async (session: string, text: string) => {
       await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: HOOK_DRY_MS })
     },
@@ -671,8 +671,8 @@ export class McpBroker {
     return postingMode(m, (await this.d.asks(session).catch(() => null))?.github?.ask ?? null)
   }
 
-  private async isAway(session: string): Promise<boolean> {
-    return this.d.away ? await this.d.away(session).catch(() => false) : false
+  private async isAway(session: string, cwd?: string): Promise<boolean> {
+    return this.d.away ? await this.d.away(session, cwd).catch(() => false) : false
   }
 
   private buildCall(short: string, input: Row, cwd: string, conversationId: string): CallSpec {
@@ -895,16 +895,18 @@ export class McpBroker {
     const gateWithDry = async (dry: string[], q: Gated | null): Promise<GateDecision> => {
       if (!q) return storeUngated()
       const verdicts = this.d.asks ? await this.d.asks(req.conversationId).catch(() => null) : null
-      const v = askedFor(verdicts, topicsOf(dry, q), q)
+      const topics = topicsOf(dry, q)
+      const v = askedFor(verdicts, topics, q)
       if (!v.ask) return storeUngated()
-      if (await this.isAway(req.conversationId)) {
+      if (await this.isAway(req.conversationId, req.cwd)) {
         await this.d.chat?.(req.conversationId, `${CONSENT_WAITING} ${q.change}`).catch(() => {})
         return { decision: 'deny', reason: WAITING_YES(q.change) }
       }
       if (!promptable.ok) {
         return { decision: 'deny', reason: promptable.reason || 'workbench: promptability check failed' }
       }
-      const reason = q.why ? `${q.change}\n(${q.why})` : q.change
+      const why = verdictWhy(verdicts, topics, q)
+      const reason = why ? `${q.change}\n(${why})` : q.change
       return commitTicket({
         key,
         tool: short,
@@ -920,18 +922,16 @@ export class McpBroker {
     try {
       if (short === 'route') {
         const a = argsOf(args)
-        const live = !a.includes('--dry-run') && a.some((x) => x !== '--json')
-        if (!live) return storeUngated()
-        const dry = ['route', '--dry-run', '--json', ...a]
+        const dry = [...gateOf(['wb', 'route', ...a]).dry]
+        if (!dry.length) return storeUngated()
         const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: HOOK_DRY_MS }))
         return await gateWithDry(dry, q)
       }
 
       if (short === 'start') {
         const c = startCall(args)
-        const hasModel = c.args.some((a) => a.startsWith('--m'))
-        if (!hasModel) return storeUngated()
-        const dry = ['route', '--dry-run', '--json', '--start', ...c.args]
+        const dry = [...gateOf(['wb', 'start', ...c.args]).dry]
+        if (!dry.length) return storeUngated()
         const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: HOOK_DRY_MS }))
         return await gateWithDry(dry, q)
       }
@@ -941,7 +941,8 @@ export class McpBroker {
         const valArg = String(args.value ?? '')
         const said = args.said
         const words = typeof said === 'string' && said.trim() ? ['--said', said] : []
-        const dry = ['settings', 'set', keyArg, valArg, ...words, '--dry-run', '--json']
+        const dry = [...gateOf(['wb', 'settings', 'set', keyArg, valArg, ...words]).dry]
+        if (!dry.length) return storeUngated()
         const q = gatedChange(await this.d.run(dry, { session: req.conversationId, cwd, timeout: HOOK_DRY_MS }))
         return await gateWithDry(dry, q)
       }
@@ -966,7 +967,7 @@ export class McpBroker {
         if ((await this.effectiveSendMode(req.conversationId)) !== 'ask') {
           return storeUngated()
         }
-        if (await this.isAway(req.conversationId)) {
+        if (await this.isAway(req.conversationId, req.cwd)) {
           return { decision: 'deny', reason: UPSTREAM_AWAY }
         }
         if (!promptable.ok) {
@@ -1021,7 +1022,7 @@ export class McpBroker {
               posts.push({ row, body: this.d.read(join(box, `${id}.md`)) ?? '' })
             }
             if (valid && posts.length) {
-              if (await this.isAway(req.conversationId)) {
+              if (await this.isAway(req.conversationId, req.cwd)) {
                 return { decision: 'deny', reason: NOW_AWAY }
               }
               if (!promptable.ok) {

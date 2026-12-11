@@ -14,6 +14,7 @@ import {
   type NoticesDeps,
 } from '../notices.ts'
 import { McpBroker, defaultMcpDeps, startGateSocket, type McpDeps } from '../mcp.ts'
+import { localMachine, machineTag, readStartToken } from '../owner.ts'
 import { createPathResolver, type PathFs } from '../../opencode-plugin/paths.ts'
 
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '')
@@ -37,6 +38,9 @@ function makeNoticesDeps(
     run?: NoticesDeps['run']
     runJobs?: boolean
     paths?: NoticesDeps['paths']
+    isPidAlive?: NoticesDeps['isPidAlive']
+    machine?: string
+    pidns?: string
   },
 ): NoticesDeps {
   const cwd = opts?.cwd ?? join(home, 'repo')
@@ -59,6 +63,9 @@ function makeNoticesDeps(
     now: opts?.now ?? (() => 1_700_000_000_000),
     run: opts?.run ?? (async () => ({ code: 0, out: 'acknowledged', err: '' })),
     runJobs: opts?.runJobs ?? false,
+    ...(opts?.isPidAlive ? { isPidAlive: opts.isPidAlive } : {}),
+    ...(opts?.machine !== undefined ? { machine: opts.machine } : {}),
+    ...(opts?.pidns !== undefined ? { pidns: opts.pidns } : {}),
   }
 }
 
@@ -448,17 +455,19 @@ test('wb ack failure (exit 3 / 1 / 127) returns {} instead of continue; exit 0 d
       ['ack', 't-missed', String(nowMs / 1000)],
     ])
 
+    const rewakeCalls: string[][] = []
     const rewakeRes = await handleStopHook(
       { conversationId: 'conv-1', cwd: repo },
       makeNoticesDeps(home, {
         now: () => nowMs,
         run: async (args) => {
+          rewakeCalls.push([...args])
           if (args[0] === 'ack' && args[1] === 't-missed') return { code: 0, out: 'ok', err: '' }
-          if (args[0] === 'chat' && args[1] === 'away') return { code: 0, out: 'away\n', err: '' }
           return { code: 1, out: '', err: '' }
         },
       }),
     )
+    expect(rewakeCalls).toEqual([['ack', 't-missed', String(nowMs / 1000)]])
     expect((rewakeRes as { decision?: string }).decision).toBe('continue')
     const rwReason = (rewakeRes as { reason?: string }).reason ?? ''
     expect(rwReason).toContain('[workbench] Task `t-missed` was stopped: it got stuck')
@@ -766,7 +775,7 @@ test('end-to-end conversation attribution from McpBroker registration: Conv 2 ig
   }
 })
 
-test('runIdleJobsIfDue runs throttled idle background jobs when no task is active', async () => {
+test('#1992 Behaviour 8: runIdleJobsIfDue queues pendingUpdate in agy-jobs.json without stamping update-told.json', async () => {
   const home = makeScratch('notices-jobs')
   try {
     const repo = join(home, 'repo')
@@ -791,8 +800,9 @@ test('runIdleJobsIfDue runs throttled idle background jobs when no task is activ
       ['update', '--check', '--if-due'],
       ['optimize', 'start', '--if-due'],
     ])
-    const told = JSON.parse(readFileSync(join(home, 'update-told.json'), 'utf8')) as { said: string }
-    expect(told.said).toBe('update available 2.6.6-1')
+    expect(existsSync(join(home, 'update-told.json'))).toBe(false)
+    const jobs = JSON.parse(readFileSync(join(home, 'agy-jobs.json'), 'utf8')) as { pendingUpdate?: string }
+    expect(jobs.pendingUpdate).toBe('update available 2.6.6-1')
 
     // Within cooldown, no update/optimize re-spawn
     writeFileSync(join(home, 'workflows.json'), JSON.stringify({ deepmode: 'off' }), 'utf8')
@@ -905,5 +915,281 @@ test('#2020: a Stop near a case-folding mount or through a symlinked $HOME wakes
     )).toEqual({})
   } finally {
     rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('#1992 Behaviour 7: runIdleJobsIfDue holds off optimize when a recent (<12h) unparked waiting task of this session is open', async () => {
+  const home = makeScratch('notices-quiet')
+  try {
+    const repo = join(home, 'repo')
+    const other = join(home, 'other')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const nowS = Math.floor(nowMs / 1000)
+
+    const tWait = join(home, 'tasks', 't-wait')
+    mkdirSync(tWait, { recursive: true })
+    writeFileSync(join(tWait, 'task.json'), JSON.stringify({
+      name: 't-wait', session: 'conv-1', driver: { tool: 'agy' }, repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tWait, 'status.json'), JSON.stringify({
+      phase: 'review', parked: false, updated_at: nowS - 3600,
+    }), 'utf8')
+
+    const calls1: string[][] = []
+    await runIdleJobsIfDue(home, 'conv-1', repo, makeNoticesDeps(home, {
+      now: () => nowMs,
+      cwd: repo,
+      runJobs: true,
+      run: async (args) => {
+        calls1.push([...args])
+        if (args[0] === 'update') return { code: 0, out: 'update available 2.6.8-1', err: '' }
+        return { code: 0, out: '', err: '' }
+      },
+    }))
+    // update ran, optimize was held off by our recent unparked waiting task
+    expect(calls1).toEqual([['update', '--check', '--if-due']])
+
+    // Once parked (or closed/aged > 12h/other session's), optimize is NOT throttled out by update's run
+    writeFileSync(join(tWait, 'status.json'), JSON.stringify({
+      phase: 'review', parked: true, updated_at: nowS - 3600,
+    }), 'utf8')
+    const calls2: string[][] = []
+    await runIdleJobsIfDue(home, 'conv-1', repo, makeNoticesDeps(home, {
+      now: () => nowMs + 60_000,
+      cwd: repo,
+      runJobs: true,
+      run: async (args) => { calls2.push([...args]); return { code: 0, out: '', err: '' } },
+    }))
+    expect(calls2).toEqual([['optimize', 'start', '--if-due']])
+
+    // Another session's recent waiting task does not hold off optimize
+    writeFileSync(join(tWait, 'task.json'), JSON.stringify({
+      name: 't-wait', session: 'conv-other', driver: { tool: 'agy', pid: 4444 }, repo: other, cwd: other,
+    }), 'utf8')
+    writeFileSync(join(tWait, 'status.json'), JSON.stringify({
+      phase: 'stuck', parked: false, updated_at: nowS - 60,
+    }), 'utf8')
+    const calls3: string[][] = []
+    await runIdleJobsIfDue(home, 'conv-1', repo, makeNoticesDeps(home, {
+      now: () => nowMs + 20 * 60_000,
+      cwd: repo,
+      runJobs: true,
+      isPidAlive: () => true,
+      run: async (args) => { calls3.push([...args]); return { code: 0, out: '', err: '' } },
+    }))
+    expect(calls3).toEqual([['update', '--check', '--if-due'], ['optimize', 'start', '--if-due']])
+
+    // >12h old unparked waiting task of this session no longer holds off optimize
+    writeFileSync(join(tWait, 'task.json'), JSON.stringify({
+      name: 't-wait', session: 'conv-1', driver: { tool: 'agy' }, repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tWait, 'status.json'), JSON.stringify({
+      phase: 'failed', parked: false, updated_at: nowS - 13 * 3600,
+    }), 'utf8')
+    const calls4: string[][] = []
+    await runIdleJobsIfDue(home, 'conv-1', repo, makeNoticesDeps(home, {
+      now: () => nowMs + 40 * 60_000,
+      cwd: repo,
+      runJobs: true,
+      run: async (args) => { calls4.push([...args]); return { code: 0, out: '', err: '' } },
+    }))
+    expect(calls4).toEqual([['update', '--check', '--if-due'], ['optimize', 'start', '--if-due']])
+
+    // bench: true recent unparked waiting task of this session does NOT hold off optimize
+    writeFileSync(join(tWait, 'task.json'), JSON.stringify({
+      name: 't-wait', session: 'conv-1', driver: { tool: 'agy' }, repo, cwd: repo, bench: true,
+    }), 'utf8')
+    writeFileSync(join(tWait, 'status.json'), JSON.stringify({
+      phase: 'review', parked: false, updated_at: nowS - 10,
+    }), 'utf8')
+    const calls5: string[][] = []
+    await runIdleJobsIfDue(home, 'conv-1', repo, makeNoticesDeps(home, {
+      now: () => nowMs + 60 * 60_000,
+      cwd: repo,
+      runJobs: true,
+      run: async (args) => { calls5.push([...args]); return { code: 0, out: '', err: '' } },
+    }))
+    expect(calls5).toEqual([['update', '--check', '--if-due'], ['optimize', 'start', '--if-due']])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1992 Behaviour 11: Stop adopts dead agy PID tasks in the same repo, honors live beats/fencing/cross-driver/machine/pidns isolation, and counts adopted tasks in away', async () => {
+  const home = makeScratch('notices-owner')
+  try {
+    const repo = join(home, 'repo')
+    const otherRepo = join(home, 'other-repo')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(otherRepo, { recursive: true })
+    mkdirSync(join(home, 'drivers'), { recursive: true })
+    mkdirSync(join(home, 'chat', 'headless'), { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const ts = Math.floor(nowMs / 1000) - 5
+    const mach = localMachine()
+    const tag = machineTag(mach)
+
+    // 1. Dead agy PID task in the same repo -> adopted by Stop + counts as mine for away
+    const tDead = join(home, 'tasks', 't-dead')
+    mkdirSync(tDead, { recursive: true })
+    writeFileSync(join(tDead, 'task.json'), JSON.stringify({
+      name: 't-dead', session: 'conv-old', driver: { tool: 'agy', pid: 41001, start: '100', machine: mach }, repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tDead, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+
+    // 2. Dead agy PID task in an unrelated repo -> NOT adopted
+    const tFar = join(home, 'tasks', 't-far')
+    mkdirSync(tFar, { recursive: true })
+    writeFileSync(join(tFar, 'task.json'), JSON.stringify({
+      name: 't-far', session: 'conv-far', driver: { tool: 'agy', pid: 41002, start: '100', machine: mach }, repo: otherRepo, cwd: otherRepo,
+    }), 'utf8')
+    writeFileSync(join(tFar, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+
+    // 3. Dead PID but live beating agy heartbeat listing its session (agy -r resumed) -> NOT adopted
+    const tResumed = join(home, 'tasks', 't-resumed')
+    mkdirSync(tResumed, { recursive: true })
+    writeFileSync(join(tResumed, 'task.json'), JSON.stringify({
+      name: 't-resumed', session: 'conv-resumed', driver: { tool: 'agy', pid: 41003, start: '100', machine: mach }, repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tResumed, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+    writeFileSync(join(home, 'drivers', `agy-${tag}-42000.json`), JSON.stringify({
+      tool: 'agy', pid: 42000, machine: mach, ts: ts - 10, sessions: { 'conv-resumed': { dir: repo } },
+    }), 'utf8')
+
+    // 4. Dead opencode & claude tasks in the same repo -> NEVER adopted
+    const tOc = join(home, 'tasks', 't-oc')
+    mkdirSync(tOc, { recursive: true })
+    writeFileSync(join(tOc, 'task.json'), JSON.stringify({
+      name: 't-oc', session: 'ses-oc', driver: { tool: 'opencode', pid: 41004 }, repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tOc, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+
+    // 5. Another machine / another PID namespace -> "unknown", NEVER adopted
+    const tOtherMach = join(home, 'tasks', 't-mach')
+    mkdirSync(tOtherMach, { recursive: true })
+    writeFileSync(join(tOtherMach, 'task.json'), JSON.stringify({
+      name: 't-mach', session: 'conv-m', driver: { tool: 'agy', pid: 41005, machine: 'remote-box' }, repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tOtherMach, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+
+    const tOtherNs = join(home, 'tasks', 't-ns')
+    mkdirSync(tOtherNs, { recursive: true })
+    writeFileSync(join(tOtherNs, 'task.json'), JSON.stringify({
+      name: 't-ns', session: 'conv-ns', driver: { tool: 'agy', pid: 41006, machine: mach, pidns: 'pid:[999999]' }, repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tOtherNs, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+
+    // 6. Headless thread fenced in threads.jsonl -> NEVER adopted
+    const tFenced = join(home, 'tasks', 't-fenced')
+    mkdirSync(tFenced, { recursive: true })
+    writeFileSync(join(tFenced, 'task.json'), JSON.stringify({
+      name: 't-fenced', session: 'conv-hl', driver: { tool: 'agy', pid: 41007, machine: mach },
+      headless_thread: 'agy:conv-hl', repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tFenced, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+    writeFileSync(join(home, 'chat', 'threads.jsonl'), JSON.stringify({
+      kind: 'dispatch', thread: 'agy:conv-hl', session: 'conv-hl', driver: 'agy', headless: true, ts,
+    }) + '\n', 'utf8')
+
+    // 7. Scheduled fire with dead fire pid -> adopted
+    const tFire = join(home, 'tasks', 't-fire')
+    mkdirSync(tFire, { recursive: true })
+    writeFileSync(join(tFire, 'task.json'), JSON.stringify({
+      name: 't-fire', session: 'conv-fire',
+      driver: { tool: 'agy', pid: 42000, machine: mach, headless: { schedule: 'nightly', pid: 41008, start: '10' } },
+      repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tFire, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+
+    // 8. Stale beat (past HEARTBEAT_FRESH_S = 120) with dead drv.pid -> adopted!
+    const tStaleBeat = join(home, 'tasks', 't-stale-beat')
+    mkdirSync(tStaleBeat, { recursive: true })
+    writeFileSync(join(tStaleBeat, 'task.json'), JSON.stringify({
+      name: 't-stale-beat', session: 'conv-stale-hb', driver: { tool: 'agy', pid: 41009, start: '100', machine: mach },
+      repo, cwd: repo,
+    }), 'utf8')
+    writeFileSync(join(tStaleBeat, 'status.json'), JSON.stringify({ phase: 'review', updated_at: ts }), 'utf8')
+    writeFileSync(join(home, 'drivers', `agy-${tag}-42001.json`), JSON.stringify({
+      tool: 'agy', pid: 42001, machine: mach, ts: ts - 200, sessions: { 'conv-stale-hb': { dir: repo } },
+    }), 'utf8')
+
+    // Active away so AGY_AWAY_TAIL triggers if adopted task counts as mine
+    writeFileSync(join(home, 'chat', 'away.json'), JSON.stringify({ at: ts - 10 }), 'utf8')
+    writeFileSync(
+      join(home, 'notify.jsonl'),
+      ['t-dead', 't-far', 't-resumed', 't-oc', 't-mach', 't-ns', 't-fenced', 't-fire', 't-stale-beat']
+        .map((task) => JSON.stringify({ task, kind: 'review', ts, text: `${task} diff` }))
+        .join('\n') + '\n',
+      'utf8',
+    )
+
+    const acked: string[] = []
+    const res = await handleStopHook(
+      { conversationId: 'conv-new', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, {
+        now: () => nowMs,
+        cwd: repo,
+        machine: mach,
+        pidns: 'pid:[111111]',
+        isPidAlive: (pid) => pid === 42000 || pid === 42001,
+        run: async (args) => {
+          if (args[0] === 'ack') acked.push(args[1]!)
+          return { code: 0, out: `acknowledged ${args[1]}`, err: '' }
+        },
+      }),
+    )
+    expect(acked).toEqual(['t-dead', 't-fire', 't-stale-beat'])
+    expect((res as { decision?: string }).decision).toBe('continue')
+    expect((res as { reason?: string }).reason).toContain('t-dead diff')
+    expect((res as { reason?: string }).reason).toContain('t-fire diff')
+    expect((res as { reason?: string }).reason).toContain('t-stale-beat diff')
+    expect((res as { reason?: string }).reason).toContain(AGY_AWAY_TAIL)
+
+    // 9. Headless conversation itself (conv-hl matching taskThread 'agy:conv-hl', or in chat/headless/index.json)
+    // owns nothing in owner.ts so headless.py drives its turns instead of interactive hooks
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({ modes: { 'conv-new': nowMs, 'conv-hl': nowMs }, conversations: {} }), 'utf8')
+    writeFileSync(join(home, 'notify.jsonl'), JSON.stringify({ task: 't-fenced', kind: 'review', ts, text: 't-fenced diff' }) + '\n', 'utf8')
+    const hlAcked: string[] = []
+    const hlRes = await handleStopHook(
+      { conversationId: 'conv-hl', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+      makeNoticesDeps(home, {
+        now: () => nowMs,
+        cwd: repo,
+        machine: mach,
+        run: async (args) => { if (args[0] === 'ack') hlAcked.push(args[1]!); return { code: 0, out: '', err: '' } },
+      }),
+    )
+    expect(hlRes).toEqual({})
+    expect(hlAcked).toEqual([])
+
+    // Real OS process start-token recycling check: current process.pid with wrong start token is gone!
+    const realStart = readStartToken(process.pid)
+    if (realStart) {
+      writeFileSync(join(tDead, 'task.json'), JSON.stringify({
+        name: 't-dead', session: 'conv-old',
+        driver: { tool: 'agy', pid: process.pid, start: `${realStart}-recycled`, machine: mach },
+        repo, cwd: repo,
+      }), 'utf8')
+      writeFileSync(join(home, 'notify.jsonl'), JSON.stringify({ task: 't-dead', kind: 'review', ts: ts + 1, text: 'recycled diff' }) + '\n', 'utf8')
+      const recycledAcked: string[] = []
+      const recycledRes = await handleStopHook(
+        { conversationId: 'conv-new', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
+        makeNoticesDeps(home, {
+          now: () => nowMs + 1000,
+          cwd: repo,
+          machine: mach,
+          run: async (args) => {
+            if (args[0] === 'ack') recycledAcked.push(args[1]!)
+            return { code: 0, out: 'ok', err: '' }
+          },
+        }),
+      )
+      expect(recycledAcked).toEqual(['t-dead'])
+      expect((recycledRes as { reason?: string }).reason).toContain('recycled diff')
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
   }
 })

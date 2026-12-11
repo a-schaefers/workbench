@@ -1,8 +1,8 @@
 // What the OpenCode driver may do without the user's yes, read where OpenCode asks for permission
 // (#1314, 2026-11-25; the host-shape decision on #1296: `permission.hook("evaluate")` over OpenCode's
 // own scan of a shell line, deny and point to the tool). The same outcomes as the Claude Code mod's
-// gates (mod/hooks/register.tsx: routeRefusal, sendRefusal, routesFileRefusal, codingRefusal,
-// localOnlyRefusal), OpenCode-native:
+// gates (mod/hooks/register.tsx: routeRefusal, sendRefusal, guardedFileRefusal, guardedShellRefusal,
+// codingRefusal, localOnlyRefusal), OpenCode-native:
 // - a shell command that changes a role on the API side, starts a task on an API model or sets a
 //   role's Settings row (the kernel's gate `route`, `start`, `settings`, whose dry run says it is
 //   gated, and whose topic Asking first asks about: #1720, else it runs), or sends a patch upstream
@@ -12,7 +12,7 @@
 // - an edit of routes.json or of an approval file (`route-ok*.json`, `send-ok*.json` in $WB_HOME),
 //   of upstream.json, `upstream-ok*.json` or upstream-repos.json (the tracked clones), or a shell
 //   command that writes one (the kernel's `writes`; upstream-repos.json's removal or move away
-//   too: removedBy), is denied for every agent;
+//   too: `removes`), is denied for every agent;
 // - an edit in a task's worktree meets the coding gate (the kernel's `codingGate`): pass, start,
 //   ask (the form) or refuse;
 // - an edit of commands.json that drops a repo's `"local_only": true` is refused (execute.before,
@@ -21,7 +21,17 @@
 //   bearer to the web app (chatKeyUse, #1707), by any tool; nor is a delegate's token (`wbu-`) or
 //   chat-agents.json beside it, the tokens' hashes (#1724).
 // Pure but for the file reads the callers hand in; nothing runs at import.
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
+import {
+  APPROVAL, COMMANDS_LOCAL_ONLY_SHELL, TRACKED_FILE, baseName, guarded, hasLocalOnly,
+  postingMode, upstreamFile, upstreamMode, wordPath, writeTargets,
+  type GuardedKind, type Places,
+} from '../mod/hooks/guarded.ts'
+export {
+  APPROVAL, COMMANDS_LOCAL_ONLY_SHELL, TRACKED_FILE, baseName, guarded, hasLocalOnly,
+  postingMode, upstreamFile, upstreamMode, wordPath, writeTargets,
+  type GuardedKind, type Places,
+}
 
 export type Env = Record<string, string | undefined>
 
@@ -30,15 +40,6 @@ export function expandPath(v: string, env: Env, cwd: string): string {
   const home = env.HOME ?? '~'
   const expanded = v === '~' ? home : v.startsWith('~/') ? join(home, v.slice(2)) : v
   return resolve(cwd, expanded)
-}
-
-export interface Places {
-  readonly home: string      // $WB_HOME
-  readonly routes: string    // routes.json (routes.path: $WB_ROUTES)
-  readonly commands: string  // commands.json (context.commands_path: $WB_COMMANDS)
-  readonly user: string      // $HOME
-  readonly upstream?: string // upstream.json, beside routes.json (upstream.path): Posting to GitHub's mode
-  readonly chatToken?: string // the web app's key (chat.token_path: $WB_CHAT_TOKEN), else ~/.config/workbench/chat-token
 }
 
 export function places(env: Env, cwd: string): Places {
@@ -114,31 +115,6 @@ export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<s
   return bearers > agents && (new RegExp(`:${k.port}(?!\\d)`).test(line) || /\bWORKBENCH_URL\b/.test(line))
 }
 
-// upstream.json: beside routes.json (upstream.path)
-export const upstreamFile = (p: Places): string => p.upstream ?? join(dirname(p.routes), 'upstream.json')
-
-// Posting to GitHub's mode (upstream.mode, the owner, 2026-11-27): auto, daily (the default:
-// missing or unreadable too, never auto), never; `ask`, the form per send as before, no Settings stop
-export function upstreamMode(text: string | undefined): string {
-  try {
-    const m = JSON.parse(text ?? '').mode
-    return ['auto', 'daily', 'never', 'ask'].includes(m) ? m : 'daily'
-  } catch {
-    return 'daily'
-  }
-}
-
-// Posting to GitHub's mode as wb reads it (upstream.effective_mode, the mod's upstreamMode): never
-// as set; else `auto` where Asking first's `github` verdict doesn't ask (Never: "not even before
-// GitHub posts", #1720, 2026-12-04), and Automatic is `ask` where it does: an "always ask: github"
-// line written past `wb studio ask` left the file at auto, and posts went out unasked (#1763,
-// 2026-12-04). ``ask`` null (wb unable to say): the file's. Every plugin reader of the mode takes it
-// here: the post gate (upstream.ts), the send tool and the shell's `wb patch send` (consent.ts)
-export function postingMode(file: string, ask: boolean | null | undefined): string {
-  if (file === 'never' || ask === null || ask === undefined) return file
-  if (!ask) return 'auto'
-  return file === 'auto' ? 'ask' : file
-}
 export const UPSTREAM_QUEUE = 'workbench: not sent: Posting to GitHub is once a day (the user\'s Settings), so ' +
   'nothing waits on them mid-work. Put it in the outbox and keep working: wb upstream post issue --title "…" ' +
   '--body-file <file>, or wb upstream post comment <number> --body-file <file> (a pull request: the ' +
@@ -158,35 +134,6 @@ export const UPSTREAM_OWN = 'workbench: not run: upstream.json, the daily yes (u
   "upstream-repos.json are the user's (Settings › Posting to GitHub, wb upstream mode in their own terminal, the " +
   "daily form; the tracked clones: wb upstream track DIR adds one, only the user's own terminal untracks one); no " +
   'other command and no edit writes them.'
-export const TRACKED_FILE = 'upstream-repos.json' // wb's record of the tracked clones (shell.ts's TRACKED), in $WB_HOME
-
-// The host's one-shot yes in $WB_HOME: Claude Code's mod writes route-ok.json and send-ok.json, this
-// plugin `<stem>.<session>.json` (store.approval_name, #1363); none is any model's to write
-export const APPROVAL = /^(?:route|send|upstream)-ok(?:\.[\w-]{1,128})?\.json$/
-
-// Which protected file ``abs`` is, by its path or by real path (``real``: a link to one is it)
-export function guarded(abs: string, p: Places, real: (path: string) => string = x => x): '' | 'routes' | 'approval' | 'upstream' {
-  const up = upstreamFile(p)
-  for (const path of new Set([abs, real(abs)])) {
-    if (path === p.routes || path === real(p.routes)) return 'routes'
-    if (path === up || path === real(up)) return 'upstream'
-    if (/^upstream-ok/.test(basename(path)) && APPROVAL.test(basename(path)) &&
-      (dirname(path) === p.home || dirname(path) === real(p.home))) return 'upstream'
-    // the tracked clones' record: no model untracks a clone, and with it the gate, by editing it
-    if (basename(path) === TRACKED_FILE && (dirname(path) === p.home || dirname(path) === real(p.home))) return 'upstream'
-    if (APPROVAL.test(basename(path)) && (dirname(path) === p.home || dirname(path) === real(p.home))) return 'approval'
-  }
-  return ''
-}
-
-// A word a command writes, as a path: `~`, $HOME and $WB_HOME spelled out; '' for one only the
-// shell knows (another variable, a glob) or a relative one where the directory is unknown
-export function wordPath(w: string, at: string, p: Places): string {
-  const v = w.replace(/^\$(?:\{WB_HOME\}|WB_HOME\b)/, p.home).replace(/^\$(?:\{HOME\}|HOME\b)/, p.user)
-    .replace(/^~(?=\/|$)/, p.user)
-  if (/[$`*?[]/.test(v) || (!isAbsolute(v) && !at)) return ''
-  return resolve(at || '/', v)
-}
 
 // The task whose worktree holds ``path``, else '': tasks/<t>/worktree, or tasks/<t>/tree/…/worktree
 // for a sibling further up (#261); register.tsx's taskOfPath, the same rule
@@ -230,7 +177,9 @@ export interface Gate {
   readonly word?: string  // the command's own word, lowercased (popd's: the directory unknown after it)
   readonly gate: string
   readonly args: ReadonlyArray<string>
-  readonly writes: ReadonlyArray<{ readonly to: string }>
+  readonly writes: ReadonlyArray<{ readonly to: string; readonly names?: ReadonlyArray<string> }>
+  readonly removes: ReadonlyArray<string>
+  readonly dry: ReadonlyArray<string>
 }
 export type Classify = (words: ReadonlyArray<string>, writes: ReadonlyArray<string>) => Gate
 // a dry run's verdict: whether this call is a gated change (wb route's `--dry-run --json`) the user
@@ -278,6 +227,16 @@ function dropped(gap: string): string[] {
     .filter(x => CWD_WORDS.has((x.split(/\s/, 1)[0] ?? '').toLowerCase()))
 }
 
+function guardedTargetRefusal(to: string, p: Places, real: (path: string) => string,
+                              read: (path: string) => string | undefined): string {
+  const kind = guarded(to, p, real)
+  if (kind === 'approval') return APPROVAL_OWN(baseName(to))
+  if (kind === 'routes') return ROUTES_EDIT
+  if (kind === 'upstream') return UPSTREAM_OWN
+  if (kind === 'commands' && hasLocalOnly(read(p.commands))) return COMMANDS_LOCAL_ONLY_SHELL
+  return ''
+}
+
 // Why a shell call is denied, or '': its simple commands in order (OpenCode's scan, each one's
 // words and redirect targets, the directory changes put back: lineCommands), run from ``dir``. A
 // cd or pushd moves the next commands' directory, as the mod follows it (#1125), a bare one to
@@ -285,25 +244,26 @@ function dropped(gap: string): string[] {
 // `cd -`, a popd), a relative path is unknown.
 export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string, p: Places, classify: Classify,
                                    dry: Dry, real: (path: string) => string = x => x,
-                                   sendMode: string | (() => Promise<string>) = 'ask'): Promise<string> {
+                                   sendMode: string | (() => Promise<string>) = 'ask',
+                                   read: (path: string) => string | undefined = () => undefined): Promise<string> {
   let here = dir
   for (const c of commands) {
     const g = classify(c.words, c.writes)
     for (const w of g.writes) {
-      const to = wordPath(w.to, here, p)
-      const kind = to ? guarded(to, p, real) : ''
-      if (kind === 'approval') return APPROVAL_OWN(basename(to))
-      if (kind === 'routes') return ROUTES_EDIT
-      if (kind === 'upstream') return UPSTREAM_OWN
+      for (const to of writeTargets(w, here, p)) {
+        const why = guardedTargetRefusal(to, p, real, read)
+        if (why) return why
+      }
     }
-    // the tracked clones' record: removing it, or moving it away, untracks them all, the gate with them
-    for (const w of removedBy(c.words)) {
+    // removing or moving away a guarded file (routes, approvals, upstream/tracked, local_only commands.json)
+    for (const w of g.removes) {
       const to = wordPath(w, here, p)
-      if (to && basename(to) === TRACKED_FILE && guarded(to, p, real) === 'upstream') return UPSTREAM_OWN
+      const why = to ? guardedTargetRefusal(to, p, real, read) : ''
+      if (why) return why
     }
     if (g.gate === 'cd') {
       const to = g.args[0]
-      // wordPath spells out ~, $HOME and $WB_HOME first, as the mod's writesTo does: `cd "$WB_HOME" && rm
+      // wordPath spells out ~, $HOME and $WB_HOME first, as the mod's guardedShellRefusal does: `cd "$WB_HOME" && rm
       // upstream-repos.json` passed while the literal path was denied (#1782's second review, 2026-12-04);
       // only a word it can't resolve (another variable, a backtick, a glob) leaves the directory unknown
       here = !to ? p.user : to === '-' ? '' : wordPath(to, here, p)
@@ -320,48 +280,24 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
       continue
     }
     if (g.gate !== 'route' && g.gate !== 'start' && g.gate !== 'settings') continue
-    // a show (`wb route`, `--json`) and a dry run change nothing
-    const live = !g.args.includes('--dry-run') && (g.args[0] === '--start' || g.args[0] === '--settings'
-      || g.args.some(a => a !== '--json'))
-    if (live && await dry(g.args, here || dir)) return VIA_TOOL(TOOL[g.gate as 'route' | 'start' | 'settings'])
+    if (g.dry.length && await dry(g.dry, here || dir)) return VIA_TOOL(TOOL[g.gate as 'route' | 'start' | 'settings'])
   }
   return ''
-}
-
-// The words a simple command removes or moves away, as written: rm's, unlink's, shred's and
-// truncate's operands, mv's sources (every operand but the last; all of them with -t); a word that
-// is no path matches no file. The kernel's `writes` sees only a write's target, so `rm
-// "$WB_HOME/upstream-repos.json"` passed and untracked every clone, the gate with them (the review of
-// PR 2, 2026-12-02). shell.ts's removedBy, the same rule: this file imports nothing of the mod's, so
-// a copy without it keeps these gates
-export function removedBy(words: ReadonlyArray<string>): string[] {
-  const cmd = (words[0] ?? '').split('/').pop()!.toLowerCase()
-  if (!['rm', 'unlink', 'shred', 'truncate', 'mv'].includes(cmd)) return []
-  const ops: string[] = []
-  let flags = true
-  for (const w of words.slice(1)) {
-    if (flags && w === '--') { flags = false; continue }
-    if (flags && w.startsWith('-')) continue
-    ops.push(w)
-  }
-  if (cmd !== 'mv' || words.some(w => w === '-t' || w.startsWith('--target-directory'))) return ops
-  return ops.slice(0, -1)
 }
 
 // --- the coding gate
 
 export type CodingVerdict = 'pass' | 'start' | 'ask' | 'refuse'
-export type Coding = (facts: { mode: string; allowed: ReadonlyArray<{ used: boolean; when: boolean; started: boolean }> }) =>
+export type Coding = (facts: { chosen: string; asks: string; allowed: ReadonlyArray<{ used: boolean; when: boolean; started: boolean }> }) =>
   { readonly verdict: CodingVerdict | string; readonly open: number }
 
-// The user's coding mode (coding.json `mode`, cli.coding_mode): `ask`, `only`, else `decide`; with
-// ``chosen``, '' for none chosen (Asking first's verdict decides then, #1720)
-export function codingMode(text: string | undefined, chosen = false): string {
+// The user's coding mode choice in coding.json (`mode`): `ask`, `only`, `decide`, or '' for none chosen
+export function codingMode(text: string | undefined): string {
   try {
     const mode = JSON.parse(text ?? '').mode
     if (mode === 'ask' || mode === 'only' || mode === 'decide') return mode
   } catch { /* none */ }
-  return chosen ? '' : 'decide'
+  return ''
 }
 
 // A task's allowances (tasks/<t>/coding.json `allowed`), the rows as they are

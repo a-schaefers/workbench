@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DRIVER_RUN_MS, readDriverState, recordDriverBeat } from '../driver.ts'
+import { localMachine, machineTag } from '../owner.ts'
 import { modeline } from '../../mod/hooks/modeline.ts'
 import { createPathResolver, type PathFs } from '../../opencode-plugin/paths.ts'
 import {
@@ -41,6 +42,9 @@ function makeDeps(home: string, opts?: {
   run?: StatusLineDeps['run']
   driverRun?: StatusLineDeps['driverRun']
   paths?: StatusLineDeps['paths']
+  isPidAlive?: StatusLineDeps['isPidAlive']
+  machine?: string
+  pidns?: string
 }): StatusLineDeps {
   const env = { HOME: home, WB_HOME: home, ...(opts?.env ?? {}) }
   const base = defaultStatusLineDeps(env, { home, hostPid: opts?.hostPid })
@@ -49,6 +53,9 @@ function makeDeps(home: string, opts?: {
     cwd: opts?.cwd ?? (() => home),
     now: opts?.now ?? (() => 1_700_000_000_000),
     paths: opts?.paths ?? base.paths,
+    ...(opts?.isPidAlive ? { isPidAlive: opts.isPidAlive } : {}),
+    ...(opts?.machine !== undefined ? { machine: opts.machine } : {}),
+    ...(opts?.pidns !== undefined ? { pidns: opts.pidns } : {}),
     run: opts?.run ?? (async (args) => {
       if (args[0] === 'chat' && args[1] === 'url') {
         return { ok: true, out: JSON.stringify({ state: 'up', url: 'http://localhost:8090/#token=tok' }) }
@@ -653,5 +660,61 @@ test('#2020: renderStatusLine folds case on a case-folding mount, not on a disti
     expect(stripAnsi(inProject)).toContain('under-home')
   } finally {
     rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('#1992 Behaviour 11: renderStatusLine adopts dead agy PID tasks in the same repo when inMode, honoring heartbeats and cross-driver isolation', async () => {
+  const home = makeScratch('sl-owner')
+  try {
+    const repo = join(home, 'repo')
+    const other = join(home, 'other')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    mkdirSync(join(home, 'drivers'), { recursive: true })
+    const nowMs = 1_700_000_000_000
+    const ts = Math.floor(nowMs / 1000) - 5
+    const mach = localMachine()
+    const tag = machineTag(mach)
+
+    writeFileSync(join(home, 'agy-modes.json'), JSON.stringify({
+      modes: { 'conv-1': nowMs },
+      conversations: {},
+    }), 'utf8')
+
+    writeTask(home, 'dead-agy', {
+      session: 'conv-dead', driver: { tool: 'agy', pid: 41001, machine: mach }, repo, cwd: repo, created_at: 100,
+    }, { phase: 'review', tests: { ok: true }, updated_at: ts })
+    writeTask(home, 'live-agy', {
+      session: 'conv-live', driver: { tool: 'agy', pid: 42000, machine: mach }, repo, cwd: repo, created_at: 200,
+    }, { phase: 'review', tests: { ok: true }, updated_at: ts })
+    writeTask(home, 'beat-agy', {
+      session: 'conv-beat', driver: { tool: 'agy', pid: 41002, machine: mach }, repo, cwd: repo, created_at: 300,
+    }, { phase: 'review', tests: { ok: true }, updated_at: ts })
+    writeTask(home, 'dead-oc', {
+      session: 'ses-oc', driver: { tool: 'opencode', pid: 41003 }, repo, cwd: repo, created_at: 400,
+    }, { phase: 'review', tests: { ok: true }, updated_at: ts })
+    writeTask(home, 'far-agy', {
+      session: 'conv-far', driver: { tool: 'agy', pid: 41004, machine: mach }, repo: other, cwd: other, created_at: 500,
+    }, { phase: 'review', tests: { ok: true }, updated_at: ts })
+
+    writeFileSync(join(home, 'drivers', `agy-${tag}-42000.json`), JSON.stringify({
+      tool: 'agy', pid: 42000, machine: mach, ts: ts - 5, sessions: { 'conv-beat': { dir: repo } },
+    }), 'utf8')
+
+    const plain = stripAnsi(await renderStatusLine(
+      { conversation_id: 'conv-1', cwd: repo, terminal_width: 120 },
+      makeDeps(home, {
+        now: () => nowMs,
+        machine: mach,
+        isPidAlive: (pid) => pid === 42000,
+      }),
+    ))
+    expect(plain).toContain('dead-agy')
+    expect(plain).not.toContain('live-agy')
+    expect(plain).not.toContain('beat-agy')
+    expect(plain).not.toContain('dead-oc')
+    expect(plain).not.toContain('far-agy')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
   }
 })

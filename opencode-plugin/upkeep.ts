@@ -40,7 +40,7 @@ import { AGENT } from './agent.ts'
 import { REPLY_ID, chatHosts, compactAsks, hostedHooks, typedByUser } from './chat.ts'
 import { sessionRunner, whereOf, type SessionRun } from './commands.ts'
 import { createPathResolver, foldsCase, nodeFs, resolveReal, type PathFs, type PathResolver, type PathStat, type ScopePaths } from './paths.ts'
-import { wbEnv, wbHome, type Options } from './wb.ts'
+import { sessionAway, wbEnv, wbHome, type Options } from './wb.ts'
 
 export type Kernel = Pick<typeof Core, 'ACTIVE' | 'NEEDS' | 'phaseOf' | 'tellPlan' | 'compactPlan' | 'owns'>
 type Said = Core.Said
@@ -392,13 +392,21 @@ export class Upkeep {
     return this.routesText
   }
 
-  // Whether the user is away for this session (wb's `chat.away`: the web chat used last, within
-  // six hours or while the session has a task open): `wb chat away` as the session, only when
-  // chat/away.json has a time at all (no time is never away: no wb run at every prompt)
-  async away(sessionID: string): Promise<boolean> {
-    if (!(Number(json(this.io.read(join(this.home, 'chat', 'away.json'))).at) > 0)) return false
-    const r = await this.io.run(['chat', 'away'], { session: sessionID })
-    return r.ok && r.out.trim() === 'away'
+  // Whether the user is away for this session (in-process via mod/hooks/away.ts: the web chat
+  // used last, within six hours or while the session has a task open by session or directory,
+  // with chat/switch.json on)
+  away(sessionID: string): boolean {
+    const s = this.sess(sessionID)
+    return sessionAway({
+      home: this.home,
+      now: this.io.now(),
+      session: sessionID,
+      dir: s.dir,
+      userHome: this.io.env.HOME ?? '',
+      read: this.io.read,
+      list: this.io.list,
+      paths: this.paths,
+    })
   }
 
   // What the session should be told now (the mod's `wanted`), and its blocks: one at a time per

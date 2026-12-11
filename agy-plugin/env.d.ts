@@ -9,6 +9,7 @@ declare const process: {
   readonly argv: readonly string[]
   cwd(): string
   exit(code?: number): never
+  kill(pid: number, signal?: number | string): boolean
   /** the status a clean end of the program takes (0 unset), as a quit sets it */
   exitCode?: number
   on(event: 'SIGTERM' | 'SIGINT' | 'exit' | 'SIGWINCH' | 'SIGHUP', listener: () => void): void
@@ -101,6 +102,7 @@ declare module 'node:fs' {
   export function statSync(path: string, options?: { throwIfNoEntry?: boolean }): Stat | undefined
   export function existsSync(path: string): boolean
   export function readFileSync(path: string, encoding: 'utf8'): string
+  export function readlinkSync(path: string): string
   export function realpathSync(path: string): string
   export function symlinkSync(target: string, path: string): void
   export function writeFileSync(path: string, data: string, encoding?: 'utf8'): void
@@ -125,6 +127,7 @@ declare module 'node:fs' {
 
 declare module 'node:os' {
   export function endianness(): 'LE' | 'BE'
+  export function hostname(): string
 }
 
 declare module 'node:path' {

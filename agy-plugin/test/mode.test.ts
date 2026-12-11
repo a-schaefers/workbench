@@ -7,8 +7,11 @@ import { createPathResolver, type PathFs } from '../../opencode-plugin/paths.ts'
 import { runCli } from '../cli.ts'
 import { SCOUT_NOTE } from '../commands.ts'
 import { McpBroker, defaultMcpDeps, startGateSocket, type McpDeps } from '../mcp.ts'
+import { defaultNoticesDeps, runIdleJobsIfDue } from '../notices.ts'
+import { localMachine } from '../owner.ts'
 import { TOGGLED } from '../deep.ts'
 import {
+  AWAY_NOTE,
   CODING_DECIDE,
   CODING_RULES,
   HOST_MARKS as UNSET_FOR_PANE,
@@ -41,6 +44,9 @@ function makeDeps(home: string, opts?: {
   env?: Record<string, string | undefined>
   run?: ModeDeps['run']
   paths?: ModeDeps['paths']
+  isPidAlive?: ModeDeps['isPidAlive']
+  machine?: string
+  pidns?: string
 }): ModeDeps {
   const env = { HOME: home, WB_HOME: home, ...(opts?.env ?? {}) }
   const base = defaultDeps(env)
@@ -52,6 +58,9 @@ function makeDeps(home: string, opts?: {
     now: opts?.now ?? (() => 1_700_000_000_000),
     run: opts?.run ?? (async () => ({ ok: false, out: '' })),
     paths: opts?.paths ?? base.paths,
+    ...(opts?.isPidAlive ? { isPidAlive: opts.isPidAlive } : {}),
+    ...(opts?.machine !== undefined ? { machine: opts.machine } : {}),
+    ...(opts?.pidns !== undefined ? { pidns: opts.pidns } : {}),
   }
 }
 
@@ -1270,6 +1279,282 @@ test('PreInvocation in Workbench mode runs wb scout --if-due when idle and due, 
     }, deps)
     expect(textsOf(reoffered)).toEqual([SCOUT_DUE])
     expect(scoutCalls).toHaveLength(3)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1992 Behaviour 10: PreInvocation evaluates away in-process for >6h sessionless directory-owned tasks and chat/switch.json with zero wb chat away subprocesses', async () => {
+  const home = makeScratch()
+  try {
+    const repo = join(home, 'repo')
+    const other = join(home, 'other')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const t0 = 1_800_000_000_000
+    let nowMs = t0 + 7 * 3600_000
+    const calls: string[][] = []
+    const deps = makeDeps(home, {
+      now: () => nowMs,
+      run: async (args) => {
+        calls.push([...args])
+        if (args[0] === 'status') return { ok: true, out: 'no open tasks' }
+        return { ok: true, out: '' }
+      },
+    })
+
+    // Enter Workbench mode cleanly before testing PreInvocation away transitions
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: '/workbench', stepIdx: 0, invocationNum: 0, initialNumSteps: 2,
+    }, deps)
+
+    const modes = () => JSON.parse(readFileSync(join(home, 'agy-modes.json'), 'utf8')) as {
+      conversations: Record<string, { away: boolean }>
+    }
+
+    // >6h with no open tasks -> not away
+    writeFileSync(join(home, 'chat', 'away.json'), JSON.stringify({ at: t0 / 1000 }), 'utf8')
+    const noTasks = await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 1, invocationNum: 0, initialNumSteps: 4,
+    }, deps)
+    expect(textsOf(noTasks).some((m) => m.includes(AWAY_NOTE))).toBe(false)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    // >6h with a sessionless directory-owned open task -> away (injects AWAY_NOTE)
+    writeTask(home, 'dir-task', { session: '', cwd: repo, repo }, { phase: 'running' })
+    const dirOwned = await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 2, invocationNum: 0, initialNumSteps: 6,
+    }, deps)
+    expect(textsOf(dirOwned).some((m) => m.includes(AWAY_NOTE))).toBe(true)
+    expect(modes().conversations['conv-away']!.away).toBe(true)
+
+    // Parked or another directory -> not away
+    writeTask(home, 'dir-task', { session: '', cwd: repo, repo }, { phase: 'review', parked: true })
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 3, invocationNum: 0, initialNumSteps: 8,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    writeTask(home, 'dir-task', { session: '', cwd: other, repo: other }, { phase: 'review', parked: false })
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 4, invocationNum: 0, initialNumSteps: 10,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    // >6h: another live agy session's open task in the SAME repo does NOT keep conv-away away,
+    // while conv-away's own open task (even in /other) DOES, unless bench: true
+    writeTask(home, 'other-conv', { session: 'conv-other', driver: { tool: 'agy' }, cwd: repo, repo }, { phase: 'running' })
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 5, invocationNum: 0, initialNumSteps: 12,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    writeTask(home, 'own-bench', { session: 'conv-away', driver: { tool: 'agy' }, cwd: other, repo: other, bench: true }, { phase: 'running' })
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 6, invocationNum: 0, initialNumSteps: 14,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    writeTask(home, 'own-task', { session: 'conv-away', driver: { tool: 'agy' }, cwd: other, repo: other }, { phase: 'running' })
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 7, invocationNum: 0, initialNumSteps: 16,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(true)
+
+    // chat/switch.json {"on": false, "v": 2} -> not away even <6h
+    nowMs = t0 + 10_000
+    writeFileSync(join(home, 'chat', 'switch.json'), JSON.stringify({ on: false, v: 2 }), 'utf8')
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 8, invocationNum: 0, initialNumSteps: 18,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    // Legacy chat/switch.json {"on": false} (no v) without chat/port.json -> away; with port.json -> not away
+    writeFileSync(join(home, 'chat', 'switch.json'), JSON.stringify({ on: false }), 'utf8')
+    const legacyNoPort = await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 9, invocationNum: 0, initialNumSteps: 20,
+    }, deps)
+    expect(textsOf(legacyNoPort).some((m) => m.includes(AWAY_NOTE))).toBe(true)
+    expect(modes().conversations['conv-away']!.away).toBe(true)
+
+    writeFileSync(join(home, 'chat', 'port.json'), JSON.stringify({ port: 8090 }), 'utf8')
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-away', cwd: repo, lastUserInput: 'check', stepIdx: 10, invocationNum: 0, initialNumSteps: 22,
+    }, deps)
+    expect(modes().conversations['conv-away']!.away).toBe(false)
+
+    expect(calls.filter((a) => a[0] === 'chat' && a[1] === 'away')).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1992 Behaviour 7: scoutIfDue uses quietForJobs so recent (<12h) unparked waiting tasks of this session hold it off, while parked/other-session/>12h tasks allow it', async () => {
+  const home = makeScratch()
+  try {
+    const repo = join(home, 'repo')
+    const other = join(home, 'other')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    let nowMs = 1_700_000_000_000
+    const scoutCalls: string[][] = []
+    const deps = makeDeps(home, {
+      now: () => nowMs,
+      isPidAlive: () => true,
+      run: async (args) => {
+        if (args[0] === 'scout') {
+          scoutCalls.push([...args])
+          return { ok: true, out: 'the weekly model check is due: ask your driver' }
+        }
+        return { ok: false, out: '' }
+      },
+    })
+
+    // Enter mode
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-q7', cwd: repo, lastUserInput: '/workbench', stepIdx: 0, invocationNum: 0, initialNumSteps: 2,
+    }, deps)
+
+    // 1. Recent (<12h) unparked waiting task of this session -> holds off wb scout --if-due
+    const nowS = Math.floor(nowMs / 1000)
+    writeTask(home, 't-wait', { session: 'conv-q7', driver: { tool: 'agy' }, repo, cwd: repo }, {
+      phase: 'review', parked: false, updated_at: nowS - 1800,
+    })
+    const held = await handleHook('PreInvocation', {
+      conversationId: 'conv-q7', cwd: repo, lastUserInput: 'next', stepIdx: 1, invocationNum: 0, initialNumSteps: 4,
+    }, deps)
+    expect(scoutCalls).toEqual([])
+    expect(textsOf(held).some((m) => m.includes(SCOUT_DUE))).toBe(false)
+
+    // 2. Another session's recent waiting task does NOT hold off wb scout --if-due
+    writeTask(home, 't-wait', { session: 'conv-other', driver: { tool: 'agy', pid: 5555 }, repo: other, cwd: other }, {
+      phase: 'review', parked: false, updated_at: nowS - 60,
+    })
+    const otherRes = await handleHook('PreInvocation', {
+      conversationId: 'conv-q7', cwd: repo, lastUserInput: 'next', stepIdx: 2, invocationNum: 0, initialNumSteps: 6,
+    }, deps)
+    expect(scoutCalls).toEqual([['scout', '--if-due']])
+    expect(textsOf(otherRes)).toContain(SCOUT_DUE)
+
+    // 3. Parked waiting task of this session does NOT hold it off
+    writeTask(home, 't-wait', { session: 'conv-q7', driver: { tool: 'agy' }, repo, cwd: repo }, {
+      phase: 'stuck', parked: true, updated_at: nowS - 60,
+    })
+    const parkedRes = await handleHook('PreInvocation', {
+      conversationId: 'conv-q7', cwd: repo, lastUserInput: 'next', stepIdx: 3, invocationNum: 0, initialNumSteps: 8,
+    }, deps)
+    expect(scoutCalls).toHaveLength(2)
+    expect(textsOf(parkedRes)).toContain(SCOUT_DUE)
+
+    // 4. >12h unparked waiting task of this session does NOT hold it off
+    writeTask(home, 't-wait', { session: 'conv-q7', driver: { tool: 'agy' }, repo, cwd: repo }, {
+      phase: 'failed', parked: false, updated_at: nowS - 13 * 3600,
+    })
+    const oldRes = await handleHook('PreInvocation', {
+      conversationId: 'conv-q7', cwd: repo, lastUserInput: 'next', stepIdx: 4, invocationNum: 0, initialNumSteps: 10,
+    }, deps)
+    expect(scoutCalls).toHaveLength(3)
+    expect(textsOf(oldRes)).toContain(SCOUT_DUE)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1992 Behaviour 8: Stop queues pendingUpdate in agy-jobs.json, PreInvocation injects it once, stamps update-told.json, and skips if already told', async () => {
+  const home = makeScratch()
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const nowMs = 1_700_000_000_000
+    const modeDeps = makeDeps(home, { now: () => nowMs })
+    const nBase = defaultNoticesDeps({ HOME: home, WB_HOME: home })
+
+    // Enter mode first
+    await handleHook('PreInvocation', {
+      conversationId: 'conv-upd', cwd: repo, lastUserInput: '/workbench', stepIdx: 0, invocationNum: 0, initialNumSteps: 2,
+    }, modeDeps)
+
+    // 1. Stop's runIdleJobsIfDue queues pendingUpdate and leaves update-told.json absent
+    await runIdleJobsIfDue(home, 'conv-upd', repo, {
+      ...nBase,
+      home,
+      userHome: home,
+      now: () => nowMs,
+      run: async (args) => (args[0] === 'update'
+        ? { code: 0, out: 'update available 2.6.8-1', err: '' }
+        : { code: 0, out: '', err: '' }),
+    })
+    expect(existsSync(join(home, 'update-told.json'))).toBe(false)
+    expect(JSON.parse(readFileSync(join(home, 'agy-jobs.json'), 'utf8')).pendingUpdate).toBe('update available 2.6.8-1')
+
+    // 2. Next PreInvocation in Workbench mode surfaces [workbench] update available ..., stamps update-told.json, and clears pendingUpdate
+    const surfaced = await handleHook('PreInvocation', {
+      conversationId: 'conv-upd', cwd: repo, lastUserInput: 'continue', stepIdx: 1, invocationNum: 0, initialNumSteps: 4,
+    }, modeDeps)
+    expect(textsOf(surfaced)).toEqual(['[workbench] update available 2.6.8-1'])
+    const told = JSON.parse(readFileSync(join(home, 'update-told.json'), 'utf8')) as { said: string; at: number }
+    expect(told.said).toBe('update available 2.6.8-1')
+    expect(JSON.parse(readFileSync(join(home, 'agy-jobs.json'), 'utf8')).pendingUpdate).toBeUndefined()
+
+    // 3. Subsequent turn does not repeat it
+    const nextTurn = await handleHook('PreInvocation', {
+      conversationId: 'conv-upd', cwd: repo, lastUserInput: 'next', stepIdx: 2, invocationNum: 0, initialNumSteps: 6,
+    }, modeDeps)
+    expect(nextTurn).toEqual({})
+
+    // 4. If another host (Claude Code / OpenCode) already stamped update-told.json with the same line before PreInvocation, PreInvocation clears pendingUpdate without re-injecting
+    const curJobs = JSON.parse(readFileSync(join(home, 'agy-jobs.json'), 'utf8')) as Record<string, unknown>
+    writeFileSync(join(home, 'agy-jobs.json'), JSON.stringify({ ...curJobs, pendingUpdate: 'update available 2.6.8-1' }), 'utf8')
+    const dupTurn = await handleHook('PreInvocation', {
+      conversationId: 'conv-upd', cwd: repo, lastUserInput: 'again', stepIdx: 3, invocationNum: 0, initialNumSteps: 8,
+    }, modeDeps)
+    expect(dupTurn).toEqual({})
+    expect(JSON.parse(readFileSync(join(home, 'agy-jobs.json'), 'utf8')).pendingUpdate).toBeUndefined()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1992 Behaviour 11: PreInvocation openTasks and sessionAway adopt dead agy PID tasks in the same repo, never live ones or other drivers', async () => {
+  const home = makeScratch()
+  try {
+    const repo = join(home, 'repo')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    writeFileSync(join(home, 'setup.json'), '{"done":true}\n', 'utf8')
+    const nowMs = 1_700_000_000_000
+    const ts = Math.floor(nowMs / 1000) - 5
+    const mach = localMachine()
+
+    writeTask(home, 't-dead-agy', {
+      session: 'conv-old', driver: { tool: 'agy', pid: 41111, machine: mach }, repo, cwd: repo,
+    }, { phase: 'review', updated_at: ts })
+    writeTask(home, 't-live-agy', {
+      session: 'conv-live', driver: { tool: 'agy', pid: 42222, machine: mach }, repo, cwd: repo,
+    }, { phase: 'review', updated_at: ts })
+    writeTask(home, 't-dead-oc', {
+      session: 'ses-oc', driver: { tool: 'opencode', pid: 41112 }, repo, cwd: repo,
+    }, { phase: 'review', updated_at: ts })
+    writeFileSync(join(home, 'chat', 'away.json'), JSON.stringify({ at: ts }), 'utf8')
+
+    const deps = makeDeps(home, {
+      now: () => nowMs,
+      machine: mach,
+      isPidAlive: (pid) => pid === 42222,
+      run: async (args) => (args[0] === 'status' ? { ok: true, out: 't-dead-agy  review' } : { ok: false, out: '' }),
+    })
+
+    const out = await handleHook('PreInvocation', {
+      conversationId: 'conv-new', cwd: repo, lastUserInput: '/workbench', stepIdx: 0, invocationNum: 0, initialNumSteps: 2,
+    }, deps)
+    const msgs = textsOf(out)
+    expect(msgs.some((m) => m.includes('t-dead-agy'))).toBe(true)
+    expect(msgs.some((m) => m.includes(AWAY_NOTE))).toBe(true)
+    expect(msgs.some((m) => m.includes('t-live-agy') || m.includes('t-dead-oc'))).toBe(false)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

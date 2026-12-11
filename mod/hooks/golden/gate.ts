@@ -1,13 +1,13 @@
 // Kernel.Gate's gateOf: one simple command's words, as a host's parser read them, and its
 // redirects' files in; the gate it meets out. Each outcome, the wrappers and options that hid a
 // command (#560, #1005), #1364's rule (only a command's own words: a heredoc's body never arrives
-// as words, so `python3 -` is no send), the send's arguments read, and words that name a property
-// of every JavaScript object (the mod's old tables crashed on them or took them for wrappers).
+// as words, so `python3 -` is no send), the send's arguments read, removed/moved operands (`removes`),
+// exact wb dry-run argv (`dry`), and words that name a property of every JavaScript object.
 import type { Golden } from './run.js'
 
 const noSend = { slug: '', title: '', titled: false, bodyFile: '', filed: false, draft: false, anyway: false, lack: '' }
 const g = (at: number, word: string, gate: string, more: Record<string, unknown> = {}) =>
-  ({ at, word, gate, delegates: false, args: [], dirs: [], writes: [], send: noSend, ...more })
+  ({ at, word, gate, delegates: false, args: [], dirs: [], writes: [], removes: [], dry: [], send: noSend, ...more })
 const sent = (more: Record<string, unknown>) => ({ ...noSend, ...more })
 
 export default {
@@ -39,18 +39,43 @@ export default {
     { fn: 'gateOf', in: { words: ['gh', 'api', '--method=delete', 'x'], writes: [] }, out: g(0, 'gh', 'outward'), why: 'a method other than GET or HEAD writes' },
     { fn: 'gateOf', in: { words: ['gh', 'constructor', 'x'], writes: [] }, out: g(0, 'gh', ''), why: 'a group named like a property of every object: no gate, never a throw' },
     { fn: 'gateOf', in: { words: ['toString', 'git', 'push'], writes: [] }, out: g(0, 'tostring', ''), why: 'only the listed wrappers run the rest: toString is a command of its own' },
-    { fn: 'gateOf', in: { words: ['wb', 'route', 'significant', '--api', 'x'], writes: [] }, out: g(0, 'wb', 'route', { args: ['significant', '--api', 'x'] }), why: 'wb route: its own arguments for the dry run' },
+    { fn: 'gateOf', in: { words: ['wb', 'route', 'significant', '--api', 'x'], writes: [] },
+      out: g(0, 'wb', 'route', { args: ['significant', '--api', 'x'], dry: ['route', '--dry-run', '--json', 'significant', '--api', 'x'] }),
+      why: 'wb route: its own arguments and exact dry-run argv' },
     { fn: 'gateOf', in: { words: ['timeout', '60', 'wb', 'start', 't', '--mod', 'm'], writes: [] },
-      out: g(2, 'wb', 'start', { delegates: true, args: ['--start', 't', '--mod', 'm'] }), why: 'a start with an abbreviated --model, past timeout’s duration; it hands work out too' },
+      out: g(2, 'wb', 'start', { delegates: true, args: ['--start', 't', '--mod', 'm'], dry: ['route', '--dry-run', '--json', '--start', 't', '--mod', 'm'] }),
+      why: 'a start with an abbreviated --model, past timeout’s duration; it hands work out too' },
     { fn: 'gateOf', in: { words: ['wb', 'start', 't'], writes: [] }, out: g(0, 'wb', '', { delegates: true }), why: 'a start without --model hands work out and meets no gate' },
     { fn: 'gateOf', in: { words: ['WB', 'start', 't'], writes: [] }, out: g(0, 'wb', ''), why: 'delegation reads the word as written: WB is no wb there' },
-    { fn: 'gateOf', in: { words: ['wb', 'settings', '--json', 'set', 'cap', '9'], writes: [] }, out: g(0, 'wb', 'settings', { args: ['--settings', '--json', 'cap', '9'] }), why: 'settings’ own --json before set (the review of #1336)' },
+    { fn: 'gateOf', in: { words: ['wb', 'settings', '--json', 'set', 'cap', '9'], writes: [] },
+      out: g(0, 'wb', 'settings', { args: ['--settings', '--json', 'cap', '9'], dry: ['settings', 'set', '--json', 'cap', '9', '--dry-run', '--json'] }),
+      why: 'settings’ own --json before set (the review of #1336)' },
     { fn: 'gateOf', in: { words: ['wb', 'settings', 'get', 'set'], writes: [] }, out: g(0, 'wb', ''), why: 'set must be the first word after settings’ options' },
+    { fn: 'gateOf', in: { words: ['wb', 'route'], writes: [] }, out: g(0, 'wb', 'route'), why: 'bare wb route is a show: non-live dry' },
+    { fn: 'gateOf', in: { words: ['wb', 'route', '--json'], writes: [] }, out: g(0, 'wb', 'route', { args: ['--json'] }), why: 'wb route --json is a show: non-live dry' },
+    { fn: 'gateOf', in: { words: ['wb', 'route', 'trivial', 'api', '--dry-run'], writes: [] },
+      out: g(0, 'wb', 'route', { args: ['trivial', 'api', '--dry-run'] }), why: 'route already with --dry-run: non-live dry' },
+    { fn: 'gateOf', in: { words: ['wb', 'settings', 'set', 'cap', '9', '--dry-run'], writes: [] },
+      out: g(0, 'wb', 'settings', { args: ['--settings', 'cap', '9', '--dry-run'] }), why: 'settings already with --dry-run: non-live dry' },
+    { fn: 'gateOf', in: { words: ['wb', 'start', 't', '--model', 'm', '--dry-run'], writes: [] },
+      out: g(0, 'wb', 'start', { delegates: true, args: ['--start', 't', '--model', 'm', '--dry-run'] }), why: 'start already with --dry-run: non-live dry' },
     { fn: 'gateOf', in: { words: ['python3', '-'], writes: [] }, out: g(0, 'python3', ''), why: 'an interpreter fed a heredoc: its body is no word, so nothing it mentions counts (#1364)' },
     { fn: 'gateOf', in: { words: ['VAR=x', 'if', '!', 'tee', '-a', 'one', '-', 'two'], writes: ['out'] },
       out: g(3, 'tee', '', { writes: [{ to: 'out', names: [] }, { to: 'one', names: [] }, { to: 'two', names: [] }] }), why: 'past an assignment and reserved words: the redirect’s file, then tee’s' },
     { fn: 'gateOf', in: { words: ['cp', '-t', '/state', 'a/route-ok.json', 'b'], writes: [] }, out: g(0, 'cp', '', { writes: [{ to: '/state', names: ['a/route-ok.json', 'b'] }] }), why: 'a copy into -t’s directory names its sources' },
-    { fn: 'gateOf', in: { words: ['mv', '--suffix', '.bak', 'x'], writes: [] }, out: g(0, 'mv', ''), why: 'one operand, its value option skipped: no destination' },
+    { fn: 'gateOf', in: { words: ['mv', '--suffix', '.bak', 'x'], writes: [] }, out: g(0, 'mv', ''), why: 'one operand, its value option skipped: neither destination nor removed source' },
     { fn: 'gateOf', in: { words: ['dd', 'if=a', 'of=/state/route-ok.json'], writes: [] }, out: g(0, 'dd', '', { writes: [{ to: '/state/route-ok.json', names: [] }] }), why: 'dd writes of=' },
+    { fn: 'gateOf', in: { words: ['rm', '-f', '/s/upstream-repos.json'], writes: [] }, out: g(0, 'rm', '', { removes: ['/s/upstream-repos.json'] }), why: 'rm operand in removes' },
+    { fn: 'gateOf', in: { words: ['unlink', '/s/upstream-repos.json'], writes: [] }, out: g(0, 'unlink', '', { removes: ['/s/upstream-repos.json'] }), why: 'unlink operand in removes' },
+    { fn: 'gateOf', in: { words: ['shred', '-u', '/s/upstream-repos.json'], writes: [] }, out: g(0, 'shred', '', { removes: ['/s/upstream-repos.json'] }), why: 'shred operand in removes' },
+    { fn: 'gateOf', in: { words: ['truncate', '-s0', '/s/upstream-repos.json'], writes: [] }, out: g(0, 'truncate', '', { removes: ['/s/upstream-repos.json'] }), why: 'truncate operand in removes' },
+    { fn: 'gateOf', in: { words: ['mv', 'a', 'b'], writes: [] }, out: g(0, 'mv', '', { writes: [{ to: 'b', names: ['a'] }], removes: ['a'] }), why: 'mv removes its source and writes its destination' },
+    { fn: 'gateOf', in: { words: ['mv', '-t', '/d', 'a', 'b'], writes: [] }, out: g(0, 'mv', '', { writes: [{ to: '/d', names: ['a', 'b'] }], removes: ['a', 'b'] }), why: 'mv -t removes all positional sources' },
+    { fn: 'gateOf', in: { words: ['mv', '--target-directory=/d', 'a', 'b'], writes: [] }, out: g(0, 'mv', '', { writes: [{ to: '/d', names: ['a', 'b'] }], removes: ['a', 'b'] }), why: 'mv --target-directory= removes all positional sources' },
+    { fn: 'gateOf', in: { words: ['env', 'rm', '-f', '/s/routes.json'], writes: [] }, out: g(1, 'rm', '', { removes: ['/s/routes.json'] }), why: 'env wrapper unwrapped for removes' },
+    { fn: 'gateOf', in: { words: ['command', 'rm', '/s/upstream.json'], writes: [] }, out: g(1, 'rm', '', { removes: ['/s/upstream.json'] }), why: 'command wrapper unwrapped for removes' },
+    { fn: 'gateOf', in: { words: ['FOO=1', 'rm', '/s/x'], writes: [] }, out: g(1, 'rm', '', { removes: ['/s/x'] }), why: 'assignment wrapper unwrapped for removes' },
+    { fn: 'gateOf', in: { words: ['timeout', '5', 'rm', '/s/x'], writes: [] }, out: g(2, 'rm', '', { removes: ['/s/x'] }), why: 'timeout wrapper unwrapped for removes' },
+    { fn: 'gateOf', in: { words: ['rm', '--', '-f', '/s/x'], writes: [] }, out: g(0, 'rm', '', { removes: ['-f', '/s/x'] }), why: 'after --, every word is an operand' },
   ],
 } satisfies Golden

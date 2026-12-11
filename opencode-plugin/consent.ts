@@ -27,24 +27,28 @@
 //   GitHub MCP write aimed at workbench upstream asks in the same form, from execute.before.
 //
 // Nothing runs at import (server.ts's rule): setup builds it. The kernel (mod/hooks/core.ts, the
-// membrane: gateOf, codingGate) is imported at setup and may be missing beside a copy of this
-// directory alone: then the shell gate is wb's own refusal, and an edit in a task's worktree under
-// "Ask me first" or "Only when I say" is refused, never let through unasked.
+// membrane: gateOf, codingGate) comes with every install (package.json's files, ocplugin.shared_files).
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ServerContext } from './host.d.ts'
 import {
-  APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ALWAYS, SEND_ASK, UPSTREAM_AWAY, allowances, codingMode, editedText, guarded, lineCommands,
+  APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ALWAYS, SEND_ASK, UPSTREAM_AWAY, allowances, baseName, codingMode, editedText, guarded, lineCommands,
   localOnlyPatchRefusal, localOnlyRefusal, patchFiles, patchLines, places, postingMode, shellRefusal, taskOfPath, UPSTREAM_OWN, upstreamFile, upstreamMode, wordPath,
   AGENTS_FILE, TOKENS_DIR, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
 } from './gates.ts'
-import { findWb, NAMESPACE_DESCRIPTION, wbEnv } from './wb.ts'
+import { findWb, NAMESPACE_DESCRIPTION, resolveSessionAway, wbEnv } from './wb.ts'
+import { codingGate, gateOf } from '../mod/hooks/core.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
+import {
+  askInputFiles, askedFor, dryNeedsAsk, gatedChange, parseVerdicts, readCachedVerdicts,
+  topicsOf, verdictStatKey, type Gated, type Ran, type Row, type VerdictCache, type Verdicts,
+} from '../mod/hooks/verdicts.ts'
 import { dirOfSession, sessionRoots, START_INPUT, startCall } from './tools.ts'
+import { Upstream } from './upstream.ts'
 import { simpleWords } from './words.ts'
 // the words the forms' answers leave, beside the refusals' (gates.ts): still exported from here
-export { NO_FORM, NOT_SENT, SEND_ASK }
+export { NO_FORM, NOT_SENT, SEND_ASK, askedFor, gatedChange, parseVerdicts, topicsOf, type Gated, type Ran, type Row, type Verdicts }
 
 export const NAMESPACE = 'workbench'
 export const SHOWN_MS = 10_000    // a TUI shows the form this soon, or none is attached: fail closed
@@ -55,8 +59,6 @@ export const BODY_LINES = 20      // the body's lines the send's form shows (the
 export const FRESH_S = 120        // what wb takes an approval for (routes.ROUTE_OK_SECS, patches.SEND_OK_SECS)
 export const SESSION_RE = /^[\w-]{1,128}$/  // store.SESSION_RE: an id wb takes, and a file name
 export const UPSTREAM = 'a-schaefers/workbench'
-
-export type Row = Record<string, unknown>
 
 // --- the RPC contract between the server part and the TUIs (JSON Schema; data only)
 const STR = { type: 'string' } as const
@@ -232,7 +234,6 @@ export class Asker {
 }
 
 // --- running wb, as the session that asked (OPENCODE_SESSION_ID), in its directory
-export interface Ran { readonly code: number; readonly out: string; readonly err: string }
 export type Run = (args: string[], opts: { session: string; cwd?: string; timeout?: number; input?: string }) => Promise<Ran>
 
 export function runner(options: ServerContext['options'], base: Env = process.env): Run {
@@ -284,24 +285,7 @@ function answer(r: Ran): { content: string } {
 
 // a dry run's gated change, or null (a GPU pin, nothing gated, or wb refuses it: the real call says
 // why); with wb's own Asking first verdict (`ask`, its `why`) and `topics` when it gives them
-export interface Gated { change: string; approval: Row; ask?: boolean; gate?: boolean; why?: string; asks?: string; topics?: string[] }
-export function gatedChange(r: Ran): Gated | null {
-  if (r.code) return null
-  try {
-    const q = JSON.parse(r.out)
-    if (!((q?.gate || q?.ask) && typeof q.change === 'string' && q.change && q.approval && typeof q.approval === 'object')) return null
-    const ask = typeof q.ask === 'boolean' ? q.ask : typeof q.gate === 'boolean' ? q.gate : undefined
-    const why = typeof q.why === 'string' ? q.why : typeof q.asks === 'string' ? q.asks : undefined
-    return { change: q.change, approval: q.approval,
-      ...(ask !== undefined ? { ask } : {}),
-      ...(typeof q.gate === 'boolean' ? { gate: q.gate } : {}),
-      ...(why !== undefined ? { why } : {}),
-      ...(typeof q.asks === 'string' ? { asks: q.asks } : {}),
-      ...(Array.isArray(q.topics) && q.topics.length ? { topics: q.topics.map(String) } : {}) }
-  } catch {
-    return null
-  }
-}
+// (shared implementation in ../mod/hooks/verdicts.ts)
 
 export const ROUTE_ASK = { yes: 'Allow', no: "Don't" }
 // every remaining ask offers the way to stop it (#1720): the user's line in How you work
@@ -309,32 +293,7 @@ export const ALLOW_ALWAYS = "Allow, and don't ask again"
 
 // --- Asking first (#1720, the owner, 2026-12-03: never more annoying than a default Claude Code
 // session): `wb studio asks --json`, every topic's {ask, why}, the one verdict every gate reads
-// (studio.asks). null when wb can't say (an older wb): the gates then ask as before
-export type Verdicts = Record<string, { ask: boolean; why: string }>
-export function parseVerdicts(out: string): Verdicts | null {
-  try {
-    const doc = JSON.parse(out)
-    return doc && typeof doc === 'object' && Object.values(doc).every((v: any) => typeof v?.ask === 'boolean') ? doc : null
-  } catch {
-    return null
-  }
-}
-// Whether the user is asked before ``topics`` (any of them), the ones that ask, and whether wb said
-// (`known`: no "don't ask again" otherwise). wb's own `ask` on the dry run, when it gives one, wins
-// (its verdict holds the change's cost, the paid limit). Asked by wb's alone, no topic's verdict
-// asking (a request over the user's paid limit), nothing is known to stop: "don't ask again" would
-// write no line, and a `never ask: spend` would waive the limit they set (the hosts' review, 2026-12-03)
-export function askedFor(all: Verdicts | null, topics: string[], q?: Pick<Gated, 'ask' | 'gate'>): { ask: boolean; topics: string[]; known: boolean } {
-  const got = all ? topics.filter(t => all[t]) : []
-  const qAsk = typeof q?.ask === 'boolean' ? q.ask : typeof q?.gate === 'boolean' ? q.gate : undefined
-  const ask = qAsk !== undefined ? qAsk : !got.length || got.some(t => all![t]!.ask)
-  const asking = got.filter(t => all![t]!.ask)
-  return { ask, topics: asking, known: got.length > 0 && (!ask || asking.length > 0) }
-}
-// A dry run's topics: wb's own, else a start's spending (an API model), a route's and a role's
-// Settings row roles
-export const topicsOf = (dry: ReadonlyArray<string>, q: Pick<Gated, 'topics'>) =>
-  q.topics ?? (dry.includes('--start') ? ['spend'] : ['roles'])
+// (studio.asks) via ../mod/hooks/verdicts.ts.
 // While the user is away, nothing asked waits on them (#1720): one line in the web chat, and the
 // driver goes on with the rest
 export const WAITING_YES = (what: string) => `workbench: not done: the user is away, and they asked to be asked ` +
@@ -424,8 +383,8 @@ export function tools(d: Deps) {
       options: opts,
       execute: async (input: unknown, ctx: { sessionID: string; signal?: AbortSignal }) => {
         const args = argsOf(input)
-        return gated(d, ctx.sessionID, ctx.signal, ['route', '--dry-run', '--json', ...args], ['route', ...args],
-          'not changed')
+        const dry = gateOf(['wb', 'route', ...args]).dry
+        return gated(d, ctx.sessionID, ctx.signal, dry.length ? [...dry] : null, ['route', ...args], 'not changed')
       },
     },
     {
@@ -439,9 +398,8 @@ export function tools(d: Deps) {
       execute: async (input: unknown, ctx: { sessionID: string; signal?: AbortSignal }) => {
         // the typed fields (tools.ts, #1335), the spec on stdin; `{args}` alone is the argv as it is
         const { args, stdin } = startCall(input)
-        // any abbreviation of --model (wb start's parser takes one), as the kernel's `start` gate
-        const dry = args.some(a => a.startsWith('--m')) ? ['route', '--dry-run', '--json', '--start', ...args] : null
-        return gated(d, ctx.sessionID, ctx.signal, dry, ['start', ...args], 'not started', RUN_MS, stdin)
+        const dry = gateOf(['wb', 'start', ...args]).dry
+        return gated(d, ctx.sessionID, ctx.signal, dry.length ? [...dry] : null, ['start', ...args], 'not started', RUN_MS, stdin)
       },
     },
     {
@@ -463,7 +421,8 @@ export function tools(d: Deps) {
         const key = String((input as Row)?.key ?? ''), value = String((input as Row)?.value ?? '')
         const said = (input as Row)?.said
         const words = typeof said === 'string' && said.trim() ? ['--said', said] : []
-        return gated(d, ctx.sessionID, ctx.signal, ['settings', 'set', key, value, ...words, '--dry-run', '--json'],
+        const dry = gateOf(['wb', 'settings', 'set', key, value, ...words]).dry
+        return gated(d, ctx.sessionID, ctx.signal, dry.length ? [...dry] : null,
           ['settings', 'set', key, value, ...words], 'not changed')
       },
     },
@@ -558,8 +517,8 @@ export interface GateDeps {
   readonly read: (path: string) => string | undefined
   readonly write: (path: string, text: string) => void
   readonly real: (path: string) => string
-  readonly classify: Classify | undefined
-  readonly coding: Coding | undefined
+  readonly classify?: Classify
+  readonly coding?: Coding
   readonly dry: (args: ReadonlyArray<string>, cwd: string, session: string) => Promise<boolean>
   readonly asker: Pick<Asker, 'ask'>
   readonly allow: (task: string, session: string) => Promise<boolean>
@@ -576,9 +535,6 @@ export const LOCAL_QUESTION = 'Let API models see this repo? Its code then goes 
   "(commands.json's local_only, which keeps them off it, is lifted)."
 
 export const CODING_SAID = 'Allow, in the workbench form'
-export const NO_KERNEL = (task: string) => `workbench: not edited: ${task}'s coding gate can't be read here (the ` +
-  'plugin was installed without mod/hooks/core.ts beside it), and the user\'s coding choice keeps it closed. ' +
-  'Run bin/wb setup --opencode in a Workbench clone, or the user lets it through with wb coding allow.'
 
 export class Gates {
   private asking = new Map<string, Promise<string>>() // one form per task at a time: its answer shared
@@ -609,21 +565,19 @@ export class Gates {
     if (key) return key
     if (e.action === 'shell') {
       // a line OpenCode couldn't scan (metadata.reason) is one text: wb's own refusal guards it
-      if (e.metadata?.reason !== undefined || !this.d.classify) return ''
-      // most calls: no parse. upstream-repos names the tracked clones' record, whose removal (rm,
-      // unlink, shred, truncate: shellRefusal's removedBy) this skipped, so the check never ran (#1782,
-      // 2026-12-04: rm "$WB_HOME/upstream-repos.json" untracked every clone, the gate with them)
-      if (!e.resources.some(r => /\b(?:wb|workbench|route|start|settings|patch|-ok)\b|routes\.json|upstream-repos|>|\btee\b|\bcp\b|\bmv\b|\bdd\b|\binstall\b|\bln\b|\brsync\b/.test(r))) return ''
-      const session = await this.d.dir(e.sessionID)
+      if (e.metadata?.reason !== undefined) return ''
       const p = this.d.places()
+      if (!e.resources.some(r => /\b(?:wb|workbench|route|start|settings|patch|tee|cp|mv|dd|install|ln|rsync|rm|unlink|shred|truncate)\b|-ok\b|routes\.json|upstream(?:-repos)?\.json|commands\.json|>/.test(r))) return ''
+      const session = await this.d.dir(e.sessionID)
       // the call's own line and workdir (OpenCode tells the model to set workdir over a cd): the
       // cds its scan dropped put back, the commands run from workdir
       const call = this.call(e)
       const dir = call?.workdir ? wordPath(call.workdir, session, p) : session
       const commands = (call ? lineCommands(call.command, e.resources) : e.resources).map(r => simpleWords(r))
-      return shellRefusal(commands, dir, p, this.d.classify,
+      return shellRefusal(commands, dir, p, this.d.classify ?? gateOf,
         (args, cwd) => this.d.dry(args, cwd || session, e.sessionID), this.d.real,
-        () => sendMode({ mode: () => upstreamMode(this.d.read(upstreamFile(p))), asks: this.d.asks }, e.sessionID))
+        () => sendMode({ mode: () => upstreamMode(this.d.read(upstreamFile(p))), asks: this.d.asks }, e.sessionID),
+        this.d.read)
     }
     if (e.action !== 'edit') return ''
     const dir = await this.d.dir(e.sessionID)
@@ -680,18 +634,13 @@ export class Gates {
   async coding(abs: string, p: Places, session: string): Promise<string> {
     const task = taskOfPath(abs, p.home) || taskOfPath(this.d.real(abs), this.d.real(p.home))
     if (!task || !existsTask(this.d.read, p.home, task)) return ''
-    // none chosen is Asking first's `coding` verdict, as cli.coding_mode reads it (#1720): "Ask me
-    // first" at careful, or with "always ask: coding" in How you work; a choice the verdict
-    // contradicts is the user's line over it, which wins (studio.row_as_read, #1758)
-    const chosen = codingMode(this.d.read(join(p.home, 'coding.json')), true)
-    const v = (this.d.asks ? await this.d.asks(session) : null)?.coding
-    const mode = !v || (chosen && (chosen !== 'decide') === v.ask) ? chosen || 'decide' : v.ask ? 'ask' : 'decide'
-    if (mode === 'decide') return ''
-    if (!this.d.coding) return NO_KERNEL(task)
+    const chosen = codingMode(this.d.read(join(p.home, 'coding.json')))
+    const v = (this.d.asks ? await this.d.asks(session).catch(() => null) : null)?.coding
+    const asks = !v ? '' : v.ask ? 'ask' : 'never'
     const file = join(p.home, 'tasks', task, 'coding.json')
     const allowed = allowances(this.d.read(file))
-    const { verdict, open } = this.d.coding({
-      mode, allowed: allowed.map(x => ({ used: !!x.used, when: !!x.when, started: !!x.started })),
+    const { verdict, open } = (this.d.coding ?? codingGate)({
+      chosen, asks, allowed: allowed.map(x => ({ used: !!x.used, when: !!x.when, started: !!x.started })),
     })
     if (verdict === 'start') {
       // a one-task exception (#94) is under way from its first edit: the next hand-back spends it
@@ -810,17 +759,6 @@ const writeText = (path: string, text: string) => {
   renameSync(tmp, path)
 }
 
-// The kernel's membrane, when it is beside this directory (the Git install's files and a clone
-// bring it; a copy of opencode-plugin/ alone doesn't): its gate classifier and coding gate
-export async function kernelGates(): Promise<{ classify?: Classify; coding?: Coding }> {
-  try {
-    const core = await import('../mod/hooks/core.ts') as { gateOf: Classify; codingGate: Coding }
-    return { classify: core.gateOf, coding: core.codingGate }
-  } catch {
-    return {}
-  }
-}
-
 // The server part's consent gates: the tools, the RPC, the form events and the hooks at once.
 // Nothing without the context's rpc, event, session, tool and permission domains (a server too
 // old for them, a test's ctx).
@@ -857,7 +795,6 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
       asker?.event(next.value as OcEvent)
     }
   })()
-  const k = await kernelGates()
   const git = (args: string[], cwd: string) => new Promise<string>(done => {
     const child = execFile('git', ['-C', cwd, ...args], { timeout: 5000, maxBuffer: 1 << 20 },
       (e, stdout) => done(e ? '' : String(stdout ?? '')))
@@ -866,48 +803,48 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
   const root = sessionRoots({ session: sessions })
   // Asking first's verdicts (#1720), read again only when a file a verdict reads changed
   // (studio.ask_inputs: studio.json, How you work, upstream.json, coding.json)
-  let verdicts: { key: string; got: Verdicts } | undefined
+  const verdicts: { current?: VerdictCache } = {}
   const askFiles = () => {
     const e = env(), p = place()
     const studio = e.WB_STUDIO ? expandPath(e.WB_STUDIO, e, process.cwd()) : join(p.user, '.config', 'workbench', 'studio')
-    return [join(studio, 'studio.json'), join(studio, 'how-you-work.md'), upstreamFile(p), join(p.home, 'coding.json')]
+    return askInputFiles(studio, upstreamFile(p), p.home)
   }
   const asks = async (session: string): Promise<Verdicts | null> => {
-    const key = askFiles().map(f => { const st = statSync(f, { throwIfNoEntry: false }); return st ? `${st.size}@${st.mtimeMs}` : '-' }).join('|')
-    if (verdicts?.key === key) return verdicts.got
-    const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: DRY_MS })).out)
-    if (got) verdicts = { key, got }
-    return got
+    const key = verdictStatKey(askFiles().map(f => statSync(f, { throwIfNoEntry: false })))
+    return readCachedVerdicts(verdicts, key, () => run(['studio', 'asks', '--json'], { session, timeout: DRY_MS }))
   }
-  // wb's chat.away for the session, only when chat/away.json has a time at all (upkeep.ts's away)
+  // In-process away check for the session's root lead via mod/hooks/away.ts (#1992)
   const away = async (session: string): Promise<boolean> => {
-    let at = 0
-    try { at = Number(JSON.parse(readText(join(place().home, 'chat', 'away.json')) ?? '{}')?.at) || 0 } catch { /* none */ }
-    if (!(at > 0)) return false
-    const r = await run(['chat', 'away'], { session, timeout: DRY_MS })
-    return r.code === 0 && r.out.trim() === 'away'
+    const owner = await root(session)
+    const p = place()
+    return resolveSessionAway({
+      home: p.home,
+      now: Date.now(),
+      session: owner,
+      dir: () => dir(owner),
+      userHome: p.user,
+      read: readText,
+      list: (d) => { try { return readdirSync(d) } catch { return [] } },
+    })
   }
   const chat = async (session: string, text: string) => {
     await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: DRY_MS })
   }
   const d: Deps = { run, git, asker, home: () => place().home, dir, root, read: readText,
     mode: () => upstreamMode(readText(upstreamFile(place()))),
-    asks: async s => asks(await root(s)), away: async s => away(await root(s)), chat: async (s, t) => chat(await root(s), t) }
+    asks: async s => asks(await root(s)), away, chat: async (s, t) => chat(await root(s), t) }
   await c.tool.transform(editor => {
     editor.namespace({ name: NAMESPACE, description: NAMESPACE_DESCRIPTION })
     for (const t of tools(d)) editor.add(t)
   })
   const gates = new Gates({
-    places: place, dir, read: readText, write: writeText, real: realOf, classify: k.classify, coding: k.coding,
+    places: place, dir, read: readText, write: writeText, real: realOf, classify: gateOf, coding: codingGate,
     asker, asks: d.asks, away: d.away, chat: d.chat,
     never: async (session, topics, label, about) => neverAsk(d, await root(session), topics, label, about),
     // a gated change whose topic Asking first asks about (#1720): only that one goes through the tool
-    dry: async (args, cwd, session) => {
-      const argv = args[0] === '--settings' ? ['settings', 'set', ...args.slice(1), '--dry-run', '--json']
-        : ['route', '--dry-run', '--json', ...args]
+    dry: async (argv, cwd, session) => {
       const owner = await root(session)
-      const q = gatedChange(await run(argv, { session: owner, cwd: existsSync(cwd) ? cwd : undefined, timeout: DRY_MS }))
-      return q !== null && askedFor(await asks(owner), topicsOf(argv, q), q).ask
+      return dryNeedsAsk(argv, args => run(args, { session: owner, cwd: existsSync(cwd) ? cwd : undefined, timeout: DRY_MS }), () => asks(owner))
     },
     allow: async (task, session) =>
       (await run(['coding', 'allow', task, `--said=${CODING_SAID}`], { session: await root(session), timeout: RUN_MS })).code === 0,
@@ -915,37 +852,33 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
   await c.permission.hook('evaluate', e => gates.evaluate(e))
   await c.tool.hook('execute.before', e => gates.before(e))
   // the sends upstream the mod's dialog holds: a gh write, a git push, a GitHub MCP write (#1296's
-  // row 14, upstream.ts), asked in the same form. Imported here, as the kernel is: its line reader
-  // (mod/hooks/shell.ts) sits beside the kernel, and a copy without it keeps the rest of the gates
-  const up = await import('./upstream.ts').catch(() => undefined)
-  if (up) {
-    const origin = (cwd: string) => git(['remote', 'get-url', 'origin'], cwd)
-    // gh's word on .permissions.push, never its token: upstream's maintainer is never asked (upstream.ts)
-    const canPush = (slug: string) => new Promise<boolean>(done => {
-      const child = execFile('gh', ['api', `repos/${slug}`, '--jq', '.permissions.push'], { timeout: 8000, maxBuffer: 1 << 16 },
-        (e, stdout) => done(!e && String(stdout ?? '').trim() === 'true'))
-      child.stdin?.end()
-    })
-    const wb = async (args: string[], session: string) => {
-      const r = await run(args, { session: await root(session), timeout: SEND_MS })
-      return { code: r.code, out: r.out }
-    }
-    const approve = async (session: string, ids: string[]) => { writeApproval(place().home, 'upstream-ok.json', await root(session), { ids }) }
-    const list = (d: string) => { try { return readdirSync(d) } catch { return [] } } // ask mode's outbox form
-    const remotes = (cwd: string) => git(['remote', '-v'], cwd)
-    const upstream = new up.Upstream({ env, dir, read: readText, real: realOf, origin, remotes, asker, canPush, wb, approve, list,
-      away: d.away, github: async s => { const v = (await d.asks!(s))?.github; return v ? v.ask : null } })
-    await c.tool.hook('execute.before', e => upstream.before(e))
-    // Posting to GitHub's daily form (ask mode's per-row one), at the user's typed prompt in the TUI
-    // (never the web chat's, a subagent's or wb's own notices: deep.ts's usersWords)
-    const hook = (c as { session?: { hook?: (name: string, f: (e: unknown) => unknown) => Promise<unknown> } }).session?.hook
-    if (hook) {
-      const { usersWords } = await import('./deep.ts')
-      await hook('prompt', (e: any) => {
-        if (!e?.sessionID || usersWords(e) === null || (e.metadata && Object.keys(e.metadata).length)) return
-        void upstream.daily(e.sessionID)
-      }).catch(() => {})
-    }
+  // row 14, upstream.ts), asked in the same form
+  const origin = (cwd: string) => git(['remote', 'get-url', 'origin'], cwd)
+  // gh's word on .permissions.push, never its token: upstream's maintainer is never asked (upstream.ts)
+  const canPush = (slug: string) => new Promise<boolean>(done => {
+    const child = execFile('gh', ['api', `repos/${slug}`, '--jq', '.permissions.push'], { timeout: 8000, maxBuffer: 1 << 16 },
+      (e, stdout) => done(!e && String(stdout ?? '').trim() === 'true'))
+    child.stdin?.end()
+  })
+  const wb = async (args: string[], session: string) => {
+    const r = await run(args, { session: await root(session), timeout: SEND_MS })
+    return { code: r.code, out: r.out }
+  }
+  const approve = async (session: string, ids: string[]) => { writeApproval(place().home, 'upstream-ok.json', await root(session), { ids }) }
+  const list = (d: string) => { try { return readdirSync(d) } catch { return [] } } // ask mode's outbox form
+  const remotes = (cwd: string) => git(['remote', '-v'], cwd)
+  const upstream = new Upstream({ env, dir, read: readText, real: realOf, origin, remotes, asker, canPush, wb, approve, list,
+    away: d.away, github: async s => { const v = (await d.asks!(s))?.github; return v ? v.ask : null } })
+  await c.tool.hook('execute.before', e => upstream.before(e))
+  // Posting to GitHub's daily form (ask mode's per-row one), at the user's typed prompt in the TUI
+  // (never the web chat's, a subagent's or wb's own notices: deep.ts's usersWords)
+  const hook = (c as { session?: { hook?: (name: string, f: (e: unknown) => unknown) => Promise<unknown> } }).session?.hook
+  if (hook) {
+    const { usersWords } = await import('./deep.ts')
+    await hook('prompt', (e: any) => {
+      if (!e?.sessionID || usersWords(e) === null || (e.metadata && Object.keys(e.metadata).length)) return
+      void upstream.daily(e.sessionID)
+    }).catch(() => {})
   }
   return async () => {
     open = false

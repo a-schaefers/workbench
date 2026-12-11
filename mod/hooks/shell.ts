@@ -299,7 +299,7 @@ export function codeFed(words: string[], i: number, cmd: string, info: Shell): s
 // program that runs text is handed (#1364): a shell's stdin read as commands too (`fed`: inside
 // text another program runs), an interpreter's code kept as text (`code`). `gate`: the kernel's
 // reading of its words and its redirects' files (Kernel.Gate). Shared by upstreamAim, routeCalls
-// and writesTo.
+// and guardedShellRefusal.
 export type Run = { words: string[]; fed: boolean; code?: string; gate: CommandGate }
 export function runs(src: string, fed = false, info: Shell = newShell()): Run[] {
   return simpleCommands(src, info).flatMap(words => {
@@ -632,25 +632,6 @@ export function trackedAims(command: string, cwd: string, home: string, root: st
     out.push({ target: t, aim })
   }
   return out
-}
-
-// The words a simple command removes or moves away, as written: rm's, unlink's, shred's and
-// truncate's operands, mv's sources (every operand but the last; all of them with -t). A word that
-// is no path (truncate's size) matches no file. The kernel's `writes` sees only a write's target, so
-// `rm "$WB_HOME/upstream-repos.json"` passed both hosts' guards and untracked every clone, the gate
-// with them: the one record whose loss lifts a gate (the review of PR 2, 2026-12-02)
-export function removedBy(words: ReadonlyArray<string>): string[] {
-  const cmd = (words[0] ?? '').split('/').pop()!.toLowerCase()
-  if (!['rm', 'unlink', 'shred', 'truncate', 'mv'].includes(cmd)) return []
-  const ops: string[] = []
-  let flags = true
-  for (const w of words.slice(1)) {
-    if (flags && w === '--') { flags = false; continue }
-    if (flags && w.startsWith('-')) continue
-    ops.push(w)
-  }
-  if (cmd !== 'mv' || words.some(w => w === '-t' || w.startsWith('--target-directory'))) return ops
-  return ops.slice(0, -1)
 }
 
 // The places a line's outward commands run in (every one: no target matched, nothing cut short),

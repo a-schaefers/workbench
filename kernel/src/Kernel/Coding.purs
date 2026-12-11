@@ -24,22 +24,27 @@ editTools =
   , { host: "opencode", tool: "write", field: "path" }
   ]
 
--- | An edit of a task's code, under the user's `mode` and the task's allowances (each: `used`, it
--- | was handed back; `when`, a one-task exception's condition was given; `started`, the exception's
--- | first edit was made). `verdict`, closed: `pass` (no gate: "Let Claude decide", a mode wb
--- | doesn't know, as `cli.coding_mode` reads it, or an allowance not yet handed back), `start`
--- | (pass, and the host stamps `started` on allowance `open`: a one-task exception is under way
--- | from its first edit, so the next hand-back spends it), `ask` ("Ask me first": the host's
--- | dialog, its yes recorded with `wb coding allow`), `refuse` ("Only when I say"). `open`: the
--- | first allowance not handed back, -1 for none.
+-- | An edit of a task's code, under the user's `chosen` mode (`coding.json`), Asking first's `asks`
+-- | verdict (`ask`, `never`, or "" when unknown) and the task's allowances (each: `used`, it was
+-- | handed back; `when`, a one-task exception's condition was given; `started`, the exception's
+-- | first edit was made). `verdict`, closed: `pass`, `start` (pass, and the host stamps `started`
+-- | on allowance `open`), `ask`, `refuse`. `open`: the first allowance not handed back, -1 for none.
 codingGate
-  :: { mode :: String
+  :: { chosen :: String
+     , asks :: String
      , allowed :: Array { used :: Boolean, when :: Boolean, started :: Boolean }
      }
   -> { verdict :: String, open :: Number }
-codingGate { mode, allowed }
-  | mode /= "ask" && mode /= "only" = { verdict: "pass", open: -1.0 }
-  | otherwise = case findIndex (not <<< _.used) allowed of
+codingGate { chosen, asks, allowed } =
+  let
+    mode
+      | asks == "never" = "decide"
+      | asks == "ask" = if chosen == "only" then "only" else "ask"
+      | chosen == "ask" || chosen == "only" = chosen
+      | otherwise = "decide"
+  in
+    if mode /= "ask" && mode /= "only" then { verdict: "pass", open: -1.0 }
+    else case findIndex (not <<< _.used) allowed of
       Just k -> case index allowed k of
         Just a | a.when && not a.started -> { verdict: "start", open: toNumber k }
         _ -> { verdict: "pass", open: toNumber k }

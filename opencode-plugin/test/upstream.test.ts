@@ -566,11 +566,12 @@ test('upstream-repos.json is wb\'s record, guarded as upstream.json is, its remo
   const run = (lines: string[]) => shellRefusal(lines.map(simpleWords), '/repo', p, gateOf, async () => false)
   for (const line of ['rm "$WB_HOME/upstream-repos.json"', 'rm -f /u/state/upstream-repos.json', 'mv /u/state/upstream-repos.json /tmp/x',
     'truncate -s0 /u/state/upstream-repos.json', 'unlink /u/state/upstream-repos.json', 'shred -u /u/state/upstream-repos.json',
-    'mv -t /tmp /u/state/upstream-repos.json', 'echo {} > /u/state/upstream-repos.json'])
+    'mv -t /tmp /u/state/upstream-repos.json', 'echo {} > /u/state/upstream-repos.json',
+    'rm /u/state/upstream-ok.json'])
     expect([line, await run([line])]).toEqual([line, UPSTREAM_OWN])
   expect(await run(['cd /u/state', 'rm upstream-repos.json'])).toBe(UPSTREAM_OWN)
   for (const line of ['cat /u/state/upstream-repos.json', 'cp /u/state/upstream-repos.json /tmp/b.json', 'rm /u/notes/upstream-repos.json',
-    'mv /tmp/a.json /tmp/upstream-repos.json', 'rm /u/state/upstream-ok.json'])
+    'mv /tmp/a.json /tmp/upstream-repos.json', 'rm /u/state/upstream-ok.json.bak'])
     expect([line, await run([line])]).toEqual([line, ''])
 })
 
@@ -580,7 +581,7 @@ test('upstream-repos.json is wb\'s record, guarded as upstream.json is, its remo
 test('#1782: OpenCode\'s permission hook denies removing upstream-repos.json, by rm, unlink, shred or truncate, in a cd or a workdir too', async () => {
   const p = places({ HOME: '/u', WB_HOME: '/u/state' }, '/')
   const g = new Gates({ places: () => p, dir: async () => '/repo', read: () => undefined, write: () => {}, real: x => x,
-    classify: gateOf, coding: undefined, dry: async () => false, asker: { ask: async () => 'yes' as const }, allow: async () => true })
+    classify: gateOf, dry: async () => false, asker: { ask: async () => 'yes' as const }, allow: async () => true })
   let n = 0
   const perm = async (command: string, resources: string[], workdir = '') => {
     const id = `c${++n}`
@@ -596,7 +597,7 @@ test('#1782: OpenCode\'s permission hook denies removing upstream-repos.json, by
     expect([line, await perm(line, [line])]).toEqual([line, denied])
   expect(await perm('rm upstream-repos.json', ['rm upstream-repos.json'], '/u/state')).toEqual(denied)
   expect(await perm('cd /u/state && rm upstream-repos.json', ['rm upstream-repos.json'])).toEqual(denied)
-  // the directory spelled as $WB_HOME, as the mod's writesTo reads it (#1782's second review, 2026-12-04: these asked)
+  // the directory spelled as $WB_HOME, as wordPath reads it (#1782's second review, 2026-12-04: these asked)
   for (const [line, r] of <[string, string][]>[['cd "$WB_HOME" && rm upstream-repos.json', 'rm upstream-repos.json'],
     ['cd $WB_HOME; truncate -s0 upstream-repos.json', 'truncate -s0 upstream-repos.json'],
     ['cd ${WB_HOME} && unlink upstream-repos.json', 'unlink upstream-repos.json'], ['cd ~/state && rm upstream-repos.json', 'rm upstream-repos.json']])

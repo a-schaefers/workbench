@@ -82,5 +82,12 @@ export default {
     { fn: 'rewakePlan', in: { ...rw, mine: false }, out: { recent: false, candidate: false, due: false, kind: 'review' }, why: 'another session’s' },
     { fn: 'rewakePlan', in: { ...rw, phase: 'asking' }, out: { recent: true, candidate: true, due: true, kind: 'question' }, why: 'an asking task stands for a question' },
     { fn: 'rewakePlan', in: { ...rw, phase: 'running' }, out: { recent: false, candidate: false, due: false, kind: 'running' }, why: 'running waits on no one' },
+    { fn: 'quietForJobs', in: { now, tasks: [] }, out: true, why: 'no tasks: quiet for background jobs' },
+    { fn: 'quietForJobs', in: { now, tasks: [{ phase: 'running', parked: false, mine: false, updatedAt: now }] }, out: false, why: 'any active task (even another session’s) holds jobs off' },
+    { fn: 'quietForJobs', in: { now, tasks: [{ phase: 'review', parked: false, mine: true, updatedAt: now - hour }] }, out: false, why: 'a recent waiting task of this session’s holds jobs off' },
+    { fn: 'quietForJobs', in: { now, tasks: [{ phase: 'review', parked: false, mine: false, updatedAt: now - hour }] }, out: true, why: 'a waiting task of another session’s does not hold jobs off' },
+    { fn: 'quietForJobs', in: { now, tasks: [{ phase: 'stuck', parked: true, mine: true, updatedAt: now - hour }] }, out: true, why: 'a parked waiting task does not hold jobs off (#541)' },
+    { fn: 'quietForJobs', in: { now, tasks: [{ phase: 'stuck', parked: false, mine: true, updatedAt: now - 13 * hour }] }, out: true, why: 'a 13-hour-old waiting task waited for a session long gone' },
+    { fn: 'quietForJobs', in: { now, tasks: [{ phase: 'accepted', parked: false, mine: true, updatedAt: now }] }, out: true, why: 'a closed task does not hold jobs off' },
   ],
 } satisfies Golden

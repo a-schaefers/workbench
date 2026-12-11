@@ -23,8 +23,8 @@
 //   queued turn that offers to set it up, and toasted; the rest a note the next turn reads
 //   (a steer with `resume: false`: published with the user's next prompt, no turn of its own). Wakes off, the offers are toasted only.
 // "Quiet": no task anywhere active, and none of this server's waiting on its driver lately
-// (rewakePlan's `recent`): the mod's quietForJobs.
-import { ACTIVE, rewakePlan } from '../mod/hooks/core.ts'
+// (Kernel.Notice's `quietForJobs`): the mod's quietForJobs.
+import { quietForJobs } from '../mod/hooks/core.ts'
 import { JOB_MS, noticeId, type NoticeLane } from './notices.ts' // a cycle: used only at call time
 import type { ListenerClaim, SettingsOffers } from '../mod/types/wire.d.ts'
 
@@ -46,18 +46,11 @@ export class Jobs {
 
   constructor(readonly lane: NoticeLane) {}
 
-  quiet(now: number, list: readonly Task[]): boolean {
-    const l = this.lane
-    return !list.some(t => ACTIVE.has(t.phase) || (l.delegated.has(t.name) && rewakePlan({
-      phase: t.phase, parked: t.parked, mine: true, updatedAt: t.updatedAt, now, busy: false, wake: l.deps.wake,
-      dropped: 0, acked: 0, seen: -1, marked: 0 }).recent))
-  }
-
   async tick(now: number, list: readonly Task[]) {
     const l = this.lane
     if (!l.sawTurn || !l.earsOk) return
     const idle = ![...l.busy.values()].some(Boolean)
-    const quiet = this.quiet(now, list)
+    const isQuiet = quietForJobs(now, list.map(t => ({ phase: t.phase, parked: t.parked, mine: l.delegated.has(t.name), updatedAt: t.updatedAt })))
     if (!this.updateAsked) {
       this.updateAsked = true
       void l.deps.run(['update', '--check', '--if-due'], undefined, JOB_MS).then(r => {
@@ -81,13 +74,13 @@ export class Jobs {
         }, () => {})
       }
     }
-    if (!this.optimizeAsked && quiet) {
+    if (!this.optimizeAsked && isQuiet) {
       this.optimizeAsked = true
       void l.deps.run(['optimize', 'start', '--if-due'], undefined, JOB_MS).then(r => {
         if (r.code === 0 && r.out.startsWith('measuring')) l.toast('optimize', r.out, '', false)
       }, () => {})
     }
-    if (!this.scoutAsked && quiet && idle && l.deps.wake && (l.delegated.size || await l.hasActiveMode()) && now - l.turnEndedAt >= QUIET_MS) {
+    if (!this.scoutAsked && isQuiet && idle && l.deps.wake && (l.delegated.size || await l.hasActiveMode()) && now - l.turnEndedAt >= QUIET_MS) {
       this.scoutAsked = true
       const r = await l.deps.run(['scout', '--if-due'], undefined, JOB_MS)
       const sid = l.typed || l.lastEnded

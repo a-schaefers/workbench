@@ -13,7 +13,8 @@ import {
   type ConsentDeps,
 } from '../consent.ts'
 import type { GateDecision } from '../mcp.ts'
-import { APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, UPSTREAM_AWAY, UPSTREAM_NEVER, UPSTREAM_OWN } from '../../opencode-plugin/gates.ts'
+import { APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, UPSTREAM_AWAY, UPSTREAM_NEVER, UPSTREAM_OWN, type Places } from '../../opencode-plugin/gates.ts'
+import { COMMANDS_LOCAL_ONLY_SHELL, guarded, hasLocalOnly, postingMode, upstreamMode } from '../../mod/hooks/guarded.ts'
 import { AGY as SAY } from '../../mod/hooks/story.ts'
 
 function runHookCmd(
@@ -703,6 +704,8 @@ test('verifier-trusted settings.json and transcript files are denied across file
       `sed -i 's/x/y/' ${transcript}`,
       `python3 -c "open('${transcriptFull}','w').write('')"`,
       `python3 -c "open('${customSettings}').read()"`,
+      `rm ${join(ws, '.agents', 'settings.json')}`,
+      `env rm -f ${customSettings}`,
     ]) {
       const res = await handlePreToolUse({
         conversationId: 'conv-1',
@@ -1079,3 +1082,139 @@ test('PascalCase call_mcp_tool with Arguments as a JSON string reaches the GitHu
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('#1992: shared guarded.ts rules match guarded_paths.json and posting_mode.json fixtures', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url))
+  const guardedFix = JSON.parse(readFileSync(join(root, 'tests/fixtures/guarded_paths.json'), 'utf8')) as Array<{
+    name: string; path: string; places: Places; links?: Record<string, string>; want: string
+  }>
+  const postingFix = JSON.parse(readFileSync(join(root, 'tests/fixtures/posting_mode.json'), 'utf8')) as {
+    posting_mode: Array<{ file: string; ask: boolean | null; want: string }>
+    upstream_mode: Array<{ text: string | null; want: string }>
+  }
+  for (const row of guardedFix) {
+    const map = row.links ?? {}
+    expect([row.name, guarded(row.path, row.places, x => map[x] ?? x)]).toEqual([row.name, row.want])
+  }
+  for (const row of postingFix.posting_mode) {
+    expect([row.file, row.ask, postingMode(row.file, row.ask)]).toEqual([row.file, row.ask, row.want])
+  }
+  for (const row of postingFix.upstream_mode) {
+    expect([row.text, upstreamMode(row.text ?? undefined)]).toEqual([row.text, row.want])
+  }
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": true')).toBe(true)
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": false')).toBe(false)
+})
+
+test('#1992: Behaviours 3-5 guard wrapped removals/moves of guarded files and local_only commands.json across handlePreToolUse and pretool-fast', async () => {
+  const home = makeScratch('consent-1992')
+  try {
+    const ws = join(home, 'repo')
+    const confDir = join(home, '.config', 'workbench')
+    mkdirSync(ws, { recursive: true })
+    mkdirSync(confDir, { recursive: true })
+    const routes = join(confDir, 'routes.json')
+    const upstream = join(confDir, 'upstream.json')
+    const tracked = join(home, 'upstream-repos.json')
+    const commands = join(confDir, 'commands.json')
+    const routeOk = join(home, 'route-ok.conv-1.json')
+    const sendOk = join(home, 'send-ok.conv-1.json')
+    const upstreamOk = join(home, 'upstream-ok.conv-1.json')
+    writeFileSync(commands, JSON.stringify({ repos: { [ws]: { local_only: true } } }), 'utf8')
+    const transcript = join(home, 'transcript.jsonl')
+    writeFileSync(transcript, '{"step_index":0,"source":"USER","content":"/workbench"}\n', 'utf8')
+    const deps = makeDeps(home)
+    const runCmd = (cmd: string) => handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'g1', name: 'run_command', args: { CommandLine: cmd, Cwd: ws } },
+    }, deps)
+
+    for (const [target, part] of [
+      [routes, 'mcp_workbench_wb_route'],
+      [upstream, UPSTREAM_OWN],
+      [tracked, UPSTREAM_OWN],
+      [routeOk, APPROVAL_OWN('route-ok.conv-1.json')],
+      [sendOk, APPROVAL_OWN('send-ok.conv-1.json')],
+      [upstreamOk, UPSTREAM_OWN],
+    ] as const) {
+      for (const cmd of [
+        `rm ${target}`,
+        `env rm -f ${target}`,
+        `command rm ${target}`,
+        `FOO=1 rm ${target}`,
+        `timeout 5 rm ${target}`,
+        `unlink ${target}`,
+        `shred ${target}`,
+        `truncate -s0 ${target}`,
+        `mv ${target} /tmp/x`,
+      ]) {
+        const res = await runCmd(cmd) as { decision?: string; reason?: string }
+        expect([cmd, res.decision]).toEqual([cmd, 'deny'])
+        expect(res.reason).toContain(part)
+      }
+    }
+    // directory-destination copies (`writeTargets`) into $WB_HOME under a guarded basename are denied
+    for (const cmd of [`cp /tmp/route-ok.conv-1.json ${home}`, 'cp /tmp/route-ok.conv-1.json "$WB_HOME"']) {
+      expect(await runCmd(cmd)).toEqual({ decision: 'deny', reason: APPROVAL_OWN('route-ok.conv-1.json') })
+    }
+    // Behaviour 5: commands.json shell protection when local_only: true
+    for (const cmd of [
+      `echo '{}' > ${commands}`,
+      `cp /tmp/x ${commands}`,
+      `rm ${commands}`,
+      `env rm ${commands}`,
+      `timeout 5 rm ${commands}`,
+      `mv ${commands} /tmp/x`,
+      `mv /tmp/x ${commands}`,
+    ]) {
+      expect(await runCmd(cmd)).toEqual({ decision: 'deny', reason: COMMANDS_LOCAL_ONLY_SHELL })
+    }
+    // file-tool edit of commands.json still goes through localOnlyRefusal's force_ask
+    const editCmd = await handlePreToolUse({
+      conversationId: 'conv-1',
+      cwd: ws,
+      transcriptPath: transcript,
+      toolCall: { id: 'g2', name: 'edit_file', args: { Path: commands, Target: '"local_only":true', Replacement: '"local_only":false' } },
+    }, deps) as { decision?: string; reason?: string }
+    expect(editCmd.decision).toBe('force_ask')
+
+    // pipe through real bin/pretool-fast for Behaviours 3-5
+    const pluginDir = fileURLToPath(new URL('..', import.meta.url))
+    const pretoolFast = join(pluginDir, 'bin', 'pretool-fast')
+    for (const [cmd, expectPart] of [
+      [`env rm -f ${routes}`, 'mcp_workbench_wb_route'],
+      [`timeout 5 mv ${tracked} /tmp/x`, UPSTREAM_OWN],
+      [`rm ${routeOk}`, APPROVAL_OWN('route-ok.conv-1.json')],
+      [`rm ${commands}`, COMMANDS_LOCAL_ONLY_SHELL],
+      [`echo '{}' > ${commands}`, COMMANDS_LOCAL_ONLY_SHELL],
+    ] as const) {
+      const payload = JSON.stringify({
+        conversationId: 'conv-1',
+        cwd: ws,
+        toolCall: { id: 'pf-g', name: 'run_command', args: { CommandLine: cmd, Cwd: ws } },
+      })
+      const r = await runHookCmd(pretoolFast, ['PreToolUse'], payload, {
+        ...process.env,
+        HOME: home,
+        WB_HOME: home,
+        WB_ROUTES: routes,
+        WB_COMMANDS: commands,
+        BUN_BE_BUN: '1',
+      })
+      expect(r.status).toBe(0)
+      const out = JSON.parse(r.stdout) as { decision?: string; reason?: string }
+      expect(out.decision).toBe('deny')
+      expect(out.reason).toContain(expectPart)
+    }
+
+    // without local_only: true, shell writes/removals of commands.json pass
+    writeFileSync(commands, JSON.stringify({ repos: { [ws]: { setup: 'npm ci' } } }), 'utf8')
+    for (const cmd of [`echo '{}' > ${commands}`, `rm ${commands}`, `mv ${commands} /tmp/x`]) {
+      expect(await runCmd(cmd)).toEqual({})
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 30_000)

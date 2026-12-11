@@ -11,13 +11,16 @@ import { fileURLToPath } from 'node:url'
 import { codingGate, gateOf } from '../mod/hooks/core.ts'
 import {
   NOW_AWAY, absolutePath, gatedWhere, githubAimsUpstream, inside, originIs, outwardPlaces,
-  removedBy, runs, sendsNow, shownCommand, shownInput, trackedAims, trackedWhere, upstreamAim,
+  runs, sendsNow, shownCommand, shownInput, trackedAims, trackedWhere, upstreamAim,
   newShell, type Aim, type Where,
 } from '../mod/hooks/shell.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
 import {
-  CONSENT_WAITING, LOCAL_ASK, LOCAL_QUESTION, SESSION_RE, WAITING_YES, askedFor, gatedChange,
-  parseVerdicts, topicsOf, type Verdicts,
+  askInputFiles, dryNeedsAsk, readCachedVerdicts, verdictStatKey,
+  type VerdictCache, type Verdicts,
+} from '../mod/hooks/verdicts.ts'
+import {
+  CONSENT_WAITING, LOCAL_ASK, LOCAL_QUESTION, SESSION_RE, WAITING_YES,
 } from '../opencode-plugin/consent.ts'
 import {
   AGENTS_FILE, APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT,
@@ -33,7 +36,7 @@ import {
   type GateDecision, type GateReq, type Promptable, type Ran, type RunWb,
 } from './mcp.ts'
 import { WAITER_FUTURE_SKEW_S, WAITER_STALE_S, waiterFilePath } from './notices.ts'
-import { wbHome } from './wb.ts'
+import { sessionAway, wbHome } from './wb.ts'
 
 export type HookEvent = 'PreToolUse' | 'PostToolUse'
 export type Row = Record<string, unknown>
@@ -102,7 +105,7 @@ export interface ConsentDeps {
   readonly readHostAgy?: () => { readonly pid: number; readonly argv: readonly string[]; readonly argvExact?: boolean } | null
   readonly queryGate: (dataDir: string, req: GateReq) => Promise<GateDecision | null>
   readonly asks?: (session: string) => Promise<Verdicts | null>
-  readonly away?: (session: string) => Promise<boolean>
+  readonly away?: (session: string, cwd?: string) => Promise<boolean>
   readonly chat?: (session: string, text: string) => Promise<void>
 }
 
@@ -147,7 +150,7 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
   const host = findHostAgy()
   const home = () => wbHome(env)
   const place = () => places(env, process.cwd())
-  let verdicts: { key: string; got: Verdicts } | undefined
+  const verdicts: { current?: VerdictCache } = {}
 
   const run: RunWb = mcpWbRunner(env)
 
@@ -160,7 +163,7 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
   const askFiles = () => {
     const p = place()
     const studio = env.WB_STUDIO ? expandPath(env.WB_STUDIO, env, process.cwd()) : join(p.user, '.config', 'workbench', 'studio')
-    return [join(studio, 'studio.json'), join(studio, 'how-you-work.md'), upstreamFile(p), join(p.home, 'coding.json')]
+    return askInputFiles(studio, upstreamFile(p), p.home)
   }
 
   return {
@@ -189,22 +192,18 @@ export function defaultConsentDeps(env: Env = process.env): ConsentDeps {
     readHostAgy: () => host,
     queryGate: (dataDir, req) => queryGateSocket(dataDir, req, { hostPid: host?.pid }),
     asks: async (session) => {
-      const key = askFiles().map((f) => {
-        const st = statSync(f, { throwIfNoEntry: false })
-        return st ? `${st.size}@${st.mtimeMs}` : '-'
-      }).join('|')
-      if (verdicts?.key === key) return verdicts.got
-      const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS })).out)
-      if (got) verdicts = { key, got }
-      return got
+      const key = verdictStatKey(askFiles().map((f) => statSync(f, { throwIfNoEntry: false })))
+      return readCachedVerdicts(verdicts, key, () => run(['studio', 'asks', '--json'], { session, timeout: HOOK_DRY_MS }))
     },
-    away: async (session) => {
-      let at = 0
-      try { at = Number(JSON.parse(readUtf8(join(home(), 'chat', 'away.json')) ?? '{}')?.at) || 0 } catch { /* none */ }
-      if (!(at > 0)) return false
-      const r = await run(['chat', 'away'], { session, timeout: HOOK_DRY_MS })
-      return r.code === 0 && r.out.trim() === 'away'
-    },
+    away: async (session, cwd) => sessionAway({
+      home: home(),
+      now: Date.now(),
+      session,
+      dir: cwd || process.cwd(),
+      userHome: env.HOME ?? '',
+      read: readUtf8,
+      list: (d) => { try { return readdirSync(d) } catch { return [] } },
+    }),
     chat: async (session, text) => {
       await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: HOOK_DRY_MS })
     },
@@ -578,7 +577,7 @@ export function commandTouchesVerifierFiles(
 
   const info = newShell()
   for (const r of runs(command, false, info)) {
-    for (const w of [...r.words, ...(info.writes.get(r.words) ?? []), ...removedBy(r.words)]) {
+    for (const w of [...r.words, ...(info.writes.get(r.words) ?? [])]) {
       const candidates = [w]
       const eq = w.indexOf('=')
       if (eq >= 0 && eq + 1 < w.length) candidates.push(w.slice(eq + 1))
@@ -671,7 +670,7 @@ function commandTouchesPluginRoot(command: string, dir: string, d: ConsentDeps):
       if (wp && isPluginRootPath(wp, d)) return true
     }
     // Removals or file-writing commands targeting plugin root
-    for (const w of removedBy(r.words)) {
+    for (const w of r.gate.removes) {
       const wp = pluginWordPath(w, dir, p, d)
       if (wp && isPluginRootPath(wp, d)) return true
     }
@@ -795,7 +794,7 @@ async function checkUpstreamShell(
       if (aim.send) {
         return { decision: 'deny', reason: mapToolNames(SEND_VIA_TOOL) }
       }
-      if (d.away && (await d.away(session))) {
+      if (d.away && (await d.away(session, dir))) {
         return { decision: 'deny', reason: UPSTREAM_AWAY }
       }
       if (!promptable.ok) {
@@ -830,7 +829,7 @@ async function checkUpstreamShell(
     if (mode !== 'ask') {
       return { decision: 'deny', reason: mode === 'never' ? UPSTREAM_NEVER : mapToolNames(UPSTREAM_QUEUE) }
     }
-    if (d.away && (await d.away(session))) {
+    if (d.away && (await d.away(session, dir))) {
       return { decision: 'deny', reason: UPSTREAM_AWAY }
     }
     if (!promptable.ok) {
@@ -876,7 +875,7 @@ async function checkGithubMcp(
     if (mode !== 'ask') {
       return { decision: 'deny', reason: mode === 'never' ? UPSTREAM_NEVER : mapToolNames(UPSTREAM_QUEUE) }
     }
-    if (d.away && (await d.away(session))) {
+    if (d.away && (await d.away(session, dir))) {
       return { decision: 'deny', reason: UPSTREAM_AWAY }
     }
     if (!promptable.ok) {
@@ -1006,7 +1005,7 @@ export async function handlePreToolUse(
 
   // 4. ask_question while away -> post in web chat instead
   if (toolName === 'ask_question') {
-    if (d.away && (await d.away(conversationId))) {
+    if (d.away && (await d.away(conversationId, cwd))) {
       return { decision: 'deny', reason: SAY['refusal.question'] }
     }
     return {}
@@ -1051,7 +1050,7 @@ export async function handlePreToolUse(
             const nextText = antigravityEditedText(toolName, args, nowText)
             const why = localOnlyRefusal(nowText, nextText)
             if (why) {
-              if (d.away && (await d.away(conversationId))) {
+              if (d.away && (await d.away(conversationId, cwd))) {
                 await d.chat?.(conversationId, `${CONSENT_WAITING} ${LOCAL_QUESTION}`).catch(() => {})
                 return { decision: 'deny', reason: `${why} The user is away, so nobody was asked.` }
               }
@@ -1065,56 +1064,55 @@ export async function handlePreToolUse(
         // Worktree codingGate
         const task = taskOfPath(abs, p.home) || taskOfPath(d.real(abs), d.real(p.home))
         if (task && d.exists(join(p.home, 'tasks', task, 'task.json'))) {
-          const chosen = codingMode(d.read(join(p.home, 'coding.json')), true)
+          const chosen = codingMode(d.read(join(p.home, 'coding.json')))
           const v = (d.asks ? await d.asks(conversationId).catch(() => null) : null)?.coding
-          const mode = !v || (chosen && (chosen !== 'decide') === v.ask) ? chosen || 'decide' : v.ask ? 'ask' : 'decide'
-          if (mode !== 'decide') {
-            const codingFile = join(p.home, 'tasks', task, 'coding.json')
-            const allowed = allowances(d.read(codingFile))
-            const { verdict, open } = codingGate({
-              mode,
-              allowed: allowed.map((x) => ({ used: !!x.used, when: !!x.when, started: !!x.started })),
-            })
-            if (verdict === 'refuse') return { decision: 'deny', reason: ONLY(task) }
-            if (verdict === 'start') {
-              allowed[open]!.started = d.now() / 1000
-              try { d.writeAtomic(codingFile, JSON.stringify({ allowed })) } catch { /* ignore */ }
-            } else if (verdict === 'ask') {
-              const q = `Let the driver edit ${task}'s code now?`
-              if (d.away && (await d.away(conversationId))) {
-                await d.chat?.(conversationId, `${CONSENT_WAITING} ${q}`).catch(() => {})
-                return { decision: 'deny', reason: WAITING_YES(q) }
-              }
-              const pr = promptable()
-              if (!pr.ok) return { decision: 'deny', reason: pr.reason! }
-              if (!callId.trim() || !SESSION_RE.test(conversationId)) {
-                return {
-                  decision: 'deny',
-                  reason: 'workbench: missing or invalid conversationId or callId; refusing worktree edit.',
-                }
-              }
-              const bindingKey = codingBindingKey(conversationId, callId, toolName, args)
-              const expectedText = antigravityEditedText(toolName, args, d.read(abs) ?? '')
-              const expectedSha = createHash('sha256').update(expectedText).digest('hex')
-              ensurePluginDataDir(d.dataDir)
-              d.writeAtomic(join(d.dataDir, `coding-ask-${bindingKey}.json`), JSON.stringify({
-                bindingKey,
-                task,
-                conversationId,
-                callId,
-                toolName,
-                cwd,
-                abs,
-                expectedSha,
-                // the user's own prompt: reading it may take minutes (#2021)
-                expiresAt: d.now() + FORCE_ASK_TTL_MS,
-              }))
-              recordCallBegun(d, p, callId, conversationId, [task], {
-                tool: toolName === 'write_file' ? 'write' : 'edit',
-                path: abs,
-              })
-              return { decision: 'force_ask', reason: q }
+          const asks = !v ? '' : v.ask ? 'ask' : 'never'
+          const codingFile = join(p.home, 'tasks', task, 'coding.json')
+          const allowed = allowances(d.read(codingFile))
+          const { verdict, open } = codingGate({
+            chosen,
+            asks,
+            allowed: allowed.map((x) => ({ used: !!x.used, when: !!x.when, started: !!x.started })),
+          })
+          if (verdict === 'refuse') return { decision: 'deny', reason: ONLY(task) }
+          if (verdict === 'start') {
+            allowed[open]!.started = d.now() / 1000
+            try { d.writeAtomic(codingFile, JSON.stringify({ allowed })) } catch { /* ignore */ }
+          } else if (verdict === 'ask') {
+            const q = `Let the driver edit ${task}'s code now?`
+            if (d.away && (await d.away(conversationId, cwd))) {
+              await d.chat?.(conversationId, `${CONSENT_WAITING} ${q}`).catch(() => {})
+              return { decision: 'deny', reason: WAITING_YES(q) }
             }
+            const pr = promptable()
+            if (!pr.ok) return { decision: 'deny', reason: pr.reason! }
+            if (!callId.trim() || !SESSION_RE.test(conversationId)) {
+              return {
+                decision: 'deny',
+                reason: 'workbench: missing or invalid conversationId or callId; refusing worktree edit.',
+              }
+            }
+            const bindingKey = codingBindingKey(conversationId, callId, toolName, args)
+            const expectedText = antigravityEditedText(toolName, args, d.read(abs) ?? '')
+            const expectedSha = createHash('sha256').update(expectedText).digest('hex')
+            ensurePluginDataDir(d.dataDir)
+            d.writeAtomic(join(d.dataDir, `coding-ask-${bindingKey}.json`), JSON.stringify({
+              bindingKey,
+              task,
+              conversationId,
+              callId,
+              toolName,
+              cwd,
+              abs,
+              expectedSha,
+              // the user's own prompt: reading it may take minutes (#2021)
+              expiresAt: d.now() + FORCE_ASK_TTL_MS,
+            }))
+            recordCallBegun(d, p, callId, conversationId, [task], {
+              tool: toolName === 'write_file' ? 'write' : 'edit',
+              path: abs,
+            })
+            return { decision: 'force_ask', reason: q }
           }
           recordCallBegun(d, p, callId, conversationId, [task], {
             tool: toolName === 'write_file' ? 'write' : 'edit',
@@ -1170,21 +1168,18 @@ export async function handlePreToolUse(
       dir,
       p,
       gateOf,
-      async (dryArgs, dryCwd) => {
-        const argv = dryArgs[0] === '--settings'
-          ? ['settings', 'set', ...dryArgs.slice(1), '--dry-run', '--json']
-          : ['route', '--dry-run', '--json', ...dryArgs]
-        const q = gatedChange(await d.run(argv, {
+      (dryArgs, dryCwd) => dryNeedsAsk(
+        dryArgs,
+        (argv) => d.run(argv, {
           session: conversationId,
           cwd: d.exists(dryCwd) ? dryCwd : dir,
           timeout: DRY_MS,
-        }))
-        if (!q) return false
-        const v = d.asks ? await d.asks(conversationId).catch(() => null) : null
-        return askedFor(v, topicsOf(argv, q), q).ask
-      },
+        }),
+        () => (d.asks ? d.asks(conversationId).catch(() => null) : Promise.resolve(null)),
+      ),
       d.real,
       () => effectiveSendMode(d, conversationId, dir),
+      d.read,
     )
     if (shellWhy) {
       return { decision: 'deny', reason: mapToolNames(shellWhy) }

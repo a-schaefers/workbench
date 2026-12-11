@@ -208,8 +208,8 @@ test("without OpenCode's entries API the blocks go into the session's own reques
   expect(other).toEqual([])
 })
 
-test("the web-chat block is the session's while wb says the user is away, and goes when they are back", async () => {
-  const w = world({}, { 'chat away': 'away' })
+test("the web-chat block is the session's while away in-process, and goes when they are back", async () => {
+  const w = world({})
   const { host, calls } = entriesHost()
   const u = new Upkeep(core, host, w.io, HOME)
   u.setAgent(u.sess('s1'), 'workbench')
@@ -222,21 +222,23 @@ test("the web-chat block is the session's while wb says the user is away, and go
   await u.refresh('s1')
   expect(calls).toEqual([`put web-chat: ${AWAY_NOTE}`]) // OpenCode says the new context at the next step
   expect(AWAY_NOTE.includes('workbench_chat_reply')).toBe(true) // the tool's name as the model sees it
-  expect(w.ran.filter(r => r.args[0] === 'chat')).toEqual([{ args: ['chat', 'away'], session: 's1' }]) // wb decides, as the session
+  expect(w.ran.filter(r => r.args[0] === 'chat')).toEqual([]) // evaluated in-process: zero wb chat away subprocesses
   // the user typed in the terminal (chat.ts's `wb chat back`): the entry goes ("… no longer applies")
   w.files[`${HOME}/chat/away.json`] = JSON.stringify({ at: 0 })
   calls.length = 0
   await u.refresh('s1')
   expect(calls).toEqual(['remove web-chat'])
-  // wb says here (the six hours past, the chat off): no block either
+  // chat off (switch.json {"on": false, "v": 2}): no block either, zero wb chat away subprocesses
   w.files[`${HOME}/chat/away.json`] = JSON.stringify({ at: 999 })
-  const here = world({ ...w.files }, { 'chat away': 'here' })
+  w.files[`${HOME}/chat/switch.json`] = JSON.stringify({ on: false, v: 2 })
+  const here = world({ ...w.files })
   const v = new Upkeep(core, entriesHost().host, here.io, HOME)
   v.setAgent(v.sess('s1'), 'workbench')
   await v.refresh('s1')
   expect(v.sess('s1').put!.has('web-chat')).toBe(false)
+  expect(here.ran.filter(r => r.args[0] === 'chat')).toEqual([])
   // a session out of the mode with nothing open isn't Workbench's to tell: no block, no wb run
-  const other = world({ [`${HOME}/chat/away.json`]: JSON.stringify({ at: 999 }) }, { 'chat away': 'away' })
+  const other = world({ [`${HOME}/chat/away.json`]: JSON.stringify({ at: 999 }) })
   const o = new Upkeep(core, entriesHost().host, other.io, HOME)
   o.setAgent(o.sess('s3'), 'build')
   await o.refresh('s3')
@@ -244,7 +246,7 @@ test("the web-chat block is the session's while wb says the user is away, and go
 })
 
 test('a prompt the user typed is them back at the terminal: that turn gets no web-chat block, a web message\'s does', async () => {
-  const w = world({ [`${HOME}/chat/away.json`]: JSON.stringify({ at: 999 }) }, { 'chat away': 'away' })
+  const w = world({ [`${HOME}/chat/away.json`]: JSON.stringify({ at: 999 }) })
   const { host, calls } = entriesHost()
   const hooks = new Map<string, (e: unknown) => unknown>()
   ;(host.session as { hook: unknown }).hook = async (name: string, cb: (e: unknown) => unknown) => {
@@ -254,7 +256,7 @@ test('a prompt the user typed is them back at the terminal: that turn gets no we
   ;(host.session as { get: unknown }).get = async () => ({ data: { agent: 'workbench', location: { directory: '/r' } } })
   ;(host as { options: unknown }).options = { env: { WB_HOME: HOME } }
   const stop = await upkeep(host, core, w.io)
-  // chat.ts's own delivery (its metadata): the user is still away, and wb says so
+  // chat.ts's own delivery (its metadata): the user is still away
   await hooks.get('prompt')!({ sessionID: 's1', prompt: { text: '[web chat] hi' }, metadata: { source: 'workbench.chat' } })
   expect(calls.includes(`put web-chat: ${AWAY_NOTE}`)).toBe(true)
   // typed in the terminal: away.json may still have its time (chat.ts's `wb chat back` runs beside
@@ -269,7 +271,7 @@ test('a prompt the user typed is them back at the terminal: that turn gets no we
 // session only after its first prompt, so a user back from the phone typing in a new session got
 // the away block telling the driver to answer on the phone
 test('a prompt typed in a new session no TUI has shown yet, with the chat lane up, gets no web-chat block', async () => {
-  const w = world({ [`${HOME}/chat/away.json`]: JSON.stringify({ at: 999 }) }, { 'chat away': 'away' })
+  const w = world({ [`${HOME}/chat/away.json`]: JSON.stringify({ at: 999 }) })
   const { host, calls } = entriesHost()
   const hooks = new Map<string, (e: unknown) => unknown>()
   ;(host.session as { hook: unknown }).hook = async (name: string, cb: (e: unknown) => unknown) => {
@@ -848,4 +850,69 @@ test('after a compaction a conversation\'s context is unknown until the next ste
   } finally {
     delete (globalThis as Record<string, unknown>).__workbenchChatLane
   }
+})
+
+test('#1992 Behaviour 10: in-process away evaluates >6h sessionless directory-owned tasks and chat/switch.json with zero wb chat away subprocesses', async () => {
+  const t0 = 1_800_000_000_000
+  const files: Record<string, string> = {}
+  const ran: { args: readonly string[]; session?: string }[] = []
+  let nowMs = t0 + 7 * 3600_000
+  const io: Io = {
+    read: (p) => files[p],
+    list: (dir) => [...new Set(Object.keys(files).filter(p => p.startsWith(dir + '/')).map(p => p.slice(dir.length + 1).split('/')[0]!))],
+    run: async (args, opts) => { ran.push({ args, session: opts?.session }); return { ok: true, out: '' } },
+    env: { HOME: '/h' },
+    now: () => nowMs,
+  }
+  const makeUpkeep = (dir: string) => {
+    const { host } = entriesHost()
+    const u = new Upkeep(core, host, io, HOME)
+    u.setAgent(u.sess('s1'), 'workbench')
+    u.sess('s1').dir = dir
+    return u
+  }
+
+  // >6h with no open tasks -> not away
+  files[`${HOME}/chat/away.json`] = JSON.stringify({ at: t0 / 1000 })
+  expect(makeUpkeep('/repo').away('s1')).toBe(false)
+
+  // >6h with a sessionless directory-owned open task (ACTIVE or unparked NEEDS) -> away
+  files[`${HOME}/tasks/dir-task/task.json`] = JSON.stringify({ name: 'dir-task', session: '', cwd: '/repo', repo: '/repo' })
+  files[`${HOME}/tasks/dir-task/status.json`] = JSON.stringify({ phase: RUNNING })
+  expect(makeUpkeep('/repo').away('s1')).toBe(true)
+  files[`${HOME}/tasks/dir-task/status.json`] = JSON.stringify({ phase: WAITING, parked: false })
+  expect(makeUpkeep('/repo').away('s1')).toBe(true)
+  // Parked or owned by another directory -> not away
+  files[`${HOME}/tasks/dir-task/status.json`] = JSON.stringify({ phase: WAITING, parked: true })
+  expect(makeUpkeep('/repo').away('s1')).toBe(false)
+  files[`${HOME}/tasks/dir-task/status.json`] = JSON.stringify({ phase: RUNNING })
+  expect(makeUpkeep('/other').away('s1')).toBe(false)
+
+  // >6h: another session's open task in the SAME directory /repo does NOT keep s1 away,
+  // while s1's own open task (even started in /elsewhere) DOES, unless it is a bench task
+  delete files[`${HOME}/tasks/dir-task/task.json`]
+  delete files[`${HOME}/tasks/dir-task/status.json`]
+  files[`${HOME}/tasks/other-ses/task.json`] = JSON.stringify({ name: 'other-ses', session: 's_other', driver: { tool: 'opencode' }, cwd: '/repo', repo: '/repo' })
+  files[`${HOME}/tasks/other-ses/status.json`] = JSON.stringify({ phase: RUNNING })
+  expect(makeUpkeep('/repo').away('s1')).toBe(false)
+
+  files[`${HOME}/tasks/own-ses/task.json`] = JSON.stringify({ name: 'own-ses', session: 's1', driver: { tool: 'opencode' }, cwd: '/elsewhere', repo: '/elsewhere', bench: true })
+  files[`${HOME}/tasks/own-ses/status.json`] = JSON.stringify({ phase: RUNNING })
+  expect(makeUpkeep('/repo').away('s1')).toBe(false)
+
+  files[`${HOME}/tasks/own-ses/task.json`] = JSON.stringify({ name: 'own-ses', session: 's1', driver: { tool: 'opencode' }, cwd: '/elsewhere', repo: '/elsewhere' })
+  expect(makeUpkeep('/repo').away('s1')).toBe(true)
+
+  // chat/switch.json {"on": false, "v": 2} -> not away even <6h
+  nowMs = t0 + 10_000
+  files[`${HOME}/chat/switch.json`] = JSON.stringify({ on: false, v: 2 })
+  expect(makeUpkeep('/repo').away('s1')).toBe(false)
+
+  // Legacy chat/switch.json {"on": false} (no v) without chat/port.json -> away; with port.json -> not away
+  files[`${HOME}/chat/switch.json`] = JSON.stringify({ on: false })
+  expect(makeUpkeep('/repo').away('s1')).toBe(true)
+  files[`${HOME}/chat/port.json`] = JSON.stringify({ port: 8090 })
+  expect(makeUpkeep('/repo').away('s1')).toBe(false)
+
+  expect(ran.filter(r => r.args[0] === 'chat' && r.args[1] === 'away')).toEqual([])
 })

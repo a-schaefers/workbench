@@ -8,26 +8,13 @@ module Kernel.Gate (gateOf) where
 
 import Prelude
 
-import Control.Alt ((<|>))
 import Data.Array as A
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.String.CodeUnits as S
 import Data.String.Common (split, toLower, toUpper)
 import Data.String.Pattern (Pattern(..))
-
-type Write = { to :: String, names :: Array String }
-
-type Send =
-  { slug :: String
-  , title :: String
-  , titled :: Boolean
-  , bodyFile :: String
-  , filed :: Boolean
-  , draft :: Boolean
-  , anyway :: Boolean
-  , lack :: String
-  }
+import Kernel.Gate.Targets (Send, Write, noSend, removesOf, sendOf, startsWith, writesOf)
 
 -- | `at`: where the command's own word is, past `VAR=x`, the reserved words and the wrappers
 -- | (`sudo`, `xargs`, `timeout 60`: #560, #1005); `word`: that word as the system finds it (its
@@ -38,7 +25,9 @@ type Send =
 -- | abbreviation; `args`, `--start` and the start's), `settings` (wb settings set, #1287; `args`,
 -- | `--settings` and the row's), or "" (none of them). `delegates`: it hands work out (`wb start`,
 -- | `next`, …, #409). `writes`: the files it writes, its redirects', tee's, dd's of= and a copy's
--- | destination (`names`: the sources, whose names it takes in a directory).
+-- | destination (`names`: the sources, whose names it takes in a directory). `removes`: operands
+-- | removed or moved away (`rm`, `unlink`, `shred`, `truncate`, `mv` sources). `dry`: exact `wb`
+-- | dry-run argv for live `route`/`start`/`settings`, else `[]`.
 gateOf
   :: { words :: Array String, writes :: Array String }
   -> { at :: Number
@@ -47,17 +36,10 @@ gateOf
      , delegates :: Boolean
      , args :: Array String
      , dirs :: Array String
-     , writes :: Array { to :: String, names :: Array String }
-     , send ::
-         { slug :: String
-         , title :: String
-         , titled :: Boolean
-         , bodyFile :: String
-         , filed :: Boolean
-         , draft :: Boolean
-         , anyway :: Boolean
-         , lack :: String
-         }
+     , writes :: Array Write
+     , removes :: Array String
+     , dry :: Array String
+     , send :: Send
      }
 gateOf { words, writes } =
   { at: toNumber i
@@ -68,6 +50,8 @@ gateOf { words, writes } =
   , args: v.args
   , dirs: v.dirs
   , writes: map (\to -> { to, names: [] }) writes <> writesOf cmd rest
+  , removes: removesOf cmd rest
+  , dry: dryOf v
   , send: if v.gate == "send" then sendOf v.args else noSend
   }
   where
@@ -76,6 +60,14 @@ gateOf { words, writes } =
   cmd = wordOf raw
   rest = A.drop (i + 1) words
   v = verdict cmd rest (wbArgs cmd rest)
+
+dryOf :: { gate :: String, args :: Array String, dirs :: Array String } -> Array String
+dryOf { gate, args } =
+  if A.elem "--dry-run" args then []
+  else if gate == "route" && A.any (_ /= "--json") args then [ "route", "--dry-run", "--json" ] <> args
+  else if gate == "start" then [ "route", "--dry-run", "--json" ] <> args
+  else if gate == "settings" then [ "settings", "set" ] <> A.drop 1 args <> [ "--dry-run", "--json" ]
+  else []
 
 verdict :: String -> Array String -> Maybe (Array String) -> { gate :: String, args :: Array String, dirs :: Array String }
 verdict cmd rest wb
@@ -95,9 +87,6 @@ none = { gate: "", args: [], dirs: [] }
 
 outward :: Array String -> { gate :: String, args :: Array String, dirs :: Array String }
 outward dirs = { gate: "outward", args: [], dirs }
-
-startsWith :: String -> String -> Boolean
-startsWith p s = isJust (S.stripPrefix (Pattern p) s)
 
 -- | A command word as the system finds it: its name, lowercased
 wordOf :: String -> String
@@ -276,72 +265,3 @@ settingsSet :: Array String -> Maybe Int
 settingsSet wb = case A.findIndex (not <<< startsWith "-") (A.drop 1 wb) of
   Just k | A.index wb (k + 1) == Just "set" -> Just (k + 1)
   _ -> Nothing
-
--- | What tee, dd and the copy-like commands write: tee's files, dd's of=, a copy's last operand or
--- | its -t directory (a file of each source's name)
-writesOf :: String -> Array String -> Array Write
-writesOf cmd args
-  | cmd == "tee" = map (\to -> { to, names: [] }) (A.filter (not <<< startsWith "-") args)
-  | cmd == "dd" = A.mapMaybe (\a -> (\to -> { to, names: [] }) <$> S.stripPrefix (Pattern "of=") a) args
-  | A.elem cmd [ "cp", "mv", "install", "ln", "rsync" ] = copyTo args 0 [] Nothing
-  | otherwise = []
-
-copyTo :: Array String -> Int -> Array String -> Maybe String -> Array Write
-copyTo args j ops dir = case A.index args j of
-  Nothing -> done ops
-  Just a
-    | a == "--" -> done (ops <> A.drop (j + 1) args)
-    | a == "-t" || a == "--target-directory" -> copyTo args (j + 2) ops (A.index args (j + 1))
-    | Just d <- S.stripPrefix (Pattern "--target-directory=") a -> copyTo args (j + 1) ops (Just d)
-    | A.elem a [ "-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group" ] -> copyTo args (j + 2) ops dir
-    | not (startsWith "-" a) -> copyTo args (j + 1) (A.snoc ops a) dir
-    | otherwise -> copyTo args (j + 1) ops dir
-  where
-  done all = case dir of
-    Just to -> [ { to, names: all } ]
-    Nothing -> case A.unsnoc all of
-      Just { init, last } | A.length init > 0 -> [ { to: last, names: init } ]
-      _ -> []
-
--- | wb patch send's own words: its slug, --title and --body-file (the last given, as argparse takes
--- | them; wb refuses abbreviations, so only these spellings count), --draft, --anyway. `lack`, what
--- | keeps the dialog from showing what it sends: `slug`, `title`, `bodyFile`, `shell` (a `$` or a
--- | backtick in --title or --body-file, whose value only the shell knows), or "" (#1005).
-sendOf :: Array String -> Send
-sendOf rest = done (go 0 { slug: Nothing, title: Nothing, file: Nothing, draft: false, anyway: false })
-  where
-  go j st = case A.index rest j of
-    Nothing -> st
-    Just a
-      | a == "--" -> st { slug = st.slug <|> A.index rest (j + 1) }
-      | a == "--title" -> go (j + 2) st { title = A.index rest (j + 1) }
-      | a == "--body-file" -> go (j + 2) st { file = A.index rest (j + 1) }
-      | Just t <- S.stripPrefix (Pattern "--title=") a -> go (j + 1) st { title = Just t }
-      | Just f <- S.stripPrefix (Pattern "--body-file=") a -> go (j + 1) st { file = Just f }
-      | a == "--draft" -> go (j + 1) st { draft = true }
-      | a == "--anyway" -> go (j + 1) st { anyway = true }
-      | not (startsWith "-" a) -> go (j + 1) st { slug = st.slug <|> Just a }
-      | otherwise -> go (j + 1) st
-  done st =
-    let
-      s = fromMaybe "" st.slug
-      t = fromMaybe "" st.title
-      f = fromMaybe "" st.file
-      shell x = S.contains (Pattern "$") x || S.contains (Pattern "`") x
-    in
-      { slug: s
-      , title: t
-      , titled: isJust st.title
-      , bodyFile: f
-      , filed: isJust st.file
-      , draft: st.draft
-      , anyway: st.anyway
-      , lack: if s == "" then "slug"
-        else if not (isJust st.title) then "title"
-        else if not (isJust st.file) then "bodyFile"
-        else if shell t || shell f then "shell"
-        else ""
-      }
-
-noSend :: Send
-noSend = { slug: "", title: "", titled: false, bodyFile: "", filed: false, draft: false, anyway: false, lack: "" }

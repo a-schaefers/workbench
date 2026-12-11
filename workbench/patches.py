@@ -555,12 +555,15 @@ def is_test(path) -> bool:
 # upstream` named only the mod's commands (#1321, finding 18). PLUGIN_SHARED is what
 # opencode-plugin/ imports from mod/ (tests/test_workbench.py checks it against the imports).
 PLUGIN_SHARED = ("mod/hooks/core.ts", "mod/hooks/kernel.js", "mod/hooks/kernel.d.ts", "mod/hooks/golden/",
+                 "mod/hooks/away.ts",  # in-process away state evaluation across hosts (#1992)
                  "mod/hooks/splash.ts", "mod/hooks/apprentice.ts",  # the splash, one for both hosts (#1333)
                  "mod/hooks/tasks.ts", "mod/hooks/modeline.ts",  # the Tasks view, one for both hosts (#1312)
                  "mod/hooks/keywords.ts",  # deepcode and deepmode typed, one for both hosts (#1278)
                  "mod/hooks/waiting.ts",  # the driver's wait for the page's state line, one for both hosts (#1355)
                  "mod/hooks/flows.ts",  # a flow as a slash command, one for both hosts (#1295)
                  "mod/hooks/shell.ts",  # a command line as bash reads it, the upstream gate's, one for both hosts (#1296)
+                 "mod/hooks/guarded.ts",  # guarded paths, shell targets, local_only & postingMode, all three hosts (#1992)
+                 "mod/hooks/verdicts.ts",  # dry-run verdict parsing, Asking first cache & topicsOf, all three hosts (#1992)
                  "mod/hooks/deliver.ts",  # addressed delivery, one for both hosts (#1704)
                  "mod/hooks/story.ts",  # the story's host texts and skill blocks, generated, one for both hosts (#1355)
                  "mod/types/wire.d.ts")  # wb's shapes, its readers' types (#1323)

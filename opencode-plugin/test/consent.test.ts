@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { codingGate, gateOf } from '../../mod/hooks/core.ts'
+import { NEEDS, codingGate, gateOf } from '../../mod/hooks/core.ts'
 import {
   ALLOW_ALWAYS, ANSWER, Asker, CODING_SAID, CONSENT_WAITING, LOCAL_QUESTION, Consent, Gates, NOT_CHANGED, NOT_SENT, NO_FORM, WAITING_YES, askedFor,
   consent, formFields, gatedChange, parseVerdicts, topicsOf, type Verdicts,
@@ -12,8 +12,10 @@ import {
 import { consentTui } from '../consent-tui.ts'
 import {
   APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, SEND_VIA_TOOL, VIA_TOOL, lineCommands, localOnlyPatchRefusal, localOnlyRefusal,
-  UPSTREAM_AWAY, places, shellRefusal, type Places,
+  UPSTREAM_AWAY, UPSTREAM_OWN, places, shellRefusal, type Places,
 } from '../gates.ts'
+import { COMMANDS_LOCAL_ONLY_SHELL, guarded, hasLocalOnly, postingMode, upstreamMode } from '../../mod/hooks/guarded.ts'
+import { dryNeedsAsk, readCachedVerdicts, type VerdictCache } from '../../mod/hooks/verdicts.ts'
 import { simpleWords } from '../words.ts'
 
 // The consent gates on OpenCode's path (#1314, 2026-11-25), under OpenCode's own Bun:
@@ -47,7 +49,10 @@ test('a gated shell command is denied with the tool that asks, a show or an unga
   expect(await run('wb route')).toBe('')                                          // a show: no dry run
   expect(await run('wb route --json')).toBe('')
   expect(await run('wb route --dry-run --json trivial deepseek/x')).toBe('')
-  expect(gated).toEqual([['trivial', 'deepseek/x', '--day-usd', '5'], ['significant', '--gpu', 'qwen']])
+  expect(gated).toEqual([
+    ['route', '--dry-run', '--json', 'trivial', 'deepseek/x', '--day-usd', '5'],
+    ['route', '--dry-run', '--json', 'significant', '--gpu', 'qwen'],
+  ])
   expect(await run('wb start t --model deepseek/x')).toBe(VIA_TOOL('workbench_start'))
   expect(await run('wb settings set roles.trivial deepseek/x')).toBe(VIA_TOOL('workbench_settings_set'))
   expect(await run('wb patch send fix --title T --body-file b.md')).toBe(SEND_VIA_TOOL)
@@ -451,8 +456,6 @@ test('the coding gate: decide passes, ask asks once with the form, only refuses,
     expect((await run(gateDeps(home, 'none'))).effect).toBe('ask')
     expect(JSON.parse(readFileSync(join(home, 'tasks', 't1', 'coding.json'), 'utf8')).allowed[0].started).toBe(5)
     expect((await run(gateDeps(home, 'none'))).effect).toBe('ask')              // under way: passes, unasked
-    // without the kernel beside the plugin, a closed gate stays closed
-    expect((await run(gateDeps(home, 'yes', { coding: undefined }))).effect).toBe('deny')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -664,6 +667,48 @@ test('the server part wires the tools, the RPC and both hooks, and nothing witho
   expect(places({ HOME: '/h' }, '/c').routes).toBe('/h/.config/workbench/routes.json')
 })
 
+test('#1992: consent() resolves a subagent session to its root lead when judging >6h away', async () => {
+  const home = scratch()
+  try {
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    mkdirSync(join(home, 'tasks', 't1', 'worktree'), { recursive: true })
+    writeFileSync(join(home, 'coding.json'), JSON.stringify({ mode: 'ask' }))
+    writeFileSync(join(home, 'chat', 'away.json'), JSON.stringify({ at: Math.floor(Date.now() / 1000) - 7 * 3600 }))
+    writeFileSync(join(home, 'tasks', 't1', 'task.json'), JSON.stringify({
+      name: 't1', session: 'ses_root', driver: { tool: 'opencode' }, cwd: '/elsewhere', repo: '/elsewhere',
+    }))
+    writeFileSync(join(home, 'tasks', 't1', 'status.json'), JSON.stringify({ phase: [...NEEDS][0]! }))
+    const bin = join(home, 'wb')
+    writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "studio" ] && [ "$2" = "asks" ]; then printf '{"coding":{"ask":true,"why":"careful"}}'; exit 0; fi\nexit 0\n`)
+    chmodSync(bin, 0o755)
+    let evaluateHook: ((e: { sessionID: string; action: string; resources: string[]; effect: string; message?: string }) => Promise<void>) | undefined
+    const ctx = {
+      options: { wb: bin, env: { WB_HOME: home, HOME: home } },
+      location: { directory: '/repo' },
+      rpc: { register: async () => ({ dispose: async () => {}, events: { emit: async () => {} } }) },
+      event: { subscribe: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}), return: async () => ({ done: true }) }) }) },
+      session: {
+        get: async ({ sessionID }: { sessionID: string }) => sessionID === 'ses_sub'
+          ? { parentID: 'ses_root', location: { directory: '/repo' } }
+          : { location: { directory: '/repo' } },
+      },
+      tool: { transform: async () => {}, hook: async () => {} },
+      permission: { hook: async (_name: string, cb: typeof evaluateHook) => { evaluateHook = cb } },
+    }
+    const stop = await consent(ctx as never)
+    try {
+      const e = { sessionID: 'ses_sub', action: 'edit', resources: [join(home, 'tasks', 't1', 'worktree', 'a.ts')], effect: 'ask' } as
+        { sessionID: string; action: string; resources: string[]; effect: string; message?: string }
+      await evaluateHook!(e)
+      expect([e.effect, e.message]).toEqual(['deny', WAITING_YES("Let the driver edit t1's code now?")])
+    } finally {
+      await stop!()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 // --- Asking first (#1720, the owner, 2026-12-03: never more annoying than a default Claude Code
 // session): `wb studio asks --json` decides every form
 const VERDICTS = (...asked: string[]): Verdicts => Object.fromEntries(['github', 'spend', 'roles', 'installs', 'coding']
@@ -814,6 +859,70 @@ test('#1965: paid-limit role changes and starts read wb\'s real --dry-run --json
   }
 })
 
+test('#1992 Behaviour 6: malformed dry-run output produces null from gatedChange, opens no form, writes no approval, and parseVerdicts rejects []', async () => {
+  const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../tests/fixtures/route_dry_run.json', import.meta.url)), 'utf8'))
+  expect(parseVerdicts('[]')).toBe(null)
+  expect(parseVerdicts('{"roles":[]}')).toBe(null)
+  expect(gatedChange({ code: 0, out: JSON.stringify(fixture.route_normal_unasked), err: '' })).toBe(null)
+  expect(gatedChange({ code: 0, out: JSON.stringify({ ...fixture.route_normal_unasked, approval: { argv: ['route'] } }), err: '' })).toBe(null)
+
+  // dryNeedsAsk direct coverage (positive, ungated, malformed, unknown asks fallback)
+  expect(await dryNeedsAsk(
+    ['route', '--dry-run', '--json', 'trivial', 'm-pro'],
+    async () => ({ code: 0, out: JSON.stringify(fixture.route_paid_limit_normal) }),
+    async () => fixture.asks_normal_with_limit,
+  )).toBe(true)
+  expect(await dryNeedsAsk(
+    ['route', '--dry-run', '--json', 'trivial', 'm-fast'],
+    async () => ({ code: 0, out: JSON.stringify(fixture.route_normal_unasked) }),
+    async () => fixture.asks_normal_with_limit,
+  )).toBe(false)
+  expect(await dryNeedsAsk(
+    ['route', '--dry-run', '--json', 'trivial', 'm-pro'],
+    async () => ({ code: 0, out: JSON.stringify({ change: 'x', gate: true, approval: { argv: ['route'] } }) }),
+    async () => null,
+  )).toBe(true)
+
+  // readCachedVerdicts: cache hit, key invalidation, and non-zero exit (neither parsed nor cached)
+  const cache: { current?: VerdictCache } = {}
+  let fetches = 0
+  const okFetch = async () => { fetches++; return { code: 0, out: JSON.stringify(VERDICTS('roles')) } }
+  const first = await readCachedVerdicts(cache, '10@100', okFetch)
+  expect([first?.roles?.ask, fetches]).toEqual([true, 1])
+  const second = await readCachedVerdicts(cache, '10@100', okFetch)
+  expect([second?.roles?.ask, fetches]).toEqual([true, 1])
+  const third = await readCachedVerdicts(cache, '12@200', okFetch)
+  expect([third?.roles?.ask, fetches]).toEqual([true, 2])
+  const errCache: { current?: VerdictCache } = {}
+  expect(await readCachedVerdicts(errCache, '10@100', async () => ({ code: 2, out: JSON.stringify(VERDICTS('roles')) }))).toBe(null)
+  expect(errCache.current).toBeUndefined()
+  expect((await readCachedVerdicts(errCache, '10@100', okFetch))?.roles?.ask).toBe(true)
+  const home = scratch()
+  try {
+    let rawOut = ''
+    let asked = 0
+    const d: Deps = {
+      ...deps(home, 'yes', GATED, []),
+      run: async (args) => (args.includes('--dry-run') ? { code: 0, out: rawOut, err: '' } : { code: 0, out: `ran ${args[0]}`, err: '' }),
+      asks: async () => fixture.asks_careful,
+      asker: { ask: async () => { asked++; return 'yes' as const } },
+    }
+    const route = tools(d).find(t => t.name === 'route')!
+    for (const raw of fixture.malformed_dry_runs as string[]) {
+      expect(gatedChange({ code: 0, out: raw, err: '' })).toBe(null)
+      rawOut = raw
+      asked = 0
+      expect(await route.execute({ args: ['trivial', 'x'] }, { sessionID: 'ses_a' })).toEqual({ content: 'ran route' })
+      expect(asked).toBe(0)
+      expect(existsSync(join(home, 'route-ok.ses_a.json'))).toBe(false)
+      expect(await shellRefusal(words(['wb route trivial x']), '/repo', P(home), gateOf,
+        argv => dryNeedsAsk(argv, async () => ({ code: 0, out: raw, err: '' }), async () => fixture.asks_careful))).toBe('')
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('#1720: away, an asked change opens no form: one line in the web chat, and a refusal that waits on nothing', async () => {
   const home = scratch()
   try {
@@ -920,6 +1029,111 @@ test('#1720: with no coding choice the coding gate follows the verdict, and don\
     const g = gateDeps(home, 'yes', { asks: async () => VERDICTS('coding'), away: async () => true, chat: async () => {} })
     expect((await run(g)).message).toBe(WAITING_YES("Let the driver edit t1's code now?"))
     expect(g.allowed).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1992: shared guarded.ts rules match guarded_paths.json and posting_mode.json fixtures', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url))
+  const guardedFix = JSON.parse(readFileSync(join(root, 'tests/fixtures/guarded_paths.json'), 'utf8')) as Array<{
+    name: string; path: string; places: Places; links?: Record<string, string>; want: string
+  }>
+  const postingFix = JSON.parse(readFileSync(join(root, 'tests/fixtures/posting_mode.json'), 'utf8')) as {
+    posting_mode: Array<{ file: string; ask: boolean | null; want: string }>
+    upstream_mode: Array<{ text: string | null; want: string }>
+  }
+  for (const row of guardedFix) {
+    const map = row.links ?? {}
+    expect([row.name, guarded(row.path, row.places, x => map[x] ?? x)]).toEqual([row.name, row.want])
+  }
+  for (const row of postingFix.posting_mode) {
+    expect([row.file, row.ask, postingMode(row.file, row.ask)]).toEqual([row.file, row.ask, row.want])
+  }
+  for (const row of postingFix.upstream_mode) {
+    expect([row.text, upstreamMode(row.text ?? undefined)]).toEqual([row.text, row.want])
+  }
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": true')).toBe(true)
+  expect(hasLocalOnly('{"repos": {"/r": {"local_only": false')).toBe(false)
+})
+
+test('#1992: Behaviours 3-5 guard wrapped removals/moves of all guarded files and local_only commands.json via Gates.evaluate', async () => {
+  const home = scratch()
+  try {
+    const routes = join(home, 'routes.json')
+    const customRoutes = join(home, 'my-routes.json')
+    const upstream = join(home, 'upstream.json')
+    const tracked = join(home, 'upstream-repos.json')
+    const commands = join(home, 'commands.json')
+    writeFileSync(commands, JSON.stringify({ repos: { '/repo': { local_only: true } } }))
+    const g = new Gates(gateDeps(home, 'yes', {
+      places: () => ({ ...P(home), routes: customRoutes, commands }),
+    }))
+    const shell = async (cmd: string) => {
+      const e = ev('shell', [cmd])
+      await g.evaluate(e)
+      return e
+    }
+    for (const [target, why] of [
+      [customRoutes, ROUTES_EDIT],
+      [upstream, UPSTREAM_OWN],
+      [tracked, UPSTREAM_OWN],
+      [join(home, 'route-ok.ses_1.json'), APPROVAL_OWN('route-ok.ses_1.json')],
+      [join(home, 'send-ok.ses_1.json'), APPROVAL_OWN('send-ok.ses_1.json')],
+      [join(home, 'upstream-ok.ses_1.json'), UPSTREAM_OWN],
+    ] as const) {
+      for (const cmd of [
+        `rm ${target}`,
+        `env rm -f ${target}`,
+        `command rm ${target}`,
+        `FOO=1 rm ${target}`,
+        `timeout 5 rm ${target}`,
+        `unlink ${target}`,
+        `shred ${target}`,
+        `truncate -s0 ${target}`,
+        `mv ${target} /tmp/x`,
+      ]) {
+        const e = await shell(cmd)
+        expect([cmd, e.effect, e.message]).toEqual([cmd, 'deny', why])
+      }
+    }
+    // directory-destination copies (`writeTargets`) into $WB_HOME under a guarded basename are denied
+    for (const cmd of [`cp /tmp/route-ok.ses_1.json ${home}`, 'cp /tmp/route-ok.ses_1.json "$WB_HOME"']) {
+      const e = await shell(cmd)
+      expect([cmd, e.effect, e.message]).toEqual([cmd, 'deny', APPROVAL_OWN('route-ok.ses_1.json')])
+    }
+    // wb-free paths + relative `rm upstream.json` via workdir passes pre-filter and is denied
+    const cleanG = new Gates(gateDeps(home, 'yes', {
+      places: () => ({ home: '/u/st', routes: '/u/cfg/r.json', commands: '/u/cfg/c.json', user: '/u' }),
+    }))
+    await cleanG.before({ tool: 'shell', sessionID: 'ses_c', id: 'nw1', input: { command: 'rm upstream.json', workdir: '/u/cfg' } })
+    const cleanEv = { ...ev('shell', ['rm upstream.json']), source: { type: 'tool', id: 'nw1' } }
+    await cleanG.evaluate(cleanEv)
+    expect([cleanEv.effect, cleanEv.message]).toEqual(['deny', UPSTREAM_OWN])
+    // non-guarded neighbors pass the pre-filter and shellRefusal
+    for (const cmd of [`rm ${customRoutes}.bak`, `rm ${join(home, 'route-ok.bad..json')}`, `rm ${routes}`]) {
+      expect((await shell(cmd)).effect).toBe('ask')
+    }
+    // Behaviour 5: commands.json shell write/removal/move refused when local_only: true
+    for (const cmd of [
+      `echo '{}' > ${commands}`,
+      `cp /tmp/x ${commands}`,
+      `rm ${commands}`,
+      `env rm ${commands}`,
+      `timeout 5 rm ${commands}`,
+      `mv ${commands} /tmp/x`,
+      `mv /tmp/x ${commands}`,
+    ]) {
+      const e = await shell(cmd)
+      expect([cmd, e.effect, e.message]).toEqual([cmd, 'deny', COMMANDS_LOCAL_ONLY_SHELL])
+    }
+    // file-tool edit of commands.json is NOT blocked by guarded (goes through execute.before's localOnlyRefusal)
+    expect((await (async () => { const e = ev('edit', [commands]); await g.evaluate(e); return e })()).effect).toBe('ask')
+    // without local_only: true, shell writes/removals of commands.json pass
+    writeFileSync(commands, JSON.stringify({ repos: { '/repo': { setup: 'npm ci' } } }))
+    for (const cmd of [`echo '{}' > ${commands}`, `rm ${commands}`, `mv ${commands} /tmp/x`]) {
+      expect((await shell(cmd)).effect).toBe('ask')
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

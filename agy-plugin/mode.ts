@@ -9,11 +9,12 @@
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
-import { ACTIVE, NEEDS, freshInstall, modesPlan, owns, tellPlan, type Said } from '../mod/hooks/core.ts'
+import { ACTIVE, NEEDS, freshInstall, modesPlan, tellPlan, type Said } from '../mod/hooks/core.ts'
 import { soloNote, soloOf, type Solo } from '../mod/hooks/modeline.ts'
 import { AGY as SAY } from '../mod/hooks/story.ts'
 import type { StatusFile, TaskFile } from '../mod/types/wire.d.ts'
-import { defaultPaths, type PathResolver, type ScopePaths } from '../opencode-plugin/paths.ts'
+import { UPDATE_TOLD } from '../opencode-plugin/jobs.ts'
+import { defaultPaths, type PathResolver } from '../opencode-plugin/paths.ts'
 import {
   deliverInboundChat, quitHostChat, recordTurnBoundary, syncHostRegistration,
   type ChatDeps, type ChatRun,
@@ -27,8 +28,9 @@ import {
 } from './driver.ts'
 import { handleFlowCommand } from './flows.ts'
 import { clearGatedTickets, findHostAgy } from './mcp.ts'
+import { createOwnerChecker, type OwnerChecker } from './owner.ts'
 import { DEFAULT_SKILL_DIR } from './skill.ts'
-import { findWb, sessionRunner, wbHome, type SessionRun } from './wb.ts'
+import { findWb, sessionAway, sessionRunner, wbHome, type SessionRun } from './wb.ts'
 
 export type HookEvent = 'SessionStart' | 'PreInvocation'
 
@@ -86,6 +88,9 @@ export interface ModeDeps {
   readonly clearGated?: (conversationId: string) => Promise<void>
   /** symlink resolution and case-folding for directory ownership (#2020) */
   readonly paths?: PathResolver
+  readonly isPidAlive?: (pid: number, start?: string) => boolean
+  readonly machine?: string
+  readonly pidns?: string
 }
 
 export const WORKBENCH_CMD = /^\/(?:workbench:)?workbench(?:\s|$)/
@@ -419,7 +424,23 @@ function routesSaid(text: string | undefined): boolean {
 const openListed = (status: string): string =>
   status.startsWith('no open tasks') ? (status.match(/^(?:run |owed: )[\s\S]*/m)?.[0] ?? '') : status
 
+function ownerForMode(deps: ModeDeps, home: string): OwnerChecker {
+  return createOwnerChecker({
+    env: deps.env,
+    home,
+    now: deps.now(),
+    read: deps.read,
+    list: deps.list,
+    userHome: deps.env.HOME ?? '',
+    paths: deps.paths,
+    isPidAlive: deps.isPidAlive,
+    machine: deps.machine,
+    pidns: deps.pidns,
+  })
+}
+
 function openTasks(
+  owner: OwnerChecker,
   deps: ModeDeps,
   home: string,
   conversationId: string,
@@ -427,33 +448,13 @@ function openTasks(
 ): { name: string; phase: string; parked: boolean }[] {
   const tasksDir = join(home, 'tasks')
   const out: { name: string; phase: string; parked: boolean }[] = []
-  // `wb start` records realpath'd `cwd`/`repo` (#2020): agy's own directory and `$HOME` are resolved
-  // once, on the first session-less task, and the mount's case-folding probed with them
-  let scoped: ScopePaths | undefined
   for (const name of deps.list(tasksDir)) {
     const st = json<StatusFile>(deps.read(join(tasksDir, name, 'status.json')))
     const phase = String(st.phase ?? '')
     if (!ACTIVE.has(phase) && !NEEDS.has(phase)) continue
     const sp = json<TaskFile>(deps.read(join(tasksDir, name, 'task.json')))
     if (!sp.name || sp.bench) continue
-    if (!sp.session && (sp.cwd || sp.repo) && !scoped) scoped = (deps.paths ?? defaultPaths).scope(dir, deps.env.HOME ?? '')
-    const nearby = !sp.session && !!(sp.cwd || sp.repo) && !!scoped && owns({
-      session: '',
-      ids: [],
-      driver: '',
-      host: 'agy',
-      gone: false,
-      cwd: String(sp.cwd ?? ''),
-      repo: String(sp.repo ?? ''),
-      subdir: String(sp.subdir ?? ''),
-      here: scoped.dir,
-      home: scoped.home,
-      fold: scoped.fold,
-      taskThread: typeof sp.headless_thread === 'string' ? sp.headless_thread : '',
-      sessionThread: '',
-      headless: false,
-    }).mine
-    if (sp.session !== conversationId && !nearby) continue
+    if (!owner.isTaskMine(sp, conversationId, dir)) continue
     out.push({ name, phase, parked: !!st.parked })
   }
   return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
@@ -469,23 +470,15 @@ function openRuns(deps: ModeDeps, home: string): string[] {
   return out.sort()
 }
 
-function hasAnyActiveTask(deps: ModeDeps, home: string): boolean {
-  for (const name of deps.list(join(home, 'tasks'))) {
-    if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(name)) continue
-    const phase = String(json<StatusFile>(deps.read(join(home, 'tasks', name, 'status.json'))).phase ?? '')
-    if (ACTIVE.has(phase)) return true
-  }
-  return false
-}
-
 async function scoutIfDue(
+  owner: OwnerChecker,
   deps: ModeDeps,
   home: string,
   conversationId: string,
   dir: string,
   now: number,
 ): Promise<string | null> {
-  if (hasAnyActiveTask(deps, home)) return null
+  if (!owner.isQuietForJobs(conversationId, dir)) return null
   const st = json<{ done_at?: unknown; offered_at?: unknown }>(deps.read(join(home, 'scout.json')))
   const done = Number(st.done_at ?? 0) * 1000
   const offered = Number(st.offered_at ?? 0) * 1000
@@ -496,6 +489,27 @@ async function scoutIfDue(
     timeout: checkHookTimeout(HOOK_CMD_MS),
   })
   return r.ok && r.out.trim().startsWith(SCOUT_OFFER_PREFIX) ? SCOUT_DUE : null
+}
+
+function consumePendingUpdate(deps: ModeDeps, home: string, now: number): string | null {
+  const jobsPath = join(home, 'agy-jobs.json')
+  const jobs = json(deps.read(jobsPath))
+  const pending = typeof jobs.pendingUpdate === 'string' ? jobs.pendingUpdate.trim() : ''
+  if (!pending) return null
+
+  const { pendingUpdate: _drop, ...rest } = jobs
+  try {
+    deps.writeAtomic(jobsPath, JSON.stringify(rest) + '\n')
+  } catch { /* ignore */ }
+
+  const toldPath = join(home, UPDATE_TOLD)
+  const told = String(json(deps.read(toldPath)).said ?? '')
+  if (told === pending) return null
+
+  try {
+    deps.writeAtomic(toldPath, JSON.stringify({ said: pending, at: now / 1000 }))
+  } catch { /* ignore */ }
+  return pending
 }
 
 // The roles' summary, from `wb route` only when `routes.json` changed on disk (or a fresh start
@@ -520,10 +534,20 @@ async function readRoutesText(
     : { text: 'routes.json exists (run `wb route` to inspect)', raw: undefined }
 }
 
-async function checkAway(deps: ModeDeps, home: string, conversationId: string): Promise<boolean> {
-  if (!(Number(json(deps.read(join(home, 'chat', 'away.json'))).at) > 0)) return false
-  const r = await deps.run(['chat', 'away'], { session: conversationId, timeout: checkHookTimeout(HOOK_CMD_MS) })
-  return r.ok && r.out.trim() === 'away'
+function checkAway(deps: ModeDeps, home: string, conversationId: string, dir: string): boolean {
+  return sessionAway({
+    home,
+    now: deps.now(),
+    session: conversationId,
+    dir,
+    userHome: deps.env.HOME ?? '',
+    read: deps.read,
+    list: deps.list,
+    paths: deps.paths,
+    isPidAlive: deps.isPidAlive,
+    machine: deps.machine,
+    pidns: deps.pidns,
+  })
 }
 
 async function readTasksText(
@@ -726,10 +750,11 @@ export async function handleHook(
   const routesVal = routesRead.text
   const want: Said = { notes, wakeOff, coding, routes: routesVal, workflows }
 
-  const tasks = openTasks(deps, home, conversationId, cwd)
+  const owner = ownerForMode(deps, home)
+  const tasks = openTasks(owner, deps, home, conversationId, cwd)
   const runs = openRuns(deps, home)
   const tasksSig = [...tasks.map((t) => `${t.name}:${t.phase}`), ...runs].join(' ')
-  const away = await checkAway(deps, home, conversationId)
+  const away = checkAway(deps, home, conversationId, cwd)
 
   const blocks: string[] = []
   let nextSaid: Said
@@ -799,8 +824,12 @@ export async function handleHook(
   blocks.push(...inbound.prompts, ...cmdOut.notes, ...deepCmdOut.notes, ...deepKwOut.notes)
   if (flowNote) blocks.push(flowNote)
   if (wasInMode && newTurn && !subagent && !synthetic && !cmdOut.handled && !deepCmdOut.handled) {
-    const scoutNote = await scoutIfDue(deps, home, conversationId, cwd, now)
+    const scoutNote = await scoutIfDue(owner, deps, home, conversationId, cwd, now)
     if (scoutNote) blocks.push(scoutNote)
+  }
+  if ((wasInMode || activatedNow) && newTurn && !subagent && !synthetic && !cmdOut.handled && !deepCmdOut.handled) {
+    const pendingUpdate = consumePendingUpdate(deps, home, now)
+    if (pendingUpdate) blocks.push(`[workbench] ${pendingUpdate}`)
   }
 
   if (activatedNow) {

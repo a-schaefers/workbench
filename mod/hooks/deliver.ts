@@ -1,15 +1,15 @@
-// Addressed delivery (#1704, 2026-12-03; the threads plan's M3, #1694), for both hosts: the Claude
-// Code mod (register.tsx's listen) and the OpenCode plugin (opencode-plugin/chat.ts's poll). A web
-// or agent message may carry `thread`, the conversation it was sent to (the page names one only
-// while two or more can take a message). A host delivers such a message only into its own
-// conversation, listening or not, and claims it with `wb chat claim <id> --thread <that thread>`:
-// wb refuses the claim to any other caller, a host from before this one included. A message with
-// no `thread` takes the one listener's path, byte for byte as before. Pure, and nothing runs at
-// import.
+// Addressed delivery (#1704, 2026-12-03; the threads plan's M3, #1694; #1992), for all three
+// hosts: the Claude Code mod (register.tsx's listen), the OpenCode plugin (opencode-plugin/chat.ts's
+// poll) and the Antigravity plugin (agy-plugin/chat.ts's deliverInboundChat). A web or agent
+// message may carry `thread`, the conversation it was sent to (the page names one only while two
+// or more can take a message). A host delivers such a message only into its own conversation,
+// listening or not, and claims it with `wb chat claim <id> --thread <that thread>`: wb refuses
+// the claim to any other caller, a host from before this one included. A message with no `thread`
+// takes the one listener's path, byte for byte as before. Pure, and nothing runs at import.
 
 /** the conversation a waiting message was sent to, '' for none (the listener's) */
 export function addressedTo(m: { thread?: unknown }): string {
-  return typeof m.thread === 'string' && /^(?:claude|opencode):[\w-]{1,128}$/.test(m.thread) ? m.thread : ''
+  return typeof m.thread === 'string' && /^(?:claude|opencode|agy):[\w-]{1,128}$/.test(m.thread) ? m.thread : ''
 }
 
 // A message delivered this long after it was sent says how old it is: its conversation couldn't

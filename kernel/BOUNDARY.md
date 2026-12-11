@@ -1,6 +1,6 @@
 # The kernel's boundary
 
-The kernel is the decisions the Claude Code mod and the OpenCode plugin must make the same way,
+The kernel is the decisions the Claude Code mod, the OpenCode plugin and the Antigravity plugin must make the same way,
 written once in PureScript (`kernel/src`) and compiled into one committed ES module,
 `mod/hooks/kernel.js`. It holds pure decisions only: plain data in, plain data out. No words, no
 parsing, no I/O. `scripts/kernel.py check` and `tests/test_kernel.py` hold every rule below; a
@@ -9,7 +9,7 @@ section a test reads is named so.
 ## Entry test
 
 A decision moves in only when all of these hold:
-- it has two or more consumers (the two hosts, or a host and the web app);
+- it has two or more consumers (the three hosts, or a host and the web app);
 - it is a state machine or a classifier with closed outcomes;
 - the need is cited (an issue, a drift found);
 - the host already reads its inputs;
@@ -25,19 +25,20 @@ defined (`tests/test_kernel.py`).
 
 | export | module | decision | replaces | consumers |
 | --- | --- | --- | --- | --- |
-| `tables` | Kernel.Tables | the constants both hosts share, generated from wb's Python | mod/hooks/register.tsx:ACTIVE, mod/hooks/register.tsx:NEEDS, mod/hooks/register.tsx:NO_ANSWER, mod/hooks/register.tsx:CHAT_STALE_MS, mod/hooks/tasks.ts:CLOSED | core.ts; register.tsx, tasks.ts |
+| `tables` | Kernel.Tables | the constants the hosts share, generated from wb's Python | mod/hooks/register.tsx:ACTIVE, mod/hooks/register.tsx:NEEDS, mod/hooks/register.tsx:NO_ANSWER, mod/hooks/register.tsx:CHAT_STALE_MS, mod/hooks/tasks.ts:CLOSED | core.ts; register.tsx, tasks.ts; opencode-plugin; agy-plugin |
 | `phaseOf` | Kernel.Phase | what a task's phase means: active, running, working, needs Claude, waits, stopped, done, closed | mod/hooks/register.tsx:waitsOnClaude, mod/hooks/register.tsx:RUNNING, mod/hooks/tasks.ts:WORKING | core.ts; register.tsx, tasks.ts |
-| `openCounts` | Kernel.Phase | a list of tasks tallied by open phase, in `store.OPEN_ORDER`, and how many are done | mod/hooks/tasks.ts:COUNTED | core.ts; tasks.ts (the pane's group header), register.tsx (the status line); the web app's strip from #1325's M5 |
-| `owns` | Kernel.Owner | whose task it is: the session's, and the session's to adopt once its own is gone, honoring headless conversations (#1815, #1906); `cli._scope` is its twin | mod/hooks/register.tsx:parts, mod/hooks/register.tsx:within, mod/hooks/register.tsx:spotOf, mod/hooks/register.tsx:near, mod/hooks/register.tsx:ranHere, mod/hooks/register.tsx:headlessOwner | core.ts; register.tsx; opencode-plugin/notices.ts (`ownerOf`, `nearest`, #1313, #1906) |
-| `noticesDue` | Kernel.Notice | which notices are due a look: per task its questions and newest notice within the hour (a run's within twelve hours, #1493), and each task's newest notice however old | born:#1325 | core.ts (and `runNoticesDue`: a run's own notices, keyed by run, #1278); register.tsx (`deliver`, `deliverRuns`); opencode-plugin/notices.ts (`deliver`, `deliverRuns`, #1313) |
-| `noticePlan` | Kernel.Notice | one due notice judged: still true, toasted once, and the act (skip, none, steer, hold, wake, ack, missed) | born:#1325 | core.ts (and `runNoticePlan`: its kind the phase a run's notice was raised in, #1278); register.tsx (`deliver`, `deliverRuns`); opencode-plugin/notices.ts (`deliver`: steer and queue, #1313; `deliverRuns`) |
-| `rewakePlan` | Kernel.Notice | the rewake net: recent, a candidate now, due, and the notice kind a phase stands for | mod/hooks/register.tsx:REWAKE_MAX_MS | core.ts; register.tsx (`rewake`, `quietForJobs`); opencode-plugin/notices.ts (`rewake`: its idle re-wake, #1313), jobs.ts (`quiet`, #1334) |
-| `tellPlan` | Kernel.Mode | what to tell a conversation of the rules: a first message's context blocks, or midway the rules it lacks, and what it has been told after | born:#1325 | core.ts; register.tsx (`unsaid`, `prompt.context`); opencode-plugin/upkeep.ts (`blocksOf`: its session instruction entries, #1315) |
-| `modesPlan` | Kernel.Mode | the sessions kept in workbench mode: whether this process's is, and the record to keep | mod/hooks/register.tsx:MODES_KEEP_MS | core.ts; register.tsx (`keepMode`, `modeKept`); the OpenCode plugin from #1312 |
+| `openCounts` | Kernel.Phase | a list of tasks tallied by open phase, in `store.OPEN_ORDER`, and how many are done | mod/hooks/tasks.ts:COUNTED | core.ts; tasks.ts (the pane's group header), register.tsx (the status line), opencode-plugin/pane-view.ts, agy-plugin/statusline.ts; the web app's strip from #1325's M5 |
+| `owns` | Kernel.Owner | whose task it is: the session's, and the session's to adopt once its own is gone, honoring headless conversations (#1815, #1906); `cli._scope` is its twin | mod/hooks/register.tsx:parts, mod/hooks/register.tsx:within, mod/hooks/register.tsx:spotOf, mod/hooks/register.tsx:near, mod/hooks/register.tsx:ranHere, mod/hooks/register.tsx:headlessOwner | core.ts; register.tsx; opencode-plugin (`notices.ts`, `pane-view.ts`, `wb.ts`, #1313, #1906); agy-plugin (`owner.ts`, `notices.ts`, `mode.ts`, `statusline.ts`, `wb.ts`) |
+| `noticesDue` | Kernel.Notice | which notices are due a look: per task its questions and newest notice within the hour (a run's within twelve hours, #1493), and each task's newest notice however old | born:#1325 | core.ts (and `runNoticesDue`: a run's own notices, keyed by run, #1278); register.tsx (`deliver`, `deliverRuns`); opencode-plugin/notices.ts (`deliver`, `deliverRuns`, #1313); agy-plugin/notices.ts (`handleStopHook`) |
+| `noticePlan` | Kernel.Notice | one due notice judged: still true, toasted once, and the act (skip, none, steer, hold, wake, ack, missed) | born:#1325 | core.ts (and `runNoticePlan`: its kind the phase a run's notice was raised in, #1278); register.tsx (`deliver`, `deliverRuns`); opencode-plugin/notices.ts (`deliver`: steer and queue, #1313; `deliverRuns`); agy-plugin/notices.ts (`handleStopHook`) |
+| `rewakePlan` | Kernel.Notice | the rewake net: recent, a candidate now, due, and the notice kind a phase stands for | mod/hooks/register.tsx:REWAKE_MAX_MS | core.ts; register.tsx (`rewake`); opencode-plugin/notices.ts (`rewake`: its idle re-wake, #1313); agy-plugin/notices.ts (`handleStopHook`) |
+| `quietForJobs` | Kernel.Notice | whether background jobs may run: no task active, and none of this session's waiting on Claude within rewake's 12 h | opencode-plugin/jobs.ts:quiet, agy-plugin/notices.ts:hasAnyActiveTask, agy-plugin/mode.ts:hasAnyActiveTask | core.ts; register.tsx (`quietForJobs`); opencode-plugin/jobs.ts (`tick`); agy-plugin (`owner.ts`, `notices.ts`, `mode.ts`) |
+| `tellPlan` | Kernel.Mode | what to tell a conversation of the rules: a first message's context blocks, or midway the rules it lacks, and what it has been told after | born:#1325 | core.ts; register.tsx (`unsaid`, `prompt.context`); opencode-plugin/upkeep.ts (`blocksOf`: its session instruction entries, #1315); agy-plugin/mode.ts (`handleHook`) |
+| `modesPlan` | Kernel.Mode | the sessions kept in workbench mode: whether this process's is, and the record to keep | mod/hooks/register.tsx:MODES_KEEP_MS | core.ts; register.tsx (`keepMode`, `modeKept`); the OpenCode plugin from #1312; agy-plugin (`mode.ts`, `pane.ts`) |
 | `compactPlan` | Kernel.Mode | a task boundary: the mark kept, whether to read the context's usage now, and whether to compact | mod/hooks/register.tsx:COMPACT_AT | core.ts; register.tsx (`poll`, `compactAtBoundary`); opencode-plugin/upkeep.ts (`look`, `compactAtBoundary`, #1315) |
-| `awayNow` | Kernel.Away | whether the user is away from the terminal: the web chat used lately, or one of the session's tasks open since | mod/hooks/register.tsx:AWAY_MS | core.ts; register.tsx; the OpenCode plugin from #1319 |
-| `gateOf` | Kernel.Gate | which gate one simple command meets: cd, a send, an outward gh or git form, a role change (route, start with a model, settings set) or none; whether it hands work out; what it writes | mod/hooks/register.tsx:commandAt, mod/hooks/register.tsx:RESERVED, mod/hooks/register.tsx:PREFIXES, mod/hooks/register.tsx:HANDS_OUT, mod/hooks/register.tsx:GH_WRITES, mod/hooks/register.tsx:GIT_VALUED, mod/hooks/register.tsx:apiWrites, mod/hooks/register.tsx:wordOf, mod/hooks/register.tsx:wbArgs, mod/hooks/register.tsx:sendsOut, mod/hooks/register.tsx:sendArgs, mod/hooks/register.tsx:cdTarget, mod/hooks/register.tsx:settingsSet, mod/hooks/register.tsx:COPIES, mod/hooks/register.tsx:COPY_VALUED, mod/hooks/register.tsx:targets | core.ts; mod/hooks/shell.ts (delegates, runs, upstreamAim: both hosts' reading of a line, #1296); register.tsx (sendQuestion, routeCalls, writesTo); the OpenCode plugin's shell gate from #1314 and its upstream gate (`upstream.ts`, through shell.ts) |
-| `codingGate` | Kernel.Coding | an edit of a task's code under the user's coding mode and the task's allowances: pass, start, ask, refuse | born:#1325 | core.ts; register.tsx (codingRefusal); OpenCode's edit gate |
+| `awayNow` | Kernel.Away | whether the user is away from the terminal: the web chat used lately, or one of the session's tasks open since | mod/hooks/register.tsx:AWAY_MS | core.ts; mod/hooks/away.ts (`readSessionAway`); register.tsx; opencode-plugin (`wb.ts`, #1319); agy-plugin (`wb.ts`) |
+| `gateOf` | Kernel.Gate | which gate one simple command meets: cd, a send, an outward gh or git form, a role change (route, start with a model, settings set) or none; whether it hands work out; what it writes, removes or moves away (`removes`), and its exact wb dry-run argv (`dry`) | mod/hooks/register.tsx:commandAt, mod/hooks/register.tsx:RESERVED, mod/hooks/register.tsx:PREFIXES, mod/hooks/register.tsx:HANDS_OUT, mod/hooks/register.tsx:GH_WRITES, mod/hooks/register.tsx:GIT_VALUED, mod/hooks/register.tsx:apiWrites, mod/hooks/register.tsx:wordOf, mod/hooks/register.tsx:wbArgs, mod/hooks/register.tsx:sendsOut, mod/hooks/register.tsx:sendArgs, mod/hooks/register.tsx:cdTarget, mod/hooks/register.tsx:settingsSet, mod/hooks/register.tsx:COPIES, mod/hooks/register.tsx:COPY_VALUED, mod/hooks/register.tsx:targets, mod/hooks/shell.ts:removedBy, opencode-plugin/gates.ts:removedBy | core.ts; mod/hooks/shell.ts (delegates, runs, upstreamAim: the hosts' reading of a line, #1296); register.tsx (sendQuestion, routeCalls, guardedShellRefusal); the OpenCode plugin's shell gate (`gates.ts`, `consent.ts`) and its upstream gate (`upstream.ts`); `agy-plugin` (`consent.ts`, `mcp.ts`) |
+| `codingGate` | Kernel.Coding | an edit of a task's code under the user's `chosen` coding mode, Asking first's `asks` verdict and the task's allowances: pass, start, ask, refuse | mod/hooks/register.tsx:codingMode | core.ts; register.tsx (`codingRefusal`, `wanted`); `opencode-plugin/consent.ts`; `agy-plugin/consent.ts` |
 | `editTools` | Kernel.Coding | each host's file tools and the field that names the file | mod/hooks/register.tsx:EDIT_TOOLS | core.ts (editFields); register.tsx (codingRefusal's caller, callRows) |
 
 ## Modules
@@ -49,9 +50,10 @@ defined (`tests/test_kernel.py`).
 | Kernel.Phase | `phaseOf`, `openCounts` |
 | Kernel.Owner | `owns` |
 | Kernel.Away | `awayNow` |
-| Kernel.Notice | `noticesDue`, `noticePlan`, `rewakePlan` |
+| Kernel.Notice | `noticesDue`, `noticePlan`, `rewakePlan`, `quietForJobs` |
 | Kernel.Mode | `tellPlan`, `modesPlan`, `compactPlan` |
 | Kernel.Gate | `gateOf` (*The gate classifier*) |
+| Kernel.Gate.Targets | writesOf, removesOf and sendOf for Kernel.Gate |
 | Kernel.Coding | `codingGate`, `editTools` |
 
 ## Rulings
@@ -84,12 +86,14 @@ Final, from #1356's production plan (#1354), with the owner's ruling on the gate
 - **Before its callers:** `phaseOf` came in with the scaffolding (#1356), with no caller yet, to
   prove the build, the checks and the goldens on a real decision. M1 gave it its callers
   (`register.tsx`'s `waitsOnClaude` and `RUNNING`, `tasks.ts`'s `WORKING` and `COUNTED`, the
-  last through `openCounts`, deleted), and the mod's hooks spell no phase set of their own (no
-  two phases on one line or in one list: `kernel.phase_literals`); rendering a phase's own words
+  last through `openCounts`, deleted), `mod/hooks` and `agy-plugin` spell no phase set of their own (no
+  two phases on one line or in one list: `kernel.phase_literals`), and `opencode-plugin` spells no
+  phase literal at all; rendering a phase's own words
   stays in TypeScript. `tables` has its callers: `register.tsx` and `tasks.ts` read the sets and
   constants from `core.ts`, their hand copies deleted.
 - **Owner and Away (M2):** the host gathers the facts (its session ids, its directory and home,
-  whether a task's recorded session is gone: `kill -0` on Claude Code, the heartbeat on OpenCode,
+  whether a task's recorded session is gone: `kill -0`/start on Claude Code, the heartbeat on OpenCode,
+  the heartbeat + host PID/start on Antigravity,
   whether its file system folds case) and the kernel compares them; `cli._scope` is `owns`'s twin
   (`kernel.owns_twin`), and wb's own scope stays the lock. `register.tsx`'s `mine` and `awayNow`
   are adapters over them.
@@ -117,7 +121,7 @@ Final, from #1356's production plan (#1354), with the owner's ruling on the gate
     (`answersTo`, `sameCall`) matches each host's own delivery, which is code for one host.
   - **The driver's wait stays out** (#1355, 2026-11-26): `mod/hooks/waiting.ts`'s `waitingFact`
     picks the oldest of each host's own dialog records up 2 s or more, one fact out, no state
-    machine and no closed outcome to classify; both hosts import that one module, as they do the
+    machine and no closed outcome to classify; the hosts import that one module, as they do the
     keywords, and `tests/fixtures/story/dialogs.json` holds them to it. wb turns the fact into the
     state line (`chat.driver_state`).
   - **No words, ever** (#1355, amending #1356's draft, which had the wording of shared texts here):
@@ -143,6 +147,8 @@ command runs. Out, every field always present:
 | `dirs` | `outward`: git's `-C` directories |
 | `delegates` | it hands work out (`wb start`, `next`, `feedback`, `steer`, `answer`, `resume`) |
 | `writes` | every file it writes: the redirects', tee's, dd's `of=`, a copy's destination with `names`, its sources |
+| `removes` | operands removed or moved away (`rm`, `unlink`, `shred`, `truncate`, `mv` sources) |
+| `dry` | exact `wb` dry-run argv for live `route`, `start`, `settings`, else `[]` |
 | `send` | `send`: `slug`, `title`/`titled`, `bodyFile`/`filed`, `draft`, `anyway`; `lack`: `slug`, `title`, `bodyFile`, `shell` (a `$` or backtick only the shell knows) or `""` |
 
 What a host does with each outcome, the same on both: follows `cd` from the session's directory
@@ -183,11 +189,14 @@ came to 14.
 
 ## Membrane
 
-The OpenCode plugin takes the kernel through `../mod/hooks/core.ts` too (notices.ts, jobs.ts, upkeep.ts), so
-its copies and its Git install carry the membrane (the root `package.json`'s
-`files`, whose `mod/` entries `ocplugin.shared_files` copies). Only `mod/hooks/core.ts` imports `./kernel.js`, across `mod/`, `opencode-plugin/` and
+The OpenCode and Antigravity plugins take the kernel through `../mod/hooks/core.ts` too
+(`opencode-plugin/`'s `notices.ts`, `jobs.ts`, `upkeep.ts`, `pane-view.ts`, `wb.ts`, `consent.ts`;
+`agy-plugin/`'s `owner.ts`, `notices.ts`, `mode.ts`, `statusline.ts`, `pane.ts`, `consent.ts`, `mcp.ts`),
+so their copies (`ocplugin.shared_files`, `agyplugin.shared_files`) and OpenCode's Git install carry
+the membrane (the root `package.json`'s `files`, whose `mod/` entries `ocplugin.shared_files` copies).
+Only `mod/hooks/core.ts` imports `./kernel.js`, across `mod/`, `opencode-plugin/`, `agy-plugin/` and
 `workbench/chat_static/` (every `.ts`, `.tsx`, `.js`, `.mjs`, `.mts`, `.cts`, `.cjs` and `.jsx`;
-`import`, `from` and `require(`). It maps tags and decides nothing but `freshInstall` (both hosts' first-run
+`import`, `from` and `require(`). It maps tags and decides nothing but `freshInstall` (the hosts' first-run
 rule, three facts, too small for the kernel: #1574). Its `kernel` record (every
 export by name, untyped) is the goldens': only tests (`*.test.*`) and `golden/` import it; the hosts
 take its typed names.
@@ -208,9 +217,9 @@ For each of #1325's moves:
 - `python3 scripts/kernel.py check` passes;
 - a seeded parity run of the old code against the new, its case count in the pull request, and the
   old copy deleted in that same pull request;
-- the goldens (`mod/hooks/golden/`) pass on both hosts: `claude plugin test mod` and
-  `BUN_BE_BUN=1 opencode test opencode-plugin/test`, and each case with a `twin` holds on its
-  Python twin too (`tests/test_kernel.py`'s Twins);
+- the goldens (`mod/hooks/golden/`) pass on all three hosts: `claude plugin test mod`,
+  `BUN_BE_BUN=1 opencode test opencode-plugin/test` and `BUN_BE_BUN=1 opencode test agy-plugin/test`,
+  and each case with a `twin` holds on its Python twin too (`tests/test_kernel.py`'s Twins);
 - a state machine's properties join `kernel/test/Props.purs` (`python3 scripts/kernel.py props`);
 - the behaviour is checked live in tmux.
 

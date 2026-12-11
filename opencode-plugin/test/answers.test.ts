@@ -16,7 +16,6 @@ function world() {
   const files: Record<string, string> = {}
   const answers: Record<string, { ok: boolean; out: string }> = {
     'chat url --json': { ok: true, out: '{"state": "up", "url": "http://localhost:8090/#t"}' },
-    'chat away': { ok: true, out: 'here' },
     'chat ask --ask': { ok: true, out: '1800000000100-a5c001' },
     'chat ask --answer-of': { ok: true, out: 'none' },            // no answer the server signed
   }

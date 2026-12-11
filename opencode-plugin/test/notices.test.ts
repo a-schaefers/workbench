@@ -34,7 +34,6 @@ function world(opts: { wake?: boolean; ack?: number; failSynthetic?: boolean
   }
   let clock = 1_800_000_000_000
   const answers: Record<string, { code: number; out: string }> = {
-    'chat away': { code: 0, out: 'here' },
     'scout --if-due': { code: 0, out: 'the weekly model check is due: ask your driver to run it (wb scout lists what to check)' },
     'update --check --if-due': { code: 0, out: 'up to date' },
     'optimize start --if-due': { code: 0, out: 'not due' },
@@ -264,12 +263,12 @@ test('a task waiting with no news wakes the idle session once after a minute; wa
 
 test('while the user is away a wake says to answer in the web chat', async () => {
   const w = world()
-  ;(w.lane.deps as { run: unknown }).run = async (args: string[]) =>
-    ({ code: 0, out: args.join(' ') === 'chat away' ? 'away' : '' })
+  w.files[`${HOME}/chat/away.json`] = JSON.stringify({ at: w.now / 1000 - 10 })
   w.task('t1', P.review)
   w.notify({ task: 't1', kind: P.review, ts: w.now / 1000, text: '' })
   await w.lane.scan()
   expect(w.admitted[0]!.text.endsWith(AWAY_TAIL)).toBe(true)
+  expect(w.calls.some(c => c.startsWith('chat away'))).toBe(false)
 })
 
 test('a generator role\'s review wake says to pick a candidate, never accept -m or feedback, both refused (#1652)', () => {
@@ -335,6 +334,23 @@ test('an active Workbench-mode session with no delegated tasks still runs scout 
   expect(note.map(o => [o.sessionID, o.text, o.delivery, o.resume])).toEqual([
     ['ses_drv', SCOUT_NOTE('the weekly model check is due: ask your driver to run it (wb scout lists what to check)'), 'steer', false],
   ])
+})
+
+test('#1992: a recent waiting task holds optimize off only when delegated in this load', async () => {
+  const mine = world()
+  mine.task('t1', P.review)
+  mine.files[`${HOME}/tasks/t1/acked`] = String(mine.now / 1000 + 10)
+  mine.lane.delegated.add('t1')
+  await mine.lane.ended('ses_drv')
+  await new Promise(r => setTimeout(() => r(undefined), 5))
+  expect(mine.calls.includes('optimize start --if-due')).toBe(false)
+
+  const other = world()
+  other.task('t1', P.review, { driver: { tool: 'claude' } }, 'ses_other')
+  other.files[`${HOME}/tasks/t1/acked`] = String(other.now / 1000 + 10)
+  await other.lane.ended('ses_drv')
+  await new Promise(r => setTimeout(() => r(undefined), 5))
+  expect(other.calls.includes('optimize start --if-due')).toBe(true)
 })
 
 test('#1720: the update line is toasted once per news, by either host (update-told.json)', async () => {

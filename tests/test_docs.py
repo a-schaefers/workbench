@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import cli, context, runner  # noqa: E402
+from workbench import cli, context, runner, store  # noqa: E402
 
 CLAUDE = (ROOT / "CLAUDE.md").read_text()
 ARCH = (ROOT / "ARCHITECTURE.md").read_text()
@@ -130,7 +130,7 @@ class DocsMatchTheCode(unittest.TestCase):
     # Only the owner moves a number left of -N (2026-12-08: patches and minors were jumping too
     # fast, 2.6.3 to 2.6.5 in a week, and a minor was proposed for one new host): a base joins
     # this list on their word alone
-    OWNER_BASES = ("2.6.5", "2.6.7")
+    OWNER_BASES = ("2.6.5", "2.6.7", "2.6.8")
 
     def test_the_version_is_a_base_the_owner_set_and_a_release_number_up_to_99(self):
         from workbench import __version__
@@ -950,17 +950,19 @@ class TypeScriptOrPureScript(unittest.TestCase):
 
 
 class OneCopyOfWbsShapes(unittest.TestCase):
-    """#1323: what wb sends (the task files, notices, the chat's state, settings.py's rows, wb's
-    JSON) is declared once, in mod/types/wire.d.ts. The web app kept its own copy of the chat's
-    shapes, the mod its own of `wb route --json`'s, and the OpenCode plugin read them all as
+    """#1323, #1992: what wb sends (the task files, notices, the chat's state, settings.py's rows,
+    wb's JSON) is declared once, in mod/types/wire.d.ts. The web app kept its own copy of the
+    chat's shapes, the mod its own of `wb route --json`'s, and the OpenCode plugin read them all as
     `Record<string, any>`: a field wb renamed met no type check but the one copy someone
-    remembered. Each of the three takes them from there, and none declares one of them again."""
+    remembered. Each of the four (web app, mod, OpenCode plugin, agy plugin) takes them from there,
+    and none declares one of them again."""
 
     WIRE = "mod/types/wire.d.ts"
     READERS = ("workbench/chat_static/src/types.d.ts", "mod/hooks/register.tsx", "mod/hooks/tasks.ts",
-               "mod/hooks/modeline.ts", "opencode-plugin/pane.ts", "opencode-plugin/notices.ts", "opencode-plugin/chat.ts")
+               "mod/hooks/modeline.ts", "opencode-plugin/pane.ts", "opencode-plugin/notices.ts",
+               "opencode-plugin/chat.ts", "agy-plugin/chat.ts", "agy-plugin/mode.ts", "agy-plugin/notices.ts")
 
-    def test_the_web_app_the_mod_and_the_opencode_plugin_take_wbs_shapes_from_one_module(self):
+    def test_the_web_app_and_all_three_hosts_take_wbs_shapes_from_one_module(self):
         wire = (ROOT / self.WIRE).read_text()
         names = set(re.findall(r"^export type (\w+)\b", wire, re.M))
         self.assertTrue({"TaskFile", "StatusFile", "NoticeRow", "ChatMsg", "Snapshot", "SettingRow", "RouteJson"} <= names)
@@ -968,7 +970,8 @@ class OneCopyOfWbsShapes(unittest.TestCase):
             self.assertTrue(re.search(r"(?:from |import\()'[./a-z]*/wire\.(?:js|d\.ts)'", (ROOT / reader).read_text()),
                             f"{reader} takes no shape from {self.WIRE}")
         files = [ROOT / r for r in ("workbench/chat_static/src/types.d.ts", "mod/types/index.d.ts")]
-        files += sorted((ROOT / "opencode-plugin").glob("*.ts*")) + sorted((ROOT / "mod/hooks").glob("*.ts*"))
+        files += sorted((ROOT / "opencode-plugin").glob("*.ts*")) + sorted((ROOT / "agy-plugin").glob("*.ts*"))
+        files += sorted((ROOT / "mod/hooks").glob("*.ts*"))
         files += sorted((ROOT / "workbench/chat_static/src").glob("*.ts"))
         for f in files:
             for kind, name, body in re.findall(r"^(?:export )?(interface|type) (\w+)\b[^=\n{]*(=?)", f.read_text(), re.M):
@@ -978,6 +981,18 @@ class OneCopyOfWbsShapes(unittest.TestCase):
                     line = re.search(rf"^(?:export )?type {name}\b.*$", f.read_text(), re.M).group(0)
                     self.assertRegex(line, rf"=\s*(?:import\('[^']*types/wire\.js'\)\.)?{name}\s*$",
                                      f"{f.relative_to(ROOT)}: its {name} isn't {self.WIRE}'s")
+
+
+class DeliverThreadRegex(unittest.TestCase):
+    """#1992: mod/hooks/deliver.ts's addressedTo host-prefix alternation stays pinned to store.THREAD_RE."""
+
+    def test_addressed_to_host_prefixes_match_store_thread_re(self):
+        py_m = re.fullmatch(r"\(([^)]+)\):\[\\w-\]\{1,128\}", store.THREAD_RE.pattern)
+        self.assertIsNotNone(py_m, store.THREAD_RE.pattern)
+        deliver = (ROOT / "mod" / "hooks" / "deliver.ts").read_text()
+        ts_m = re.search(r"/\^\(\?:([^)]+)\):\[\\w-\]\{1,128\}\$/", deliver)
+        self.assertIsNotNone(ts_m, "addressedTo regex not found in mod/hooks/deliver.ts")
+        self.assertEqual(ts_m.group(1), py_m.group(1))
 
 
 def ts_strings(code: str) -> list[tuple[int, str]]:

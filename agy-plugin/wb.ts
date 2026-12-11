@@ -6,6 +6,9 @@ import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseAwayAtMs, readSessionAway } from '../mod/hooks/away.ts'
+import type { SessionAwayOpts } from '../opencode-plugin/wb.ts'
+import { createOwnerChecker } from './owner.ts'
 
 export type Options = Readonly<Record<string, unknown>> | undefined
 
@@ -118,4 +121,43 @@ export function sessionRunner(
       child.stdin.end(opts.input ?? '')
     }
   })
+}
+
+export interface AgySessionAwayOpts extends Omit<SessionAwayOpts, 'host'> {
+  readonly isPidAlive?: (pid: number, start?: string) => boolean
+  readonly machine?: string
+  readonly pidns?: string
+}
+
+export function sessionAway(opts: AgySessionAwayOpts): boolean {
+  const owner = createOwnerChecker({
+    home: opts.home,
+    now: opts.now,
+    read: opts.read,
+    list: opts.list,
+    userHome: opts.userHome,
+    fold: opts.fold,
+    paths: opts.paths,
+    real: opts.real,
+    stat: opts.stat,
+    isPidAlive: opts.isPidAlive,
+    machine: opts.machine,
+    pidns: opts.pidns,
+  })
+  return readSessionAway({
+    home: opts.home,
+    now: opts.now,
+    read: opts.read,
+    list: opts.list,
+    hasPort: opts.hasPort,
+    isMine: (sp) => (!sp.session && !opts.dir ? false : owner.isTaskMine(sp, opts.session, opts.dir ?? '')),
+  })
+}
+
+export async function resolveSessionAway(
+  opts: Omit<AgySessionAwayOpts, 'dir'> & { readonly dir: () => Promise<string> | string },
+): Promise<boolean> {
+  const home = opts.home.replace(/\/+$/, '')
+  if (!(parseAwayAtMs(opts.read(`${home}/chat/away.json`)) > 0)) return false
+  return sessionAway({ ...opts, dir: await opts.dir() })
 }

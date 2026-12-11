@@ -25,7 +25,6 @@ function world(files: Record<string, string> = {}) {
   const prompts: Record<string, unknown>[] = []
   const answers: Record<string, { ok: boolean; out: string }> = {
     'chat url --json': { ok: true, out: '{"state": "up", "url": "http://localhost:8090/#t"}' },
-    'chat away': { ok: true, out: 'here' },
   }
   // on the Workbench agent (#1695): a prompt typed in a session on another one moves nothing
   const sessions: Record<string, { id: string; parentID?: string; agent?: string; revert?: unknown; time?: { created?: number; busy?: number; idle?: number } }> = {
@@ -518,10 +517,11 @@ test('while away a dialog\'s line goes at once, and a form ended with its turn c
   const w = world()
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
   w.mine()
-  w.answers['chat away'] = { ok: true, out: 'away' }
+  w.files['away.json'] = JSON.stringify({ at: w.now() / 1000 - 10 })
   w.answers['chat notice --tool'] = { ok: true, out: '1800000000500-cafe02' }
   await w.lane.event({ id: 'f', type: 'form.created', data: { form: { id: 'frm_1', sessionID: 'ses_root', title: 'Server asks', metadata: { kind: 'mcp' } } } })
   expect(w.said().includes('chat notice --tool=form --kind=elicitation --text=Server asks')).toBe(true)
+  expect(w.said().includes('chat away')).toBe(false)
   w.calls.length = 0
   await w.lane.event({ id: 'x', type: 'session.execution.interrupted', data: { sessionID: 'ses_root', reason: 'user' } })
   expect(w.said().includes('chat notice --done 1800000000500-cafe02')).toBe(true)
@@ -577,8 +577,9 @@ test('while away the question tool is refused into the web chat; at the terminal
   const w = world()
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
   await w.lane.beforeTool({ tool: 'question', sessionID: 'ses_child' }) // here: no refusal
-  w.answers['chat away'] = { ok: true, out: 'away' }
+  w.files['away.json'] = JSON.stringify({ at: w.now() / 1000 - 10 })
   expect((await failure(w.lane.beforeTool({ tool: 'question', sessionID: 'ses_child' }))).includes(AWAY_QUESTION)).toBe(true)
+  expect(w.said().includes('chat away')).toBe(false)
   await w.lane.beforeTool({ tool: 'question', sessionID: 'ses_two' })   // not the listener's
   await w.lane.beforeTool({ tool: 'shell', sessionID: 'ses_root' })
 })
@@ -823,7 +824,8 @@ test('a message sent to a conversation no TUI shows now, or that left the Workbe
 test('an unaddressed message still goes only to the listener, and an addressed one never through the listener\'s path (#1704)', async () => {
   const plain = message('1800000000000-aaaaaa', 'whoever listens')
   const other = message('1800000000001-bbbbbb', 'for Claude', { thread: 'claude:sess-1' })
-  const w = world({ 'open.json': waiting(plain, other) })
+  const forAgy = message('1800000000002-cccccc', 'for Antigravity', { thread: 'agy:conv-123' })
+  const w = world({ 'open.json': waiting(plain, other, forAgy) })
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
   w.mine()
   w.calls.length = 0
@@ -832,9 +834,20 @@ test('an unaddressed message still goes only to the listener, and an addressed o
   expect(w.prompts.map(p => p.text)).toEqual([chatPrompt(plain)])
 })
 
+test('an agy-addressed message alone in open.json is left untouched by OpenCode\'s listener (#1992)', async () => {
+  const forAgy = message('1800000000002-cccccc', 'for Antigravity', { thread: 'agy:conv-123' })
+  const w = world({ 'open.json': waiting(forAgy) })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  w.calls.length = 0
+  await w.lane.poll()
+  expect(w.said().filter(s => s.startsWith('chat claim'))).toEqual([])
+  expect(w.prompts).toEqual([])
+})
+
 test('a message\'s address and age: only a thread id is one, and a message delivered two minutes or more after it was sent says how old (#1704)', () => {
-  expect([addressedTo({ thread: 'opencode:ses_1' }), addressedTo({ thread: 'claude:abc-1' }), addressedTo({}),
-    addressedTo({ thread: 'x:y' }), addressedTo({ thread: 7 })]).toEqual(['opencode:ses_1', 'claude:abc-1', '', '', ''])
+  expect([addressedTo({ thread: 'opencode:ses_1' }), addressedTo({ thread: 'claude:abc-1' }), addressedTo({ thread: 'agy:conv-123' }),
+    addressedTo({}), addressedTo({ thread: 'x:y' }), addressedTo({ thread: 7 })]).toEqual(['opencode:ses_1', 'claude:abc-1', 'agy:conv-123', '', '', ''])
   const at = 1_800_000_000
   expect(lateNote(at, at * 1000 + LATE_MS - 1)).toBe('')
   expect(lateNote(at, at * 1000 + LATE_MS)).toBe('(sent 2 minutes ago) ')
