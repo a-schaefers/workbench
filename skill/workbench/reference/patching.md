@@ -2,8 +2,8 @@
 
 Read from the /workbench skill when workbench itself misbehaves (a crash, a false report, a doc
 that is wrong), when `wb update` refuses over local changes or a patch that no longer applies,
-or when the user wants to change how workbench works for them; and for a skill, an `<app>-lite`
-command or an MCP server you use (*Other repos*, below), and keeping those up to date (*Keeping
+or when the user wants to change how workbench works for them; and for a skill, CLI tool or an MCP
+server you use (*Other repos*, below), and keeping those up to date (*Keeping
 them up to date*, at its end). The contributor's rules are in
 CONTRIBUTING.md at the root of workbench's code (two directories above `readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/workbench"`); read it, and that root's CLAUDE.md, before the first patch.
 
@@ -146,10 +146,10 @@ first. Tell the user the path it printed (`~/Downloads`, else `$WB_HOME/patches/
 address it printed, and pass on its one line that the patch files name the commit author (their
 git name and email): they may edit those first. Sending it is theirs; never email it yourself.
 
-## Other repos: a skill, an `<app>-lite` command or an MCP server you use
-The same everybody-or-just-them rule (above), for a tool workbench doesn't own: the skills for
-ArtCraft's apps (github.com/a-schaefers/artcraft-skills-lite, github.com/midasmatterhorn/artcraft-skills),
-an `<app>-lite` command, an MCP server. `wb patch` stays workbench's own; these go through
+## Other repos: a skill, CLI tool or MCP server you use
+The same everybody-or-just-them rule (above), for a tool workbench doesn't own: skills (such as
+ArtCraft's at github.com/midasmatterhorn/artcraft-skills), a CLI tool or an MCP server. `wb patch`
+stays workbench's own; these go through
 `wb upstream`. Only you notice and offer: agents never get the user's skills, and one that trips
 on a tool says so in a question. Two triggers, two levels of asking:
 - **A bug or an improvement you found** (wrong, a crash, a false check): say so in a line, say
@@ -157,7 +157,7 @@ on a tool says so in a question. Two triggers, two levels of asking:
   everybody, "… and PR it upstream"; at Careful, a question); on a yes, steps 1–4, and for everybody step 5. Offered
   once, ever: the answer goes to `wb notes add` ("Tool bugs: fix locally, no PRs"), kept across
   sessions; their "just send them" is `wb studio ask github never --said "<their words>"`.
-- **Upstream drift.** A derived skill (the lite set is one) names the revision each part was made
+- **Upstream drift.** A derived skill names the revision each part was made
   from, `upstream: <owner>/<repo>@<sha> <path>`, under `metadata:` in its SKILL.md's frontmatter
   and in a header line of its scripts and references (`# upstream: …`, `<!-- upstream: … -->`);
   `app: <App> <version> (<build>)` is the app it was checked on. Before relying on such a skill
@@ -176,8 +176,7 @@ on a tool says so in a question. Two triggers, two levels of asking:
   skipped for this job would never come back for the one it does affect. Until then leave its sha
   and tell the user what's still pending. Commit on `local` (steps 1–3), tell the
   user in one line what changed upstream and what you changed, then offer the PR (step 5) to the
-  skill's own repo (github.com/a-schaefers/artcraft-skills-lite for the lite set), never the repo
-  it follows, or send it, as their once-ever answer above says. A change that doesn't touch the job: leave the file as it is. An `app:` line older
+  skill's own repo, never the repo it follows, or send it, as their once-ever answer above says. A change that doesn't touch the job: leave the file as it is. An `app:` line older
   than the installed app (`flatpak info <id>`, the app's own `--version`) is a reason to check a
   recipe that misbehaves, not a fix by itself.
 
@@ -190,8 +189,8 @@ Below, `<remote>` is the clone's `upstream` remote when it has one, else `origin
 
    | Kind | The fix goes in | Put in use |
    |---|---|---|
-   | Linked into a checkout (the lite skills in `~/.claude/skills`) | that clone | live from the next session |
-   | A copy whose marker names its clone (the lite's OpenCode copy) | the clone the marker names | that repo's `./install.sh` again (it replaces only copies it made) |
+   | Linked into a checkout (e.g. symlinked into `~/.claude/skills`) | that clone | live from the next session |
+   | A copy whose marker names its clone (`.installed-by-<repo>`) | the clone the marker names | that repo's `./install.sh` again (it replaces only copies it made) |
    | A copy with no record of where it came from (midasmatterhorn's `install.sh` copy) | once the user confirms the repo, a full clone (never `--depth 1`) at `~/.local/share/workbench/repos/<owner>-<name>`, never under `$WB_HOME/imports/` (`wb gc` removes it); first `diff -r` the installed copy against it, and commit any edits of the user's as the first commit | its `install.sh --force` again, or a symlink to the clone (upstream's README allows it): either as Asking first's `delete` says (asked at the default), since `--force` deletes first |
    | An MCP server run from a checkout | that checkout | rebuilt if it builds (`npm run build`), then restarted |
    | A skill in the agents' library (`wb skill import`) | `wb skill patch` for this user; for upstream, the same fix in a full clone of the repo its library commit's `Source:` line names | as a copy |

@@ -355,16 +355,17 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertIn("since", models.GpuLease.__init__.__code__.co_names)
         self.assertIn("Waiters take a slot in no set order", " ".join(ARCH.split()))
 
-    def test_the_media_flow_names_both_artcraft_skill_collections_and_what_agents_may_run(self):
+    def test_the_media_flow_names_upstream_artcraft_skills_and_what_agents_may_run(self):
         # The owner, 2026-12-02: one documented flow for all media work, who runs it and with
-        # what, both skill collections for ArtCraft's apps named. Its claims about the agents are
-        # the shell allowlist's: ffmpeg, ffprobe and magick run there, a Flatpak app and Aseprite
-        # don't (a Flatpak can't write its runtime files in the lane): a change to either says
-        # rewrite the flow.
+        # what; 2026-12-11 (midasmatterhorn/artcraft-skills#6): recommend upstream artcraft-skills
+        # directly, no *-lite recommendations. Its claims about the agents are the shell allowlist's:
+        # ffmpeg, ffprobe and magick run there, a Flatpak app and Aseprite don't (a Flatpak can't
+        # write its runtime files in the lane): a change to either says rewrite the flow.
         from workbench import context
         creative = " ".join((ROOT / "skill/workbench/reference/creative.md").read_text().split())
-        for repo in ("github.com/a-schaefers/artcraft-skills-lite", "github.com/midasmatterhorn/artcraft-skills"):
-            self.assertIn(repo, creative)
+        self.assertIn("github.com/midasmatterhorn/artcraft-skills", creative)
+        self.assertNotIn("artcraft-skills-lite", creative)
+        self.assertNotIn("-lite", creative)
         skill = " ".join((ROOT / "skill/workbench/SKILL.md").read_text().split())
         self.assertIn("read `reference/creative.md` first", skill)
         self.assertIn("## Media work: who does it", ARCH)
@@ -483,8 +484,8 @@ class DocsMatchTheCode(unittest.TestCase):
                 self.assertIsNone(old.search(text))
 
     def test_the_skill_offers_fixes_to_the_tools_it_uses_and_follows_upstream_drift_by_itself(self):
-        # The patch-any-tool design (2026-12-02): a bug found in a skill, an <app>-lite command or
-        # an MCP server is offered (local fix first, then the pull request); a derived skill whose
+        # The patch-any-tool design (2026-12-02): a bug found in a skill, CLI tool or
+        # MCP server is offered (local fix first, then the pull request); a derived skill whose
         # upstream moved is fixed locally without asking (the owner: "regardless we fix it auto per
         # upstream"), then the pull request offered. Every send goes through wb upstream post,
         # whose flags and drift command PR 1 added: a rename there fails here, read from the
@@ -496,8 +497,9 @@ class DocsMatchTheCode(unittest.TestCase):
         patching = " ".join((ROOT / "skill/workbench/reference/patching.md").read_text().split())
         other = patching[patching.index("## Other repos"):patching.index("## gh, GitHub's CLI")]
         for text in (ours, other):
-            for repo in ("github.com/a-schaefers/artcraft-skills-lite", "github.com/midasmatterhorn/artcraft-skills"):
-                self.assertIn(repo, text)
+            self.assertIn("github.com/midasmatterhorn/artcraft-skills", text)
+            self.assertNotIn("artcraft-skills-lite", text)
+            self.assertNotIn("<app>-lite", text)
             # an offer, a one-line mention below Careful, never a question waited on (#1720, 2026-12-04)
             self.assertIn('"I can fix it locally: say so and I will"', text)
             self.assertIn("wb upstream drift <its folder>", text)

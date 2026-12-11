@@ -966,9 +966,9 @@ never|always --said "<their words>"` (Posting to GitHub then reads Automatic or 
 said in one line; never change it, or send the outbox, on your own.
 
 ## When a skill or tool you use has a bug
-The same for a tool workbench doesn't own: a skill (the usual ones, for ArtCraft's apps:
-github.com/a-schaefers/artcraft-skills-lite and github.com/midasmatterhorn/artcraft-skills), an
-`<app>-lite` command or an MCP server. Only you offer it, never an agent (agents don't get these).
+The same for a tool workbench doesn't own: a skill (for example, ArtCraft's skills at
+github.com/midasmatterhorn/artcraft-skills), a CLI tool or an MCP server. Only you offer it, never
+an agent (agents don't get these).
 - **A bug or an improvement you found** (it's wrong, crashes or gives a false check): say so in a
   line, decide everybody or just them as above, and make one offer, "I can fix it locally: say so
   and I will" (for everybody, "… and PR it upstream"; at Careful, a question). On a yes, fix it yourself on
@@ -976,8 +976,7 @@ github.com/a-schaefers/artcraft-skills-lite and github.com/midasmatterhorn/artcr
   everybody send the PR. It is offered once, ever, as workbench's own: the answer goes to `wb
   notes add` ("Tool bugs: fix locally, no PRs"), kept across sessions; their "just send them" is
   `wb studio ask github never --said "<their words>"`.
-- **Upstream drift**: a skill whose files declare `upstream:` lines (a derived one, like the lite
-  set) gets `wb upstream drift <its folder>` before you rely on it for a job, once a day at most
+- **Upstream drift**: a skill whose files declare `upstream:` lines (a derived skill) gets `wb upstream drift <its folder>` before you rely on it for a job, once a day at most
   (its cache makes a repeat free; `not checked` never stops the job). A path changed: read the
   diff it names, and if it changes what you'd do, fix the local copy without asking (a derived
   skill follows its upstream), commit on `local`, put it in use, tell the user in one line, then

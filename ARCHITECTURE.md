@@ -8826,15 +8826,11 @@ name no model (`tests/test_docs.py`); no tool, service or model is named in code
   answers to offers, each made once ever (the `offers` topic; #1751: one store, handed to every workbench-mode session, its declined lines printed by `wb studio`, `wb studio learned` and `wb scout` too). A job across sessions keeps `.workbench/job.md`, kept out of git through
   `.git/info/exclude`.
 
-The ArtCraft apps have two community skill collections, named there to be used together:
-`a-schaefers/artcraft-skills-lite` (one `<app>-lite` command for each of the 17 apps, media,
-documents, PDFs, spreadsheets and CAD alike, a few KB each: plan lines checked against the app's own
-commands before anything runs, results read back as numbers a model without vision can check; Linux, any
-install of the app (Flatpak, AppImage, a distro package, a tarball; macOS untested); for doing the work, small models, and the size the agents' library takes, *The skill library*)
-and `midasmatterhorn/artcraft-skills` (45–60 KB each, every app and platform, audited: for knowing, the
-command a job needs that the lite words don't cover, then run as a lite `step` line; too big for the
-library). Claude finds what is installed (`wb studio`'s look: desktop entries, a lite command named on
-the page) and installs what a job needs (the lite repo's `install.sh`), said in one line as it starts
+The ArtCraft apps use the upstream community skill collection, `midasmatterhorn/artcraft-skills`
+(45–60 KB each, audited and cited across Linux, macOS and Windows; too big for the agents' library,
+for the driver's own use when running the apps' CLIs directly). The driver finds what is installed
+(`wb studio`'s look: desktop entries, installed skills) and installs what a job needs (from
+`midasmatterhorn/artcraft-skills` and the app as ArtCraft ships it), said in one line as it starts
 (*Images*: setup is optional; asked first only where Asking first asks before `installs`).
 
 ## The studio
@@ -19827,7 +19823,7 @@ repos you've tracked (wb upstream).` (`wb upstream`'s; Settings' says it in the 
 
 #### Pull requests to other repos
 
-2026-12-02: a driver that fixes a skill, an `<app>-lite` command or an MCP server it uses keeps the fix on branch `local` of
+2026-12-02: a driver that fixes a skill, CLI tool or MCP server it uses keeps the fix on branch `local` of
 that tool's own clone (plain git, set by the driver: `switch -c local --track origin/<default>`, `branch.local.rebase
 true`; no wb code writes it) and may offer it upstream. `wb upstream track DIR` records the clone in
 `$WB_HOME/upstream-repos.json` by its real path and the GitHub repo its `upstream` (else `origin`) remote names; it
@@ -19858,7 +19854,7 @@ upstream post pr`; off GitHub, `git format-patch` to `~/Downloads`.
 
 #### Upstream drift
 
-The owner, 2026-12-02: a skill derived from another (an `<app>-lite` set) notes the upstream revision each part was made
+The owner, 2026-12-02: a skill derived from another notes the upstream revision each part was made
 from, and before relying on it the driver checks whether upstream changed that path since, then follows it. The
 declared-source lines, read only by `upstream.declared` (the format in its docstring; it may still change): in
 SKILL.md's frontmatter, under `metadata:`, `upstream: <owner>/<repo>@<40-hex sha> <path>` (or a YAML list of
@@ -21462,7 +21458,7 @@ doc needs its own `!/` line).
   (toasts only `update available` and `LOCAL_CHANGES`, the opening of `patches.CHECK_LINE`) and `UPDATE` (reloads only
   after `updated`).
 - **`patches.json`'s keys** (`source`, `upstream`) **and `patches.source_dir`'s default** → the mod's `upstreamRefusal`.
-- **Pull requests to other repos** (2026-12-02): the outbox's `dir` row (`upstream.pr_fields`, `upstream.items`' rule, `upstream.line`) ↔ `cli._send_queued_pr` ↔ `patches.open_pr` ↔ `patches.send`, which calls it with `agent_ok` (its own #1310 rule) and without `ask_push` (its gh calls are pinned by LocalPatches' send tests) or `branch_guard`; `patches.branch_refusal` ↔ `upstream.pr_fields` and `open_pr`, both refusing it. `upstream-repos.json`'s shape (`upstream.tracked`, `note_sent`) ↔ `clone_lines`; `upstream.STOPS`' `auto` wording ↔ what tracking covers. **The declared-source format** (`upstream.declared`'s docstring and regexes) ↔ the skill sets that write it (artcraft-skills-lite, bdf27bd) ↔ `upstream-drift.json`'s key (`<repo>@<sha> <path>`, `_SOURCE`) ↔ `_drift_cached`, which rereads the files to drop a bumped sha. SKILL.md's *When a skill or tool you use has a bug* and patching.md's *Other repos* ↔ `wb upstream`'s `track`, `post pr` (`--dir`, `--branch`), `post issue --repo` and `drift`, and drift's `diff: gh api repos/…/compare/…` line (`upstream._said`) and `_SOURCE`'s 40-hex sha, which the steps quote (`tests/test_docs.py` pins both sides: the texts, `upstream`'s parser actions and options, and `_said`'s output).
+- **Pull requests to other repos** (2026-12-02): the outbox's `dir` row (`upstream.pr_fields`, `upstream.items`' rule, `upstream.line`) ↔ `cli._send_queued_pr` ↔ `patches.open_pr` ↔ `patches.send`, which calls it with `agent_ok` (its own #1310 rule) and without `ask_push` (its gh calls are pinned by LocalPatches' send tests) or `branch_guard`; `patches.branch_refusal` ↔ `upstream.pr_fields` and `open_pr`, both refusing it. `upstream-repos.json`'s shape (`upstream.tracked`, `note_sent`) ↔ `clone_lines`; `upstream.STOPS`' `auto` wording ↔ what tracking covers. **The declared-source format** (`upstream.declared`'s docstring and regexes) ↔ any derived skill declaring `upstream:` ↔ `upstream-drift.json`'s key (`<repo>@<sha> <path>`, `_SOURCE`) ↔ `_drift_cached`, which rereads the files to drop a bumped sha. SKILL.md's *When a skill or tool you use has a bug* and patching.md's *Other repos* ↔ `wb upstream`'s `track`, `post pr` (`--dir`, `--branch`), `post issue --repo` and `drift`, and drift's `diff: gh api repos/…/compare/…` line (`upstream._said`) and `_SOURCE`'s 40-hex sha, which the steps quote (`tests/test_docs.py` pins both sides: the texts, `upstream`'s parser actions and options, and `_said`'s output).
   **Where workbench lives on GitHub** → the mod's `UPSTREAM` and, on a rename, the old name into `FORMER_UPSTREAM` (patches.py keeps no constant: `note_install` reads the
   remote's URL), `webpush.SUBJECT`, `scripts/github-settings.sh`, `.github/ISSUE_TEMPLATE/config.yml`, the README's badges and CONTRIBUTING.md's `gh issue` lines. **The owner's GitHub Sponsors** (`github.com/sponsors/a-schaefers`) → `.github/FUNDING.yml` (GitHub's own Sponsor button on the repo page) and the README's Sponsor button, a large badge on its own line under the tagline. **Workbench's contact** (`patches.UPSTREAM_CONTACT`, #1291) →
   `wb patch zip`'s README.txt and output (its row in *Every `wb` command* quotes the line), CONTRIBUTING.md's
