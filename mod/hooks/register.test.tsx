@@ -6469,8 +6469,12 @@ test('the bar the words fall into is lit end to end before it slides up, at any 
     }
   expect(late).toEqual([])
   for (const [cols, rows, bar] of [[200, 50, 49], [120, 40, 12], [60, 27, 26], [40, 21, 20]] as const) {
-    const { out } = allFrames(cols, rows, { stage: 1, bar })
-    const last = out[out.length - 1]!
+    // 2026-12-10, nightly run 48670031888 on Claude Code 2.1.341: rendering all 62 frames of 200x50
+    // timed out at 5 s twice in a row, while this check only reads the final frame. Frame 46 (RISE)
+    // locks in p.ending = 'fall' as a real play does, then we render the last frame directly.
+    const p = plan(cols, rows, { stage: 1, bar })!
+    frameCells(p, 46)
+    const last = frameCells(p, frameCount(p) - 1)
     expect([cols, barRows(last, cols, rows)]).toEqual([cols, [bar]])        // whole, on the modeline's row at the end
     // no words on it: the page's modeline brings them in the theme's inverseText, bold, as it always draws them
     expect(Array.from({ length: cols }, (_, c) => last[(bar * cols + c) * 3]).every(ch => ch === 0x20)).toBe(true)
