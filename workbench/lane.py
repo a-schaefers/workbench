@@ -466,9 +466,7 @@ def _only_ports(libc, fd: int, only: set[int]) -> None:
 def gaps(version: int | str) -> list[str]:
     """What this Landlock version, or "seatbelt" (SEATBELT_GAPS), breaks for the agent's tools,
     for `wb doctor` (the 2026-11-16 audit: ABI 1 kernels, such as Debian 12's). What an older ABI
-    can't confine (truncate before 3, signals before 6, UNIX sockets before 9) is a risk the user
-    lives with, which doctor no longer lists (#1322); a tool that fails is a different thing, and
-    the merge of #1322's areas dropped this line with them (2026-11-24)."""
+    still lets an agent reach outside its lane is `unconfined_gap`."""
     if version == "seatbelt":
         return list(SEATBELT_GAPS)
     if version == 1:
@@ -476,6 +474,19 @@ def gaps(version: int | str) -> list[str]:
                 "(\"Invalid cross-device link\"; most tools fall back to a copy) before ABI 2 "
                 "(Linux 5.19)"]
     return []
+
+
+def unconfined_gap(version: int) -> str:
+    """What an older Landlock ABI (1..8) still lets an agent reach outside its lane, for
+    `wb doctor` and `wb setup`, or "" (0: no Landlock has its own line; 9+: scoped)."""
+    if not 0 < version < 9:
+        return ""
+    parts = ["UNIX sockets outside the lane (the session bus, SSH agent, X11: ABI 9, Linux 6.19+)"]
+    if version < 6:
+        parts.append("abstract UNIX sockets and signals to outside processes (ABI 6, Linux 6.12+)")
+    if version < 4:
+        parts.append("local daemons' TCP ports (ABI 4, Linux 6.7+)")
+    return "doesn't block " + "; ".join(parts)
 
 
 # What Seatbelt breaks for the agent's tools, as gaps() says Landlock's ABI 1 does; what it can't

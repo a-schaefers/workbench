@@ -33,20 +33,20 @@ edited. `scripts/ship.sh` in the background waits on CI and the merge; fix a fai
 branch and ship again. Agents you start are told this in their prompt.
 
 ## Checks before committing
-main takes no direct push. Work in a worktree (`git worktree add ../wb-<x> -b <x> origin/main`),
-never in this shared clone; remove both once merged. `scripts/ship.sh` pushes, opens the
-PR and arms auto-merge as you, so run it only when the user has said to ship, in the background
-(ARCHITECTURE.md, *Shipping to main*). Never push, open a PR or an issue, or comment unasked.
-- **Feature-complete** (the owner, 2026-12-11, `2.6.7-3`): no new features are planned from here
-  forward—only stabilization, bug fixes, security, host/provider compatibility, performance and docs.
+main takes no direct push: work in a worktree (`git worktree add ../wb-<x> -b <x> origin/main`),
+never this clone, and remove both once merged. `scripts/ship.sh` pushes, opens the PR and arms
+auto-merge (run only when asked, in background; ARCHITECTURE.md, *Shipping to main*). Never push,
+open a PR/issue, or comment unasked.
+- **Feature-complete** (the owner, 2026-12-11, `2.6.7-3`): no new features from here—only
+  stabilization, bug fixes, security, host/provider compatibility, performance and docs.
 - The docs match the change; the tests the change adds or edits, alone; CI runs the rest.
-- **No flaky tests** (2026-12-05): one that flakes twice (a `Flaky test` warning, or red then green
-  on a commit) is made deterministic (wait on the event) or deleted that day, unasked.
-- Educated guesses are fine (2026-11-24): a sound default ships without exhaustive local tests or
-  GPU benches. Measure when unclear and cheap; else decide, ship, let real use correct it.
-- Versions are cut by hand. Every release adds 1 to `-N`, whatever its theme: 2.6.7-1, 2.6.7-2, …
-  2.6.7-99. Only the owner moves a number left of `-N`, never a patch, minor or major on your own
-  (2026-12-08); `tests/test_docs.py` pins the bases allowed.
+- **No flaky tests** (2026-12-05): one flaking twice (`Flaky test` warning, or red then green) is
+  made deterministic (wait on the event) or deleted unasked—except security/sandbox tests (`lane`,
+  `netns`, `keyhole`, `gitguard`, `privacy`), which must be made deterministic, never deleted unasked.
+- Educated guesses are fine (2026-11-24): sound defaults ship without exhaustive local tests or GPU
+  benches; measure when unclear and cheap, else decide and ship.
+- Versions are cut by hand: add 1 to `-N` per release (2.6.7-1, …); only the owner moves a number
+  left of `-N` (2026-12-08; `tests/test_docs.py` pins bases).
 - `chat.py`, `webpush.py`, `chat_static/`: CI's `chat.yml` runs the browser test (Playwright isn't a dependency).
 - `workbench/story.py` (the chat's, hosts' and docs' sentences): `python3 scripts/gen_story.py` rewrites its copies (`mod/hooks/story.ts` too).
   The page's scripts are TypeScript, `chat_static/src/`: edit there, `python3 scripts/web.py build`, commit

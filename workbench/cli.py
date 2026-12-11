@@ -1183,6 +1183,8 @@ def _busy_api(role: str, a, repo: Path, sub: str | None, tokens: int | None = No
                if kept[1] else f"{repo.name} is kept local ({kept[0]})")
     if why is None:  # commands.json's standing copy that holds a credential, as an API start's
         why = _standing_gap(context.repo_conf(repo, sub), repo, sub, advice=False) or None
+    if why is None:
+        why = _no_lane_api_gap(getattr(a, "allow_path", None), advice=False) or None
     if why is None:  # no price, or today at the day cap (#1019), without an API start's advice:
         # the role is on the GPU and this start only waits for it (wave 2's merge)
         why = meter.refusal(m, role, advice=False,  # round 1's input too (#1173)
@@ -1245,6 +1247,8 @@ def _fallback_start(role: str, size: str, a, repo: Path, sub: str | None, stack,
         return (f"the {role} role's fallback {fb.id} can't take it: every one of "
                 f"{models.api_provider(fb)}'s {models.API_PARALLEL} slots is taken")
     if gap := _standing_gap(context.repo_conf(repo, sub), repo, sub):
+        return f"the {role} role's fallback {fb.id} can't take it: {gap}"
+    if gap := _no_lane_api_gap(getattr(a, "allow_path", None)):
         return f"the {role} role's fallback {fb.id} can't take it: {gap}"
     return got
 
@@ -1584,7 +1588,7 @@ def _snap_test(test: str | None, lift: str, *, off: bool = False, kept: str | No
         if kept:
             die(f"{lead}; the lane stays on for this API task while {privacy.home_path(kept)} is "
                 "local-only (commands.json \"repos\")")
-        die(f"{lead}, or {lift} (the lane off for this task), or "
+        die(f"{lead}, or {lift} (the lane off for this task, in your own terminal), or "
             'commands.json "paths": ["*"] for every task')
 
 
@@ -1733,6 +1737,21 @@ def _standing_gap(conf: dict, repo: Path, sub: str | None, advice: bool = True) 
         if privacy.copy_holds_credential(repo / entry):
             return privacy.standing_refusal(entry, advice)
     return ""
+
+
+NO_LANE_API = ("this machine has no kernel sandbox (no Landlock, no sandbox-exec: wb doctor) to "
+               "keep credentials out of an API task's reach")
+NO_LANE_API_ADVICE = (": use a local GPU model, or opt in from your own terminal (--allow-path "
+                      '\'*\' for one task, or commands.json "paths": ["*"] for every task)')
+
+
+def _no_lane_api_gap(allow_path=(), *, advice: bool = True) -> str:
+    """Why an API task may not run unconfined on this machine now, or "": neither Landlock nor
+    Seatbelt holds here (`not lane.held()`), and the user hasn't opted out of the lane
+    (`commands.json "paths": ["*"]`, or `--allow-path '*'` from their own terminal)."""
+    if lane.held() or not context.lane_on() or "*" in (allow_path or ()):
+        return ""
+    return NO_LANE_API + (NO_LANE_API_ADVICE if advice else "")
 
 
 def _role(a) -> str:
@@ -2491,6 +2510,15 @@ def cmd_start(a):
         print(gpu_side_note(role, gap.split(": an API task", 1)[0], m)
               + " (with the secret in an environment variable instead, it could run on API)")
         _log_moved(a.name, role, m, "the GPU side", "commands.json copies a credential into every task")
+    if m.kind == "api" and (gap := _no_lane_api_gap(lane_dirs, advice=False)):
+        if a.model or side == "api" or routed.get("busy") or not routes.gpu_side_ok():
+            die(_no_lane_api_gap(lane_dirs), 3)
+        m, state, why, routed = pick_model(role, size, None, stack, a.name, tokens=first, side="gpu",
+                                           instead=_no_lane_api_gap(lane_dirs))
+        if m.kind == "api":
+            die(_no_lane_api_gap(lane_dirs), 3)
+        print(gpu_side_note(role, gap, m))
+        _log_moved(a.name, role, m, "the GPU side", "this machine has no kernel sandbox")
     if not state["available"] and not held_up and not a.force:
         die(_cant_run(m, state), 3)
     # tracked files only: an untracked scratch file said so on every start (#1322)
@@ -4855,6 +4883,10 @@ LANE_OFF_REFUSED = ("--path '*' turns the lane off, and with it the user's hidde
                     "commands.json \"hidden\", wb hide lists it), which only the user lifts, in a "
                     "terminal of their own, and nothing changed: name the directory the task "
                     "needs instead (--path <dir>)")
+LANE_OFF_MODEL_REFUSED = ("--path '*' turns the lane off, exposing credentials and every path "
+                          "outside the task, which only the user lifts, in a terminal of their "
+                          "own, and nothing changed: name the directory the task needs instead "
+                          "(--path <dir>)")
 LANE_OFF_SAID = ("the hidden list ({n}: commands.json \"hidden\") hides nothing from {whom} "
                  "while {its} lane is off")
 
@@ -4866,11 +4898,14 @@ def _hidden_count() -> str:
 
 
 def _lane_off_refused() -> str:
-    """Why this caller may not turn a lane off (`--path '*'`), or "": there is a hidden list,
-    and a model's shell or an unattended turn runs this wb (LANE_OFF_REFUSED)."""
-    if not (n := _hidden_count()) or not (store.under_model() or store.unattended()):
+    """Why this caller may not turn a lane off (`--path '*'`), or "": a model's shell, an
+    unattended turn, or a delegate's web token runs this wb (LANE_OFF_REFUSED with a hidden list,
+    else LANE_OFF_MODEL_REFUSED)."""
+    if not (store.under_model() or store.unattended() or (store.web_child() and store.web_via())):
         return ""
-    return LANE_OFF_REFUSED.format(n=n)
+    if n := _hidden_count():
+        return LANE_OFF_REFUSED.format(n=n)
+    return LANE_OFF_MODEL_REFUSED
 
 
 def _lane_dir(raw: str, guard: set[str] = frozenset(), task: store.Task | None = None) -> str:
@@ -5861,6 +5896,10 @@ def _route_start(a) -> None:
     # commands.json's standing copy that holds a credential: wb start's exit 3, here before
     # the dialog, which had the user approve a start wb start then refused (#1227)
     if (why := _standing_gap(context.repo_conf(repo, sub), repo, sub)):
+        die(why, 3)
+    if "*" in (ns.allow_path or []) and (why := _lane_off_refused()):
+        die(why, 3)
+    if why := _no_lane_api_gap(ns.allow_path):
         die(why, 3)
     line = start_line(ns.name, m)
     # nobody to show a dialog to (#1762): exit 3, the call goes through and wb start refuses it
@@ -13687,7 +13726,9 @@ def first_run(host: str = "claude-code") -> list[str]:
             for pid, why in skipped))
     out += api_key_lines(keys)
     v = lane.abi()
-    out.append(f"ok  Landlock ABI {v}: each agent writes only inside its task" if v else
+    gap = lane.unconfined_gap(v)
+    out.append(f"ok  Landlock ABI {v}: each agent writes only inside its task"
+               + (f" ({gap})" if gap else "") if v else
                "ok  Seatbelt: each agent writes only inside its task" if lane.kind() == "seatbelt" else
                "--  no lane here: agents run unconfined (on Linux, a 5.13+ kernel with Landlock "
                "on; on macOS, /usr/bin/sandbox-exec)")
@@ -14632,7 +14673,10 @@ def _api_role_lines(doc: dict) -> list[tuple[bool, str]]:
             out.append((False, str(e)))
             continue
         if state["available"]:
-            out.append((True, f"{role} role: {m.id} ready"))
+            if gap := _no_lane_api_gap():
+                out.append((False, f"{role} role: {m.id} can't run: {gap}"))
+            else:
+                out.append((True, f"{role} role: {m.id} ready"))
         else:
             out.append((False, _role_cant_run(m, state, routed) or f"{role} role: {m.id} can't run: {state['why']}"))
     return out
@@ -15013,6 +15057,8 @@ def cmd_doctor(a):
         line(held, f"agents write only in their lane ({name})" if held else
              f"the lane didn't hold a write outside it: {r.stderr.strip()[-200:] or 'the write went through'}")
         for gap in lane.gaps(v or "seatbelt"):  # what this kernel's lane breaks for the agent's tools
+            print(f"--  {name}: {gap}")
+        if gap := lane.unconfined_gap(v):
             print(f"--  {name}: {gap}")
         if gap := context.interop_gap():  # WSL: a Windows program escapes it (the 0.90 review)
             print(f"--  {gap}")
