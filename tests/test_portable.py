@@ -3034,6 +3034,19 @@ class Optimize(unittest.TestCase):
                     {"name": "AMD Radeon Pro 5500M", "driver": "metal", "vram": 4 * 2 ** 30}]):
             Path(os.environ["WB_MODELS"]).write_text("{}")
             self.assertTrue(optimize.no_gpu_here(models.discover()["ollama/m"]))  # an Intel Mac's
+        with mock.patch.object(models.hardware, "system", lambda: "linux"), \
+                mock.patch.object(models.hardware, "gpus", lambda windows=True: [
+                    {"name": "Intel Arc Graphics", "driver": "i915", "vram": None}]):
+            Path(os.environ["WB_MODELS"]).write_text("{}")
+            self.assertTrue(optimize.no_gpu_here(models.discover()["ollama/m"]))  # Linux iGPU, no VRAM
+            self.assertEqual(optimize.candidates(), [])
+            Path(os.environ["WB_MODELS"]).write_text(json.dumps({"gpu_gb": 12}))  # said by hand
+            self.assertEqual([m.id for m in optimize.candidates()], ["ollama/m"])
+        with mock.patch.object(models.hardware, "system", lambda: "linux"), \
+                mock.patch.object(models.hardware, "gpus", lambda windows=True: [
+                    {"name": "Card", "driver": "nvidia", "vram": None, "discrete": True}]):
+            Path(os.environ["WB_MODELS"]).write_text("{}")
+            self.assertFalse(optimize.no_gpu_here(models.discover()["ollama/m"]))  # discrete card
         self.CARD = 0                                                  # Ollama puts it all in RAM
         row = optimize.fit(models.discover()["ollama/m"], 262144)
         self.assertEqual((row["fits"], row.get("cpu")), (None, True))
@@ -3114,6 +3127,21 @@ class Optimize(unittest.TestCase):
         entry = models.read_config()["provider"]["ollama"]["models"]["m:64k"]
         self.assertEqual(entry["options"], {"reasoningEffort": "none"})       # thinking stays off
         self.assertEqual(entry["limit"], {"context": 65536, "input": 65536 - 4096, "output": 4096})
+
+    def test_a_small_window_with_lots_of_room_doubles_all_the_way_up(self):
+        from workbench import optimize
+        for start in (16384, 32768, 65536, 98304, 131072):
+            with self.subTest(start=start):
+                self.ollama(start)
+                m = models.discover()["ollama/m"]
+                self.CARD = 20_000_000_000                                 # 128K fits whole
+                row = optimize.fit(m, 262144)
+                self.assertEqual(row["fits"], 131072)
+                self.assertLessEqual(len(row["tried"]), optimize.loads(m))
+                self.CARD = 12_500_000_000                                 # 76K fits, 80K spills
+                row = optimize.fit(m, 262144)
+                self.assertEqual(row["fits"], 77824)
+                self.assertLessEqual(len(row["tried"]), optimize.loads(m))
 
     def test_an_applied_variant_shares_its_sources_record_and_policy_and_the_advice_stops(self):
         # #584, the audit of 1.90: the variant started with no record and ranked below the
@@ -3518,7 +3546,7 @@ class OptimizeServer(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def llama(self, args=None, fails=10 ** 9, slow=10 ** 9, extra=None):
+    def llama(self, args=None, fails=10 ** 9, slow=10 ** 9, extra=None, split=1, clamp=10 ** 9):
         """The server's model s/m, its options ``args``; returns its running.json path."""
         tmp = Path(self.tmp.name)
         state, script = tmp / "running.json", tmp / "fake-llama-server.py"
@@ -3541,7 +3569,8 @@ class OptimizeServer(unittest.TestCase):
                     return self.reply(200, {"data": [{"id": "m", "owned_by": "llamacpp",
                                                       "meta": {"n_ctx_train": 262144}}]})
                 if self.path.startswith("/props"):
-                    return self.reply(200, {"default_generation_settings": {"n_ctx": on["window"]}})
+                    return self.reply(200, {"default_generation_settings": {
+                        "n_ctx": min(on["window"], clamp) // split}})
                 self.reply(404)
 
             def do_POST(self):
@@ -3647,6 +3676,29 @@ class OptimizeServer(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             cli.main(["model", "args", "s/m", "--", "-ngl 99"])             # no window flag: left as it is
         self.assertEqual(models.read_config()["provider"]["s"]["models"]["m"]["limit"], want_limit)
+
+    def test_a_parallel_llama_server_normalizes_per_slot_n_ctx_unless_kv_unified(self):
+        from workbench import optimize
+        self.llama(args=["-c", "32768", "--parallel", "4"], split=4, fails=65536)
+        row = optimize.fit(models.resolve("s/m"), None)
+        self.assertEqual((row["window"], row["fits"], row["clamped"]), (32768, 65536, None))
+        # -kvu / --kv-unified does not split n_ctx across slots
+        self.assertEqual(optimize._parallel_slots(["-c", "32768", "-np", "4"]), 4)
+        self.assertEqual(optimize._parallel_slots(["-c", "32768", "--parallel=4"]), 4)
+        self.assertEqual(optimize._parallel_slots(["-c", "32768", "-np", "4", "-kvu"]), 1)
+        self.assertEqual(optimize._parallel_slots(["-c", "32768", "--parallel=4", "--kv-unified"]), 1)
+        # a genuine clamp below window // slots is still caught
+        self.llama(args=["-c", "32768", "--parallel=4"], split=4, clamp=32768)
+        row = optimize.fit(models.resolve("s/m"), None)
+        self.assertEqual((row["fits"], row["clamped"]), (32768, 8192))
+
+    def test_a_started_server_at_16k_doubles_up_to_128k_when_it_fits(self):
+        from workbench import optimize
+        self.llama(args=["-c", "16384"])
+        m = models.resolve("s/m")
+        row = optimize.fit(m, None)
+        self.assertEqual((row["window"], row["fits"]), (16384, 131072))
+        self.assertLessEqual(len(row["tried"]), optimize.loads(m))
 
 
 def _strict(name):
