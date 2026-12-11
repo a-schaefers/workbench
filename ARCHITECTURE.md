@@ -6682,8 +6682,9 @@ largest driver group's sum (NVIDIA cards add, another vendor's doesn't), devices
 (an APU carve-out is VRAM to amdgpu). Only devices Ollama may see (`hardware.visible` over
 `ollama_env()`). An APU: carve-out plus GTT, at most `carve` plus `MemTotal` less `system_reserve`
 (#712). An NVIDIA GPU sharing RAM (DGX Spark, Jetson): RAM less `system_reserve` (what the system
-uses, `MemTotal` − `MemAvailable`, less this Ollama's `/api/ps`), at least `SYSTEM_FLOOR` 2 GiB
-(#524). Apple Silicon: `hardware.wired_limit` (`iogpu.wired_limit_mb`, Ventura's
+uses, `MemTotal` − `MemAvailable`, less this Ollama's `/api/ps` and resident `wb`-started local
+servers' `weights`), at least `SYSTEM_FLOOR` 2 GiB (#524). Apple Silicon: `hardware.wired_limit`
+(`iogpu.wired_limit_mb`, Ventura's
 `debug.iogpu.wired_limit`, `wired_key`, #714), else `unified_default` (two thirds of RAM up to
 `UNIFIED_SMALL` 36 GiB, three quarters above); on macOS only an Apple GPU counts (#711). Unknown
 VRAM: no sharing. `gpus(windows=False)` asks WSL's PowerShell only when Linux sees no GPU
@@ -6761,8 +6762,11 @@ cheaper per landed step (`_per_step`: weighted `claude` over `tuning.credit` × 
 usage (an OpenCode-driven task's) or one weighing nothing is unknown and left out, never a free task, as only Claude
 Code's tokens are measured, 2026-12-02) goes
 first, never a spilling one over one that fits; why: on 2026-11-18 a smaller model cost Claude more
-in review than a larger one. The rest by quality, unavailable last; only a model that can run is
-weighed or fit-checked. A model that can't load beside a live local driver's resident one
+in review than a larger one. Then `_faster`: when `_cheaper` didn't move the pick and both have
+`SPEED_MIN` 3 timed tasks (`tuning._step_minutes`), one at least `FASTER_MARGIN` 25% faster in median
+active minutes a step goes first (`Score.faster`, `fastest in the top band on <work> work`), never
+a spilling one over one that fits and never one measured to cost Claude over `COST_MARGIN` 15% more.
+The rest by quality, unavailable last; only a model that can run is weighed or fit-checked. A model that can't load beside a live local driver's resident one
 (`models.driver_holders`, `admits`: `Score.waits_on`, its ids; not `fits`, which says "fits the GPU
 whole") goes after every model that runs now, and isn't explored unless the pick waits too; the
 line says so (`… that runs beside the driver's <id> now (<ids> would wait for it)`), and `wb
@@ -6781,7 +6785,7 @@ them` (`choose(…, role=)`, from `routes.resolve`; the size's name otherwise): 
 Never a fallback: the driver asks the user.
 **Exploring** (`choose(size, stack, task_name)`): one task in `EXPLORE_ONE_IN` 10 (`explores`, a hash
 of the name) goes to the usable model outside the band with fewest tasks while under
-`EXPLORE_TRIES` 3 (`unproven`; one that would spill only when the pick would too), #648: one bad first task buried a model. No name
+`EXPLORE_TRIES` 5 (`unproven`; one that would spill only when the pick would too), #648: one bad first task buried a model, and 5/5 = 6/7 (~0.857) is the smallest undefeated run above an asymptotic incumbent's 1 − `QUALITY_MARGIN` = 0.85 band floor (3/3 = 4/5 = 0.80 left challengers stranded). No name
 (`--set-default`), no exploring. `choose` returns a reason; one whose size is unknown says "sizes
 unknown: config order" (#704). `wb models` prints the ranking per size.
 
@@ -7550,11 +7554,14 @@ made). Its dry run writes nothing.
 `{proposals: [{role, frm, to, kind, command, line}], roles, rows}`) reads each role's own rows over
 `LEARN_DAYS` 30 (`store.results(generators=True)`; deep workflows' roles and a GPU role on the
 router's pick left to the router): accepted against judged per model (`tuning.judged`,
-`tuning.agent_landed`), a generator role's kept takes per engine (results.py's generator rows), and
-the dollars an accepted task cost (`roster.per_accept`; none for an engine). A model moves the role
+`tuning.agent_landed`), a generator role's kept takes per engine (results.py's generator rows),
+the dollars an accepted task cost (`roster.per_accept`; none for an engine) and median active step
+minutes (`roster.per_minutes`, `tuning._step_minutes`). A model moves the role
 when each side has `LEARN_MIN` 3 tasks and its accepted share is `LEARN_BETTER` 0.25 higher, or the
 shares are within `LEARN_SAME` 0.10 and it costs at most `LEARN_CHEAPER` 0.7 of the dollars an
-accepted task (both educated guesses, the router's three tasks and its cost rule's shape). Its line:
+accepted task, or takes at most `LEARN_FASTER` 0.7 of the active step minutes without costing over
+`LEARN_SAME` 10% more (educated guesses, the router's three tasks and its cost and speed rules' shape;
+speed ties break equal-cost and GPU models, adding `, ~X.Ym vs ~A.Bm a step` to the evidence). Its line:
 `trivial: API A → API B (accepted 4/4 vs 1/4 on trivial, 30 days): wb route trivial B --learned '…'`;
 for a role the user set or a provider no role uses, `…: recommend it, never change it` (the first
 `set by you MM-DD; its record argues for B (…)`); a GPU-only user's API model is left out, not
@@ -8023,8 +8030,11 @@ sweep ends its command, the grade runs no next one and its row is `preempted`, n
 `failed`, and `_preempt_bench` waits up to `BENCH_EXIT` (30 s) for the driver's hold to go before
 the caller reads the GPU's holders (the review of #1098: it was refused, exit 4 then, the room it made). A driver killed without warning closes nothing (#511), so `wb gc` and the
 next `wb bench run` call `bench.sweep`: each unclosed replay whose driver is gone is discarded and
-its clones removed (never another host's whose runner beats, #876). A rerun skips each (case, model,
-label, repeat) already passed or failed (`done_keys`); rows carry `wb_commit` and `label`, so a
+its clones removed (never another host's whose runner beats, #876). Graded rows record
+`weights_id` (`models.identity` when known), and a rerun skips each (case, model,
+label, repeat) already passed or failed on the model's current weights (`done_keys`: rows whose
+recorded `weights_id` differs from the current one are replayed; legacy rows without one still
+count); rows carry `wb_commit` and `label`, so a
 workbench branch run with `--label` compares in `wb bench report --label`.
 
 **Claude writing it** (`wb bench self <case> [--turns N]`, `bench.self_run`, #118; `--yes`, once required
@@ -8068,11 +8078,12 @@ wait for the user to ask: an unannounced long run could be cut short and alarm p
 `probe` loads at `options.num_ctx` via `/api/generate` and reads `/api/ps` (`size_vram` against
 `size`), then unloads. A load is whole only when `/api/ps` `context_length` (`served`) reaches the
 window asked; a clamping server records `clamped` and `advice` says so (#338). `fit` tries the served
-window (`limit.context`) first, then searches down to `models.MIN_WINDOW` or up to twice it (never
-past the trained length nor `MAX_WINDOW` 128K, whose cache could fill RAM) in multiples of `STEP`
-4K, about six loads (`loads(m)`). Nothing in VRAM records `cpu: true`, which `advice` ignores. Not
+window (`limit.context`) first, then searches down to `models.MIN_WINDOW` or doubles up to what it
+was trained on and `MAX_WINDOW` 128K (whose cache could fill RAM) in multiples of `STEP` 4K,
+then halves (`loads(m)` bounds the loads). Nothing in VRAM records `cpu: true`, which `advice` ignores. Not
 measured: `keep_loaded` models (by id, name or alias, #254), this machine's when `no_gpu_here`
-(#809), and an API or Ollama cloud model, whatever discovery lists (`candidates` keeps `kind ==
+(no `gpu_gb` and, on macOS, no `unified` GPU; elsewhere no GPU reporting `vram` or `discrete`,
+so a Linux iGPU without VRAM isn't measured on the CPU, #809), and an API or Ollama cloud model, whatever discovery lists (`candidates` keeps `kind ==
 "gpu"`, not `cloud`: a probe or a `--bench` replay would send code off the machine, #1026). Remote Ollama models (`wb remote`, #115) are measured on their own card under both leases
 (`GpuLease(None, HOLDER, wait=False, on=m)`), but skipped, due again, when a task holds that server,
 when it has another model loaded (`busy`), or when another client is using the model (not
@@ -8091,7 +8102,9 @@ wb model args (-c, --ctx-size, --max-model-len or --context-length) to have it m
 its fit `stale`. `probe_server` stops its server (`models.stop_server`, `_restart`'s own stop and
 wait), starts it with the flag's value replaced (`models.launch(m, args)`, models.json untouched;
 `models.start_server`, the load's own start and wait, `START_POLL` 5 s between looks), reads the
-served window from `models.server_facts` (its `_FACTS` cache dropped first) and the trained one from
+served window from `models.server_facts` (its `_FACTS` cache dropped first; when `-np`/`--parallel`
+sets `slots > 1` without `-kvu`/`--kv-unified`, `_parallel_slots`, a per-slot `n_ctx` with
+`served < window` and `served * slots >= window` is normalized to `served * slots`) and the trained one from
 `/v1/models` `meta.n_ctx_train`, asks two short `/v1/chat/completions` replies (32 tokens each) and keeps the faster one's
 speed (`timings.predicted_per_second`, else completion tokens over the request's time: on a
 desktop card the same window wrote at 123 to 197 tok/s as the desktop's share of VRAM moved, and

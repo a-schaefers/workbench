@@ -11,8 +11,8 @@ it may not do (cli.cmd_route; the skill is never the only guard):
   engine here could run it.
 - `wb route learn`: each role's model from its own record (results.jsonl rows carrying `role`,
   LEARN_DAYS back): accepts against discards per model, a generator role's kept takes per engine,
-  and what an accepted task costs. A move needs LEARN_MIN tasks on each model and a clear gap
-  (LEARN_BETTER), or level records and a clearly cheaper model (LEARN_SAME, LEARN_CHEAPER). A role
+  and what an accepted task costs and takes. A move needs LEARN_MIN tasks on each model and a clear gap
+  (LEARN_BETTER), or level records and a clearly cheaper or faster model (LEARN_SAME, LEARN_CHEAPER, LEARN_FASTER). A role
   the user set (a stamp with no `learned` record, or their `role` line) is only recommended for.
 - `wb route undo <role>`: a learned change reverted, its record (routes.json `learned`) naming
   what came before; the user's line then written so it is never learned again.
@@ -43,6 +43,7 @@ LEARN_MIN = 3               # tasks on each model before either is judged (route
 LEARN_BETTER = 0.25         # an accepted share this much higher moves the role
 LEARN_SAME = 0.10           # shares within this are level, and then:
 LEARN_CHEAPER = 0.7         # a model at most this share of the dollars an accepted task moves it
+LEARN_FASTER = 0.7          # a model at most this share of the active step minutes moves it
 AGENT_REFUSED = "an agent's call never adds, learns or undoes a role: ask the reviewer (ask_reviewer)"
 MAKES = ("image", "audio", "video")
 
@@ -331,7 +332,7 @@ def _good(r: dict) -> bool:
 
 def tally(rows: list[dict], role: str, now: float | None = None) -> dict[str, dict]:
     """``role``'s own record per model over LEARN_DAYS: {model: {n, ok, usd (dollars over the rows
-    with a known cost; None when an API row's is unknown), gpu (no API row)}}. A fallback's row is
+    with a known cost; None when an API row's is unknown), costs, times}}. A fallback's row is
     the model that finished's, as the router credits it."""
     now = store.now() if now is None else now
     out: dict[str, dict] = {}
@@ -341,12 +342,15 @@ def tally(rows: list[dict], role: str, now: float | None = None) -> dict[str, di
         m = r.get("model")
         if not isinstance(m, str) or not m or not _judged(r):
             continue
-        t = out.setdefault(m, {"n": 0, "ok": 0, "usd": 0.0, "costs": []})
+        t = out.setdefault(m, {"n": 0, "ok": 0, "usd": 0.0, "costs": [], "times": []})
         t["n"] += 1
         t["ok"] += _good(r)
         if r.get("generator"):
             t["usd"] = None  # an engine's cost isn't metered (an online one's is the service's): no cheaper rule
             continue
+        from . import tuning
+        if (mins := tuning._step_minutes(r)) is not None:
+            t["times"].append(mins)
         if results.api_row(r):
             c = results.task_cost(r)
             if c is None:
@@ -360,6 +364,12 @@ def tally(rows: list[dict], role: str, now: float | None = None) -> dict[str, di
 def per_accept(t: dict) -> float | None:
     """Dollars an accepted task on this record: None for unknown, or with nothing accepted."""
     return None if t["usd"] is None or not t["ok"] else t["usd"] / t["ok"]
+
+
+def per_minutes(entry: dict) -> float | None:
+    """Median active minutes a step on this record: None with fewer than LEARN_MIN timed rows."""
+    times = entry.get("times") or ()
+    return statistics.median(times) if len(times) >= LEARN_MIN else None
 
 
 def median_cost(rows: list[dict], role: str, model: str) -> float | None:
@@ -426,15 +436,20 @@ def _proposals(doc: dict, rows: list[dict], lines: dict | None = None, only: str
                 continue  # an engine for a chat role, or the other way round: never learned
             sa, sb = a["ok"] / a["n"], b["ok"] / b["n"]
             ca, cb = per_accept(a), per_accept(b)
+            ma, mb = per_minutes(a), per_minutes(b)
             better = sb - sa >= LEARN_BETTER
             cheaper = abs(sb - sa) <= LEARN_SAME and ca is not None and cb is not None and ca > 0 \
                 and cb <= LEARN_CHEAPER * ca
-            if not (better or cheaper):
+            not_dearer = (cb == 0) if ca == 0 else (ca is not None and cb is not None and cb <= ca * (1 + LEARN_SAME))
+            faster = abs(sb - sa) <= LEARN_SAME and ma is not None and mb is not None and ma > 0 \
+                and mb <= LEARN_FASTER * ma and not_dearer
+            if not (better or cheaper or faster):
                 continue
-            key = (sb, -(cb if cb is not None else float("inf")))
+            key = (sb, -(cb if cb is not None else float("inf")), -(mb if mb is not None else float("inf")))
             if best is None or key > best[0]:
                 cost = f", ${cb:.2f} vs ${ca:.2f} an accepted task" if cheaper and not better else ""
-                ev = f"accepted {b['ok']}/{b['n']} vs {a['ok']}/{a['n']} on {role}, {LEARN_DAYS} days{cost}"
+                speed = f", ~{mb:.1f}m vs ~{ma:.1f}m a step" if faster and not better else ""
+                ev = f"accepted {b['ok']}/{b['n']} vs {a['ok']}/{a['n']} on {role}, {LEARN_DAYS} days{cost}{speed}"
                 best = (key, m, ev)
         if best is None:
             continue
