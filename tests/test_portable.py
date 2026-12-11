@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -3807,6 +3808,79 @@ class ServerAway(Base):
         self.assertEqual((row["ran"], row["failed_before"]), (False, "load"))
         self.assertFalse(tuning.judged(row))
         self.assertEqual(router.score(models.resolve("o/m"), row["size"]).tries, 0)
+
+
+class ServerOptions(unittest.TestCase):
+    """A started server's options (models.json `args`, `wb model args`; the owner, 2026-12-10: "the
+    dashboard should be fully tuneable"): after its start command, each one word, and applied at
+    its next load by a restart, never under a task that runs on it. Real's machine, not its tests."""
+    tearDown, server, config = Real.tearDown, Real.server, Real.config
+
+    def setUp(self):
+        Real.setUp(self)
+        self.dir = Path(self.tmp.name)
+        self.served = self.dir / "served"
+        url = self.server({"/v1/models": lambda h: {"data": [{"id": "m"}]} if self.served.exists() else None})
+        # a server that records its argv and each start, and answers until its stop removes `served`
+        (self.dir / "srv.py").write_text(
+            "import json, pathlib, sys\n"
+            "d = pathlib.Path(sys.argv[1])\n"
+            "(d / 'argv.json').write_text(json.dumps(sys.argv[2:]))\n"
+            "with open(d / 'starts', 'a') as f: f.write('x\\n')\n"
+            "(d / 'served').touch()\n")
+        self.config({"s": {"options": {"baseURL": url + "/v1"}, "models": {"m": {"limit": {"context": 32768}}}}},
+                    {"s": {"engine": "server"},
+                     "s/m": {"start": f"{shlex.quote(sys.executable)} {self.dir / 'srv.py'} {self.dir}",
+                             "stop": f"rm -f {self.served}"}})
+
+    def argv(self) -> list:
+        return json.loads((self.dir / "argv.json").read_text())
+
+    def starts(self) -> int:
+        return (self.dir / "starts").read_text().count("\n")
+
+    def test_server_options_go_after_the_start_command_each_one_word_never_read_by_the_shell(self):
+        opts = ["-c", "4096", "--alias", "a b", "x; touch PWNED", "$(touch PWNED2)", "`touch PWNED3`"]
+        models.set_override("s/m", "args", opts)
+        m = models.resolve("s/m")
+        self.assertEqual(models.launch(m), f"{m.start} {shlex.join(opts)}")
+        models.make_resident(m, say=lambda x: None)
+        self.assertEqual(self.argv(), opts)                                    # each one argv item
+        self.assertEqual([p.name for p in self.dir.glob("PWNED*")], [])       # nothing ran
+        models.set_override("s/m", "args", None)
+        self.assertEqual(models.launch(models.resolve("s/m")), m.start)       # none: the command as it was
+
+    def test_changed_options_restart_the_server_at_its_next_load_and_only_then(self):
+        models.set_override("s/m", "args", ["-c", "4096"])
+        said = []
+        models.make_resident(models.resolve("s/m"), say=said.append)
+        self.assertEqual((self.starts(), self.argv()), (1, ["-c", "4096"]))
+        self.assertEqual(models.make_resident(models.resolve("s/m"), say=said.append), 0.0)  # unchanged: kept
+        models.set_override("s/m", "args", ["-c", "8192"])
+        models.make_resident(models.resolve("s/m"), say=said.append)
+        self.assertEqual((self.starts(), self.argv()), (2, ["-c", "8192"]))
+        self.assertEqual(said, ["starting s/m", "restarting s/m: its start command or server options changed",
+                                "starting s/m"])
+        models.set_override("s/m", "args", None)                               # cleared: back to the plain start
+        models.make_resident(models.resolve("s/m"), say=said.append)
+        self.assertEqual((self.starts(), self.argv()), (3, []))
+
+    def test_a_server_a_running_task_uses_keeps_its_options_until_its_next_start(self):
+        models.make_resident(models.resolve("s/m"), say=lambda x: None)
+        models.set_override("s/m", "args", ["-c", "8192"])
+        m = models.resolve("s/m")
+        self.assertEqual(models.restart_why(m, keep={"s/m"}), "")             # another holder runs on it
+        self.assertEqual(models.make_resident(m, say=lambda x: None, keep={"s/m"}), 0.0)
+        self.assertEqual(self.starts(), 1)
+        self.assertNotEqual(models.restart_why(m), "")                        # free: applied at its load
+
+    def test_a_server_wb_did_not_start_is_restarted_only_for_options_it_was_never_told(self):
+        self.served.touch()                                                    # started by hand
+        m = models.resolve("s/m")
+        self.assertEqual(models.restart_why(m), "")                           # no options: left as it is
+        models.set_override("s/m", "args", ["-c", "8192"])
+        models.make_resident(models.resolve("s/m"), say=lambda x: None)
+        self.assertEqual((self.starts(), self.argv()), (1, ["-c", "8192"]))
 
 
 class ServerRestarted(Base):

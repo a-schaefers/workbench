@@ -447,6 +447,8 @@ def label_of(key: str) -> str:
         return f"{routes.WORKFLOW_LABELS[rest]}'s model"
     if head == "size":
         return f"{rest} tasks"
+    if head == "args":
+        return f"{rest} server options"
     if head == "media":
         return next((lab for kind, lab, _ in MEDIA if kind == rest), key)
     if head == "ocskill":
@@ -1263,6 +1265,25 @@ def _does_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
     return c
 
 
+ARGS_SAYS = "Passed to its start command, after it; applies when wb next starts it."
+
+
+def _args_row(g: dict, name: str) -> dict:
+    """A started server's options (`args-<model id>`, models.json `args`, the owner, 2026-12-10:
+    "the dashboard should be fully tuneable"): one text field, the options as shell words, Save
+    `wb model args <id> -- "<text>"`, an emptied field `--clear`. The page's form, as Used for's."""
+    text = shlex.join(g.get("args") or [])
+    return {"key": f"args-{g['id']}", "group": "gpu", "label": f"{name} server options", "kind": "form",
+            "text": ARGS_SAYS, "value": text or None,
+            "fields": [{"name": "args", "label": "Server options", "kind": "text", "max": ARGS_MAX,
+                        "value": text, "optional": True, "hint": "e.g. -c 32768 --flash-attn on"}],
+            "choices": [{"value": "save", "label": "Save", "says": ARGS_SAYS}],
+            "brief": text or "none"}
+
+
+ARGS_MAX = 4000  # characters of a server's options in its row's field
+
+
 def _describe_rows(name: str, label: str, row: dict) -> list[dict]:
     """A role's Used for, Skills and skill upload (#1652), on its card: Used for a form of one
     field holding it now; Skills Auto or Mine; the upload a SKILL.md, into the library and onto the
@@ -1605,6 +1626,8 @@ def _build() -> dict:
             name = g.get("label") or g["id"]
             out.append(_choice(f"size-{g['id']}", "gpu", f"{name}{_window(g.get('window'), name)} tasks", SIZES,
                                sizes[0] if len(sizes) == 1 else "all", brief=""))
+            if g.get("start"):  # a server wb starts itself: its options, after its start command
+                out.append(_args_row(g, name))
         out.append(_optimize_row(m))
     # pictures, sound and video have a view of their own (Studio), whose rows these are; its pointer and
     # each kind's default engine are Studio and media's card (2026-12-04: the engines sat in the GPU card)
@@ -2341,6 +2364,11 @@ def _argv(row: dict, value) -> list[str]:
                 raise ValueError("a path to hide: a file or a directory")
             return ["hide", "--", path]
         head, _, role = key.partition("-")
+        if head == "args":  # a started server's options (wb model args): one string, split by wb
+            text = got.get("args")
+            if not isinstance(text, str) or len(text) > ARGS_MAX:
+                raise ValueError(f"server options are one line of text, up to {ARGS_MAX:,} characters")
+            return ["model", "args", role, "--", text.strip()] if text.strip() else ["model", "args", role, "--clear"]
         if head == "usedfor":
             if why := routes.used_for_why(role, got.get("used_for")):
                 raise ValueError(why)
@@ -2751,7 +2779,7 @@ def _same(a, b) -> bool:
 # a value as a line of the operator's log may say it: a choice's word, a model's id, a number, a
 # button's value, How you work's "6 lines". Text the user wrote never: a role's Used for, a new
 # role's label of several words, anything with a space in it are their size (console.size)
-TEXT_ROWS = ("usedfor-",)
+TEXT_ROWS = ("usedfor-", "args-")
 _VALUE_WORD = re.compile(r"[A-Za-z0-9_.:/@+~%=,-]{1,120}")
 
 
@@ -2824,6 +2852,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
     """The row a wb command line writes and the value, _argv's inverse: (key, value), or None for
     a line that is no row's own (a read, a dry run, a flag a row's command doesn't take)."""
     a = [str(x) for x in argv]
+    if a[:2] == ["model", "args"]:  # read before the split below: an option's `--ctx=4096` is its own
+        return _args_key(a)
     for i, x in enumerate(a):  # `--api=x` as `--api x`
         if x.startswith("--") and "=" in x:
             a[i:i + 1] = x.split("=", 1)
@@ -2939,6 +2969,18 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
     return None
 
 
+def _args_key(a: list[str]) -> tuple[str, str] | None:
+    """key_for's `wb model args <id> -- ARG…` (`args-<id>`, the options as one line) and `--clear`;
+    None for a read (no options) or any other line."""
+    if len(a) < 4 or a[2].startswith("-"):
+        return None
+    if a[3:] == ["--clear"]:
+        return f"args-{a[2]}", ""
+    if a[3] == "--" and len(a) > 4:
+        return f"args-{a[2]}", a[4] if len(a) == 5 else shlex.join(a[4:])
+    return None
+
+
 PROFILE_VALUED = ("--server", "--model", "--role", "--socket", "--description")  # wb profiles add's flags with a value
 
 
@@ -3018,6 +3060,10 @@ def current(key: str):
             return studio.page_facts() if key == STUDIO_PAGE else studio.limit() if key == STUDIO_LIMIT \
                 else (studio.CUSTOM if studio.is_custom() else studio.ask_level()) if key == STUDIO_LEVEL \
                 else studio.updates_mode()
+        if head == "args" and rest:  # a started server's options, as one line (wb model args)
+            from . import models  # local, as size's below: one import there makes the name local
+            m = models.discover().get(rest)
+            return (shlex.join(models.server_args(m)) or None) if m and m.start else None
         if head == "profile" and rest:  # a sandbox profile's file in a line (2026-12-07)
             return _profile_said(rest)
         if key == "hidden":  # the user's hidden list as it stands

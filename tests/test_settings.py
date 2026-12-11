@@ -2667,3 +2667,77 @@ class SandboxRows(Rows):
                            (["profiles"], None), (["profiles", "--json"], None), (["hide"], None)):
             with self.subTest(argv):
                 self.assertEqual(settings.key_for(argv), want)
+
+
+class ServerOptionsRow(Rows):
+    """A started server's options (`args-<model id>`, `wb model args`; the owner, 2026-12-10: "the
+    dashboard should be fully tuneable"): a row only for a model wb starts, set through the CLI's
+    own path and logged as a row, and never an agent's to change."""
+    MID = "strata/strata"
+
+    def setUp(self):
+        super().setUp()
+        models.set_override(self.MID, "start", "serve-strata")
+
+    def refused(self, *argv) -> tuple[int, str]:
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as e, redirect_stdout(io.StringIO()), redirect_stderr(err):
+            cli.main(list(argv))
+        return e.exception.code, err.getvalue()
+
+    def test_wb_model_args_sets_prints_and_clears_a_started_servers_options(self):
+        self.assertEqual(tw.run_wb("model", "args", self.MID), f"{self.MID}: no server options\n")
+        out = tw.run_wb("model", "args", self.MID, "--", "-c", "4096", "--alias", "a b")
+        self.assertEqual(out, f"{self.MID}: server options -c 4096 --alias 'a b'; they apply when wb next starts it\n")
+        self.assertEqual(models.server_args(models.resolve(self.MID)), ["-c", "4096", "--alias", "a b"])
+        tw.run_wb("model", "args", self.MID, "--", "-c 8192 --alias 'x; y'")    # one string: shell words
+        self.assertEqual(models.server_args(models.resolve(self.MID)), ["-c", "8192", "--alias", "x; y"])
+        self.assertEqual(tw.run_wb("model", "args", self.MID), f"{self.MID}: server options -c 8192 --alias 'x; y'\n")
+        self.assertIn("server options: -c 8192", tw.run_wb("models"))
+        gpu = {g["id"]: g for g in json.loads(tw.run_wb("models", "--json"))["gpu"]}
+        self.assertEqual((gpu[self.MID]["start"], gpu[self.MID]["args"]), (True, ["-c", "8192", "--alias", "x; y"]))
+        self.assertNotIn("serve-strata", json.dumps(gpu))                     # never the command itself
+        code, err = self.refused("model", "args", self.MID, "--", "-c 'open")
+        self.assertEqual(code, 2)
+        self.assertIn("close the quote", err)
+        tw.run_wb("model", "args", self.MID, "--clear")
+        self.assertNotIn("args", models._overrides()[self.MID])
+
+    def test_a_model_without_a_start_command_takes_no_server_options(self):
+        code, err = self.refused("model", "args", "ollama/qwen3.8-27b", "--", "-c", "4096")
+        self.assertEqual(code, 2)
+        self.assertIn("has no start command", err)
+        self.assertNotIn("ollama/qwen3.8-27b", models._overrides())
+
+    def test_an_agents_wb_call_cant_change_a_servers_options(self):
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-x"}):
+            code, err = self.refused("model", "args", self.MID, "--", "-c", "4096")
+            self.assertEqual(code, 3)
+            self.assertIn("never the agent's", err)
+            self.assertEqual(self.refused("model", "args", self.MID, "--clear")[0], 3)
+        self.assertNotIn("args", models._overrides()[self.MID])
+
+    def test_the_row_is_only_for_a_started_model_and_sets_through_wb_model_args(self):
+        by = {r["key"]: r for r in settings.rows()}
+        row = by[f"args-{self.MID}"]
+        self.assertEqual([k for k in by if k.startswith("args-")], [f"args-{self.MID}"])   # Ollama's: none
+        self.assertEqual((row["group"], row["kind"], row["text"]), ("gpu", "form", settings.ARGS_SAYS))
+        self.assertTrue(row["label"].endswith(" server options"))
+        self.assertEqual(settings._argv(row, json.dumps({"args": "-c 4096 --alias 'a b'"})),
+                         ["model", "args", self.MID, "--", "-c 4096 --alias 'a b'"])
+        self.assertEqual(settings._argv(row, json.dumps({"args": "  "})), ["model", "args", self.MID, "--clear"])
+        self.assertEqual(settings.key_for(["model", "args", self.MID, "--", "-c 4096"]), (f"args-{self.MID}", "-c 4096"))
+        self.assertEqual(settings.key_for(["model", "args", self.MID, "--", "-c", "--n=4"]),
+                         (f"args-{self.MID}", "-c --n=4"))
+        self.assertEqual(settings.key_for(["model", "args", self.MID, "--clear"]), (f"args-{self.MID}", ""))
+        self.assertIsNone(settings.key_for(["model", "args", self.MID]))                  # a read
+        got = settings.apply(f"args-{self.MID}", json.dumps({"args": "-c 4096 --alias 'a b'"}))
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(models.server_args(models.resolve(self.MID)), ["-c", "4096", "--alias", "a b"])
+        self.assertEqual(settings.current(f"args-{self.MID}"), "-c 4096 --alias 'a b'")
+        settings.drop()
+        row = {r["key"]: r for r in settings.rows()}[f"args-{self.MID}"]
+        self.assertEqual(row["fields"][0]["value"], "-c 4096 --alias 'a b'")             # the box holds them
+        from workbench import chat
+        logged = [json.loads(x) for x in chat.changes_path().read_text().splitlines()]
+        self.assertEqual([(c["key"], c["to"]) for c in logged], [(f"args-{self.MID}", "-c 4096 --alias 'a b'")])

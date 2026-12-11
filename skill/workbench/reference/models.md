@@ -54,7 +54,11 @@ its models, its tasks can share the GPU), then LM Studio. Whatever you set up, s
 agents: a window of 32K or more (16K at the least), tool calls on (vLLM `--enable-auto-tool-choice
 --tool-call-parser <the model's>`), and `wb doctor` after. For a server OpenCode has no provider for: `wb model add
 <provider>/<model> --url <its baseURL> --context N`, plus `--start`/`--stop` for one that runs one
-model a process (llama-server, vLLM). Ollama running with no provider: `wb model add
+model a process (llama-server, vLLM). Its options (the server's own flags: `-c`, `--draft-max`,
+sampling, cache type) go in `wb model args <provider>/<model> -- "<options>"` rather than the start
+script, on the user's word: wb appends them to the start command, each one word, restarts the server
+with them at its next load, and the user sees and edits them in Settings (`<model> server options`).
+Ollama running with no provider: `wb model add
 ollama/<model>` writes it itself. `wb doctor` names each provider it skipped and why; one on
 another host that is the user's own server (WSL2's Windows host, a LAN box) needs `local: true`,
 set in models.json before `wb model add --url` (which refuses an address off this machine without

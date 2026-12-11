@@ -2624,9 +2624,9 @@ def _owners(m: Model, served: str) -> list[Model]:
     model on the port unavailable, the one being served too (the 0.90 review)."""
     def started(o: Model) -> bool:
         try:
-            words = shlex.split(o.start or "")
+            words = shlex.split(launch(o))
         except ValueError:
-            words = (o.start or "").split()
+            words = launch(o).split()
         return any(w.rsplit("=", 1)[-1] == served or _base(w.rsplit("=", 1)[-1]) == _base(served)
                    for w in words)
     return [o for o in discover().values() if o.engine == "server" and o.server == m.server
@@ -2859,7 +2859,7 @@ def start_file(m: Model) -> int:
     and llama-swap or a router-mode llama-server none for a model not loaded: every weight was 0,
     so the router took the config's order and called it the largest model (#704)."""
     try:
-        argv = shlex.split(m.start or "")
+        argv = shlex.split(launch(m))  # a `-m <file>` in its options too
     except ValueError:
         return 0
     for i, arg in enumerate(argv):
@@ -3083,6 +3083,100 @@ def single_loads(st: dict) -> list[float]:
     return [st["load_secs"]] if num(st.get("load_secs")) else []
 
 
+# A server wb starts itself (models.json `start`) was tuned only in the user's own start script:
+# its options (context size, speculative decoding, sampling, cache type) were invisible to the web
+# app's Settings and to the orchestrator (the owner, 2026-12-10: "the dashboard should be fully
+# tuneable"). models.json `args`, a list of words, goes after the start command, each quoted
+# (shlex.join), so a `;` or a `$(...)` in one stays one argument. wb never learns a server's flags.
+def server_args(m: Model) -> list[str]:
+    """``m``'s server options (models.json `args`), as words; [] for none or a value not a list."""
+    v = m.extra.get("args")
+    if not isinstance(v, list):
+        return []
+    return [str(x) for x in v if isinstance(x, (str, int, float)) and not isinstance(x, bool)]
+
+
+def launch(m: Model) -> str:
+    """The command line wb runs to start ``m``'s server: its `start`, then its `args` quoted; ""
+    for a model with no start command."""
+    if not m.start:
+        return ""
+    args = server_args(m)
+    return f"{m.start} {shlex.join(args)}" if args else m.start
+
+
+def started_path() -> Path:
+    """started.json: {model id: {"cmd": a hash of the command line wb started its server with,
+    "at": when}}, this machine's (its servers are), so a changed `args` or `start` is known at
+    the model's next load. A hash: a start command can carry a token."""
+    return store.machine_dir() / "started.json"
+
+
+def _cmd_hash(cmd: str) -> str:
+    import hashlib
+    return hashlib.sha256(cmd.encode()).hexdigest()[:16]
+
+
+def _note_started(m: Model | None, server=None) -> None:
+    """Record that wb started ``m``'s server with launch(m); with ``m`` None, forget every model's
+    on ``server`` (a server key: its stop), whose next start is recorded anew."""
+    path = started_path()
+    if m is None and not store.read_json(path, {}):
+        return  # nothing recorded: no lock file made for a server wb never started
+    try:
+        with _lease_lock(path.with_name("started.lock")):
+            was = store.read_json(path, {}) or {}
+            was = was if isinstance(was, dict) else {}
+            if m is not None:
+                data = {**was, m.id: {"cmd": _cmd_hash(launch(m)), "at": round(time.time())}}
+            else:
+                found = discover()
+                data = {k: v for k, v in was.items() if (o := found.get(k)) is None or o.server != server}
+            if data != was:  # a stop of a server never recorded writes nothing
+                store.write_json(path, data)
+    except OSError as e:  # a record is a nicety: the load goes on without one
+        _console().say("models", "started.json not written", err=_console().err(e))
+
+
+def restart_why(m: Model, keep=()) -> str:
+    """Why ``m``'s running server is to be stopped and started again before its load: its options
+    or start command changed since wb started it ("" for no restart). A server wb has no record
+    of (started by hand, or before the record) is restarted only when ``m`` has options, which it
+    can't have been told. Never while it may be in use: another holder's model on its server
+    (``keep``), a model kept loaded or a driver's (keep_loaded), or without a stop command; the
+    change then applies at its next start."""
+    if m.engine != "server" or not m.start or not m.stop or m.remote:
+        return ""
+    rec = (store.read_json(started_path(), {}) or {}).get(m.id)
+    cmd = rec.get("cmd") if isinstance(rec, dict) else None
+    if cmd == _cmd_hash(launch(m)) or (cmd is None and not server_args(m)):
+        return ""
+    found = discover()
+    if m.id in keep_loaded() or any(o.server == m.server for k in keep if (o := found.get(k))):
+        return ""
+    return "its start command or server options changed"
+
+
+def _restart(m: Model, say, warn, why: str) -> bool:
+    """Stop ``m``'s server for a start with its new options: True once it no longer answers."""
+    deadline = time.monotonic() + INFLIGHT_WAIT
+    while not _server_idle(m) and time.monotonic() < deadline:  # never cut off a reply
+        time.sleep(5)
+    say(f"restarting {m.id}: {why}")
+    if not _run_stop(m, warn):
+        return False
+    deadline = time.monotonic() + STOP_SETTLE
+    while status(m)["resident"]:
+        if time.monotonic() >= deadline:
+            warn(f"{m.id}'s server still answers after its stop command: its new options apply "
+                 "once it is restarted")
+            return False
+        time.sleep(1)
+    _note_started(None, m.server)
+    released(max(deadline - time.monotonic(), 0))
+    return True
+
+
 def make_resident(m: Model, say=print, keep=(), warn=None) -> float:
     """Free the GPU for ``m`` and load it, leaving the models in ``keep`` (ids) loaded. Returns
     the seconds it took (0 if already there). ``warn`` gets what Claude should hear about later
@@ -3132,6 +3226,8 @@ def _make_resident(m: Model, say, keep, warn) -> float:
             _lmstudio_unload(m, instance)
         _lmstudio_load(m, lms[0], say)
         return time.time() - t0
+    if st["resident"] and (why := restart_why(m, keep)) and _restart(m, say, warn, why):
+        st = status(m)  # stopped: started below with its options, as any model not running
     respread = st["resident"] and _respread(m, keep)
     if st["resident"] and not respread and (away or not _others_resident(m, keep) or _room_beside(m)):
         return 0.0
@@ -3168,10 +3264,11 @@ def _make_resident(m: Model, say, keep, warn) -> float:
         if not m.start:
             raise RuntimeError(f"{m.id} is not running and has no start command")
         say(f"starting {m.id}")
-        p = subprocess.Popen(m.start, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        cmd = launch(m)  # its options after it, each one word (server_args)
+        p = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
         if con := _verbose():  # the user's own command, as console.argv shows one: it may carry a token
-            con.detail("models", "start command", model=m.id, cmd=con.argv(m.start), pid=getattr(p, "pid", None))
+            con.detail("models", "start command", model=m.id, cmd=con.argv(cmd), pid=getattr(p, "pid", None))
         began, failed_at = time.monotonic(), None
         deadline = began + START_TIMEOUT
         while not (now := status(m))["resident"]:
@@ -3187,7 +3284,7 @@ def _make_resident(m: Model, say, keep, warn) -> float:
                 # notice and runner.log, and a start command can carry a token (the design of
                 # 2026-12-06; store.write_through's note)
                 raise RuntimeError(f"{m.id}'s start command exited {p.returncode} and nothing "
-                                   f"answers; run it by hand to see why: {_console().argv(m.start)}")
+                                   f"answers; run it by hand to see why: {_console().argv(cmd)}")
             if time.monotonic() > deadline:
                 raise RuntimeError(f"{m.id} did not come up within {START_TIMEOUT // 60} min")
             # the next probe on a clock of its own: p.wait returns at once once the command has
@@ -3200,6 +3297,7 @@ def _make_resident(m: Model, say, keep, warn) -> float:
                 except subprocess.TimeoutExpired:
                     pass
             time.sleep(max(due - time.monotonic(), 0))
+        _note_started(m)  # what it runs with, for restart_why at its next load
     return time.time() - t0
 
 
@@ -3430,28 +3528,9 @@ def free_gpu(keep=(), say=print, warn=None, of: Model | None = None,
         say(f"stopping {other.id}")
         if not took:
             base, took = _vram_used(), True
-        t0 = _tick()
-        try:
-            r = subprocess.run(other.stop, shell=True, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=300)  # any bytes (#664)
-        except subprocess.TimeoutExpired as e:
-            if con := _verbose():
-                con.detail("models", "stop command", model=other.id, cmd=con.argv(other.stop), err=con.err(e), ms=_ms(t0))
-            warn(f"{other.id}'s stop command ran past 5 min; it may still hold GPU memory")
-            continue
-        if con := _verbose():  # the user's own command as console.argv shows one, never its output
-            con.detail("models", "stop command", model=other.id, cmd=con.argv(other.stop), exit=r.returncode, ms=_ms(t0))
-        if r.returncode:
-            # what the command printed, less any secret in it, as foreign text (console.scrub,
-            # hard): it went whole into status `last` and, through a lease's warn, events.jsonl,
-            # and a stop command can echo a token (the design of 2026-12-06). The log's own line
-            # holds only its exit: a child's output is never logged
-            con = _console()
-            con.say("models", f"{other.id}'s stop command failed", exit=r.returncode)
-            _raw(warn)(f"{other.id}'s stop command failed (exit {r.returncode}): "
-                       f"{con.scrub((r.stderr or r.stdout).strip()[-4096:], hard=True)[-200:]}")
-        else:
+        if _run_stop(other, warn):
             stopped.append(other)
+            _note_started(None, other.server)  # its next start is recorded anew (restart_why)
     if stopped:
         # a stop (pkill llama-server) returns before the server's VRAM is freed: Ollama loading
         # at once found it taken and put part of the model on the CPU (#703). Waiting for the
@@ -3492,6 +3571,33 @@ def free_gpu(keep=(), say=print, warn=None, of: Model | None = None,
                 _post(f"{root}/api/generate", {"model": name, "keep_alive": 0}, timeout=120)
             except Exception as e:
                 _unload_failed(name, root, e)
+
+
+def _run_stop(other: Model, warn) -> bool:
+    """Run ``other``'s stop command (free_gpu's, and a restart's for new options): True when it
+    exited 0; a failure or a run past 5 minutes is warned."""
+    t0 = _tick()
+    try:
+        r = subprocess.run(other.stop, shell=True, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=300)  # any bytes (#664)
+    except subprocess.TimeoutExpired as e:
+        if con := _verbose():
+            con.detail("models", "stop command", model=other.id, cmd=con.argv(other.stop), err=con.err(e), ms=_ms(t0))
+        warn(f"{other.id}'s stop command ran past 5 min; it may still hold GPU memory")
+        return False
+    if con := _verbose():  # the user's own command as console.argv shows one, never its output
+        con.detail("models", "stop command", model=other.id, cmd=con.argv(other.stop), exit=r.returncode, ms=_ms(t0))
+    if r.returncode:
+        # what the command printed, less any secret in it, as foreign text (console.scrub,
+        # hard): it went whole into status `last` and, through a lease's warn, events.jsonl,
+        # and a stop command can echo a token (the design of 2026-12-06). The log's own line
+        # holds only its exit: a child's output is never logged
+        con = _console()
+        con.say("models", f"{other.id}'s stop command failed", exit=r.returncode)
+        _raw(warn)(f"{other.id}'s stop command failed (exit {r.returncode}): "
+                   f"{con.scrub((r.stderr or r.stdout).strip()[-4096:], hard=True)[-200:]}")
+        return False
+    return True
 
 
 STOP_SETTLE = 30  # seconds free_gpu waits at most for a stopped server's VRAM to be released
