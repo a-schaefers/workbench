@@ -640,7 +640,7 @@ def start(model_ids: list[str], case_names: list[str], skills: list[str], label:
         raise RuntimeError("no model that can run (wb models)")
     pairs = [(c, m.id) for c in chosen for m in ms
              if model_ids or router.allowed(m, chosen[c].get("size") or "significant")]
-    done = done_keys()
+    done = done_keys({m.id: models.identity(m) for m in ms})
     if pairs and all((c, m, label, rep) in done for c, m in pairs for rep in range(1, repeat + 1)):
         # a driver that skips them all said "N replay(s)" and did nothing (#508)
         console.detail("bench", "nothing to replay: all done already", pairs=len(pairs), repeat=repeat,
@@ -684,10 +684,28 @@ def _done(row: dict) -> bool:
     return row.get("outcome") in ("passed", "failed")
 
 
-def done_keys() -> set[tuple]:
-    """(case, model, label, rep) of every replay graded: an error, the machine's, isn't (#508)."""
-    return {(r.get("case"), r.get("model"), r.get("label", ""), r.get("rep", 1))
-            for r in store.read_jsonl(runs_file())[0] if _done(r)}
+def _weights_id(model: str) -> str | None:
+    try:
+        m = models.lookup(model)
+        return models.identity(m) if m is not None else None
+    except Exception:
+        return None
+
+
+def done_keys(current_weights: dict[str, str | None] | None = None) -> set[tuple]:
+    """(case, model, label, rep) of every replay graded: an error, the machine's, isn't (#508).
+    When ``current_weights`` is given, a row whose non-empty ``weights_id`` differs from the
+    model's current non-empty identity is omitted so changed weights are re-tested."""
+    out = set()
+    for r in store.read_jsonl(runs_file())[0]:
+        if not _done(r):
+            continue
+        if current_weights is not None and (w := r.get("weights_id")):
+            cur = current_weights.get(r.get("model"))
+            if cur and cur != w:
+                continue
+        out.add((r.get("case"), r.get("model"), r.get("label", ""), r.get("rep", 1)))
+    return out
 
 
 def _idle() -> bool:
@@ -719,9 +737,11 @@ def _on_term(signum, frame):
 def drive(run: str) -> None:
     p = plan(run)
     label, reps = p.get("label", ""), int(p.get("repeat") or 1)
+    pairs = p.get("pairs") or []
+    weights = {model: _weights_id(model) for model in {m for _, m in pairs}}
     for rep in range(1, reps + 1):
-        for case_name, model in p.get("pairs") or []:
-            if (case_name, model, label, rep) in done_keys():
+        for case_name, model in pairs:
+            if (case_name, model, label, rep) in done_keys(weights):
                 console.detail("bench", "pair done already: skipped", run=run, case=case_name, model=model, rep=rep)
                 continue
             case = cases().get(case_name)
@@ -893,6 +913,8 @@ def replay(case: dict, model: str, rep: int, run: str, label: str, skills: list[
                 "provider", "spend", "updated", "opencode", "local_only", "update", "signal", "stopped", "solo")):
             # the machine's doing, not the model's: an error, run again next time (#508)
             return {**row, "outcome": "error", "why": f"{st['infra']}: {st.get('last') or ''}"[:200]}
+        if wid := _weights_id(model):
+            row["weights_id"] = wid
         if phase != "review":
             return {**row, "outcome": "failed", "why": (st.get("last") or phase)[:200]}
         (d / "diff.patch").write_text(gitops.diff(task.worktree, task.spec["base"]))
