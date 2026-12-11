@@ -4409,7 +4409,7 @@ class Completion(Base):
         self.assertIn(completion.PITCH, text)
         # the pitch is the README's, and every variable the page lists is one ARCHITECTURE.md has
         readme = (runner.PKG_ROOT / "README.md").read_text()
-        self.assertEqual(" ".join(readme.split("\n# ", 1)[1].split("\n\n")[1].split()), completion.PITCH)
+        self.assertEqual(" ".join(("\n" + readme).split("\n# ", 1)[1].split("\n\n")[1].split()), completion.PITCH)
         arch = (runner.PKG_ROOT / "ARCHITECTURE.md").read_text()
         self.assertEqual([v for v in completion.env_vars() if f"`{v}`" not in arch], [])
         self.assertNotIn("WB_FAKE", text)
