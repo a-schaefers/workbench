@@ -6762,8 +6762,11 @@ cheaper per landed step (`_per_step`: weighted `claude` over `tuning.credit` × 
 usage (an OpenCode-driven task's) or one weighing nothing is unknown and left out, never a free task, as only Claude
 Code's tokens are measured, 2026-12-02) goes
 first, never a spilling one over one that fits; why: on 2026-11-18 a smaller model cost Claude more
-in review than a larger one. The rest by quality, unavailable last; only a model that can run is
-weighed or fit-checked. A model that can't load beside a live local driver's resident one
+in review than a larger one. Then `_faster`: when `_cheaper` didn't move the pick and both have
+`SPEED_MIN` 3 timed tasks (`tuning._step_minutes`), one at least `FASTER_MARGIN` 25% faster in median
+active minutes a step goes first (`Score.faster`, `fastest in the top band on <work> work`), never
+a spilling one over one that fits and never one measured to cost Claude over `COST_MARGIN` 15% more.
+The rest by quality, unavailable last; only a model that can run is weighed or fit-checked. A model that can't load beside a live local driver's resident one
 (`models.driver_holders`, `admits`: `Score.waits_on`, its ids; not `fits`, which says "fits the GPU
 whole") goes after every model that runs now, and isn't explored unless the pick waits too; the
 line says so (`… that runs beside the driver's <id> now (<ids> would wait for it)`), and `wb
@@ -6782,7 +6785,7 @@ them` (`choose(…, role=)`, from `routes.resolve`; the size's name otherwise): 
 Never a fallback: the driver asks the user.
 **Exploring** (`choose(size, stack, task_name)`): one task in `EXPLORE_ONE_IN` 10 (`explores`, a hash
 of the name) goes to the usable model outside the band with fewest tasks while under
-`EXPLORE_TRIES` 3 (`unproven`; one that would spill only when the pick would too), #648: one bad first task buried a model. No name
+`EXPLORE_TRIES` 5 (`unproven`; one that would spill only when the pick would too), #648: one bad first task buried a model, and 5/5 = 6/7 (~0.857) is the smallest undefeated run above an asymptotic incumbent's 1 − `QUALITY_MARGIN` = 0.85 band floor (3/3 = 4/5 = 0.80 left challengers stranded). No name
 (`--set-default`), no exploring. `choose` returns a reason; one whose size is unknown says "sizes
 unknown: config order" (#704). `wb models` prints the ranking per size.
 
@@ -7545,11 +7548,14 @@ made). Its dry run writes nothing.
 `{proposals: [{role, frm, to, kind, command, line}], roles, rows}`) reads each role's own rows over
 `LEARN_DAYS` 30 (`store.results(generators=True)`; deep workflows' roles and a GPU role on the
 router's pick left to the router): accepted against judged per model (`tuning.judged`,
-`tuning.agent_landed`), a generator role's kept takes per engine (results.py's generator rows), and
-the dollars an accepted task cost (`roster.per_accept`; none for an engine). A model moves the role
+`tuning.agent_landed`), a generator role's kept takes per engine (results.py's generator rows),
+the dollars an accepted task cost (`roster.per_accept`; none for an engine) and median active step
+minutes (`roster.per_minutes`, `tuning._step_minutes`). A model moves the role
 when each side has `LEARN_MIN` 3 tasks and its accepted share is `LEARN_BETTER` 0.25 higher, or the
 shares are within `LEARN_SAME` 0.10 and it costs at most `LEARN_CHEAPER` 0.7 of the dollars an
-accepted task (both educated guesses, the router's three tasks and its cost rule's shape). Its line:
+accepted task, or takes at most `LEARN_FASTER` 0.7 of the active step minutes without costing over
+`LEARN_SAME` 10% more (educated guesses, the router's three tasks and its cost and speed rules' shape;
+speed ties break equal-cost and GPU models, adding `, ~X.Ym vs ~A.Bm a step` to the evidence). Its line:
 `trivial: API A → API B (accepted 4/4 vs 1/4 on trivial, 30 days): wb route trivial B --learned '…'`;
 for a role the user set or a provider no role uses, `…: recommend it, never change it` (the first
 `set by you MM-DD; its record argues for B (…)`); a GPU-only user's API model is left out, not
@@ -8018,8 +8024,11 @@ sweep ends its command, the grade runs no next one and its row is `preempted`, n
 `failed`, and `_preempt_bench` waits up to `BENCH_EXIT` (30 s) for the driver's hold to go before
 the caller reads the GPU's holders (the review of #1098: it was refused, exit 4 then, the room it made). A driver killed without warning closes nothing (#511), so `wb gc` and the
 next `wb bench run` call `bench.sweep`: each unclosed replay whose driver is gone is discarded and
-its clones removed (never another host's whose runner beats, #876). A rerun skips each (case, model,
-label, repeat) already passed or failed (`done_keys`); rows carry `wb_commit` and `label`, so a
+its clones removed (never another host's whose runner beats, #876). Graded rows record
+`weights_id` (`models.identity` when known), and a rerun skips each (case, model,
+label, repeat) already passed or failed on the model's current weights (`done_keys`: rows whose
+recorded `weights_id` differs from the current one are replayed; legacy rows without one still
+count); rows carry `wb_commit` and `label`, so a
 workbench branch run with `--label` compares in `wb bench report --label`.
 
 **Claude writing it** (`wb bench self <case> [--turns N]`, `bench.self_run`, #118; `--yes`, once required

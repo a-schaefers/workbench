@@ -14,7 +14,9 @@ what workbench saves, so once two of those models each have COST_MIN tasks of th
 they cost Claude recorded (results' `claude`: the session's calls on the task), one that costs
 Claude COST_MARGIN less a landed step (#903) than the guess's pick goes first: on 2026-11-18 the smaller,
 faster model the guess sends trivial work to cost Claude more, in its review and fixes, than a
-larger one whose first change was right. A model too big for
+larger one whose first change was right. Otherwise, once two of those models each have SPEED_MIN
+timed tasks of the size and the faster one does not cost Claude COST_MARGIN more, one FASTER_MARGIN
+faster in median active minutes a step goes first (_faster). A model too big for
 the GPU (models.need over its budget) spills into RAM and runs several times slower, so in that
 band every model that fits comes first.
 
@@ -48,6 +50,8 @@ from . import gitops, models, spend, store, tuning
 QUALITY_MARGIN = 0.15
 COST_MIN = 3        # tasks of a size with Claude's spend recorded before it can move the pick
 COST_MARGIN = 0.15  # how much less a task must cost Claude to beat the guess
+SPEED_MIN = 3       # timed tasks of a size before speed can break a top-band tie
+FASTER_MARGIN = 0.25  # how much faster median active step time must be to beat the guess
 LIKE_PRIOR = 2  # how many tasks of the same stack the overall record weighs as
 # The record forgets and explores (#648, the audit of main). One discard on a model's first task
 # (Claude's own wrong test) put it 0.17 below a model with no record, out of the band for good,
@@ -57,7 +61,10 @@ LIKE_PRIOR = 2  # how many tasks of the same stack the overall record weighs as
 # EXPLORE_TRIES.
 HALF_LIFE_DAYS = 60
 EXPLORE_ONE_IN = 10
-EXPLORE_TRIES = 3
+# With Laplace quality (wins + 1) / (tries + 2) and QUALITY_MARGIN = 0.15, 3/3 gives 4/5 = 0.80,
+# below an asymptotic incumbent's 1.0 - 0.15 = 0.85 band floor, stranding undefeated challengers.
+# 5 is the smallest integer where 5/5 gives 6/7 (~0.857 > 0.85) and clears any incumbent's floor.
+EXPLORE_TRIES = 5
 SIZES = ("trivial", "significant")
 # Measured 2026-11-16 on a 32K window: 2-3 files and ~150 new lines landed in one session; eight
 # files took an hour of compactions and drift. A bigger window is guessed to hold proportionally
@@ -85,6 +92,7 @@ class Score:
     claude: float | None = None    # input-equivalent tokens a landed step cost Claude (spend.py)
     claude_n: int = 0              # the tasks it is measured over
     cheaper: bool = False          # put ahead of the guess for costing Claude less (_cheaper)
+    faster: bool = False           # put ahead of the guess for running faster at equal cost (_faster)
     explored: bool = False         # put first to explore it (choose's task_name)
     # the record weighed by recency (HALF_LIFE_DAYS); None: as counted
     w: tuple | None = None         # (tries, wins, like_tries, like_wins)
@@ -324,6 +332,26 @@ def _cheaper(close: list[Score]) -> list[Score]:
     return [best] + [s for s in close if s is not best]
 
 
+def _faster(close: list[Score]) -> list[Score]:
+    """The band with a significantly faster model first when _cheaper didn't move the pick,
+    both have SPEED_MIN timed tasks, the faster model fits if the head does, and it isn't
+    measured to cost Claude COST_MARGIN more."""
+    if not close or close[0].cheaper:
+        return close
+    head = close[0]
+    if head.minutes is None or head.minutes_n < SPEED_MIN or head.minutes <= 0:
+        return close
+    rivals = [s for s in close[1:] if s.minutes is not None and s.minutes_n >= SPEED_MIN
+              and (s.fits is not False or head.fits is False)
+              and not (head.claude_n >= COST_MIN and s.claude_n >= COST_MIN
+                       and s.claude > (1 + COST_MARGIN) * head.claude)]
+    best = min(rivals, key=lambda s: s.minutes, default=None)
+    if best is None or best.minutes > (1 - FASTER_MARGIN) * head.minutes:
+        return close
+    best.faster = True
+    return [best] + [s for s in close if s is not best]
+
+
 def expected_minutes(model_id: str, size: str, weights: str | None = None,
                      role: str | None = None) -> float | None:
     """How long a step of this size usually takes on this model, from real tasks: the median of
@@ -426,8 +454,8 @@ def rank(size: str, stack=(), down: set | None = None, catalog: dict | None = No
     # to fit, with the same record (#584)
     stood_in = replaced(s.model.id for s in usable)
     guess = _guess(size)
-    close = _cheaper(sorted((s for s in usable if s.quality >= best - QUALITY_MARGIN),
-                            key=lambda s: (s.model.id in stood_in, *guess(s))))
+    close = _faster(_cheaper(sorted((s for s in usable if s.quality >= best - QUALITY_MARGIN),
+                                    key=lambda s: (s.model.id in stood_in, *guess(s)))))
     rest = sorted((s for s in usable if s not in close), key=lambda s: -s.quality)
     blocked = [s for s in scores if not s.state["available"]]
     ordered = close + rest
@@ -479,6 +507,7 @@ def choose(size: str, stack=(), task_name: str | None = None, down: set | None =
         _detail("chose" if top else "no GPU model can take it", size=size, role=role, task=task_name,
                 stack="/".join(map(str, stack)) or None, model=top.model.id if top else None,
                 explored=top.explored or None if top else None, cheaper=top.cheaper or None if top else None,
+                faster=top.faster or None if top else None,
                 fits=top.fits if top else None, waits_on=len(top.waits_on) or None if top else None,
                 candidates=len(ranked), can_run=sum(1 for s in ranked if s.state["available"]),
                 records=", ".join(f"{s.model.id} {round(s.wins, 1):g}/{s.tries} q{s.quality:.2f} "
@@ -507,6 +536,8 @@ def choose(size: str, stack=(), task_name: str | None = None, down: set | None =
                 f"out (one task in {EXPLORE_ONE_IN})")
     elif top.cheaper:
         pick = f"costs Claude least on {work} work"
+    elif top.faster:
+        pick = f"fastest in the top band on {work} work"
     elif size in ("significant", "trivial") and not top.weights:
         # every weight 0 made it "the largest" and "the smallest" at once, by config order (#704)
         pick = "sizes unknown: config order; models.json weights_gb sets a model's size"

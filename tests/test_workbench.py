@@ -22875,16 +22875,16 @@ class Routing(Base):
         self.assertIn("exploring: its record on significant work is 1 task(s)", why)
         self.assertEqual(router.choose("significant")[0].model.id, "ollama/qwen3.8-27b")  # no name: no exploring
         self.assertIn("out of the band on 1 task(s)", run_wb("models"))
-        self.result("strata/strata", "significant", "discarded", n=2)   # 3 tries: the record stands
+        self.result("strata/strata", "significant", "discarded", n=4)   # EXPLORE_TRIES (5) tries: the record stands
         self.assertEqual({router.choose("significant", (), n)[0].model.id for n in tried},
                          {"ollama/qwen3.8-27b"})
-        # an old record fades: the same three discards two years ago weigh next to nothing
+        # an old record fades: the same discards two years ago weigh next to nothing
         rows = store.read_jsonl(store.home() / "results.jsonl")[0]
         old = time.time() - 730 * 86400
         store.home().joinpath("results.jsonl").write_text("".join(
             json.dumps({**r, "ts": old} if r["model"] == "strata/strata" else r) + "\n" for r in rows))
         sc = {s.model.id: s for s in router.rank("significant")}
-        self.assertEqual(sc["strata/strata"].tries, 3)                 # still counted, and shown
+        self.assertEqual(sc["strata/strata"].tries, 5)                 # still counted, and shown
         self.assertGreater(sc["strata/strata"].quality, 0.49)
         self.result("strata/strata", "significant", "accepted", n=3)   # fixed, and doing well now
         self.assertEqual(router.choose("significant")[0].model.id, "strata/strata")  # back in the band
@@ -23149,6 +23149,54 @@ class Routing(Base):
         cfg = json.loads(Path(os.environ["WB_OPENCODE_CONFIG"]).read_text())
         self.assertEqual(cfg["model"], "strata/strata")
         self.assertIn("provider", cfg)                # the rest of the config is kept
+
+    def test_an_undefeated_challenger_clears_an_asymptotic_incumbents_floor_at_five_tries(self):
+        from workbench import router
+        run_wb("model", "sizes", "mimo", "trivial")
+        incumbent, challenger = "strata/strata", "ollama/qwen3.8-27b"
+        self.result(incumbent, "significant", "accepted", n=100)
+        self.result(challenger, "significant", "accepted", n=3)      # 4/5 = 0.80 < 0.840: still explored
+        self.assertIn(challenger, [s.model.id for s in router.unproven(router.rank("significant"))])
+        self.result(challenger, "significant", "accepted", n=1)      # 5/6 = 0.833 < 0.840: still explored
+        self.assertIn(challenger, [s.model.id for s in router.unproven(router.rank("significant"))])
+        self.result(challenger, "significant", "accepted", n=1)      # 6/7 ~ 0.857 > 0.840: in the band
+        self.assertNotIn(challenger, [s.model.id for s in router.unproven(router.rank("significant"))])
+
+    def test_a_faster_model_in_the_band_beats_a_heavier_guess_unless_dearer_or_spilling(self):
+        from workbench import router
+        big, fast = "strata/strata", "ollama/qwen3.8-27b"
+        run_wb("model", "sizes", "mimo", "trivial")
+        self.result(big, "significant", "accepted", n=3, minutes=10.0)
+        self.result(fast, "significant", "accepted", n=2, minutes=2.0)
+        self.assertEqual(router.choose("significant")[0].model.id, big)   # fewer than SPEED_MIN timed tasks
+        self.result(fast, "significant", "accepted", n=1, minutes=2.0)    # 3 tasks, 80% faster
+        top, why = router.choose("significant")
+        self.assertEqual(top.model.id, fast)
+        self.assertTrue(top.faster)
+        self.assertIn("fastest in the top band on significant work", why)
+        # a model that costs Claude >15% more is never promoted by speed
+        (store.home() / "results.jsonl").unlink()
+        cost = lambda k: {"input": 0, "cache_read": 0, "output": 0, "cache_write_5m": 0, "cache_write_1h": k * 500}
+        self.result(big, "significant", "accepted", n=3, minutes=10.0, claude=cost(100))
+        self.result(fast, "significant", "accepted", n=3, minutes=2.0, claude=cost(130))
+        self.assertEqual(router.choose("significant")[0].model.id, big)
+        # when _cheaper already promoted a model that saves Claude tokens, _faster keeps it
+        (store.home() / "results.jsonl").unlink()
+        self.result(big, "significant", "accepted", n=3, minutes=2.0, claude=cost(100))
+        self.result(fast, "significant", "accepted", n=3, minutes=10.0, claude=cost(50))
+        top, _ = router.choose("significant")
+        self.assertEqual((top.model.id, top.cheaper, top.faster), (fast, True, False))
+        # less than FASTER_MARGIN (25%) faster keeps the guess
+        (store.home() / "results.jsonl").unlink()
+        self.result(big, "significant", "accepted", n=3, minutes=10.0)
+        self.result(fast, "significant", "accepted", n=3, minutes=8.0)
+        self.assertEqual(router.choose("significant")[0].model.id, big)
+        # a spilling faster model never jumps one that fits
+        (store.home() / "results.jsonl").unlink()
+        self.result(big, "significant", "accepted", n=3, minutes=10.0)
+        self.result(fast, "significant", "accepted", n=3, minutes=2.0)
+        with mock.patch.object(router, "fits", side_effect=lambda m, b: False if m.id == fast else True):
+            self.assertEqual(router.choose("significant")[0].model.id, big)
 
 
 class Cleanup(Base):
@@ -24998,6 +25046,39 @@ class Bench(Base):
         th.join(60)
         self.assertEqual(rows[0]["outcome"], "preempted")
         wait_phase("t-real", {"review"})
+
+    def test_done_keys_invalidates_stale_weights_and_replay_records_weights_id(self):
+        from workbench import bench, models
+        store.append_jsonl(bench.runs_file(), {"case": "c1", "model": "ollama/m", "label": "", "rep": 1,
+                                               "outcome": "passed", "weights_id": "ollama:old"})
+        store.append_jsonl(bench.runs_file(), {"case": "c2", "model": "ollama/m", "label": "", "rep": 1,
+                                               "outcome": "passed"})
+        store.append_jsonl(bench.runs_file(), {"case": "c3", "model": "ollama/m", "label": "", "rep": 1,
+                                               "outcome": "passed", "weights_id": "ollama:new"})
+        # without current_weights or when current is None, all graded rows match
+        self.assertEqual(bench.done_keys(), {("c1", "ollama/m", "", 1), ("c2", "ollama/m", "", 1), ("c3", "ollama/m", "", 1)})
+        self.assertEqual(bench.done_keys({"ollama/m": None}), bench.done_keys())
+        # with current_weights = ollama:new, c1 (ollama:old) is stale; legacy c2 and matching c3 remain done
+        self.assertEqual(bench.done_keys({"ollama/m": "ollama:new"}),
+                         {("c2", "ollama/m", "", 1), ("c3", "ollama/m", "", 1)})
+        # once c1 is replayed on ollama:new, it counts as done again
+        store.append_jsonl(bench.runs_file(), {"case": "c1", "model": "ollama/m", "label": "", "rep": 1,
+                                               "outcome": "passed", "weights_id": "ollama:new"})
+        self.assertIn(("c1", "ollama/m", "", 1), bench.done_keys({"ollama/m": "ollama:new"}))
+
+        # bench.start passes models.identity and bench.replay stores weights_id on graded rows
+        self.accepted("t-wt")
+        bench.add("t-wt")
+        store.append_jsonl(bench.runs_file(), {"case": "t-wt", "model": "ollama/mimo-v2.6:9b-q8_0",
+                                               "label": "", "rep": 1, "outcome": "passed", "weights_id": "ollama:old"})
+        with mock.patch.object(models, "identity", lambda m: "ollama:old" if m and m.id == "ollama/mimo-v2.6:9b-q8_0" else None):
+            run_id, lines = bench.start(["mimo"], ["t-wt"], [], "", 1)
+            self.assertIsNone(run_id)
+            self.assertIn("already done", lines[0])
+        with mock.patch.object(models, "identity", lambda m: "ollama:new" if m and m.id == "ollama/mimo-v2.6:9b-q8_0" else None), \
+                mock.patch.object(bench, "_wait", return_value=({"phase": "failed", "last": "boom"}, 0)):
+            row = bench.replay(bench.cases()["t-wt"], "ollama/mimo-v2.6:9b-q8_0", 1, "r-wt", "", [])
+        self.assertEqual((row["outcome"], row.get("weights_id")), ("failed", "ollama:new"))
 
 
 class Tuning(Base):
@@ -60966,6 +61047,31 @@ class RolesGrow(Base):
                       "an accepted task)", out)
         self.record("trivial", self.HAIKU, 3, 4, cost=0.39)          # not cheaper enough: never proposed
         self.assertNotIn(self.HAIKU, self.ok("route", "learn"))
+
+    def test_learn_proposes_the_faster_model_when_accepts_and_cost_are_level(self):
+        gpu_a, gpu_b, gpu_c = "ollama/mimo-v2.6:9b-q8_0", "ollama/qwen3.8-27b", "strata/strata"
+        self.hand({"roles": {"trivial": {"via": "gpu", "gpu": gpu_a}}})
+        self.record("trivial", gpu_a, 3, 4, active_minutes=4.0)
+        self.record("trivial", gpu_b, 3, 4, active_minutes=1.0)
+        self.record("trivial", gpu_c, 3, 4, active_minutes=3.2)      # only 20% faster (> LEARN_FASTER): never beats gpu_b
+        out = self.ok("route", "learn")
+        self.assertIn(f"trivial: {gpu_a} → {gpu_b} (accepted 3/4 vs 3/4 on trivial, 30 days, ~1.0m vs ~4.0m a step)", out)
+        # fewer than LEARN_MIN timed rows keeps per_minutes None
+        self.assertIsNone(roster.per_minutes({"times": [1.0, 2.0]}))
+        self.assertEqual(roster.per_minutes({"times": [1.0, 2.0, 5.0]}), 2.0)
+        # a faster API model that costs over 10% (LEARN_SAME) more is not proposed
+        (store.home() / "results.jsonl").unlink()
+        self.on_flash()
+        self.record("trivial", self.FLASH, 3, 4, cost=0.10, active_minutes=4.0)
+        self.record("trivial", self.PRO, 3, 4, cost=0.12, active_minutes=1.0)
+        self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
+        # nor does speed alone move a free GPU role onto a paid API model, even on a hybrid setup
+        (store.home() / "results.jsonl").unlink()
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "gpu", "gpu": gpu_a},
+                                           "writing": {"via": "api", "api": self.FLASH}}})
+        self.record("trivial", gpu_a, 3, 4, active_minutes=4.0)
+        self.record("trivial", self.PRO, 3, 4, cost=0.10, active_minutes=1.0)
+        self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
 
     def test_learn_needs_three_tasks_on_each_model(self):
         self.on_flash()
