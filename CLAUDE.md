@@ -26,28 +26,27 @@ PLAYWRIGHT=…/node_modules/playwright node tests/e2e_chat.mts   # the web chat
 python3 scripts/web.py build                          # the web app's scripts, from chat_static/src/*.ts
 wb doctor
 ```
-**The tests run in CI, not here** (owner, 2026-11-23: a local run of the suite cost half an hour;
-CI's shards take about 6 minutes). Locally run only the tests the change adds
-or edits, by name (`-k`, or `Class.test_…`), and a mutation check of each new one; never the whole
-suite, another class, the mod's tests or the browser test unless the change edits one of them.
-Then ship: `scripts/ship.sh` in the background waits on CI and the merge while other work goes
-on, and a failure there is fixed on the same branch and shipped again. Agents you start are told
-this in their prompt.
+**The tests run in CI, not here** (2026-11-23: the full suite takes 30 min locally vs ~6 min in CI).
+Locally run only the tests the change adds or edits (`-k`, or `Class.test_…`) and a mutation check
+of each new one; never the whole suite, another class, the mod's tests or the browser test unless
+edited. `scripts/ship.sh` in the background waits on CI and the merge; fix a failure on the same
+branch and ship again. Agents you start are told this in their prompt.
 
 ## Checks before committing
 main takes no direct push. Work in a worktree (`git worktree add ../wb-<x> -b <x> origin/main`),
 never in this shared clone; remove both once merged. `scripts/ship.sh` pushes, opens the
 PR and arms auto-merge as you, so run it only when the user has said to ship, in the background
-(it waits for the merge: ARCHITECTURE.md, *Shipping to main*). Never push, open a PR or an issue,
-or comment without the user's yes for it.
+(ARCHITECTURE.md, *Shipping to main*). Never push, open a PR or an issue, or comment unasked.
+- **Feature-complete** (the owner, 2026-12-11, `2.6.7-3`): no new features are planned from here
+  forward—only stabilization, bug fixes, security, host/provider compatibility, performance and docs.
 - The docs match the change; the tests the change adds or edits, alone; CI runs the rest.
-- **No flaky tests** (the owner, 2026-12-05): one that flakes twice (a `Flaky test` warning, or red
-  then green on a commit) is made deterministic (wait on the event) or deleted that day, unasked.
-- Educated guesses are fine (the owner, 2026-11-24): a sound default ships without exhaustive local
-  tests or GPU benches. Measure when unclear and cheap; else decide, ship, let real use correct it.
+- **No flaky tests** (2026-12-05): one that flakes twice (a `Flaky test` warning, or red then green
+  on a commit) is made deterministic (wait on the event) or deleted that day, unasked.
+- Educated guesses are fine (2026-11-24): a sound default ships without exhaustive local tests or
+  GPU benches. Measure when unclear and cheap; else decide, ship, let real use correct it.
 - Versions are cut by hand. Every release adds 1 to `-N`, whatever its theme: 2.6.7-1, 2.6.7-2, …
   2.6.7-99. Only the owner moves a number left of `-N`, never a patch, minor or major on your own
-  (the owner, 2026-12-08: they were jumping too fast); `tests/test_docs.py` pins the bases allowed.
+  (2026-12-08); `tests/test_docs.py` pins the bases allowed.
 - `chat.py`, `webpush.py`, `chat_static/`: CI's `chat.yml` runs the browser test (Playwright isn't a dependency).
 - `workbench/story.py` (the chat's, hosts' and docs' sentences): `python3 scripts/gen_story.py` rewrites its copies (`mod/hooks/story.ts` too).
   The page's scripts are TypeScript, `chat_static/src/`: edit there, `python3 scripts/web.py build`, commit

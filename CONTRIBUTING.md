@@ -9,9 +9,11 @@ here. Read the whole page before your first change; it is short on purpose.
 Decide this first, and say which in the commit and the pull request.
 
 - **For everybody**: a bug, a false result (a report, a count or a check that says something
-  untrue), a crash, a doc that is wrong, or an improvement any user would want on any hardware,
-  any OS workbench supports and any model. It never hard-codes a model, a server, a path or a
-  machine: models come from OpenCode's config and the router, hardware is measured.
+  untrue), a crash, a doc that is wrong, or a security, host/provider compatibility or performance
+  fix any user would want on any hardware, any OS workbench supports and any model. Workbench is
+  **feature-complete** as of `2.6.7-3`: new features aren't planned upstream and belong in a local
+  patch of your own (below). Upstream fixes never hard-code a model, a server, a path or a machine:
+  models come from OpenCode's config and the router, hardware is measured.
 - **Just for you**: a preference, a local path, a default that suits your machine, a workflow
   taste. Keep it as a local patch (below). It is not worth less; it just doesn't belong upstream.
 
